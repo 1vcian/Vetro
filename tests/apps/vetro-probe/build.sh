@@ -10,14 +10,18 @@ bt="$sdk/build-tools/${BT:-35.0.0}"
 jar="${PLATFORM:-$(ls -d "$sdk"/platforms/android-* | sort -V | tail -1)/android.jar}"
 out="$here/out"
 rm -rf "$out"
-mkdir -p "$out/gen" "$out/classes"
-# Resources (none beyond the manifest): compile and link the base APK.
+mkdir -p "$out/gen" "$out/classes" "$out/res/raw"
+# Only this build's certificate is bundled in the APK. Its key stays on the host.
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=VetroFixture \
+  -addext subjectAltName=DNS:https-fixture.vetro.test -keyout "$out/server.key" -out "$out/res/raw/fixture.pem"
+"$bt/aapt2" compile --dir "$out/res" -o "$out/resources.zip"
+# Link the fixture certificate and generate R.java.
 "$bt/aapt2" link -o "$out/base.apk" -I "$jar" \
-  --manifest "$here/AndroidManifest.xml" --java "$out/gen" --min-sdk-version 29 --target-sdk-version 34
+  --manifest "$here/AndroidManifest.xml" --java "$out/gen" --min-sdk-version 29 --target-sdk-version 34 "$out/resources.zip"
 # Compile the Java and convert to dex.
 javac -source 17 -target 17 -cp "$jar" -d "$out/classes" \
   "$here"/src/com/vetro/probe/*.java $(find "$out/gen" -name '*.java')
-"$bt/d8" --min-api 29 --output "$out" $(find "$out/classes" -name '*.class')
+"$bt/d8" --min-api 29 --lib "$jar" --output "$out" $(find "$out/classes" -name '*.class')
 # Add the dex to the APK and align.
 (cd "$out" && zip -q base.apk classes.dex)
 "$bt/zipalign" -f 4 "$out/base.apk" "$out/vetro-probe-unsigned.apk"

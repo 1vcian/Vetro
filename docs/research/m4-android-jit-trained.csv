@@ -1,0 +1,9 @@
+session,profile,app,launch_ms,visible_ms,emitted_wasm_mib,feeder_wait_ms,jit_steps
+9,control,settings,21037,21077,32.05,2460,1054133960
+9,control,minesweeper,8465,9205,12.39,8,628007120
+10,trained,settings,21004,20764,26.11,2534,1118986263
+10,trained,minesweeper,8294,8965,10.8,2,613462504
+11,trained,settings,25501,26136,25.06,2901,1044563434
+11,trained,minesweeper,8618,8164,11.32,2,656736277
+12,control,settings,19115,18919,32.47,2815,1064050326
+12,control,minesweeper,8082,8166,12.04,4,634595698

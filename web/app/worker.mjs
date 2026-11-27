@@ -579,11 +579,11 @@ async function start(c) {
       post({ type: 'gpu', mode: 'swiftshader', why: g.why });
     }
   }
-  if (c.android) android = await prepareAndroid(c);
+  const sources = [];
+  if (c.android) android = await prepareAndroid(c, sources);
   const kernel = android ? null : await bytesOf(c.kernel, 'the kernel');
   const initrd = android ? null : await bytesOf(c.initrd, 'the initramfs');
   times.files = performance.now() - t0 - times.wasm;
-  const sources = [];
   await build(c, sources);
   let restored = null;
   let prebuilt = false;
@@ -741,19 +741,24 @@ async function startPrefetch(layout) {
  * Reads the version's manifest.json and prepares the configuration: the
  * disks (the map next to the manifest) and the image URLs.
  */
-async function prepareAndroid(c) {
+async function prepareAndroid(c, sources) {
   const url = new URL(c.android.manifest, location.href).href;
   status(`Android image: ${url}`);
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: status ${res.status}`);
-  const manifest = await res.json();
+  const layout = new URL(c.android.layout ?? 'web/disk.json', url).href;
+  const [manifest, disk] = await Promise.all([
+    fetch(url).then((res) => {
+      if (!res.ok) throw new Error(`${url}: status ${res.status}`);
+      return res.json();
+    }),
+    new LayoutSource(layout).open({ probeFiles: false }),
+  ]);
+  sources[0] = disk;
   const file = (path) => {
     const f = manifest.files.find((x) => x.path === path);
     if (!f) throw new Error(`manifest without ${path}`);
     return { ...f, url: new URL(path, url).href };
   };
   const images = ['boot.img', 'vendor_boot.img', 'init_boot.img'].map(file);
-  const layout = new URL(c.android.layout ?? 'web/disk.json', url).href;
   c.disks = [{ layout, ...ANDROID_DISK }];
   return {
     manifest,

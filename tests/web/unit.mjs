@@ -15,12 +15,13 @@
 //
 //   node tests/web/unit.mjs
 
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { ANDROID_MACHINE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES } from '../../web/node/android.mjs';
+import { ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -613,6 +614,19 @@ test('disk map: extents, fills, holes, LayoutSource over HTTP', async () => {
     feeder.add(src, { blockSize: 4096 });
     await feeder.serve();
     for (let b = 0; b < 16; b++) eq(Buffer.compare(Buffer.from(fed.get(b)), Buffer.from(want.subarray(b * 4096, (b + 1) * 4096))), 0, `block ${b}`);
+    const deferred = await new LayoutSource(`${srv.url}/l/web/disk.json`).open({ probeFiles: false });
+    eq(deferred.stats.requests, 1, 'only the map is needed before snapshot restore');
+    eq(deferred.key, src.key, 'same snapshot and cache identity');
+    eq(Buffer.compare(Buffer.from(await deferred.read(0, 65536)), Buffer.from(want)), 0, 'deferred reads match the disk');
+    // A size change must be detected even for a range that still exists.
+    writeFileSync(join(dir, 'big.img'), big.subarray(0, 15000));
+    let mismatch = false;
+    try {
+      await deferred.read(4096, 100);
+    } catch (e) {
+      mismatch = e.message.includes('Content-Range');
+    }
+    check(mismatch, 'read rejects bytes from a file of the wrong size');
     // A server file differing from the map: rejected on open.
     writeFileSync(join(dir, 'big.img'), big.subarray(0, 100));
     let threw = false;
@@ -625,6 +639,21 @@ test('disk map: extents, fills, holes, LayoutSource over HTTP', async () => {
   } finally {
     await srv.close();
   }
+});
+
+test('Android graphics setup only writes changed or missing settings', () => {
+  const current = ['window_animation_scale=0', 'transition_animation_scale=0', 'animator_duration_scale=0.5', 'disable_window_blurs=1'];
+  const writes = (profile, lines) => execFileSync('sh', ['-c', `
+    settings() {
+      if [ "$1" = list ]; then printf '%s\\n' "$LIST"; else echo "$@"; fi
+    }
+    ${ANDROID_GRAPHICS[profile]}
+  `], { encoding: 'utf8', env: { ...process.env, LIST: lines.join('\n') } }).trim();
+  eq(writes('light', current), '', 'matching settings are left alone');
+  eq(writes('light', [...current.slice(0, 2), 'other_animator_duration_scale=0.5', 'disable_window_blurs=10']),
+    'put global animator_duration_scale 0.5\nput global disable_window_blurs 1', 'whole key and value matches');
+  eq(writes('full', []), 'put global window_animation_scale 1\nput global transition_animation_scale 1\nput global animator_duration_scale 1\nput global disable_window_blurs 0',
+    'all full graphics settings applied with an empty listing');
 });
 
 test('home screen query reads dumpsys to the end', () => {

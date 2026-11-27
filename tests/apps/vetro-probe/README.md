@@ -1,7 +1,7 @@
 # vetro-probe — test app for M7 (TLS) and M8 (Binder/privacy)
 
-Minimal Android app for testing Vetro from the outside. When the
-activity starts (or via `am start`/`am broadcast`) it does, in a thread:
+Minimal Android app for testing Vetro from the outside. The launcher activity,
+`MainActivity`, performs two actions on a background thread when it starts.
 
 1. **Sensitive accesses (M8):** reads the clipboard
    (`ClipboardManager.getPrimaryClip` → Binder `IClipboard.getPrimaryClip`)
@@ -21,13 +21,35 @@ The request host is passed as the extra `--es host api.esempio.test`
 
 ## Building
 
-`tools/aidl-nonneeded`. Requires the Android SDK (build-tools ≥ 34, platform
-android-34+), Java 17+. `./build.sh` produces `vetro-probe.apk` signed with
+Requires the Android SDK (build-tools 35 by default, platform android-34+),
+Java 17+, and OpenSSL with `req -addext` support. `./build.sh` produces `vetro-probe.apk` signed with
 a debug key generated on the fly. Then `adb install vetro-probe.apk` and
 `adb shell am start -n com.vetro.probe/.MainActivity`.
 
-## Status
+## Android HTTPS acceptance test
 
-Sources ready; **not yet tested on Android** (needs a snapshot at
-`boot_completed`, a ~1 h boot, and the sinkhole's TLS endpoint or the development
-CA in the image's trust store — see `docs/progress/M7.md`).
+The separate `HttpsFixture` activity presents a **Send HTTPS event** button.
+One tap sends `{"event":"tap","fixture":1}` to
+`https://https-fixture.vetro.test/v1/eventi`. The activity runs in its own
+process and trusts the certificate generated alongside the APK. The test
+gateway resolves that name and forwards its connection to a loopback HTTPS
+server on the host. Other guest destinations are refused.
+
+From the repository root, with desktop Chrome and Node 22+ installed, run
+
+```sh
+tests/apps/vetro-probe/build.sh
+cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+npm ci --prefix relay --omit=dev --ignore-scripts
+node tests/web/android-https-fixture.mjs
+```
+
+The test opens the page on port 8080 and restores the matching prebuilt
+snapshot. The default Android image and snapshot are downloaded from the
+project's bucket. Set `VETRO_ANDROID_MANIFEST` to use a compatible mirror.
+
+The first checkpoint verifies the POST at the TLS server. The next two
+require the same method, URL and JSON in the Network inspector and in the
+downloaded HAR. This is an opt-in acceptance test for M7. Until the Android
+TLS capture is wired into the web inspector, the inspector checkpoint is
+expected to fail even when delivery succeeds.

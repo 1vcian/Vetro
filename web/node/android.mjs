@@ -101,11 +101,23 @@ export const ANDROID_WAKE = 'svc power stayon true; settings put system screen_o
  * they also lengthen opening an app), in-app animations at half their length
  * (motion cues stay), no window blurs; `full`: Android's own values.
  */
+function graphicsSettings(windowScale, animatorScale, disableBlurs) {
+  const values = {
+    window_animation_scale: windowScale, transition_animation_scale: windowScale,
+    animator_duration_scale: animatorScale, disable_window_blurs: disableBlurs,
+  };
+  // One provider read after restore. Match whole lines and set each value
+  // that changed, including keys absent from the listing.
+  const commands = ['current=$(settings list global)'];
+  for (const [key, value] of Object.entries(values)) {
+    commands.push(`case "\n$current\n" in *'\n${key}=${value}\n'*) ;; *) settings put global ${key} ${value} ;; esac`);
+  }
+  return commands.join('; ');
+}
+
 export const ANDROID_GRAPHICS = {
-  light: 'settings put global window_animation_scale 0; settings put global transition_animation_scale 0; '
-    + 'settings put global animator_duration_scale 0.5; settings put global disable_window_blurs 1',
-  full: 'settings put global window_animation_scale 1; settings put global transition_animation_scale 1; '
-    + 'settings put global animator_duration_scale 1; settings put global disable_window_blurs 0',
+  light: graphicsSettings('0', '0.5', '1'),
+  full: graphicsSettings('1', '1', '0'),
 };
 
 /**

@@ -68,14 +68,23 @@ export class RangeSource {
   }
 
   /** `length` bytes from `offset` (Uint8Array). */
-  async read(offset, length) {
+  async read(offset, length, expectedSize) {
     const end = offset + length - 1;
     const res = await this.#get(`bytes=${offset}-${end}`);
     this.stats.requests++;
-    const buf = new Uint8Array(await res.arrayBuffer());
-    if (res.status !== 206 || buf.length !== length) {
-      throw new Error(`${this.url}: bytes ${offset}-${end}: status ${res.status}, ${buf.length} bytes`);
+    if (res.status !== 206) {
+      await res.body?.cancel();
+      throw new Error(`${this.url}: bytes ${offset}-${end}: status ${res.status}`);
     }
+    if (expectedSize !== undefined) {
+      const range = res.headers.get('Content-Range');
+      if (range?.toLowerCase() !== `bytes ${offset}-${end}/${expectedSize}`) {
+        await res.body?.cancel();
+        throw new Error(`${this.url}: unexpected Content-Range ${range}, the map wants bytes ${offset}-${end}/${expectedSize}`);
+      }
+    }
+    const buf = new Uint8Array(await res.arrayBuffer());
+    if (buf.length !== length) throw new Error(`${this.url}: bytes ${offset}-${end}: got ${buf.length} bytes`);
     this.stats.bytes += length;
     return buf;
   }
@@ -211,7 +220,7 @@ export class LayoutSource {
     return s;
   }
 
-  async open() {
+  async open({ probeFiles = true } = {}) {
     const res = await this.#fetch(this.url);
     if (!res.ok) throw new Error(`${this.url}: status ${res.status}`);
     const text = await res.text();
@@ -224,8 +233,14 @@ export class LayoutSource {
     this.sha256 = hex;
     this.sources = this.layout.files.map((f) => new RangeSource(new URL(f.path, this.url).href, { fetch: this.#fetch }));
     await Promise.all(this.sources.map(async (s, i) => {
-      await s.open();
       const want = this.layout.files[i].size;
+      // The browser can restore entirely from OPFS. Check declared lengths
+      // on actual range reads and skip the extra round trip before restore.
+      if (!probeFiles && Number.isSafeInteger(want) && want >= 0) {
+        s.size = want;
+        return;
+      }
+      await s.open();
       if (want !== undefined && s.size !== want) throw new Error(`${s.url}: ${s.size} bytes, the map wants ${want}`);
     }));
     return this;
@@ -236,7 +251,7 @@ export class LayoutSource {
     const plan = composePlan(this.layout, offset, length);
     await Promise.all(plan.map(async (p) => {
       if (p.fill !== undefined) applyFill(out, p);
-      else out.set(await this.sources[p.file].read(p.fileOffset, p.length), p.at);
+      else out.set(await this.sources[p.file].read(p.fileOffset, p.length, this.layout.files[p.file].size), p.at);
     }));
     return out;
   }
