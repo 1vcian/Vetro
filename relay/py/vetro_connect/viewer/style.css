@@ -1,0 +1,15 @@
+* { box-sizing: border-box }
+body { background: #141617; color: #f0f3f4; font: 16px system-ui, sans-serif; margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto }
+header, nav { display: flex; align-items: center; gap: 1rem; padding: .9rem 1.3rem }
+header { flex-wrap: wrap }
+output { margin-inline-start: auto; font-size: .85rem; color: #bbc9cf }
+#screen { min-height: 0; overflow: hidden; background: #080909 }
+nav { justify-content: center }
+button { font: inherit; background: #30373a; color: inherit; padding: .45rem 1rem; border: 1px solid #566065; border-radius: .35rem }
+button:disabled { opacity: .45 }
+
+#screen { touch-action: none }
+#network { padding: .4rem 1.3rem }
+#events { max-height: 24vh; overflow: auto; white-space: pre-wrap }
+nav { flex-wrap: wrap }
+nav output:empty { display: none }

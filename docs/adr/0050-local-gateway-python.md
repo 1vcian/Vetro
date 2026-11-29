@@ -222,3 +222,24 @@ a build that only runs on GitHub's Windows and macOS runners.
   and Android through the Python gateway (Android online is verified with
   the Node gateway on a hosted runner; the Linux guest on the live site with
   the Python one).
+
+## 2026-11-27 — Desktop host architectures
+
+The Connect build matrix targets x86-64 and ARM64 on each of Windows,
+Linux and macOS. Each job runs the gateway tests, builds with native
+Python, starts the packaged program and queries its local HTTP endpoint.
+Linux packages target glibc and are built on Ubuntu 22.04. Source use and
+console mode remain available. The network gateway works independently
+of any future local Android execution engine.
+
+A local execution engine would need a separate capability check. An
+ARM64 Android image can use compatible hardware virtualization on an ARM64
+host. On Intel or AMD it needs instruction translation to execute the
+same ARM64 binaries. Packaging the Python GUI for a host only establishes
+that Connect can run there. A performance or Inspector compatibility claim
+requires a running guest on that host.
+
+[Build 46051987348](https://github.com/1vcian/Vetro/actions/runs/46051987348)
+passed all six native jobs at commit `029a8b6`. Each produced a downloadable
+artifact and passed the packaged gateway's headless startup, health and
+origin checks. The release job was skipped on the test branch.

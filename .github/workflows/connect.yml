@@ -1,12 +1,12 @@
 name: connect
 
 # Vetro Connect (relay/py, ADR 0050): the network gateway for the user's own
-# computer, packaged for Windows and macOS with a pinned PyInstaller
+# computer, packaged for Windows, Linux and macOS with a pinned PyInstaller
 # (relay/py/build-requirements.txt; a build-time tool only: the program
 # itself uses the Python standard library).
 #
 # By hand, or on a push of a branch named connect-build/<anything> (a build
-# from git alone, to try the workflow before a release): the two files are
+# from git alone, to try the workflow before a release): the packages are
 # the run's artifacts. On a tag connect-v<version> (the version in
 # relay/py/vetro_connect/__init__.py): they are also attached to a release,
 # with their SHA-256.
@@ -28,9 +28,23 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            arch: x64
             file: vetro-connect-windows-x64.exe
+          - os: windows-11-arm
+            arch: arm64
+            file: vetro-connect-windows-arm64.exe
+          - os: ubuntu-22.04
+            arch: x64
+            file: vetro-connect-linux-x64.tar.gz
+          - os: ubuntu-22.04-arm
+            arch: arm64
+            file: vetro-connect-linux-arm64.tar.gz
           - os: macos-latest
+            arch: arm64
             file: vetro-connect-macos-arm64.zip
+          - os: macos-15-intel
+            arch: x64
+            file: vetro-connect-macos-x64.zip
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -40,6 +54,17 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          architecture: ${{ matrix.arch }}
+      - name: Verify native Python architecture
+        run: |
+          python -c "import platform; m=platform.machine().lower(); assert m in {'x64': ('amd64','x86_64'), 'arm64': ('arm64','aarch64')}['${{ matrix.arch }}'], m"
+      - name: Build the native Vetro boot and network helper
+        run: |
+          cargo build --locked --release -p vetro-connect-host
+          helper=target/release/vetro-connect-host
+          if [[ "$RUNNER_OS" == Windows ]]; then helper="$helper.exe"; fi
+          "$helper" network </dev/null
+          echo "HELPER=$GITHUB_WORKSPACE/$helper" >> "$GITHUB_ENV"
       # A failure's text goes to an annotation: the only part of a run that
       # can be read without signing in.
       - name: Unit tests on this system (standard library only)
@@ -59,9 +84,18 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Vetro Connect" \
+            --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
             --distpath dist --workpath build/pyinstaller --specpath build/pyinstaller relay/py/connect.py
           mv "dist/Vetro Connect.exe" "${{ matrix.file }}"
           echo "PROGRAM=./${{ matrix.file }}" >> "$GITHUB_ENV"
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python -m PyInstaller --noconfirm --clean --onefile --name vetro-connect \
+            --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
+            --distpath dist --workpath build/pyinstaller --specpath build/pyinstaller relay/py/connect.py
+          tar czf "${{ matrix.file }}" -C dist vetro-connect
+          echo "PROGRAM=dist/vetro-connect" >> "$GITHUB_ENV"
       # An .app in a .zip: PyInstaller deprecates a one-file .app, and a bare
       # executable would lose its executable bit in a browser download.
       - name: Build (macOS)
@@ -69,6 +103,7 @@ jobs:
         run: |
           python -m PyInstaller --noconfirm --clean --windowed --name "Vetro Connect" \
             --osx-bundle-identifier me.1vcian.vetro.connect \
+            --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
             --distpath dist --workpath build/pyinstaller --specpath build/pyinstaller relay/py/connect.py
           ditto -c -k --sequesterRsrc --keepParent "dist/Vetro Connect.app" "${{ matrix.file }}"
           echo "PROGRAM=dist/Vetro Connect.app/Contents/MacOS/Vetro Connect" >> "$GITHUB_ENV"
@@ -78,6 +113,10 @@ jobs:
           health=$(curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 http://127.0.0.1:18787/health)
           echo "$health"
           test "$health" = '{"ok":true,"enabled":true}'
+          curl --fail --silent http://127.0.0.1:18787/machine/adb.mjs -o served-adb.mjs
+          cmp served-adb.mjs web/node/adb.mjs
+          curl --fail --silent http://127.0.0.1:18787/machine/rfb.js -o served-rfb.js
+          cmp served-rfb.js relay/py/vetro_connect/viewer/rfb.js
           session() { curl --silent -o /dev/null -w '%{http_code}' -X POST -H "Origin: $1" -d '{}' http://127.0.0.1:18787/session; }
           test "$(session https://1vcian.me)" = 200
           test "$(session https://evil.example)" = 403
@@ -104,7 +143,7 @@ jobs:
         with:
           path: out
           merge-multiple: true
-      - name: Release with the two files and their SHA-256
+      - name: Release with the packages and their SHA-256
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -114,8 +153,8 @@ jobs:
           {
             echo "Vetro Connect gives the phone in the browser real internet through your own computer."
             echo
-            echo "- Windows: \`vetro-connect-windows-x64.exe\`"
-            echo "- macOS (Apple silicon): \`vetro-connect-macos-arm64.zip\`"
+            echo "- Choose the package for your operating system and CPU (x64 or arm64)."
+            echo "- On Linux extract the tar.gz archive, then run ./vetro-connect."
             echo "- Any system with Python 3.10 or newer: \`python3 relay/py/connect.py\` from the repository"
             echo
             echo "The files are not signed, so Windows and macOS warn before opening them:"

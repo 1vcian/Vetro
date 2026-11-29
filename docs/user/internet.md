@@ -12,14 +12,15 @@ own connection.
 
 ## Get Vetro Connect
 
-- **Windows**: `vetro-connect-windows-x64.exe`
-- **macOS (Apple silicon)**: `vetro-connect-macos-arm64.zip`, which holds
-  the app "Vetro Connect"
+Choose your operating system and CPU on the project's [releases page](https://github.com/1vcian/Vetro/releases).
+Windows packages are EXE files. On macOS, unzip the app. Linux packages
+for glibc systems (built on Ubuntu 22.04) are tar.gz archives containing
+the executable `vetro-connect`. Choose `arm64` for Apple silicon or other
+64-bit ARM machines, and `x64` for 64-bit Intel or AMD machines.
 
-Both are attached to the releases named "Vetro Connect" on the project's
-[releases page](https://github.com/1vcian/Vetro/releases). On another
-system (an Intel Mac, Linux), run it from the source code instead. It needs
-only Python 3.10 or newer, nothing else to install:
+If a release predates the package for your machine, you can run the same
+gateway from source with Python 3.10 or newer. Install your distribution's
+Tk package for the graphical window on Linux.
 
 ```sh
 python3 relay/py/connect.py
@@ -104,3 +105,33 @@ you browse yourself. What apps send is still visible to you first, in the
 To keep the phone offline on purpose, do not start Vetro Connect, or add
 `?net=offline` to the app's address (see
 [Network inspector and timeline](network-and-timeline.md#what-the-phones-network-is)).
+
+## Run Android on this computer
+
+In Vetro Connect select **Run Android on this computer**. Connect opens a
+local browser display. Install QEMU on the host first, including
+`qemu-system-aarch64` with VNC/WebSocket and virtio multitouch support,
+and `qemu-img`. On Apple silicon the Homebrew `qemu` package provides
+both. On Windows Connect also looks under `Program Files\qemu`. On Linux
+install your distribution's ARM system emulator, image utilities and UI
+modules. When running Connect from source, first run
+`cargo build --release -p vetro-connect-host` at the repository root.
+The desktop packages include that helper.
+
+The first start downloads about 1.7 GB of the official Vetro AOSP 15 image,
+checks its hashes and assembles a sparse 15.1 GiB disk. Allow enough space
+for the full disk on filesystems without sparse allocation and for changes
+made by Android. Later starts reuse the base and the local writable disk.
+The local phone has its own apps and data. Click or drag in the screen to
+interact, choose **Install APK** to install a local file and open it from
+the Android launcher. **Network events** shows recent guest DNS queries
+and connections. The browser emulator remains the mode for instruction
+replay, Binder/TLS hooks and the full Inspector.
+
+**External internet** controls the gateway for either mode. Switching it
+off closes the external connections; the local display and APK installation
+continue to work. ARM64 hosts try the available hardware accelerator;
+x64 hosts translate the same ARM64 image using QEMU TCG. The local display
+shows the backend actually running. Untick local execution to stop the VM.
+For a terminal launch use `python3 relay/py/connect.py --local-compute`;
+add `--offline` to start with external guest networking disabled.

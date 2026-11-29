@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vetro · Local Android</title><link rel="stylesheet" href="style.css"><script type="module" src="viewer.js"></script></head>
+<body><header><strong>Vetro</strong><span>Local Android</span><output id="status" aria-live="polite">Connecting…</output></header>
+<main id="screen" aria-label="Android display"></main>
+<nav aria-label="Device controls"><button id="back" disabled>Back</button><button id="home" disabled>Home</button><button id="wake" disabled>Power</button><label>Install APK <input type="file" id="apk" accept=".apk"></label><output id="install-status" aria-live="polite"></output></nav>
+<details id="network"><summary>Network events</summary><pre id="events"></pre></details>
+</body></html>

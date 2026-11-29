@@ -197,8 +197,15 @@ export class AdbStream {
       this.onRefused = ko;
     });
     this.done = new Promise((ok) => (this.onClose = ok));
-    /** Called with the incoming data (when set, data is not accumulated). */
-    this.onData = null;
+  }
+
+  #onData = null;
+  get onData() { return this.#onData; }
+  set onData(handler) {
+    this.#onData = handler;
+    // OPEN's OKAY and the first WRTE can arrive in the same transport read,
+    // before the caller awaiting open() has installed its handler.
+    if (handler) for (const bytes of this.#chunks.splice(0)) handler(bytes);
   }
 
   /** Queues bytes for the service (in MAX_DATA pieces, one at a time). */

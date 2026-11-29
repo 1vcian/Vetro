@@ -1,0 +1,13 @@
+[package]
+name = "vetro-connect-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+vetro-machine = { path = "../vetro-machine" }
+vetro-net = { path = "../vetro-net" }
+
+[lints]
+workspace = true

@@ -1,0 +1,119 @@
+//! Boot-image preparation and Ethernet for the local QEMU machine.
+//! The network pipe carries one kind byte, a big-endian u32 size and the payload.
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::time::Instant;
+use vetro_machine::android::{BootImage, BootOptions, VendorBoot, assemble};
+use vetro_net::{EventKind, Frame, HostConnState, NetConfig, Side, Sinkhole, Stack, Uplink, VirtualTime};
+
+fn boot(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let boot = fs::read(dir.join("boot.img"))?;
+    let vendor = fs::read(dir.join("vendor_boot.img"))?;
+    let init = fs::read(dir.join("init_boot.img"))?;
+    let opts = BootOptions { params: "nokaslr androidboot.lcd_density=180".into(), ..Default::default() };
+    let image = assemble(
+        &BootImage::parse(&boot)?,
+        Some(&VendorBoot::parse(&vendor)?),
+        Some(&BootImage::parse(&init)?),
+        &opts,
+    )?;
+    fs::write(dir.join("Image"), image.kernel)?;
+    fs::write(dir.join("initrd"), image.initrd)?;
+    fs::write(dir.join("cmdline"), image.cmdline)?;
+    Ok(())
+}
+
+fn send(out: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
+    out.write_all(&[kind])?;
+    out.write_all(&(data.len() as u32).to_be_bytes())?;
+    out.write_all(data)
+}
+
+fn network() -> io::Result<()> {
+    let mut stack = Stack::new(NetConfig::default(), Uplink::new(Sinkhole::new(Default::default())));
+    let start = Instant::now();
+    let mut input = io::stdin().lock();
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut data = vec![0; 65536];
+    let mut header = [0; 5];
+    let mut adb = None;
+    let mut reply = vec![0; 32773];
+    while input.read(&mut header[..1])? == 1 {
+        input.read_exact(&mut header[1..])?;
+        let n = u32::from_be_bytes(header[1..].try_into().unwrap()) as usize;
+        let buf = data.get_mut(..n).ok_or(io::ErrorKind::InvalidData)?;
+        input.read_exact(buf)?;
+        let now = VirtualTime(start.elapsed().as_micros() as u64);
+        match header[0] {
+            0 => stack.receive(now, buf),
+            1 => {
+                if let Some((Side::Gateway, frame)) = Frame::decode(buf) {
+                    stack.upstream_mut().input(frame);
+                }
+            }
+            2 if n == 0 => (),
+            3 if n == 1 => {
+                if buf[0] == 0 {
+                    stack.upstream_mut().input(Frame::Down);
+                }
+                stack.upstream_mut().input(Frame::Online(buf[0] != 0));
+            }
+            4..=6 => {
+                if header[0] != 5
+                    && let Some(id) = adb.take()
+                {
+                    stack.host_release(id);
+                }
+                if header[0] == 4 {
+                    adb = stack.host_connect(5555);
+                }
+                let mut accepted = 0;
+                let mut received = 0;
+                reply[0] = 0;
+                if let Some(id) = adb {
+                    accepted = stack.host_send(id, buf);
+                    received = stack.host_recv(id, &mut reply[5..]);
+                    if let Some(info) = stack.host_conn(id) {
+                        reply[0] = match info.state {
+                            HostConnState::Connecting => 1,
+                            HostConnState::Open if !info.guest_eof => 2,
+                            _ => 0,
+                        };
+                    }
+                }
+                reply[1..5].copy_from_slice(&(accepted as u32).to_be_bytes());
+                send(&mut out, 4, &reply[..5 + received])?;
+            }
+            _ => return Err(io::ErrorKind::InvalidData.into()),
+        }
+        stack.poll(now);
+        while let Some(frame) = stack.pop_frame() {
+            send(&mut out, 0, &frame)?;
+        }
+        for frame in stack.upstream_mut().take_outbox() {
+            send(&mut out, 1, &frame.encode_from(Side::Machine))?;
+        }
+        for event in stack.take_events() {
+            let text = match event.kind {
+                EventKind::DnsQuery { name, qtype, .. } => format!("DNS {name} (type {qtype})"),
+                EventKind::TcpOpen { flow, .. } => format!("TCP {} → {}", flow.guest, flow.remote),
+                EventKind::UdpOpen { flow, .. } => format!("UDP {} → {}", flow.guest, flow.remote),
+                EventKind::Dhcp { message, ip, .. } => format!("DHCP {message:?} {ip}"),
+                _ => continue,
+            };
+            send(&mut out, 8, format!("{} ms  {text}", event.at.0 / 1000).as_bytes())?;
+        }
+        out.flush()?;
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    match args.next().and_then(|s| s.into_string().ok()).as_deref() {
+        Some("boot") => boot(Path::new(&args.next().ok_or("missing image directory")?)),
+        Some("network") => Ok(network()?),
+        _ => Err("expected boot DIRECTORY or network".into()),
+    }
+}

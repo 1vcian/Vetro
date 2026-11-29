@@ -12,3 +12,7 @@ Zuidhof and contributors (https://github.com/gzuidhof/coi-serviceworker),
 MIT licence, unmodified (web/app/vendor/coi-serviceworker.LICENSE). It gives
 the app cross-origin isolation on hosts that cannot send COOP/COEP headers
 (GitHub Pages), for the threads build (ADR 0042).
+
+Vetro Connect's local display bundles noVNC 1.7.0 (@novnc/novnc, core/rfb.js)
+and its pako dependency. Source: https://github.com/novnc/noVNC/tree/v1.7.0
+License texts and authors: relay/py/vetro_connect/viewer/licenses/.

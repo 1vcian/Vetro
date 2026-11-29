@@ -27,6 +27,7 @@ import sys
 import threading
 import time
 import webbrowser
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, TextIO, Tuple
 
 from . import __version__
@@ -157,6 +158,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     p.add_argument("--url", default=DEFAULT_PAGE, metavar="PAGE", help="the page to open (default %(default)s)")
     p.add_argument("--no-browser", action="store_true", help="do not open the browser")
     p.add_argument("--no-ui", action="store_true", help="no window: status on the console")
+    p.add_argument("--local-compute", action="store_true", help="start the local Android machine and open its display")
+    p.add_argument("--offline", action="store_true", help="start with external internet disabled")
+    p.add_argument("--machine-dir", type=Path, help="local Android image and writable disk directory")
     p.add_argument("--verbose", action="store_true", help="print each lane's counters when it ends")
     p.add_argument("--version", action="version", version="vetro-connect " + __version__)
     t = p.add_argument_group("test only (never needed to use Vetro)")
@@ -241,7 +245,7 @@ class Runner:
                 self._loop.call_soon_threadsafe(self._stop.set)
             except RuntimeError:
                 pass  # the loop is already closed
-        self._thread.join(timeout=5)
+        self._thread.join()
 
 
 def run_window(runner: Runner, url: str, note: str = "", signals: Optional["_Signals"] = None) -> bool:
@@ -273,16 +277,39 @@ def run_window(runner: Runner, url: str, note: str = "", signals: Optional["_Sig
     counters = [ttk.Label(box, text="") for _ in range(3)]
     for label in counters:
         label.grid(sticky="w")
+    internet = tk.BooleanVar(value=gateway.cfg.enabled)
+    local = tk.BooleanVar(value=runner.call(lambda: bool(gateway.machine.task and not gateway.machine.task.done())))
+    def toggle_internet():
+        on = internet.get()
+        runner.call(lambda: gateway.set_internet(on))
+
+    ttk.Checkbutton(box, text="External internet", variable=internet, command=toggle_internet).grid(sticky="w")
+
+    def toggle_machine():
+        if local.get():
+            open_browser(runner.call(gateway.machine.start))
+        else:
+            runner.call(gateway.machine.stop)
+    machine_button = ttk.Checkbutton(box, text="Run Android on this computer", variable=local, command=toggle_machine)
+    machine_button.grid(sticky="w")
+    machine_status = ttk.Label(box, wraplength=460)
+    machine_status.grid(sticky="w")
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e", pady=(14, 0))
-    ttk.Button(buttons, text="Open Vetro", command=lambda: open_browser(url)).grid(row=0, column=0, padx=(0, 8))
+    ttk.Button(buttons, text="Open Vetro", command=lambda: open_browser(runner.call(lambda: gateway.machine.url) if local.get() else url)).grid(row=0, column=0, padx=(0, 8))
     ttk.Button(buttons, text="Quit", command=root.destroy).grid(row=0, column=1)
 
     def refresh() -> None:
         if signals is not None and signals.asked.is_set():
             return root.destroy()
         snapshot = gateway.stats.snapshot()
-        status.configure(text=headline(snapshot))
+        status.configure(text=headline(snapshot) if internet.get() else "External internet is off.")
+        running, stopping, message = runner.call(lambda: (bool(gateway.machine.task and not gateway.machine.task.done()),
+            gateway.machine.stop_flag.is_set(), gateway.machine.status))
+        if not running:
+            local.set(False)
+        machine_button.configure(state="disabled" if running and stopping else "normal")
+        machine_status.configure(text=message if message != "Stopped" else "")
         for label, text in zip(counters, status_lines(snapshot)):
             label.configure(text=text)
         root.after(500, refresh)
@@ -301,8 +328,7 @@ def _control(runner: Runner, out: TextIO) -> None:
         print(json.dumps(record, separators=(",", ":")), file=out, flush=True)
 
     def enabled(on: bool) -> bool:
-        gateway.cfg.enabled = on
-        return on
+        return gateway.set_internet(on)
 
     for line in sys.stdin:
         command = line.strip()
@@ -402,11 +428,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("vetro-connect: cannot listen on 127.0.0.1: %s" % e, file=sys.stderr)
         return 1
     url = page_url(args.url, gateway.port)
+    if args.machine_dir:
+        gateway.machine.directory = args.machine_dir.resolve()
+    if args.offline:
+        runner.call(lambda: gateway.set_internet(False))
+    initial_url = runner.call(gateway.machine.start) if args.local_compute else url
     if args.test_control:
-        print(json.dumps({"test": "ready", "url": gateway.url, "port": gateway.port, "page": url}, separators=(",", ":")), file=out, flush=True)
+        print(json.dumps({"test": "ready", "url": gateway.url, "port": gateway.port, "page": initial_url}, separators=(",", ":")), file=out, flush=True)
     else:
         print("Vetro Connect %s: the gateway is running at %s (this computer only)." % (__version__, gateway.url), file=out)
-        print("The phone: %s" % url, file=out)
+        print("The phone: %s" % initial_url, file=out)
         print("Allowed origins: %s" % ", ".join(origins), file=out, flush=True)
     if testing:
         print("TEST MODE: destinations or names are replaced by --test-* options.", file=sys.stderr, flush=True)
@@ -414,7 +445,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     signals.install()
     try:
         if not args.no_browser:
-            open_browser(url)
+            open_browser(initial_url)
         shown = False
         if not (args.no_ui or args.test_control):
             signals.interrupt = False

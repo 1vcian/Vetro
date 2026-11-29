@@ -17,6 +17,7 @@ import sys
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
+from .machine import LocalMachine
 from . import ws
 from .dns import Resolve, SystemResolver
 from .gateway import Config, Request, Response, check_lane, handle_http
@@ -130,7 +131,7 @@ async def read_request(reader: asyncio.StreamReader) -> Request:
         raw = headers["content-length"]
         if not (raw.isascii() and raw.isdigit()) or len(raw) > 9:
             raise BadRequest(400)
-        if int(raw) > MAX_BODY:
+        if int(raw) > (32768 if parts[1] == "/machine/adb/poll" else MAX_BODY):
             raise BadRequest(413)
         try:
             body = await reader.readexactly(int(raw))
@@ -182,6 +183,8 @@ class Gateway:
         self.stats = Stats()
         self.sessions: Dict[str, Ledger] = {}
         self.port = 0
+        self.machine = LocalMachine(self)
+        self._web_lanes = set()
         self._born: Dict[str, float] = {}
         self._dial = connect or tcp_connect
         self._resolver = resolver or SystemResolver()
@@ -210,6 +213,7 @@ class Gateway:
     async def close(self) -> None:
         if self._server is None:
             return
+        await self.machine.close()
         self._server.close()
         for task in list(self._handlers):
             task.cancel()
@@ -252,7 +256,9 @@ class Gateway:
             except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
                 return
             h = request.headers
-            if "upgrade" in h and "upgrade" in [t.strip().lower() for t in h.get("connection", "").split(",")]:
+            if request.path.startswith("/machine/"):
+                writer.write(http_bytes(await self.machine.http(request)))
+            elif "upgrade" in h and "upgrade" in [t.strip().lower() for t in h.get("connection", "").split(",")]:
                 await self._upgrade(request, reader, writer)
             else:
                 response = handle_http(request, self.cfg, now=self._now(), lanes=self.limits["lanes"])
@@ -295,6 +301,32 @@ class Gateway:
         )
         await self._lane(reader, writer, ledger, checked["lane"])
 
+    def set_internet(self, enabled):
+        if self.cfg.enabled == enabled:
+            return enabled
+        self.cfg.enabled = enabled
+        if not enabled:
+            for lane in list(self._web_lanes):
+                lane.end("disabled")
+        if self.machine.network:
+            self.machine.network.set_enabled(enabled)
+        return enabled
+
+    def new_lane(self, ledger, k, send, close):
+        return Lane(
+            send=send,
+            close=close,
+            connect=self._connect,
+            resolver=self._resolver,
+            ledger=ledger,
+            lane=k,
+            lane_conns=self.cfg.lane_conns,
+            limits=self.limits,
+            log=self._log,
+            stats=self.stats,
+            **self._lane_options,
+        )
+
     async def _lane(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, ledger: Ledger, k: int) -> None:
         loop = asyncio.get_running_loop()
         closing = False
@@ -317,19 +349,8 @@ class Gateway:
             # connection goes anyway.
             loop.call_later(CLOSE_WAIT, writer.close)
 
-        lane = Lane(
-            send=send,
-            close=close,
-            connect=self._connect,
-            resolver=self._resolver,
-            ledger=ledger,
-            lane=k,
-            lane_conns=self.cfg.lane_conns,
-            limits=self.limits,
-            log=self._log,
-            stats=self.stats,
-            **self._lane_options,
-        )
+        lane = self.new_lane(ledger, k, send, close)
+        self._web_lanes.add(lane)
         parser = ws.Parser()
         try:
             lane.start()
@@ -357,6 +378,7 @@ class Gateway:
                         done = True
                         break
         finally:
+            self._web_lanes.discard(lane)
             lane.on_close()
 
 

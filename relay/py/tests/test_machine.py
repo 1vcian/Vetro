@@ -1,0 +1,55 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from vetro_connect.gateway import Request
+from vetro_connect.machine import LocalMachine, accelerators
+from vetro_connect.machine_image import assemble_disk
+
+
+class ImageTests(unittest.TestCase):
+    def test_sparse_disk_from_published_layout(self):
+        layout = {"size": 24, "files": [{"path": "../super.img"}],
+                  "extents": [[2, 3, 0, 1], [7, 3, -1, 0], [11, 5, -2, 0x01020304]]}
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "super.img").write_bytes(b"01234")
+            assemble_disk(base, layout, Event())
+            self.assertEqual((base / "disk.img").read_bytes(),
+                             bytes(2) + b"123" + bytes(6) + b"\x04\x03\x02\x01\x04" + bytes(8))
+
+    def test_x64_translates_arm64(self):
+        with patch("platform.machine", return_value="AMD64"):
+            self.assertEqual(accelerators("tcg hvf whpx kvm"), ["tcg"])
+
+
+class DisplayTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.machine = LocalMachine(SimpleNamespace(port=1234, url="http://127.0.0.1:1234",
+                                                   cfg=SimpleNamespace(enabled=True)))
+        self.machine.token = "test-session"
+        self.host = {"host": "127.0.0.1:1234"}
+
+    async def test_display_status_requires_session_and_loopback_host(self):
+        for headers in (self.host, {**self.host, "host": "example.org", "authorization": "Bearer test-session"}):
+            r = await self.machine.http(Request("GET", "/machine/status", headers))
+            self.assertEqual(r.status, 403)
+        r = await self.machine.http(Request("GET", "/machine/status", {**self.host, "authorization": "Bearer test-session"}))
+        self.assertEqual(json.loads(r.body)["port"], 0)
+
+    async def test_foreign_origin_cannot_control_guest(self):
+        r = await self.machine.http(Request("POST", "/machine/adb/open", {
+            **self.host, "origin": "https://example.org", "authorization": "Bearer test-session"}))
+        self.assertEqual(r.status, 403)
+
+    async def test_touch_validates_coordinates(self):
+        self.machine.ws_port = 1
+        self.machine._qmp = None  # invalid input must be refused before reaching QMP
+        r = await self.machine.http(Request("POST", "/machine/touch", {
+            **self.host, "origin": self.machine.gateway.url, "authorization": "Bearer test-session"},
+            b'["begin",65535,0]'))
+        self.assertEqual(r.status, 400)

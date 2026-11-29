@@ -4,7 +4,7 @@
 // (Android in the guest) is in tests/web/android.mjs (VETRO_ANDROID=1) and in
 // the long Chrome test.
 
-import { ADB, AdbClient, AdbKey, adbVerify, decodeMessages, encodeMessage, parseBanner } from '../../web/node/adb.mjs';
+import { ADB, AdbClient, AdbKey, AdbStream, adbVerify, decodeMessages, encodeMessage, parseBanner } from '../../web/node/adb.mjs';
 import { Fail } from './lib.mjs';
 import { drive, FakeAdbd, Pipe } from './fake-adbd.mjs';
 
@@ -20,6 +20,13 @@ async function main() {
   // Banner.
   const b = parseBanner('device::ro.product.name=x;ro.product.model=Vetro arm64;features=shell_v2,cmd\0');
   check(b.kind === 'device' && b.props['ro.product.model'] === 'Vetro arm64' && b.features.join() === 'shell_v2,cmd', 'device banner');
+
+  // A fast local adbd can send data before the open() continuation sets onData.
+  const stream = new AdbStream({ sendMessage() {} }, 1, 'shell,v2,raw:echo');
+  stream.handle({ command: ADB.A_WRTE, arg0: 2, data: new Uint8Array([1, 2, 3]) });
+  const received = [];
+  stream.onData = bytes => received.push(...bytes);
+  check(received.join(',') === '1,2,3', 'early WRTE delivered to the shell reader');
 
   // Device without authentication (ro.adb.secure=0, userdebug).
   const adbd = new FakeAdbd();

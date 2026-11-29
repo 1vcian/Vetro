@@ -216,8 +216,7 @@ address (the `loopback-network` permission, ADR 0050); nothing in the HTTP
 surface is needed for it.
 
 Packaging: `.github/workflows/connect.yml` (pinned PyInstaller,
-`relay/py/build-requirements.txt`): `vetro-connect-windows-x64.exe` and
-`vetro-connect-macos-arm64.zip`, not signed.
+`relay/py/build-requirements.txt`): native x64 and ARM64 packages for Windows (.exe), macOS (.zip) and Linux (.tar.gz), unsigned.
 
 ## Tests
 - `node relay/test/unit.mjs`: vectors, malformed frames, every blocked

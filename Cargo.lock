@@ -898,6 +898,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vetro-connect-host"
+version = "0.0.0"
+dependencies = [
+ "vetro-machine",
+ "vetro-net",
+]
+
+[[package]]
 name = "vetro-cpu"
 version = "0.0.0"
 dependencies = [
