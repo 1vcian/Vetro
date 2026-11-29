@@ -122,12 +122,14 @@ class MachineNetwork:
         self.set_enabled(False)
         if self.server:
             self.server.close()
-            await self.server.wait_closed()
+        # Python 3.12's wait_closed also waits for accepted transports.
+        if self.peer:
+            self.peer.close()
         for task in self.tasks:
             task.cancel()
         await asyncio.gather(*self.tasks, return_exceptions=True)
-        if self.peer:
-            self.peer.close()
+        if self.server:
+            await self.server.wait_closed()
         if self.proc:
             self.proc.stdin.close()
             if self.proc.returncode is None:

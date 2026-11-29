@@ -9,6 +9,8 @@ button { font: inherit; background: #30373a; color: inherit; padding: .45rem 1re
 button:disabled { opacity: .45 }
 
 #screen { touch-action: none }
+/* Android uses touch input. Keep the host pointer when noVNC sets an empty guest cursor inline. */
+#screen canvas { cursor: default !important }
 #network { padding: .4rem 1.3rem }
 #events { max-height: 24vh; overflow: auto; white-space: pre-wrap }
 nav { flex-wrap: wrap }
