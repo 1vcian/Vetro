@@ -37,6 +37,8 @@ async function main() {
   check(devs.length === 1 && devs[0].serial === 'VETRO00001' && devs[0].model === 'Vetro arm64' && devs[0].state === 'device', 'devices: serial, model, state');
   const r = await drive(c, c.shell('echo ciao vetro'));
   check(r.stdout === 'ciao vetro\n' && r.exitCode === 0, 'shell v2: output and exit code');
+  const piped = await drive(c, c.shell('cat', { stdin: new TextEncoder().encode('to stdin') }));
+  check(piped.stdout === 'to stdin' && piped.exitCode === 0, 'shell v2: stdin delivered and closed');
   const e = await drive(c, c.shell('nonesiste'));
   check(e.exitCode === 127 && e.stderr.includes('not found') && e.stdout === '', 'shell v2: separate stderr, exit code 127');
   // A fake 300 KB APK: many WRTEs, one at a time, 64 KiB DATA pieces.

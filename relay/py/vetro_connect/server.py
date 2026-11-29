@@ -20,7 +20,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from .machine import LocalMachine
-from . import ws
+from . import tls, ws
 from .dns import Resolve, SystemResolver
 from .gateway import Config, Request, Response, check_lane, handle_http
 from .lane import Lane, Stats
@@ -297,7 +297,7 @@ class Gateway:
         remote = urllib.request.Request("https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/catalog/" + path,
                                         headers={"User-Agent": "VetroConnect (+https://github.com/1vcian/Vetro)"})
         try:
-            stream = await asyncio.to_thread(urllib.request.urlopen, remote, timeout=20)
+            stream = await asyncio.to_thread(urllib.request.urlopen, remote, timeout=20, context=tls.context())
         except OSError:
             writer.write(http_bytes(Response(502)))
             return

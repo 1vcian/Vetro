@@ -13,6 +13,8 @@ import tempfile
 from threading import Event
 import urllib.request
 
+from . import tls
+
 VERSION = "android-15.0.0_r36-BP1A.250505.005.D1-f08b79e"
 BASE = "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/" + VERSION
 MANIFEST_HASH = "210eb666e149c5f068697e3459d289a8b777530a01fd364193501cf83d2a0c8f"
@@ -56,7 +58,7 @@ def check_stop(stop: Event) -> None:
 def fetch(path: Path, remote: str, digest: str, stop: Event) -> None:
     h = hashlib.sha256()
     request = urllib.request.Request(BASE + "/" + remote, headers={"User-Agent": "VetroConnect (+https://github.com/1vcian/Vetro)"})
-    with urllib.request.urlopen(request, timeout=30) as src, path.open("wb") as dest:
+    with urllib.request.urlopen(request, timeout=30, context=tls.context()) as src, path.open("wb") as dest:
         while chunk := src.read(1 << 20):
             check_stop(stop)
             h.update(chunk)

@@ -466,7 +466,8 @@ export class AdbClient {
         return p;
       };
       s.write(pkt(0, stdin));
-      s.write(pkt(3, new Uint8Array()));
+      // kIdCloseStdin (adb shell_protocol.h); 3 is kIdExit, which adbd ignores.
+      s.write(pkt(4, new Uint8Array()));
     }
     await s.done;
     const join = (parts) => dec.decode(parts.reduce(concat, new Uint8Array()));

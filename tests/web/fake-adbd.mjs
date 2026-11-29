@@ -98,6 +98,7 @@ export class FakeAdbd {
         // The next WRTE is legal only after the client has seen the OKAY.
         this.send(ADB.A_OKAY, s.id, s.peer, undefined, () => (s.inflight = false));
         if (s.service === 'sync:') this.#sync(s);
+        if (s.stdin) this.#shellStdin(s);
         return;
       }
       case ADB.A_OKAY:
@@ -126,6 +127,11 @@ export class FakeAdbd {
     let out = '';
     let err = '';
     let code = 0;
+    if (cmd === 'cat' && v2) {
+      // Answers once the client closes stdin (kIdCloseStdin), like adbd.
+      s.stdin = [];
+      return;
+    }
     if (cmd === 'getprop ro.serialno') out = 'VETRO00001\n';
     else if (cmd.startsWith('echo ')) out = `${cmd.slice(5)}\n`;
     else if (cmd.startsWith('pm install')) {
@@ -148,6 +154,30 @@ export class FakeAdbd {
       err = `/system/bin/sh: ${cmd}: inaccessible or not found\n`;
       code = 127;
     }
+    this.#shellReply(s, v2, out, err, code);
+  }
+
+  /** shell v2 packets from the client: stdin data (0) until kIdCloseStdin (4). */
+  #shellStdin(s) {
+    while (s.buf.length >= 5) {
+      const len = new DataView(s.buf.buffer, s.buf.byteOffset + 1, 4).getUint32(0, true);
+      if (s.buf.length < 5 + len) return;
+      const id = s.buf[0];
+      const data = s.buf.slice(5, 5 + len);
+      s.buf = s.buf.slice(5 + len);
+      if (id === 0) s.stdin.push(data);
+      else if (id === 4) {
+        const all = new Uint8Array(s.stdin.reduce((n, d) => n + d.length, 0));
+        let at = 0;
+        for (const d of s.stdin) all.set(d, (at += d.length) - d.length);
+        s.stdin = null;
+        this.#shellReply(s, true, all, '', 0);
+        return;
+      }
+    }
+  }
+
+  #shellReply(s, v2, out, err, code) {
     const pkt = (id, text) => {
       const d = typeof text === 'string' ? enc.encode(text) : text;
       const p = new Uint8Array(5 + d.length);
