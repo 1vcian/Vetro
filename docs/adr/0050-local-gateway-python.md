@@ -243,3 +243,21 @@ requires a running guest on that host.
 passed all six native jobs at commit `029a8b6`. Each produced a downloadable
 artifact and passed the packaged gateway's headless startup, health and
 origin checks. The release job was skipped on the test branch.
+
+## 2026-11-29 — The site drives the local Android
+
+With **Run Android on this computer**, Connect opens the site (`--url`,
+default `https://1vcian.me/Vetro/app/`) with
+`?gateway=http://127.0.0.1:<port>#local=<key>`. The site's entry point
+(`web/app/start.mjs`) then imports the workspace module from that Connect
+(`/machine/app/main.mjs`) instead of starting the browser emulator. The key
+stays in the fragment, so it never reaches the site's server. Only a
+`http://127.0.0.1:<port>` gateway is accepted, so a link cannot load code
+from another host into the site's origin.
+
+`/machine/*` answers CORS (and preflight) only for the allowed origins
+(`--origin`, the site by default), and every control endpoint still needs
+the key. The display is drawn in the page itself (noVNC over QEMU's
+WebSocket, `viewer/display.js`), with no cross-origin frame. The site reads
+the app catalog from R2 directly, as the browser emulator does; Connect's own
+copy of the page (`/machine/app/#<key>`) still reads it through Connect.

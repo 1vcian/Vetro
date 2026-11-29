@@ -2,20 +2,30 @@ import { NetPanel } from './analysis.mjs';
 import { connectFiles } from './local-files.js';
 import { CatalogPanel } from './catalog.mjs';
 import { apkInfo } from '../node/apk.mjs';
+import { CATALOG_URL } from '../node/catalog.mjs';
 import { withAdb } from '../install.js';
+import { mountDisplay } from '../display.js';
 
+// Loaded from Vetro Connect (http://127.0.0.1:<port>/machine/app/main.mjs),
+// either by Connect's own copy of the page or by the site with
+// `?gateway=http://127.0.0.1:<port>#local=<key>` (web/app/start.mjs).
 const $ = id => document.getElementById(id);
-const key = location.hash.slice(1);
+const base = new URL('../', import.meta.url);
+const key = location.hash.slice(1).replace(/^local=/, '');
 const headers = { Authorization: 'Bearer ' + key };
-const frame = document.createElement('iframe');
-frame.title = 'Android running on this computer';
-frame.id = 'local-display';
-frame.src = '../?embedded=1' + location.hash;
-$('screen-wrap').replaceChildren(frame);
+const local = (path) => new URL(path, base);
+const screen = document.createElement('div');
+screen.id = 'local-display';
+screen.title = 'Android running on this computer';
+$('screen-wrap').replaceChildren(screen);
+const display = mountDisplay(screen, {
+  base, key,
+  onStatus: text => { $('progress-text').textContent = 'Local Android · ' + text; },
+});
 for (const id of ['machine', 'android-box', 'nav', 'android-dev']) $(id).hidden = false;
 for (const id of ['console-box', 'tools-bar', 'phases']) $(id).hidden = true;
 document.body.dataset.mode = 'local';
-for (const link of document.querySelectorAll('a[href^="../"]')) {
+if (location.origin === base.origin) for (const link of document.querySelectorAll('a[href^="../"]')) {
   link.href = new URL(link.getAttribute('href'), 'https://1vcian.me/Vetro/app/');
 }
 document.querySelector('.app-foot span').textContent = 'Android runs on this computer through Vetro Connect.';
@@ -69,9 +79,9 @@ function allowDrop(el) {
   el.ondrop = e => { e.preventDefault(); installFile(e.dataTransfer.files[0]); };
 }
 allowDrop($('apk-drop'));
-frame.onload = () => { if (frame.contentDocument) allowDrop(frame.contentDocument); };
+allowDrop(screen);
 for (const [id, target] of [['nav-back','back'], ['nav-home','home'], ['power','wake']]) {
-  $(id).onclick = () => frame.contentDocument?.getElementById(target)?.click();
+  $(id).onclick = () => display.key(target);
 }
 $('nav-recents').onclick = () => shell('input keyevent KEYCODE_APP_SWITCH').catch(e => { $('status').textContent = e.message; });
 $('adb-shell').onsubmit = async e => {
@@ -92,7 +102,7 @@ const inspector = new NetPanel({
   async call(op, args) {
     const clear = op === 'capture-clear';
     const action = clear ? 'clear' : op === 'request' ? args.index : op;
-    const r = await fetch('../inspect/' + action, {headers, method: clear ? 'POST' : 'GET'});
+    const r = await fetch(local('inspect/' + action), {headers, method: clear ? 'POST' : 'GET'});
     if (!r.ok) throw Error('Network inspection failed');
     if (clear) return;
     return op === 'pcapng' ? new Uint8Array(await r.arrayBuffer()) : op === 'har' ? r.text() : r.json();
@@ -101,7 +111,7 @@ const inspector = new NetPanel({
 $('tab-timeline').replaceChildren(document.createTextNode('Android event log'), document.createElement('pre'));
 $('tab-replay').textContent = 'Instruction recording and replay require the browser emulator.';
 const browserTools = document.createElement('a');
-browserTools.href = 'https://1vcian.me/Vetro/app/?gateway=' + encodeURIComponent(location.origin);
+browserTools.href = 'https://1vcian.me/Vetro/app/?gateway=' + encodeURIComponent(base.origin);
 browserTools.textContent = 'Open the browser emulator for Binder/TLS inspection, SQLite editing and instruction replay (separate Android session)';
 browserTools.target = '_blank';
 browserTools.rel = 'noopener noreferrer';
@@ -125,14 +135,15 @@ for (const button of $('tabs').querySelectorAll('[data-tab]')) {
 let catalogStarted = false;
 async function refresh() {
   try {
-    const response = await fetch('../status', {headers});
+    const response = await fetch(local('status'), {headers, cache: 'no-store'});
     if (!response.ok) throw Error('Open Vetro from Vetro Connect to reconnect.');
     const state = await response.json();
-    $('progress-text').textContent = 'Local Android · ' + state.status;
     $('status').textContent = state.internet ? 'External internet on' : 'Guest offline';
     if (state.port && !catalogStarted) {
       catalogStarted = true;
-      catalog.load(new URL("../catalog/v1.json", location.href).href, state.version).then(ok => {
+      // Connect's page reads the catalog through Connect; the site reads it
+      // directly, like the browser emulator does.
+      catalog.load(location.origin === base.origin ? local('catalog/v1.json').href : CATALOG_URL, state.version).then(ok => {
         if (ok) return catalog.refresh();
         $('catalog-note').textContent = 'App catalog unavailable. You can still install an APK above.';
         $('catalog-box').hidden = false;
@@ -141,7 +152,7 @@ async function refresh() {
     if ($('tools').open && tab === 'net') {
       const data = await inspector.app.call('requests');
       inspector.update(data, null);
-      const r = await fetch('../events', {headers});
+      const r = await fetch(local('events'), {headers});
       if (r.ok) network.textContent = (await r.json()).join('\n') || 'Waiting for DNS queries and connections…';
     }
   } catch (err) { $('progress-text').textContent = err.message; }

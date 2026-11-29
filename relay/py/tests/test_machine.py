@@ -30,7 +30,7 @@ class ImageTests(unittest.TestCase):
 class DisplayTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.machine = LocalMachine(SimpleNamespace(port=1234, url="http://127.0.0.1:1234",
-                                                   cfg=SimpleNamespace(enabled=True)))
+                                                   cfg=SimpleNamespace(enabled=True, origins=["https://1vcian.me"])))
         self.machine.token = "test-session"
         self.host = {"host": "127.0.0.1:1234"}
 
@@ -45,6 +45,36 @@ class DisplayTests(unittest.IsolatedAsyncioTestCase):
         r = await self.machine.http(Request("POST", "/machine/adb/open", {
             **self.host, "origin": "https://example.org", "authorization": "Bearer test-session"}))
         self.assertEqual(r.status, 403)
+
+    async def test_site_origin_loads_workspace_and_controls_guest(self):
+        site = {**self.host, "origin": "https://1vcian.me"}
+        r = await self.machine.http(Request("OPTIONS", "/machine/adb/open", {
+            **site, "access-control-request-headers": "authorization,x-vetro-lease"}))
+        self.assertEqual(r.status, 204)
+        self.assertEqual(r.headers["access-control-allow-origin"], "https://1vcian.me")
+        self.assertIn("x-vetro-lease", r.headers["access-control-allow-headers"])
+        r = await self.machine.http(Request("GET", "/machine/app/main.mjs", site))
+        self.assertEqual((r.status, r.headers["access-control-allow-origin"]), (200, "https://1vcian.me"))
+        r = await self.machine.http(Request("GET", "/machine/display.js", site))
+        self.assertIn(b"mountDisplay", r.body)
+        r = await self.machine.http(Request("GET", "/machine/status", {**site, "authorization": "Bearer test-session"}))
+        self.assertEqual((r.status, r.headers["access-control-allow-origin"]), (200, "https://1vcian.me"))
+        r = await self.machine.http(Request("POST", "/machine/adb/open", {**site, "authorization": "Bearer test-session"}))
+        self.assertEqual(r.status, 503)  # past the origin and key checks: the VM is not running
+        r = await self.machine.http(Request("POST", "/machine/adb/open", {**site, "authorization": "Bearer wrong"}))
+        self.assertEqual(r.status, 403)
+
+    async def test_foreign_origin_gets_no_cors(self):
+        evil = {**self.host, "origin": "https://example.org"}
+        r = await self.machine.http(Request("OPTIONS", "/machine/adb/open", evil))
+        self.assertEqual(r.status, 403)
+        r = await self.machine.http(Request("GET", "/machine/app/main.mjs", evil))
+        self.assertNotIn("access-control-allow-origin", r.headers)
+
+    async def test_opens_the_site_with_the_key_in_the_fragment(self):
+        self.assertEqual(self.machine.url, "http://127.0.0.1:1234/machine/app/#test-session")
+        self.machine.page = "https://1vcian.me/Vetro/app/?gateway=http://127.0.0.1:1234"
+        self.assertEqual(self.machine.url, "https://1vcian.me/Vetro/app/?gateway=http://127.0.0.1:1234#local=test-session")
 
     async def test_touch_validates_coordinates(self):
         self.machine.ws_port = 1

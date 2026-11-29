@@ -42,6 +42,7 @@ class LocalMachine:
         self.task = self.proc = self.network = None
         self.stop_flag = threading.Event()
         self.token = self.password = ""
+        self.page = ""
         self.status = "Stopped"
         self.backend = ""
         self.ws_port = 0
@@ -51,6 +52,9 @@ class LocalMachine:
 
     @property
     def url(self):
+        # The site, given with --url: the same page as the browser emulator.
+        if self.page:
+            return self.page + "#local=" + self.token
         return self.gateway.url + "/machine/app/#" + self.token
 
     def start(self):
@@ -203,8 +207,23 @@ class LocalMachine:
                    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'self'; base-uri 'none'"}
         if req.headers.get("host") != f"127.0.0.1:{self.gateway.port}":
             return Response(403, headers)
+        # The site (an allowed origin, `--origin`) drives this machine too: it
+        # loads the workspace from here and calls the same endpoints with the
+        # key Connect put in the address it opened (`#local=`).
+        origin = req.headers.get("origin")
+        trusted = origin is not None and (origin == self.gateway.url or origin in self.gateway.cfg.origins)
+        if trusted and origin != self.gateway.url:
+            headers.update({"access-control-allow-origin": origin, "vary": "Origin",
+                            "access-control-expose-headers": "x-vetro-lease",
+                            "cross-origin-resource-policy": "cross-origin"})
+        if req.method == "OPTIONS":
+            if not trusted:
+                return Response(403, headers)
+            return Response(204, {**headers, "access-control-allow-methods": "GET, POST",
+                                  "access-control-allow-headers": "authorization, x-vetro-lease, content-type",
+                                  "access-control-max-age": "600"})
         if req.path == "/machine/touch" or req.path.startswith("/machine/adb/"):
-            if (req.method != "POST" or req.headers.get("origin") != self.gateway.url or not self.token
+            if (req.method != "POST" or not trusted or not self.token
                     or not secrets.compare_digest(req.headers.get("authorization", ""), "Bearer " + self.token)):
                 return Response(403, headers)
             if not self.ws_port:
@@ -246,7 +265,7 @@ class LocalMachine:
             if not network:
                 return Response(503, headers)
             op = req.path.rsplit("/", 1)[-1]
-            if op == "clear" and req.method == "POST" and req.headers.get("origin") == self.gateway.url:
+            if op == "clear" and req.method == "POST" and trusted:
                 network.clear_capture()
                 return Response(204, headers)
             if req.method != "GET" or (op not in ("requests", "har", "pcapng") and not (op.isascii() and op.isdigit() and len(op) < 10)):
@@ -268,7 +287,7 @@ class LocalMachine:
             return Response(200, {**headers, "content-type": "application/json"}, json.dumps(payload).encode())
         shared = {
             "app/": "app/index.html", "app/app.css": "app/app.css", "app/analysis.mjs": "app/analysis.mjs", "app/files.mjs": "app/files.mjs", "app/sqlite.mjs": "app/sqlite.mjs",
-            "app/isolation.js": "app/isolation.js", "app/vendor/coi-serviceworker.js": "app/vendor/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
+            "app/isolation.js": "app/isolation.js", "app/start.mjs": "app/start.mjs", "app/vendor/coi-serviceworker.js": "app/vendor/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
             "node/apk.mjs": "node/apk.mjs",
             **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
         }
@@ -278,7 +297,7 @@ class LocalMachine:
             path = web / shared[asset]
             mime = {".html": "text/html", ".css": "text/css", ".png": "image/png", ".mjs": "text/javascript", ".js": "text/javascript"}[path.suffix]
             return Response(200, {**headers, "content-type": mime}, path.read_bytes())
-        files = {"/machine/app/local-files.js": ("local-files.js", "text/javascript"), "/machine/app/main.mjs": ("workspace.js", "text/javascript"), "/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
+        files = {"/machine/app/local-files.js": ("local-files.js", "text/javascript"), "/machine/app/main.mjs": ("workspace.js", "text/javascript"), "/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/display.js": ("display.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
                  "/machine/rfb.js": ("rfb.js","text/javascript"), "/machine/style.css": ("style.css","text/css")}
         if req.path == "/machine/adb.mjs":
             source = VIEWER/"adb.mjs" if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]/"web/node/adb.mjs"

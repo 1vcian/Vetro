@@ -433,6 +433,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("vetro-connect: cannot listen on 127.0.0.1: %s" % e, file=sys.stderr)
         return 1
     url = page_url(args.url, gateway.port)
+    gateway.machine.page = url
     if args.machine_dir:
         gateway.machine.directory = args.machine_dir.resolve()
     if args.offline:
