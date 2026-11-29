@@ -109,10 +109,46 @@ fn network() -> io::Result<()> {
     Ok(())
 }
 
+fn inspect(op: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use vetro_analysis::net::{Direction, NetworkAnalysis, capture, pcapng, view};
+    let mut input = io::stdin().lock();
+    let mut frames = Vec::new();
+    let mut header = [0u8; 13];
+    while input.read(&mut header[..1])? == 1 {
+        input.read_exact(&mut header[1..])?;
+        let at_us = u64::from_be_bytes(header[1..9].try_into()?);
+        let size = u32::from_be_bytes(header[9..].try_into()?) as usize;
+        if size > 65536 {
+            return Err("invalid frame length".into());
+        }
+        let mut data = vec![0; size];
+        input.read_exact(&mut data)?;
+        let dir = if header[0] == 0 { Direction::FromGuest } else { Direction::ToGuest };
+        frames.push(capture::Frame { at_us, dir, data });
+    }
+    if op == "pcapng" {
+        io::stdout().write_all(&pcapng::write(&frames, &Default::default()))?;
+    } else {
+        let model = NetworkAnalysis::from_frames(&frames);
+        let result = match op {
+            "requests" => view::requests_json(&model),
+            "har" => model.to_har(&Default::default()),
+            index => model
+                .http
+                .get(index.parse::<usize>()?)
+                .map(view::exchange_json)
+                .unwrap_or_else(|| "null".into()),
+        };
+        io::stdout().write_all(result.as_bytes())?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     match args.next().and_then(|s| s.into_string().ok()).as_deref() {
         Some("boot") => boot(Path::new(&args.next().ok_or("missing image directory")?)),
+        Some("inspect") => inspect(&args.next().ok_or("missing inspection operation")?.to_string_lossy()),
         Some("network") => Ok(network()?),
         _ => Err("expected boot DIRECTORY or network".into()),
     }

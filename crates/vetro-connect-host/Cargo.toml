@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+vetro-analysis = { path = "../vetro-analysis" }
 vetro-machine = { path = "../vetro-machine" }
 vetro-net = { path = "../vetro-net" }
 

@@ -412,7 +412,8 @@ const el = (tag, props = {}, ...children) => {
  * reload, content, message }; `rpc(op, args)`: a Promise from the Worker.
  */
 export class FilePanel {
-  constructor(els, rpc) {
+  constructor(els, rpc, {sqlReadOnly = false} = {}) {
+    this.sqlReadOnly = sqlReadOnly;
     this.els = els;
     this.rpc = rpc;
     this.roots = [];
@@ -661,7 +662,7 @@ export class FilePanel {
     box.append(area);
     c.invalid = false;
     if (view === 'xml' && editable) this.#renderPrefs(box, text, area);
-    if (view === 'json') {
+    if (view === 'json' && editable) {
       const fmt = el('button', { type: 'button', textContent: 'Format', className: 'fsmall' });
       fmt.addEventListener('click', () => {
         try {
@@ -841,19 +842,19 @@ export class FilePanel {
         view.rows.forEach((r, ri) => {
           const tr = el('tr');
           r.forEach((v, ci) => {
-            const td = el('td', { textContent: formatValue(v), className: v === null ? 'fnull' : '', title: `${view.types[ri][ci]} · click to edit` });
+            const td = el('td', { textContent: formatValue(v), className: v === null ? 'fnull' : '', title: this.sqlReadOnly ? view.types[ri][ci] : `${view.types[ri][ci]} · click to edit` });
             td.dataset.r = ri;
             td.dataset.c = ci;
-            td.addEventListener('click', () => this.#editCell(editor, view, ri, ci));
+            if (!this.sqlReadOnly) td.addEventListener('click', () => this.#editCell(editor, view, ri, ci));
             tr.append(td);
           });
           const del = el('button', { type: 'button', className: 'fsmall fsql-delete', textContent: '✕', title: 'Remove the row' });
           del.addEventListener('click', () => this.#sqlPreview(editor, deleteRowSql(view, ri), 1));
-          tr.append(el('td', {}, del));
+          if (!this.sqlReadOnly) tr.append(el('td', {}, del));
           table.append(tr);
         });
         const wal = db.walFrames ? ` · WAL: ${db.walFrames} frames applied` : '';
-        out.append(el('div', { className: 'fnote', textContent: `${view.rows.length} rows${view.rows.length === MAX_ROWS ? ' (the first ones)' : ''} · ${db.pageSize}-byte pages${wal} · click a cell to edit it (SQL in the guest)` }), table);
+        out.append(el('div', { className: 'fnote', textContent: `${view.rows.length} rows${view.rows.length === MAX_ROWS ? ' (the first ones)' : ''} · ${db.pageSize}-byte pages${wal}${this.sqlReadOnly ? '' : ' · click a cell to edit it (SQL in the guest)'}` }), table);
       } catch (e) {
         view = null;
         out.append(el('div', { className: 'ferr', textContent: e.message }));
@@ -862,7 +863,7 @@ export class FilePanel {
     pick.addEventListener('change', show);
     insert.addEventListener('click', () => view && this.#insertRow(editor, view.table));
     free.addEventListener('click', () => this.#sqlPreview(editor, { sql: view ? `SELECT * FROM ${sqlQuote(view.table.name)} LIMIT 10` : '', params: [] }, null));
-    box.append(el('div', {}, `${tables.length} tables: `, pick, ' ', insert, ' ', free), editor, out);
+    box.append(el('div', {}, `${tables.length} tables: `, pick, ...(this.sqlReadOnly ? [] : [' ', insert, ' ', free])), editor, out);
     show();
   }
 

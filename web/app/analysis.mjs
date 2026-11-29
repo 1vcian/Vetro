@@ -107,7 +107,7 @@ const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 
 // ---- Network inspector --------------------------------------------------------
 
-class NetPanel {
+export class NetPanel {
   constructor(app) {
     this.app = app;
     this.data = { frames: 0, requests: [], dns: [], tls: [] };

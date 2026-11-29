@@ -239,6 +239,21 @@ class LocalMachine:
                 return Response(409, headers)
             lease, data = result
             return Response(200, {**headers, "content-type": "application/octet-stream", "x-vetro-lease": lease}, data)
+        if req.path.startswith("/machine/inspect/"):
+            if not self.token or not secrets.compare_digest(req.headers.get("authorization", ""), "Bearer " + self.token):
+                return Response(403, headers)
+            network = self.network
+            if not network:
+                return Response(503, headers)
+            op = req.path.rsplit("/", 1)[-1]
+            if op == "clear" and req.method == "POST" and req.headers.get("origin") == self.gateway.url:
+                network.clear_capture()
+                return Response(204, headers)
+            if req.method != "GET" or (op not in ("requests", "har", "pcapng") and not (op.isascii() and op.isdigit() and len(op) < 10)):
+                return Response(400, headers)
+            mime = "application/octet-stream" if op == "pcapng" else "application/json"
+            result = await network.inspect(op)
+            return Response(200, {**headers, "content-type": mime}, result)
         if req.method != "GET":
             return Response(405, headers)
         if req.path in ("/machine/status", "/machine/events"):
@@ -252,7 +267,7 @@ class LocalMachine:
                        "password": self.password if self.ws_port else ""}
             return Response(200, {**headers, "content-type": "application/json"}, json.dumps(payload).encode())
         shared = {
-            "app/": "app/index.html", "app/app.css": "app/app.css",
+            "app/": "app/index.html", "app/app.css": "app/app.css", "app/analysis.mjs": "app/analysis.mjs", "app/files.mjs": "app/files.mjs", "app/sqlite.mjs": "app/sqlite.mjs",
             "app/isolation.js": "app/isolation.js", "app/vendor/coi-serviceworker.js": "app/vendor/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
             "node/apk.mjs": "node/apk.mjs",
             **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
@@ -263,7 +278,7 @@ class LocalMachine:
             path = web / shared[asset]
             mime = {".html": "text/html", ".css": "text/css", ".png": "image/png", ".mjs": "text/javascript", ".js": "text/javascript"}[path.suffix]
             return Response(200, {**headers, "content-type": mime}, path.read_bytes())
-        files = {"/machine/app/main.mjs": ("workspace.js", "text/javascript"), "/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
+        files = {"/machine/app/local-files.js": ("local-files.js", "text/javascript"), "/machine/app/main.mjs": ("workspace.js", "text/javascript"), "/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
                  "/machine/rfb.js": ("rfb.js","text/javascript"), "/machine/style.css": ("style.css","text/css")}
         if req.path == "/machine/adb.mjs":
             source = VIEWER/"adb.mjs" if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]/"web/node/adb.mjs"

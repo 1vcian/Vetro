@@ -1,3 +1,5 @@
+import { NetPanel } from './analysis.mjs';
+import { connectFiles } from './local-files.js';
 import { CatalogPanel } from './catalog.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { withAdb } from '../install.js';
@@ -25,7 +27,9 @@ function device(operation) {
   pending = job.catch(() => {});
   return job;
 }
-const shell = cmd => device(adb => adb.shell(cmd));
+const shell = (cmd, options) => device(adb => adb.shell(cmd, options));
+connectFiles(shell);
+$('tools').open = true;
 async function open(pkg) {
   if (!/^[A-Za-z0-9_.]+$/.test(pkg)) throw Error('Invalid package name');
   return device(async adb => {
@@ -81,9 +85,27 @@ $('adb-shell').onsubmit = async e => {
 };
 
 const network = document.createElement('pre');
-$('tab-net').replaceChildren(network);
+$('tab-net').append(network);
+const inspector = new NetPanel({
+  state: {downloads: []},
+  setStatus: text => { $('status').textContent = text; },
+  async call(op, args) {
+    const clear = op === 'capture-clear';
+    const action = clear ? 'clear' : op === 'request' ? args.index : op;
+    const r = await fetch('../inspect/' + action, {headers, method: clear ? 'POST' : 'GET'});
+    if (!r.ok) throw Error('Network inspection failed');
+    if (clear) return;
+    return op === 'pcapng' ? new Uint8Array(await r.arrayBuffer()) : op === 'har' ? r.text() : r.json();
+  },
+});
 $('tab-timeline').replaceChildren(document.createTextNode('Android event log'), document.createElement('pre'));
 $('tab-replay').textContent = 'Instruction recording and replay require the browser emulator.';
+const browserTools = document.createElement('a');
+browserTools.href = 'https://1vcian.me/Vetro/app/?gateway=' + encodeURIComponent(location.origin);
+browserTools.textContent = 'Open the browser emulator for Binder/TLS inspection, SQLite editing and instruction replay (separate Android session)';
+browserTools.target = '_blank';
+browserTools.rel = 'noopener noreferrer';
+$('tools-body').append(browserTools);
 let tab = 'net';
 for (const button of $('tabs').querySelectorAll('[data-tab]')) {
   button.onclick = () => {
@@ -117,6 +139,8 @@ async function refresh() {
       });
     }
     if ($('tools').open && tab === 'net') {
+      const data = await inspector.app.call('requests');
+      inspector.update(data, null);
       const r = await fetch('../events', {headers});
       if (r.ok) network.textContent = (await r.json()).join('\n') || 'Waiting for DNS queries and connections…';
     }

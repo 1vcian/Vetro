@@ -901,6 +901,7 @@ dependencies = [
 name = "vetro-connect-host"
 version = "0.0.0"
 dependencies = [
+ "vetro-analysis",
  "vetro-machine",
  "vetro-net",
 ]
