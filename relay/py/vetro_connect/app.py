@@ -296,7 +296,12 @@ def run_window(runner: Runner, url: str, note: str = "", signals: Optional["_Sig
     machine_status.grid(sticky="w")
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e", pady=(14, 0))
-    ttk.Button(buttons, text="Open Vetro", command=lambda: open_browser(runner.call(lambda: gateway.machine.url) if local.get() else url)).grid(row=0, column=0, padx=(0, 8))
+    def open_workspace():
+        active_url = runner.call(lambda: gateway.machine.url if gateway.machine.task and
+                                 not gateway.machine.task.done() and not gateway.machine.stop_flag.is_set() else url)
+        open_browser(active_url)
+
+    ttk.Button(buttons, text="Open Vetro", command=open_workspace).grid(row=0, column=0, padx=(0, 8))
     ttk.Button(buttons, text="Quit", command=root.destroy).grid(row=0, column=1)
 
     def refresh() -> None:

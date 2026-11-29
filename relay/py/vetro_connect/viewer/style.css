@@ -15,3 +15,6 @@ button:disabled { opacity: .45 }
 #events { max-height: 24vh; overflow: auto; white-space: pre-wrap }
 nav { flex-wrap: wrap }
 nav output:empty { display: none }
+body.embedded { display: block }
+.embedded #screen { height: 100% }
+.embedded header, .embedded nav, .embedded #network { display: none }

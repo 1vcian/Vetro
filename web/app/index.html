@@ -12,7 +12,7 @@
        (GitHub Pages), only when the threads build or more than one core is
        asked for (?threads=1, ?cpus=2|4|auto): the service worker adds the
        headers, at the cost of one reload on the first visit. -->
-  <script>window.coi = { shouldRegister: () => { const q = new URLSearchParams(location.search); return q.get('threads') === '1' || (q.has('cpus') && q.get('cpus') !== '1'); }, quiet: true };</script>
+  <script src="isolation.js"></script>
   <script src="vendor/coi-serviceworker.js"></script>
   <script type="module" src="main.mjs"></script>
 </head>
@@ -34,6 +34,15 @@
       <a href="../#support" target="_blank" rel="noopener">Support</a>
     </nav>
   </header>
+
+  <details id="connect-guide">
+    <summary>Want internet access or faster Android? Get Vetro Connect</summary>
+    <ol>
+      <li><a href="https://github.com/1vcian/Vetro/releases" target="_blank" rel="noopener">Download Vetro Connect</a> for your system. Development packages are available under Artifacts in a successful <a href="https://github.com/1vcian/Vetro/actions/workflows/connect.yml" target="_blank" rel="noopener">Connect build</a>. Choose ARM64 for Apple silicon or ARM PCs, or x64 for Intel and AMD.</li>
+      <li>Open Connect. Turn on <strong>External internet</strong> to let Android apps use your connection. For local processing, install QEMU with the ARM system emulator and disk utilities, then turn on <strong>Run Android on this computer</strong>. ARM64 computers with hardware acceleration usually benefit most.</li>
+      <li>Click <strong>Open Vetro</strong> and keep Connect running. Allow local network access if the browser asks. The first local start downloads about 1.7 GB. The local phone keeps its own apps and files.</li>
+    </ol>
+  </details>
 
   <div id="unsupported" role="alert" hidden>
     <strong id="unsupported-title">This browser is not supported</strong>

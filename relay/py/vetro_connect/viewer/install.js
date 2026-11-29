@@ -5,7 +5,7 @@ import { AdbClient } from './adb.mjs';
 export async function withAdb(key, operation) {
   let lease = '';
   async function exchange(op, body) {
-    const res = await fetch('adb/' + op, {method: 'POST', headers: {Authorization: 'Bearer ' + key, 'X-Vetro-Lease': lease}, body});
+    const res = await fetch(new URL('adb/' + op, import.meta.url), {method: 'POST', headers: {Authorization: 'Bearer ' + key, 'X-Vetro-Lease': lease}, body});
     if (!res.ok) throw Error(res.status === 409 ? 'Another Android operation is active.' : 'The local Android connection is unavailable.');
     lease = res.headers.get('x-vetro-lease') || '';
     return new Uint8Array(await res.arrayBuffer());

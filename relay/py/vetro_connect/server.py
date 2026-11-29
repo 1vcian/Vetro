@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import http
+import re
+import urllib.request
 import socket
 import struct
 import sys
@@ -256,7 +258,9 @@ class Gateway:
             except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
                 return
             h = request.headers
-            if request.path.startswith("/machine/"):
+            if request.path.startswith("/machine/catalog/"):
+                await self._catalog_asset(request, writer)
+            elif request.path.startswith("/machine/"):
                 writer.write(http_bytes(await self.machine.http(request)))
             elif "upgrade" in h and "upgrade" in [t.strip().lower() for t in h.get("connection", "").split(",")]:
                 await self._upgrade(request, reader, writer)
@@ -277,6 +281,34 @@ class Gateway:
         finally:
             self._handlers.discard(task)
             await _finish(writer)
+
+    async def _catalog_asset(self, request: Request, writer: asyncio.StreamWriter) -> None:
+        # The published mirror allows the website origin, but desktop ports vary.
+        # Only stream named catalog assets from the fixed mirror to the local UI.
+        path = request.path.removeprefix("/machine/catalog/")
+        if (request.method != "GET" or request.headers.get("host") != f"127.0.0.1:{self.port}"
+                or request.headers.get("sec-fetch-site") != "same-origin"
+                or request.headers.get("sec-fetch-mode") == "navigate"):
+            writer.write(http_bytes(Response(403)))
+            return
+        if not re.fullmatch(r"v1\.json|icons/[\w-]+\.(?:png|svg)|apks/[\w-]+/[\w.-]+\.apk", path, re.ASCII):
+            writer.write(http_bytes(Response(404)))
+            return
+        remote = urllib.request.Request("https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/catalog/" + path,
+                                        headers={"User-Agent": "VetroConnect (+https://github.com/1vcian/Vetro)"})
+        try:
+            stream = await asyncio.to_thread(urllib.request.urlopen, remote, timeout=20)
+        except OSError:
+            writer.write(http_bytes(Response(502)))
+            return
+        with stream:
+            mime = {"json": "application/json", "svg": "image/svg+xml", "png": "image/png",
+                    "apk": "application/octet-stream"}[path.rsplit(".", 1)[1]]
+            writer.write(("HTTP/1.1 200 OK\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n"
+                          "Content-Security-Policy: sandbox; default-src 'none'\r\nContent-Type: " + mime + "\r\n\r\n").encode())
+            while chunk := await asyncio.to_thread(stream.read, 256 * 1024):
+                writer.write(chunk)
+                await writer.drain()
 
     async def _upgrade(self, request: Request, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         def refuse(status: int, why: str) -> None:

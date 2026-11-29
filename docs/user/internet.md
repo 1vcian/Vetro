@@ -122,10 +122,8 @@ The first start downloads about 1.7 GB of the official Vetro AOSP 15 image,
 checks its hashes and assembles a sparse 15.1 GiB disk. Allow enough space
 for the full disk on filesystems without sparse allocation and for changes
 made by Android. Later starts reuse the base and the local writable disk.
-The local phone has its own apps and data. Click or drag in the screen to
-interact, choose **Install APK** to install a local file and open it from
-the Android launcher. **Network events** shows recent guest DNS queries
-and connections. The browser emulator remains the mode for instruction
+With local execution enabled, **Open Vetro** opens the same workspace served by Connect. Its screen, app catalog, APK drop area and ADB shell target the local Android device. The local phone has its own apps and data. Click or drag in the screen to
+interact, drop an APK on the screen or choose it in the Apps panel to install and open it. **Tools → Network** shows recent DNS queries and connections. **Timeline** reads the Android event log. The browser emulator remains the mode for instruction
 replay, Binder/TLS hooks and the full Inspector.
 
 **External internet** controls the gateway for either mode. Switching it

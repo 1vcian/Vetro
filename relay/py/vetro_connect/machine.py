@@ -51,7 +51,7 @@ class LocalMachine:
 
     @property
     def url(self):
-        return self.gateway.url + "/machine/#" + self.token
+        return self.gateway.url + "/machine/app/#" + self.token
 
     def start(self):
         if self.task and not self.task.done():
@@ -200,7 +200,7 @@ class LocalMachine:
 
     async def http(self, req):
         headers = {"cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-                   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'none'; base-uri 'none'"}
+                   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src 'self'; connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'self'; base-uri 'none'"}
         if req.headers.get("host") != f"127.0.0.1:{self.gateway.port}":
             return Response(403, headers)
         if req.path == "/machine/touch" or req.path.startswith("/machine/adb/"):
@@ -251,7 +251,19 @@ class LocalMachine:
                        "internet": self.gateway.cfg.enabled, "port": self.ws_port,
                        "password": self.password if self.ws_port else ""}
             return Response(200, {**headers, "content-type": "application/json"}, json.dumps(payload).encode())
-        files = {"/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
+        shared = {
+            "app/": "app/index.html", "app/app.css": "app/app.css",
+            "app/isolation.js": "app/isolation.js", "app/vendor/coi-serviceworker.js": "app/vendor/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
+            "node/apk.mjs": "node/apk.mjs",
+            **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
+        }
+        asset = req.path.removeprefix("/machine/")
+        if asset in shared:
+            web = VIEWER.parent / "web" if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3] / "web"
+            path = web / shared[asset]
+            mime = {".html": "text/html", ".css": "text/css", ".png": "image/png", ".mjs": "text/javascript", ".js": "text/javascript"}[path.suffix]
+            return Response(200, {**headers, "content-type": mime}, path.read_bytes())
+        files = {"/machine/app/main.mjs": ("workspace.js", "text/javascript"), "/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
                  "/machine/rfb.js": ("rfb.js","text/javascript"), "/machine/style.css": ("style.css","text/css")}
         if req.path == "/machine/adb.mjs":
             source = VIEWER/"adb.mjs" if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]/"web/node/adb.mjs"

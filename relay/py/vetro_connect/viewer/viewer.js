@@ -98,3 +98,7 @@ async function events(){
 }
 let timer;
 panel.ontoggle = () => { clearTimeout(timer); if (panel.open) events(); };
+
+if (window.parent !== window && new URLSearchParams(location.search).has('embedded')) {
+  document.body.classList.add('embedded');
+}

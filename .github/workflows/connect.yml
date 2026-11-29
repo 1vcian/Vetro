@@ -84,7 +84,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name "Vetro Connect" \
-            --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
+            --add-data "$GITHUB_WORKSPACE/web/app:vetro_connect/web/app" --add-data "$GITHUB_WORKSPACE/web/node:vetro_connect/web/node" --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
             --distpath dist --workpath build/pyinstaller --specpath build/pyinstaller relay/py/connect.py
           mv "dist/Vetro Connect.exe" "${{ matrix.file }}"
           echo "PROGRAM=./${{ matrix.file }}" >> "$GITHUB_ENV"
@@ -92,7 +92,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python -m PyInstaller --noconfirm --clean --onefile --name vetro-connect \
-            --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
+            --add-data "$GITHUB_WORKSPACE/web/app:vetro_connect/web/app" --add-data "$GITHUB_WORKSPACE/web/node:vetro_connect/web/node" --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
             --distpath dist --workpath build/pyinstaller --specpath build/pyinstaller relay/py/connect.py
           tar czf "${{ matrix.file }}" -C dist vetro-connect
           echo "PROGRAM=dist/vetro-connect" >> "$GITHUB_ENV"
@@ -103,7 +103,7 @@ jobs:
         run: |
           python -m PyInstaller --noconfirm --clean --windowed --name "Vetro Connect" \
             --osx-bundle-identifier me.1vcian.vetro.connect \
-            --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
+            --add-data "$GITHUB_WORKSPACE/web/app:vetro_connect/web/app" --add-data "$GITHUB_WORKSPACE/web/node:vetro_connect/web/node" --add-binary "$HELPER:." --add-data "$GITHUB_WORKSPACE/relay/py/vetro_connect/viewer:vetro_connect/viewer" --add-data "$GITHUB_WORKSPACE/web/node/adb.mjs:vetro_connect/viewer" \
             --distpath dist --workpath build/pyinstaller --specpath build/pyinstaller relay/py/connect.py
           ditto -c -k --sequesterRsrc --keepParent "dist/Vetro Connect.app" "${{ matrix.file }}"
           echo "PROGRAM=dist/Vetro Connect.app/Contents/MacOS/Vetro Connect" >> "$GITHUB_ENV"
@@ -117,6 +117,10 @@ jobs:
           cmp served-adb.mjs web/node/adb.mjs
           curl --fail --silent http://127.0.0.1:18787/machine/rfb.js -o served-rfb.js
           cmp served-rfb.js relay/py/vetro_connect/viewer/rfb.js
+          curl --fail --silent http://127.0.0.1:18787/machine/app/ -o served-workspace.html
+          cmp served-workspace.html web/app/index.html
+          curl --fail --silent http://127.0.0.1:18787/machine/app/main.mjs -o served-workspace.mjs
+          cmp served-workspace.mjs relay/py/vetro_connect/viewer/workspace.js
           session() { curl --silent -o /dev/null -w '%{http_code}' -X POST -H "Origin: $1" -d '{}' http://127.0.0.1:18787/session; }
           test "$(session https://1vcian.me)" = 200
           test "$(session https://evil.example)" = 403
