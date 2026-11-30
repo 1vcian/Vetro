@@ -48,13 +48,16 @@ GENERATE_MIPMAP (a `glGenerateMipmap` after each level-0 upload), lighting
 (eight lights with positions and spot directions stored in eye coordinates,
 one material for both faces, the light model's ambient and two sides,
 color material, GL_NORMALIZE; GL_RESCALE_NORMAL is drawn as normalizing),
-point sprites (COORD_REPLACE uses `gl_PointCoord`). Lighting is per vertex,
+point sprites (COORD_REPLACE uses `gl_PointCoord`), GL_COMBINE (every
+function, source and operand of ES 1.1 table 3.17, with the RGB and alpha
+scales), one user clip plane (MAX_CLIP_PLANES is 1; the plane goes to eye
+coordinates by the inverse modelview when it is set, fragments behind it
+are discarded). Lighting is per vertex,
 by ES 1.1's section 2.12.1, with the normal matrix computed on the host. Before each
 draw the state's key picks a generated GLSL ES 1.00 program (created through
 the GLES2 handlers in the context's share group) and its changed uniforms
 are sent. glGet* answers ES1's own state. Accepted but not emulated (logged
-once): clip planes, logic ops, point parameters, texture coordinate
-generation, GL_COMBINE (drawn as MODULATE),
+once): logic ops, point parameters, texture coordinate generation,
 OES_draw_texture, the matrix palette, GL_FIXED arrays in buffer objects.
 
 ## virtio-gpu 3D (vetro-platform)
@@ -212,7 +215,7 @@ executor (`ReadTexture` for ColorBuffers and for window surfaces' own color
 textures, `ReadTextureLevel` as RGBA8 for 2D and cube levels of 8-bit
 unsigned formats, including the levels `glTexStorage2D` allocates (RGBA8,
 SRGB8_ALPHA8, RGB8, RG8, R8: Skia's glyph atlases and bitmaps),
-`ReadBufferData` for buffers), compressed (gfxstream snapshot version 4: version 2 plus the ES1 state of the contexts that have one, with lighting and 64-bit program keys since 4; versions 2 and 3 are still read). A restore sends `ResetAll`, recreates every object under its old
+`ReadBufferData` for buffers), compressed (gfxstream snapshot version 5: version 2 plus the ES1 state of the contexts that have one, with lighting since 4, GL_COMBINE, the clip plane and 128-bit program keys since 5; versions 2 to 4 are still read). A restore sends `ResetAll`, recreates every object under its old
 id (textures with their levels and parameters, buffers with `BufferUpload`,
 renderbuffer storage, samplers, shaders compiled, programs relinked with the
 same attribute locations and uniform values, framebuffer attachments,
@@ -249,8 +252,9 @@ Chrome with `node tests/web/gl.mjs --recording=FILE`.
   expected image. Also an OpenGL ES 1 frame (`guest::scene_es1`: matrices,
   GL_FIXED and color arrays, a LUMINANCE texture with GENERATE_MIPMAP, the
   alpha test) and a lit one (`guest::scene_es1_lit`: a directional light set
-  in a rotated frame, a material, color material, GL_NORMALIZE) must equal
-  their expected images.
+  in a rotated frame, a material, color material, GL_NORMALIZE) and one with
+  GL_COMBINE and a clip plane (`guest::scene_es1_combine`) must equal their
+  expected images.
 
 ## Missing (next slices)
 The ES1 parts listed above as not emulated; readbacks in the replay log, native fence sync, host

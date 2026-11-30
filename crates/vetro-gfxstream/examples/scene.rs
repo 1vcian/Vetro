@@ -9,10 +9,12 @@
 //! window's ColorBuffer (texture row 0 first, RGBA, 64x64). The same for the
 //! OpenGL ES 1 frame (`scene_es1`): OUT_DIR/scene-es1.bin and
 //! OUT_DIR/scene-es1-expected.rgba, and its lit frame (`scene_es1_lit`):
-//! OUT_DIR/scene-es1-lit.bin and OUT_DIR/scene-es1-lit-expected.rgba.
+//! OUT_DIR/scene-es1-lit.bin and OUT_DIR/scene-es1-lit-expected.rgba; the
+//! same for `scene_es1_combine` (scene-es1-combine.*).
 
 use vetro_gfxstream::guest::{
-    Guest, scene, scene_es1, scene_es1_expected, scene_es1_lit, scene_es1_lit_expected, scene_expected,
+    Guest, scene, scene_es1, scene_es1_combine, scene_es1_combine_expected, scene_es1_expected,
+    scene_es1_lit, scene_es1_lit_expected, scene_expected,
 };
 use vetro_gfxstream::{GlExecutor, NullExecutor, Recorder};
 
@@ -21,6 +23,7 @@ fn main() {
     record(&dir, "scene", scene, &scene_expected());
     record(&dir, "scene-es1", scene_es1, &scene_es1_expected());
     record(&dir, "scene-es1-lit", scene_es1_lit, &scene_es1_lit_expected());
+    record(&dir, "scene-es1-combine", scene_es1_combine, &scene_es1_combine_expected());
 }
 
 fn record(dir: &str, name: &str, draw: fn(&mut Guest) -> Vec<u8>, expected: &[u8]) {

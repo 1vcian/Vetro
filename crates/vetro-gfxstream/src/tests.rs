@@ -614,3 +614,19 @@ fn opengl_es1_draws_through_a_generated_program_and_survives_a_snapshot() {
     );
     assert!(other.gfx.gl.log.is_empty(), "{:?}", other.gfx.gl.log);
 }
+/// The scalar forms of glTexEnv set the environment (they were read as the
+/// vector forms: "glTexEnvi" contains a 'v'), and GL_COMBINE's parameters
+/// arrive (`guest::scene_es1_combine`).
+#[test]
+fn opengl_es1_scalar_tex_env_sets_combine() {
+    let (mut gu, _log) = guest();
+    crate::guest::scene_es1_combine(&mut gu);
+    let e = gu.gfx.gl.ctxs.values().find_map(|c| c.es1.as_deref()).expect("an ES1 context");
+    assert_eq!(e.env_mode[0], 0x8570, "COMBINE");
+    let c = e.combine[0];
+    assert_eq!((c.rgb, c.alpha), (0x8575, 0x1E01));
+    assert_eq!(c.src_rgb, [0x1702, 0x8577, 0x1702]);
+    assert_eq!(c.op_rgb[2], 0x0302);
+    assert!(e.clip_on && (e.clip[3] - 32.0).abs() < 1e-5, "{:?}", e.clip);
+    assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
+}

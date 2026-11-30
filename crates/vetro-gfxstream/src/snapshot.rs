@@ -25,8 +25,9 @@ use crate::state::{self, GlState};
 use crate::{Gfxstream, Pipe, Res, ResKind, VCtx, glsl};
 
 /// 3: ES1 contexts' fixed-function state (ADR 0053); 4: ES1 lighting,
-/// point sprites and 64-bit program keys. 2 and 3 are still read.
-const VERSION: u32 = 4;
+/// point sprites and 64-bit program keys; 5: GL_COMBINE, the clip plane and
+/// 128-bit program keys. 2 to 4 are still read.
+const VERSION: u32 = 5;
 
 // ---- small helpers ----
 
@@ -761,7 +762,8 @@ fn w_es1(w: &mut Writer, e: &Es1) {
     w_f32s(w, &[e.point_size]);
     w.seq(&e.gen_mipmap, |w, &t| w.u32(t));
     w.seq(&e.programs, |w, (&k, p)| {
-        w.u64(k);
+        w.u64(k as u64);
+        w.u64((k >> 64) as u64);
         w.u32(p.name);
         w.seq(&p.locs, |w, &l| w.u32(l as u32));
     });
@@ -786,6 +788,20 @@ fn w_es1(w: &mut Writer, e: &Es1) {
     for &b in &e.coord_replace {
         w.bool(b);
     }
+    // Version 5.
+    for c in &e.combine {
+        for v in [c.rgb, c.alpha] {
+            w.u32(v);
+        }
+        for a in [c.src_rgb, c.src_alpha, c.op_rgb, c.op_alpha] {
+            for v in a {
+                w.u32(v);
+            }
+        }
+        w_f32s(w, &[c.rgb_scale, c.alpha_scale]);
+    }
+    w.bool(e.clip_on);
+    w_f32s(w, &e.clip);
 }
 
 fn r_es1(r: &mut Reader<'_>, version: u32) -> Result<Es1> {
@@ -813,7 +829,11 @@ fn r_es1(r: &mut Reader<'_>, version: u32) -> Result<Es1> {
     e.point_size = r_f32s::<1>(r)?[0];
     e.gen_mipmap = r.seq(4, Reader::u32)?.into_iter().collect();
     for _ in 0..r.len_of(12)? {
-        let k = if version >= 4 { r.u64()? } else { u64::from(r.u32()?) };
+        let k = match version {
+            5.. => u128::from(r.u64()?) | u128::from(r.u64()?) << 64,
+            4 => u128::from(r.u64()?),
+            _ => u128::from(r.u32()?),
+        };
         let name = r.u32()?;
         let locs = r.seq(4, |r| Ok(r.u32()? as i32))?;
         e.programs.insert(k, Es1Program { name, locs, last: Vec::new() });
@@ -843,6 +863,20 @@ fn r_es1(r: &mut Reader<'_>, version: u32) -> Result<Es1> {
         for b in &mut e.coord_replace {
             *b = r.bool()?;
         }
+    }
+    if version >= 5 {
+        for c in &mut e.combine {
+            c.rgb = r.u32()?;
+            c.alpha = r.u32()?;
+            for a in [&mut c.src_rgb, &mut c.src_alpha, &mut c.op_rgb, &mut c.op_alpha] {
+                for v in a.iter_mut() {
+                    *v = r.u32()?;
+                }
+            }
+            [c.rgb_scale, c.alpha_scale] = r_f32s::<2>(r)?;
+        }
+        e.clip_on = r.bool()?;
+        e.clip = r_f32s::<4>(r)?;
     }
     Ok(e)
 }

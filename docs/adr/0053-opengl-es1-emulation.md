@@ -67,3 +67,14 @@ emulated: clip planes, logic ops, point parameters, texture coordinate
 generation, GL_COMBINE, OES_draw_texture, the matrix palette, GL_FIXED
 arrays in buffer objects. `tests/web/gl.mjs` checks a lit frame in WebGL2.
 
+## Addendum (2026-11-30, third slice)
+GL_COMBINE (all functions, sources, operands and scales) and one user clip
+plane are emulated; program keys become 128-bit (the combine setup of each
+unit above bit 64) and the gfxstream snapshot goes to version 5 (2 to 4
+still read). A bug of the first slice is fixed on the way: the scalar
+glTexEnv forms were read as the vector forms ("glTexEnvi" contains a 'v'),
+so any environment mode other than the default MODULATE was ignored.
+OES_draw_texture stays unadvertised (apps fall back to quads), and GL_FIXED
+arrays in buffer objects, texture coordinate generation, logic ops and
+point parameters stay logged.
+

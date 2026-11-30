@@ -537,3 +537,96 @@ pub fn scene_es1_lit_expected() -> Vec<u8> {
     }
     v
 }
+
+/// An OpenGL ES 1 frame with GL_COMBINE and a user clip plane (ADR 0053),
+/// 64x64: a full-window quad with the current color blue and a 1x1 RGBA
+/// texture (255, 0, 0, 128) combined by INTERPOLATE(texture, primary,
+/// texture alpha) for RGB and REPLACE(primary) for alpha, so
+/// (0.502, 0, 0.498); clip plane 0 is (-1, 0, 0, 16) given under a
+/// modelview translating x by 16, so it keeps eye x <= 32: the left half
+/// purple, the right half the black clear color.
+pub fn scene_es1_combine(gu: &mut Guest) -> Vec<u8> {
+    use crate::tables::gles1 as e;
+    let n = SCENE_SIZE;
+    gu.color_buffer(7, formats::VIRGL_FORMAT_R8G8B8A8_UNORM, n, n);
+    gu.open(1, "pipe:opengles");
+    let mut s = 0u32.to_le_bytes().to_vec();
+    s.extend(call(rc::rcCreateContext, &[V::S(0), V::S(0), V::S(1)]));
+    gu.send(1, &s);
+    let ctx = gu.u32(1);
+    gu.send(1, &call(rc::rcCreateWindowSurface, &[V::S(0), V::S(u64::from(n)), V::S(u64::from(n))]));
+    let surf = gu.u32(1);
+    let mut s = call(rc::rcSetWindowColorBuffer, &[V::S(u64::from(surf)), V::S(7)]);
+    s.extend(call(rc::rcMakeCurrent, &[V::S(u64::from(ctx)), V::S(u64::from(surf)), V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    assert_eq!(gu.u32(1), 1);
+    gu.send(1, &call(e::glGenTextures, &[V::S(1), V::O(4)]));
+    let tex = gu.u32(1);
+
+    let c = |x: f32| V::S(u64::from(x.to_bits()));
+    let fv = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let h = n as f32;
+    let quad = fv(&[0., 0., h, 0., 0., h, h, h]);
+    let uv = fv(&[0., 0., 1., 0., 0., 1., 1., 1.]);
+    let env = |pname: u64, v: u64| call(e::glTexEnvi, &[V::S(0x2300), V::S(pname), V::S(v)]);
+    let mut s = Vec::new();
+    s.extend(call(e::glViewport, &[V::S(0), V::S(0), V::S(u64::from(n)), V::S(u64::from(n))]));
+    s.extend(call(e::glClearColor, &[c(0.), c(0.), c(0.), c(1.)]));
+    s.extend(call(e::glClear, &[V::S(0x4000)]));
+    s.extend(call(e::glMatrixMode, &[V::S(0x1701)]));
+    s.extend(call(e::glOrthof, &[c(0.), c(h), c(0.), c(h), c(-1.), c(1.)]));
+    s.extend(call(e::glMatrixMode, &[V::S(0x1700)]));
+    s.extend(call(e::glTranslatef, &[c(16.), c(0.), c(0.)]));
+    s.extend(call(e::glClipPlanef, &[V::S(0x3000), V::B(&fv(&[-1., 0., 0., 16.]))]));
+    s.extend(call(e::glLoadIdentity, &[]));
+    s.extend(call(e::glEnable, &[V::S(0x3000)]));
+    s.extend(call(e::glBindTexture, &[V::S(0x0DE1), V::S(u64::from(tex))]));
+    s.extend(call(e::glTexParameteri, &[V::S(0x0DE1), V::S(0x2801), V::S(0x2600)]));
+    s.extend(call(
+        e::glTexImage2D,
+        &[
+            V::S(0x0DE1),
+            V::S(0),
+            V::S(0x1908),
+            V::S(1),
+            V::S(1),
+            V::S(0),
+            V::S(0x1908),
+            V::S(0x1401),
+            V::B(&[255, 0, 0, 128]),
+        ],
+    ));
+    s.extend(call(e::glEnable, &[V::S(0x0DE1)]));
+    s.extend(env(0x2200, 0x8570)); // TEXTURE_ENV_MODE = COMBINE
+    s.extend(env(0x8571, 0x8575)); // COMBINE_RGB = INTERPOLATE
+    s.extend(env(0x8580, 0x1702)); // SRC0_RGB = TEXTURE
+    s.extend(env(0x8581, 0x8577)); // SRC1_RGB = PRIMARY_COLOR
+    s.extend(env(0x8582, 0x1702)); // SRC2_RGB = TEXTURE
+    s.extend(env(0x8592, 0x0302)); // OPERAND2_RGB = SRC_ALPHA
+    s.extend(env(0x8572, 0x1E01)); // COMBINE_ALPHA = REPLACE
+    s.extend(env(0x8588, 0x8577)); // SRC0_ALPHA = PRIMARY_COLOR
+    s.extend(call(e::glColor4f, &[c(0.), c(0.), c(1.), c(1.)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8074)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8078)]));
+    s.extend(call(e::glVertexPointerData, &[V::S(2), V::S(0x1406), V::S(0), V::B(&quad), V::S(32)]));
+    s.extend(call(e::glTexCoordPointerData, &[V::S(0), V::S(2), V::S(0x1406), V::S(0), V::B(&uv), V::S(32)]));
+    s.extend(call(e::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    s.extend(call(rc::rcFlushWindowColorBufferAsync, &[V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    gu.gfx.scanout(0, Some((7, Rect::new(0, 0, n, n))));
+    Renderer3d::flush(&mut gu.gfx, 0, 7, Rect::new(0, 0, n, n));
+    gu.download(7, n, n, 4)
+}
+
+/// The image of [`scene_es1_combine`]: columns 0..32 (128, 0, 127), 32..64
+/// black.
+pub fn scene_es1_combine_expected() -> Vec<u8> {
+    let n = SCENE_SIZE;
+    let mut v = Vec::new();
+    for _y in 0..n {
+        for x in 0..n {
+            v.extend_from_slice(if x < 32 { &[128, 0, 127, 255] } else { &[0, 0, 0, 255] });
+        }
+    }
+    v
+}

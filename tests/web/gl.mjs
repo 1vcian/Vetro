@@ -124,6 +124,7 @@ run(async () => {
     for (const [name, what] of [
       ['scene-es1', 'matrices, GL_FIXED and color arrays, LUMINANCE texture with GENERATE_MIPMAP, alpha test'],
       ['scene-es1-lit', 'a directional light set in a rotated frame, material, color material, GL_NORMALIZE'],
+      ['scene-es1-combine', 'GL_COMBINE INTERPOLATE and REPLACE, a clip plane set under a translated modelview'],
     ]) {
       const es1 = await page.eval(`(async () => {
         const { WebGlExecutor, replayRecording } = await import('/app/gl.mjs');
