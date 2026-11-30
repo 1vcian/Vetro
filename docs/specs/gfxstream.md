@@ -58,7 +58,11 @@ draw the state's key picks a generated GLSL ES 1.00 program (created through
 the GLES2 handlers in the context's share group) and its changed uniforms
 are sent. glGet* answers ES1's own state. Accepted but not emulated (logged
 once): logic ops, point parameters, texture coordinate generation,
-OES_draw_texture, the matrix palette, GL_FIXED arrays in buffer objects.
+OES_draw_texture, the matrix palette. GL_FIXED arrays in buffer objects are
+converted to float client data at each draw (vertices up to first + count,
+or the largest index read from the element buffer), from per-share copies of
+the buffers' data that ES1 calls keep and a restore rebuilds from the saved
+contents.
 
 ## virtio-gpu 3D (vetro-platform)
 Feature `VIRGL` (bit 0) only with `GpuConfig::virgl`; `num_capsets` = the
@@ -215,7 +219,7 @@ executor (`ReadTexture` for ColorBuffers and for window surfaces' own color
 textures, `ReadTextureLevel` as RGBA8 for 2D and cube levels of 8-bit
 unsigned formats, including the levels `glTexStorage2D` allocates (RGBA8,
 SRGB8_ALPHA8, RGB8, RG8, R8: Skia's glyph atlases and bitmaps),
-`ReadBufferData` for buffers), compressed (gfxstream snapshot version 5: version 2 plus the ES1 state of the contexts that have one, with lighting since 4, GL_COMBINE, the clip plane and 128-bit program keys since 5; versions 2 to 4 are still read). A restore sends `ResetAll`, recreates every object under its old
+`ReadBufferData` for buffers), compressed (gfxstream snapshot version 7: version 2 plus the ES1 state of the contexts that have one, with lighting since 4, GL_COMBINE, the clip plane and 128-bit program keys since 5, linked shader sources since 6, GL_FIXED arrays in buffer objects since 7; versions 2 to 6 are still read). A restore sends `ResetAll`, recreates every object under its old
 id (textures with their levels and parameters, buffers with `BufferUpload`,
 renderbuffer storage, samplers, shaders compiled, programs relinked with the
 same attribute locations and uniform values, framebuffer attachments,

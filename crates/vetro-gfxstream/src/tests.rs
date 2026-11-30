@@ -652,3 +652,71 @@ fn a_version_2_snapshot_still_restores() {
     assert!(o.iter().any(|(c, _)| *c == Code::DrawArrays), "the guest draws again");
     assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
 }
+
+/// GL_FIXED arrays in buffer objects (WebGL has none): the buffer's data is
+/// converted to floats at each draw, for glDrawArrays and for indices in an
+/// element buffer, and the array survives a snapshot (version 7).
+#[test]
+fn opengl_es1_fixed_arrays_in_buffer_objects() {
+    use crate::tables::gles1 as e;
+    let (mut gu, log) = guest();
+    gu.color_buffer(7, formats::VIRGL_FORMAT_R8G8B8A8_UNORM, 8, 8);
+    gu.open(1, "pipe:opengles");
+    let mut s = 0u32.to_le_bytes().to_vec();
+    s.extend(call(rc::rcCreateContext, &[V::S(0), V::S(0), V::S(1)]));
+    gu.send(1, &s);
+    let ctx = gu.u32(1);
+    gu.send(1, &call(rc::rcCreateWindowSurface, &[V::S(0), V::S(8), V::S(8)]));
+    let surf = gu.u32(1);
+    let mut s = call(rc::rcSetWindowColorBuffer, &[V::S(u64::from(surf)), V::S(7)]);
+    s.extend(call(rc::rcMakeCurrent, &[V::S(u64::from(ctx)), V::S(u64::from(surf)), V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    assert_eq!(gu.u32(1), 1);
+    gu.send(1, &call(e::glGenBuffers, &[V::S(2), V::O(8)]));
+    let r = gu.recv(1, 8);
+    let (vbo, ibo) =
+        (u32::from_le_bytes(r[..4].try_into().unwrap()), u32::from_le_bytes(r[4..8].try_into().unwrap()));
+    // Three 2D vertices in 16.16, after 4 bytes of padding, stride 12.
+    let mut data = vec![0u8; 4];
+    for v in [[1i32, 2], [3, 4], [5, 6]] {
+        data.extend((v[0] << 16).to_le_bytes());
+        data.extend((v[1] << 16).to_le_bytes());
+        data.extend([0; 4]);
+    }
+    let idx: Vec<u8> = [2u16, 0].iter().flat_map(|i| i.to_le_bytes()).collect();
+    let mut s = call(e::glBindBuffer, &[V::S(0x8892), V::S(u64::from(vbo))]);
+    s.extend(call(e::glBufferData, &[V::S(0x8892), V::S(data.len() as u64), V::B(&data), V::S(0x88E4)]));
+    s.extend(call(e::glBindBuffer, &[V::S(0x8893), V::S(u64::from(ibo))]));
+    s.extend(call(e::glBufferData, &[V::S(0x8893), V::S(4), V::B(&idx), V::S(0x88E4)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8074)]));
+    s.extend(call(e::glVertexPointerOffset, &[V::S(2), V::S(0x140C), V::S(12), V::S(4)]));
+    s.extend(call(e::glDrawArrays, &[V::S(0), V::S(1), V::S(2)])); // vertices 1 and 2: 3 needed
+    s.extend(call(e::glDrawElementsOffset, &[V::S(0), V::S(2), V::S(0x1403), V::S(0)]));
+    s.extend(call(e::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    gu.recv(1, 4);
+    let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
+    let want = floats(&[1., 2., 3., 4., 5., 6.]);
+    let o = ops(&log);
+    let datas = o.iter().filter(|(c, a)| *c == Code::VertexData && a[..3] == [0, 2, 0x1406]).count();
+    assert_eq!(datas, 2, "one float upload per draw");
+    let blob: Vec<u8> = log.borrow().batches.iter().flat_map(|b| b.1.clone()).collect();
+    assert!(blob.windows(want.len()).any(|w| w == want), "the fixed-point vertices as floats");
+    assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
+
+    let mut w = vetro_snapshot::Writer::new();
+    gu.gfx.save_state(&mut w);
+    let bytes = w.into_bytes();
+    let (mut other, log2) = guest();
+    other.gfx.restore_state(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
+    let mut s = call(e::glDrawArrays, &[V::S(0), V::S(0), V::S(3)]);
+    s.extend(call(e::glFinishRoundTrip, &[]));
+    other.send(1, &s);
+    other.recv(1, 4);
+    let o = ops(&log2);
+    assert!(
+        o.iter().any(|(c, a)| *c == Code::VertexData && a[..3] == [0, 2, 0x1406]),
+        "converted after a restore too"
+    );
+    assert!(other.gfx.gl.log.is_empty(), "{:?}", other.gfx.gl.log);
+}

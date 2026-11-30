@@ -160,6 +160,9 @@ pub struct Share {
     /// Buffers ever bound to ELEMENT_ARRAY_BUFFER (WebGL keeps them there).
     pub element_buffers: BTreeSet<u32>,
     pub buffer_usage: BTreeMap<u32, u32>,
+    /// Copies of buffer contents for ES1 contexts' GL_FIXED arrays in buffer
+    /// objects (gl/es1.rs); rebuilt from the saved contents at a restore.
+    pub shadows: BTreeMap<u32, Vec<u8>>,
 }
 
 /// A texture as snapshots rebuild it.

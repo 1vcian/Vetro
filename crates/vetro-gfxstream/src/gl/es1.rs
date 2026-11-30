@@ -22,9 +22,12 @@
 //! `GL_COMBINE` texture environments and one user clip plane are emulated
 //! too.
 //!
+//! `GL_FIXED` arrays in buffer objects (WebGL has no fixed-point attributes)
+//! are converted at each draw from a copy of the buffers' data kept here.
+//!
 //! Not emulated yet (logged once when used): logic ops, point parameters,
 //! texture coordinate generation, the `OES_draw_texture` and matrix palette
-//! extensions (not advertised), `GL_FIXED` arrays in buffer objects.
+//! extensions (not advertised).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -53,6 +56,7 @@ const IDENTITY: Mat = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0
 const GL_TEXTURE_2D: u32 = 0x0DE1;
 const GL_FLOAT: u32 = 0x1406;
 const GL_FIXED: u32 = 0x140C;
+const GL_ARRAY_BUFFER: u32 = 0x8892;
 const GL_MODELVIEW: u32 = 0x1700;
 const GL_PROJECTION: u32 = 0x1701;
 const GL_TEXTURE: u32 = 0x1702;
@@ -339,6 +343,34 @@ pub struct Es1 {
     pub clip_on: bool,
     /// User clip plane 0 in eye coordinates.
     pub clip: [f32; 4],
+    /// GL_FIXED arrays in buffer objects, by attribute location: converted
+    /// at each draw.
+    pub fixed_arrays: [Option<FixedArray>; 5],
+}
+
+/// A GL_FIXED array in a buffer object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FixedArray {
+    /// Host buffer id.
+    pub buffer: u32,
+    pub size: u32,
+    pub stride: u32,
+    pub offset: u32,
+}
+
+/// Floats of `n` elements of a GL_FIXED array in `data`, packed.
+pub fn fixed_to_floats(data: &[u8], fa: &FixedArray, n: usize) -> Vec<u8> {
+    let size = fa.size as usize;
+    let stride = if fa.stride == 0 { size * 4 } else { fa.stride as usize };
+    let mut out = Vec::with_capacity(n * size * 4);
+    for i in 0..n {
+        for c in 0..size {
+            let at = fa.offset as usize + i * stride + c * 4;
+            let v = data.get(at..at + 4).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
+            out.extend_from_slice(&fx(v).to_le_bytes());
+        }
+    }
+    out
 }
 
 impl Default for Es1 {
@@ -368,6 +400,7 @@ impl Default for Es1 {
             combine: [Combine::default(); UNITS],
             clip_on: false,
             clip: [0.0; 4],
+            fixed_arrays: [None; 5],
         }
     }
 }
@@ -1120,6 +1153,7 @@ impl Gl {
             | e::glMatrixIndexPointerOffset => self.warn_es1(name),
             // ---- drawing ----
             e::glDrawArrays | e::glDrawElementsOffset | e::glDrawElementsData => {
+                self.es1_fixed_arrays(t, op, a);
                 self.es1_prepare(t);
                 if let Some(op2) = gles2_of(op) {
                     self.gles(t, op2, a, r);
@@ -1410,6 +1444,29 @@ impl Gl {
                     }
                 }
             }
+            e::glBufferData | e::glBufferSubData => {
+                if let Some(op2) = gles2_of(op) {
+                    self.gles(t, op2, a, r);
+                }
+                let target = a.u(0);
+                let id = self.bound_buffer(t, target);
+                let Some(sh) = self.share_of(t) else { return };
+                if id == 0 {
+                    return;
+                }
+                let copy = sh.shadows.entry(id).or_default();
+                if op == e::glBufferData {
+                    let size = a.i(1).max(0) as usize;
+                    let data = a.bytes(2);
+                    *copy = data.get(..size).map_or_else(|| vec![0; size], <[u8]>::to_vec);
+                    copy.resize(size, 0);
+                } else {
+                    let (off, data) = (a.u(1) as usize, a.bytes(3));
+                    if let Some(dst) = copy.get_mut(off..off + data.len()) {
+                        dst.copy_from_slice(data);
+                    }
+                }
+            }
             e::glTexImage2D | e::glTexSubImage2D | e::glCopyTexImage2D | e::glCopyTexSubImage2D => {
                 if let Some(op2) = gles2_of(op) {
                     self.gles(t, op2, a, r);
@@ -1693,6 +1750,11 @@ impl Gl {
                 | e::glNormalPointerData
                 | e::glTexCoordPointerData
         );
+        if let Some(e) = self.es1_mut(t)
+            && let Some(f) = e.fixed_arrays.get_mut(loc as usize)
+        {
+            *f = None;
+        }
         if data_form {
             // Packed by the guest (no stride); GL_FIXED becomes float.
             let bytes = a.bytes(rest + 2);
@@ -1722,10 +1784,15 @@ impl Gl {
                 ],
             );
         } else {
-            if ty == GL_FIXED {
-                self.warn_es1("GL_FIXED arrays in buffer objects");
-            }
             let offset = a.u(rest + 2);
+            let buffer = self.bound_buffer(t, GL_ARRAY_BUFFER);
+            if ty == GL_FIXED && buffer != 0 {
+                // Converted at each draw (es1_fixed_arrays).
+                if let Some(e) = self.es1_mut(t) {
+                    e.fixed_arrays[loc as usize] = Some(FixedArray { buffer, size, stride, offset });
+                }
+                return;
+            }
             self.g2(
                 t,
                 g::glVertexAttribPointerOffset,
@@ -1738,6 +1805,76 @@ impl Gl {
                     Arg::S(u64::from(offset)),
                 ],
             );
+        }
+    }
+
+    /// Before an ES1 draw: each enabled GL_FIXED array in a buffer object
+    /// becomes client float data covering the vertices the draw reads.
+    fn es1_fixed_arrays(&mut self, t: &mut Thread, op: u32, a: &Args<'_, '_>) {
+        let Some(arrays) = self.es1(t).map(|e| e.fixed_arrays) else { return };
+        if arrays.iter().all(Option::is_none) {
+            return;
+        }
+        // Vertices read: first + count, or the largest index + 1.
+        let max_index = |idx: &[u8], ty: u32, count: usize| -> usize {
+            let n = match ty {
+                0x1401 => idx.iter().take(count).map(|&b| usize::from(b)).max(),
+                0x1403 => idx
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .take(count)
+                    .map(|c| usize::from(u16::from_le_bytes(*c)))
+                    .max(),
+                _ => idx.as_chunks::<4>().0.iter().take(count).map(|c| u32::from_le_bytes(*c) as usize).max(),
+            };
+            n.map_or(0, |m| m + 1)
+        };
+        let n = match op {
+            e::glDrawArrays => (a.i(1).max(0) + a.i(2).max(0)) as usize,
+            e::glDrawElementsData => max_index(a.bytes(3), a.u(2), a.i(1).max(0) as usize),
+            _ => {
+                // glDrawElementsOffset: the indices are in the element buffer.
+                let eb = self.element_buffer(t);
+                let (count, ty, off) = (a.i(1).max(0) as usize, a.u(2), a.u(3) as usize);
+                let idx = self
+                    .share_of(t)
+                    .and_then(|s| s.shadows.get(&eb))
+                    .map(|d| d.get(off..).unwrap_or(&[]).to_vec());
+                idx.map_or(0, |idx| max_index(&idx, ty, count))
+            }
+        };
+        let enabled: [bool; 5] = std::array::from_fn(|loc| {
+            self.ctx(t).is_some_and(|c| c.vao_attribs.get(&c.state.vao).is_some_and(|v| v[loc].enabled))
+        });
+        for (loc, fa) in arrays.iter().enumerate() {
+            let Some(fa) = fa else { continue };
+            if !enabled[loc] {
+                continue;
+            }
+            let data = self
+                .share_of(t)
+                .and_then(|s| s.shadows.get(&fa.buffer))
+                .map(|d| fixed_to_floats(d, fa, n))
+                .unwrap_or_default();
+            // GL_FIXED is never normalized.
+            self.g2(
+                t,
+                g::glVertexAttribPointerData,
+                &[
+                    Arg::S(loc as u64),
+                    Arg::S(u64::from(fa.size)),
+                    Arg::S(u64::from(GL_FLOAT)),
+                    Arg::S(0),
+                    Arg::S(0),
+                    Arg::In(&data),
+                    Arg::S(data.len() as u64),
+                ],
+            );
+            // The Data call cleared the record: keep it for the next draws.
+            if let Some(e) = self.es1_mut(t) {
+                e.fixed_arrays[loc] = Some(*fa);
+            }
         }
     }
 

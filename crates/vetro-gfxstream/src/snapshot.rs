@@ -26,8 +26,9 @@ use crate::{Gfxstream, Pipe, Res, ResKind, VCtx, glsl};
 
 /// 3: ES1 contexts' fixed-function state (ADR 0053); 4: ES1 lighting,
 /// point sprites and 64-bit program keys; 5: GL_COMBINE, the clip plane and
-/// 128-bit program keys; 6: linked shader sources. 2 to 5 are still read.
-const VERSION: u32 = 6;
+/// 128-bit program keys; 6: linked shader sources; 7: ES1 GL_FIXED arrays in
+/// buffer objects. 2 to 6 are still read.
+const VERSION: u32 = 7;
 
 // ---- small helpers ----
 
@@ -559,6 +560,16 @@ impl Gfxstream {
         self.scanouts = scanouts;
         restore_gl(&mut self.gl, r, version)?;
         rebuild(&mut self.gl, &cbs, &levels, &bufs, &surfs);
+        // ES1 contexts' copies of buffer contents (GL_FIXED arrays in buffer
+        // objects) come from the saved contents.
+        let es1_shares: BTreeSet<u32> =
+            self.gl.ctxs.values().filter(|c| c.es1.is_some()).map(|c| c.share).collect();
+        for h in es1_shares {
+            if let Some(s) = self.gl.shares.get_mut(&h) {
+                let ids: Vec<u32> = s.buffers.pairs().into_iter().map(|(_, id)| id).collect();
+                s.shadows = ids.into_iter().filter_map(|id| Some((id, bufs.get(&id)?.clone()))).collect();
+            }
+        }
         Ok(())
     }
 }
@@ -806,6 +817,15 @@ fn w_es1(w: &mut Writer, e: &Es1) {
     }
     w.bool(e.clip_on);
     w_f32s(w, &e.clip);
+    // Version 7.
+    for f in &e.fixed_arrays {
+        w.bool(f.is_some());
+        if let Some(f) = f {
+            for v in [f.buffer, f.size, f.stride, f.offset] {
+                w.u32(v);
+            }
+        }
+    }
 }
 
 fn r_es1(r: &mut Reader<'_>, version: u32) -> Result<Es1> {
@@ -881,6 +901,15 @@ fn r_es1(r: &mut Reader<'_>, version: u32) -> Result<Es1> {
         }
         e.clip_on = r.bool()?;
         e.clip = r_f32s::<4>(r)?;
+    }
+    if version >= 7 {
+        for f in &mut e.fixed_arrays {
+            *f = if r.bool()? {
+                Some(es1::FixedArray { buffer: r.u32()?, size: r.u32()?, stride: r.u32()?, offset: r.u32()? })
+            } else {
+                None
+            };
+        }
     }
     Ok(e)
 }
