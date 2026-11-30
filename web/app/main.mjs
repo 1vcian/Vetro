@@ -687,7 +687,9 @@ async function refreshCatalog() {
 
 async function installApk(bytes, name = 'app.apk') {
   $('apk-status').textContent = `${name}: sending to the Worker (${(bytes.byteLength / 1024).toFixed(0)} KiB)`;
-  const buf = bytes instanceof ArrayBuffer ? bytes : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  // An embedding page's ArrayBuffer belongs to another realm, so instanceof
+  // fails even though it is transferable. Views still need their byte range.
+  const buf = ArrayBuffer.isView(bytes) ? bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) : bytes;
   const t0 = performance.now();
   try {
     const r = await adbRequest('install', { bytes: buf, name }, [buf]);
