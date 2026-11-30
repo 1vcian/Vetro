@@ -23,7 +23,9 @@
 //    `window.vetroAndroid.install` (the same path as a drop) and opened: the
 //    centre of the screen turns blue; a real click on the canvas (a touch on
 //    the touchscreen) turns it orange. adb devices and shell from the page.
-//    Screenshots chrome-app-*.png.
+//    Screenshots chrome-app-*.png. The second start of the prebuilt run also
+//    installs tests/apps/webpage (target/apps/webpage.apk), a WebView page
+//    drawn by Chromium in the guest, and checks its text and image are there.
 //
 // With VETRO_ANDROID_PREBUILT=1 (ADR 0031, the nightly criterion): no cold
 // boot. 1. First start with an empty profile: the prebuilt snapshot at the
@@ -157,6 +159,46 @@ async function navigationKeys(page) {
   await press('home');
 }
 
+/**
+ * A web page drawn by Chromium inside Android (tests/apps/webpage: a
+ * WebView), through the GPU path. Chromium's compositor and Skia use GL in
+ * ways the test app never does (ArchiveBox's PRs #1 and #4: text and images
+ * vanished while backgrounds still drew), so the page's three bands are
+ * checked: red; black text on white; a yellow image on green.
+ */
+async function webPage(page) {
+  const apk = join(root, 'target/apps/webpage.apk');
+  check(existsSync(apk), 'target/apps/webpage.apk missing: tests/apps/webpage/build.sh');
+  const b64 = readFileSync(apk).toString('base64');
+  const t0 = Date.now();
+  const inst = await page.eval(`window.vetroAndroid.install(Uint8Array.from(atob('${b64}'), (c) => c.charCodeAt(0)).buffer, 'webpage.apk')`);
+  check(inst.component === 'it.vetro.webpage/it.vetro.webpage.Main', `web page install: ${JSON.stringify(inst)}`);
+  // Shares of the screen near each of the page's colours (every 4th pixel).
+  const SHARES = `(() => {
+    const c = document.getElementById('screen');
+    const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+    const want = { red: [0xc6, 0x28, 0x28], white: [255, 255, 255], black: [0, 0, 0], green: [0x2e, 0x7d, 0x32], yellow: [0xfd, 0xd8, 0x35] };
+    const n = {}; let all = 0;
+    for (const k in want) n[k] = 0;
+    for (let o = 0; o < d.length; o += 16) {
+      all++;
+      for (const [k, [r, g, b]] of Object.entries(want)) {
+        if (Math.abs(d[o] - r) < 40 && Math.abs(d[o + 1] - g) < 40 && Math.abs(d[o + 2] - b) < 40) { n[k]++; break; }
+      }
+    }
+    for (const k in n) n[k] = Math.round(1000 * n[k] / all) / 10;
+    return n;
+  })()`;
+  const drawn = (x) => x.red > 15 && x.green > 10 && x.white > 5 && x.black > 2 && x.yellow > 1;
+  let last = null;
+  await page.waitFor('the web page drawn (red; black text on white; yellow on green)', async () => drawn((last = await page.eval(SHARES))), 5 * 60_000)
+    .catch(() => {});
+  await screenshot(page, 'chrome-webpage.png');
+  misure.webpage = { ms: Date.now() - t0, shares: last };
+  console.log(`web page (WebView) drawn ${secs(misure.webpage.ms)} s after the install started: screen shares % ${JSON.stringify(last)}`);
+  check(last && drawn(last), `the web page is not fully drawn (text or image missing?): ${JSON.stringify(last)}; see target/aosp/chrome-webpage.png`);
+}
+
 async function session(chrome, profile, url, kind) {
   const { proc, cdp } = await launch(chrome, profile);
   try {
@@ -261,6 +303,7 @@ async function session(chrome, profile, url, kind) {
     await page.waitFor('adb connected after the restore', async () => (await page.eval(ANDROID_STATE)).adb.state === 'ready', 10 * 60_000);
     misure[prebuilt ? 'adb_prebuilt_ms' : 'adb_ms'] = Date.now() - t0;
     console.log(`adb ready ${secs(Date.now() - t0)} s after the page opened`);
+    console.log(`adb timings (ms): ${JSON.stringify((await page.eval(ANDROID_STATE)).adb.times ?? null)}`);
     const devices = await page.eval('window.vetroAndroid.devices()');
     check(devices[0]?.serial === 'VETRO00001', `adb devices: ${JSON.stringify(devices)}`);
     const sh = await page.eval("window.vetroAndroid.shell('getprop sys.boot_completed; getprop ro.product.model')");
@@ -276,6 +319,7 @@ async function session(chrome, profile, url, kind) {
         `(first frame ${misure.tap_median.frame_ms?.toFixed(0)} ms, pixel polled ${misure.tap_median.polled_ms} ms)`);
       check(misure.taps.every((t) => t.ripple), 'the page did not draw its touch feedback');
       await navigationKeys(page);
+      await webPage(page);
       return;
     }
     const apk = join(root, 'target/apps/tocco.apk');

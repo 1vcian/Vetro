@@ -274,3 +274,22 @@ export class BootProgress {
     return out;
   }
 }
+
+/**
+ * The guest property naming the adb setup that ran (ANDROID_WAKE, the
+ * graphics settings, the profile's): a debug.* one, which adb's shell may
+ * set. It lives in the guest's RAM, so a snapshot keeps it and the page
+ * skips a setup a restored machine already had (40-60 s of guest work).
+ */
+export const SETUP_PROP = 'debug.vetro.setup';
+
+/** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */
+export function setupMark(commands) {
+  let h = 0x811c9dc5;
+  for (const ch of commands.join('\n')) {
+    h ^= ch.codePointAt(0);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+

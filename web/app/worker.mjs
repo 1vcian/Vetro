@@ -122,7 +122,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, ANDROID_PARAMS, ANDROID_WAKE, ANDROID_GRAPHICS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, ANDROID_PARAMS, ANDROID_WAKE, ANDROID_GRAPHICS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, SETUP_PROP, setupMark } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -898,21 +898,47 @@ function androidTick() {
     const sock = m.connectGuest(5555);
     const adb = new AdbClient(sock);
     a.adb = adb;
+    // Where the time to a ready adb goes (wall ms): attempts since the first,
+    // then each setup step of the attempt that connects.
+    const t = (a.adbTimes ??= { firstTry: performance.now() - startT0, attempts: 0 });
+    t.attempts++;
+    const t0 = performance.now();
+    const step = async (name, f) => {
+      const s0 = performance.now();
+      await f();
+      t[name] = Math.round(performance.now() - s0);
+    };
     post({ type: 'adb-status', state: 'connecting' });
     adb.connect().then(async (banner) => {
-      // A virtual machine in the page: the screen stays on.
-      await adb.shell(ANDROID_WAKE);
+      t.connect = Math.round(performance.now() - t0);
+      // The setup below is idempotent and stays in the guest: in /data, and
+      // the screen on. A restored machine had it done already (40-60 s of
+      // guest work after a restore, measured): a property in the guest's RAM,
+      // saved in its snapshots, says which setup ran, and a getprop skips it.
+      const graphics = ANDROID_GRAPHICS[cfg.android.graphics] ?? ANDROID_GRAPHICS.light;
+      const profileSetup = cfg.android.setup ?? [];
+      const mark = setupMark([ANDROID_WAKE, graphics, ...profileSetup]);
+      let done = false;
+      await step('check', async () => { done = (await adb.shell(`getprop ${SETUP_PROP}`)).stdout.trim() === mark; });
+      t.skipped = done;
+      if (!done) {
+        // A virtual machine in the page: the screen stays on.
+        await step('wake', () => adb.shell(ANDROID_WAKE));
+        // Lighter graphics unless the page asked for Android's own (ADR 0039).
+        await step('graphics', () => adb.shell(graphics));
+        // The device profile's settings kept in /data (ADR 0035).
+        await step('profile', async () => { for (const c of profileSetup) await adb.shell(c); });
+        await adb.shell(`setprop ${SETUP_PROP} ${mark}`);
+      }
       // A restored VM retains the snapshot's wall clock. TLS certificates
       // and expiring server sessions must instead use the visitor's time.
-      await adb.shell(`su 0 date -u @${Math.floor(Date.now() / 1000)}`);
-      // Lighter graphics unless the page asked for Android's own (ADR 0039).
-      await adb.shell(ANDROID_GRAPHICS[cfg.android.graphics] ?? ANDROID_GRAPHICS.light);
-      // The device profile's settings kept in /data (ADR 0035): idempotent,
-      // so they run again after every connection.
-      for (const c of cfg.android.setup ?? []) await adb.shell(c);
+      // Nothing waits for it (adb is ready meanwhile).
+      adb.shell(`su 0 date -u @${Math.floor(Date.now() / 1000)}`).catch(() => {});
       a.adbReady = true;
+      t.ready = Math.round(performance.now() - startT0);
+      a.adbTimes = null;
       const devices = await adb.devices();
-      post({ type: 'adb-status', state: 'ready', banner, devices });
+      post({ type: 'adb-status', state: 'ready', banner, devices, times: t });
     }).catch((e) => {
       sock.release();
       if (a.adb === adb) a.adb = null;

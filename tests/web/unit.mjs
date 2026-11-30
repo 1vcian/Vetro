@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES } from '../../web/node/android.mjs';
+import { ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -1385,6 +1385,16 @@ test('catalog: install states and installed packages', () => {
   st = nextState(initialState(), { type: 'packages', packages: new Map([[e.package, null]]) }, e);
   eq(st.phase, 'installed', 'installed, version unknown');
   eq([sizeText(900), sizeText(1_468_006), sizeText(75_509_560), sizeText(381_736_755)], ['1 KiB', '1.4 MiB', '72 MiB', '364 MiB'], 'sizes');
+});
+
+test('adb setup mark: a restored guest that had the setup skips it (web/node/android.mjs)', () => {
+  const a = setupMark(['svc power stayon true', 'settings put global x 1']);
+  check(/^[0-9a-f]{8}$/.test(a), `mark ${a}`);
+  eq(setupMark(['svc power stayon true', 'settings put global x 1']), a, 'the same setup, the same mark');
+  check(setupMark(['svc power stayon true', 'settings put global x 0']) !== a, 'a changed setting runs the setup again');
+  check(setupMark(['svc power stayon true; settings put global x 1']) !== a, 'the commands, not only their text, count');
+  check(setupMark([ANDROID_GRAPHICS.light]) !== setupMark([ANDROID_GRAPHICS.full]), 'graphics light and full differ');
+  check(SETUP_PROP.startsWith('debug.'), 'a property adb\'s shell may set');
 });
 
 test('snapshot cache: metadata and reading into a given buffer', async () => {

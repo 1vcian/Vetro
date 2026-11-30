@@ -802,7 +802,7 @@ function onAndroidMessage(msg) {
       return true;
     case 'adb-status': {
       const wasReady = androidState.adb.state === 'ready';
-      androidState.adb = { state: msg.state, devices: msg.devices, error: msg.error };
+      androidState.adb = { state: msg.state, devices: msg.devices, error: msg.error, times: msg.times ?? androidState.adb.times };
       // Installed apps are read again whenever adb (re)connects (also after a restore).
       if (msg.state === 'ready' && !wasReady) refreshCatalog();
       const d = msg.devices?.[0];
