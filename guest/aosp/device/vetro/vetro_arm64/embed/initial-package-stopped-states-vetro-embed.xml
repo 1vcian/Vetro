@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Vetro embed image (ADR 0054): replaces initial-package-stopped-states-vetro.xml.
+  No exemption: every system package starts in the "stopped" state at first
+  boot (config_stopSystemPackagesByDefault), Settings included, so its boot
+  receivers (battery usage jobs, initialisation) do not run until something
+  opens it. The home has no receivers; stopped apps still open normally.
+-->
+<config>
+</config>

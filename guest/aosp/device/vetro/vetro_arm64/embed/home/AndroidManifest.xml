@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vetro embed image's home (ADR 0054): shows the wallpaper until the
+     snapshot pipeline opens and pins the app. Direct-boot aware, so it is
+     also the home while the user is still locked (instead of Settings'
+     FallbackHome, which polls every 500 ms when no other home exists). Not
+     a LAUNCHER activity: it is not listed among the apps. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="it.vetro.launcher">
+    <application
+        android:label="Vetro"
+        android:directBootAware="true"
+        android:allowBackup="false">
+        <activity
+            android:name="android.app.Activity"
+            android:exported="true"
+            android:theme="@style/Home"
+            android:launchMode="singleTask"
+            android:clearTaskOnLaunch="true"
+            android:stateNotNeeded="true"
+            android:resumeWhilePausing="true"
+            android:excludeFromRecents="true"
+            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

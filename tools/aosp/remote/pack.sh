@@ -15,6 +15,11 @@ o="${VETRO_PACK_OUT:-$work/out}"  # another directory: e.g. to keep the publishe
 # Checks on the result before copying (ADR 0030): if one fails the build isn't
 # the intended one and fetch.sh stops.
 fail() { echo "ERROR: $*" >&2; exit 1; }
+# The products share PRODUCT_DEVICE (one out/target/product/vetro_arm64): the
+# product last built there must be the lunch target's (fetch.sh passes it).
+name="$(sed -n 's/^ro.product.product.name=//p' "$p/product/etc/build.prop")"
+lunch="${VETRO_AOSP_LUNCH:-vetro_arm64-bp1a-userdebug}"
+[ "$name" = "${lunch%%-*}" ] || fail "$p holds a build of $name, not of ${lunch%%-*}"
 # Development CA: the <hash>.0 name comes from the conscrypt patch.
 ca="$(sed -n 's|^+++ b/apex/ca-certificates/files/||p' "$work"/patches/external/conscrypt/*.patch)"
 [ -n "$ca" ] || fail "no development CA in the external/conscrypt patches"
@@ -37,7 +42,10 @@ grep -qx 'ro.config.wallpaper=/product/media/wallpaper/vetro.png' "$p/product/et
 grep -qx 'ro.product.system.brand=Vetro' "$p/system/build.prop" || fail "ro.product.system.brand is not Vetro"
 # First boot (docs/progress/M5.md, 2026-09-27): SystemUI, Launcher3 and
 # Settings AOT-compiled, no first-boot dexopt, uncompressed APEXes.
-for a in SystemUI Launcher3QuickStep Settings; do
+# (No launcher in the embed image, ADR 0054.)
+speed="SystemUI Launcher3QuickStep Settings"
+[ "$name" = vetro_arm64_embed ] && speed="SystemUI Settings"
+for a in $speed; do
   odex="$p/system_ext/priv-app/$a/oat/arm64/$a.odex"
   [ -f "$odex" ] || fail "$odex missing"
   # The odex key-value store has "compiler-filter\0<filter>". strings in a
@@ -78,7 +86,20 @@ done
 [ -f "$p/vendor/etc/permissions/vetro_slim.xml" ] || fail "vetro_slim.xml missing"
 grep -qx 'ro.system_settings.service.odp_enabled=false' "$p/system/build.prop" || fail "on-device personalization is not off"
 grep -qx 'config.disable_cameraservice=true' "$p/system/build.prop" || fail "the camera service proxy is not off"
-[ -f "$p/product/etc/sysconfig/initial-package-stopped-states-vetro.xml" ] || fail "initial-package-stopped-states-vetro.xml missing"
+if [ "$name" = vetro_arm64_embed ]; then
+  # Embed image (ADR 0054): our home instead of Launcher3, a sample of the
+  # removed apps, Settings without the stopped-state exemption.
+  [ -f "$p/product/app/VetroEmbedHome/VetroEmbedHome.apk" ] || fail "VetroEmbedHome missing"
+  for f in system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk system_ext/priv-app/ThemePicker/ThemePicker.apk \
+      product/app/DeskClock/DeskClock.apk product/priv-app/Contacts/Contacts.apk product/app/Gallery2/Gallery2.apk \
+      product/etc/sysconfig/initial-package-stopped-states-vetro.xml; do
+    [ ! -e "$p/$f" ] || fail "/$f is still installed"
+  done
+  [ -f "$p/product/etc/sysconfig/initial-package-stopped-states-vetro-embed.xml" ] || fail "initial-package-stopped-states-vetro-embed.xml missing"
+  grep -qx 'ro.vetro.image=embed' "$p/product/etc/build.prop" || fail "ro.vetro.image is not embed"
+else
+  [ -f "$p/product/etc/sysconfig/initial-package-stopped-states-vetro.xml" ] || fail "initial-package-stopped-states-vetro.xml missing"
+fi
 rm -rf "$o"
 mkdir -p "$o/props"
 for f in boot.img vendor_boot.img init_boot.img super.img userdata.img; do
@@ -93,6 +114,7 @@ cp "$p/vendor_ramdisk/first_stage_ramdisk/fstab.vetro" "$o/props/" 2>/dev/null |
 [ -f "$p/vendor_ramdisk/lib/modules/modules.load" ] && cp "$p/vendor_ramdisk/lib/modules/modules.load" "$o/props/vendor_ramdisk.modules.load"
 {
   echo "vetro_rev=$(cat "$work/build.rev" 2>/dev/null || echo sconosciuta)"  # value read by upload.sh
+  echo "product=$name"  # read by upload.sh (the version's suffix)
   echo "dev_ca=$ca"
   echo "build_id=$(sed -n 's/^BUILD_ID=//p' "$tree/build/make/core/build_id.mk")"
   echo "manifest_tag=$(cd "$tree/.repo/manifests" && git describe --tags --always 2>/dev/null || true)"

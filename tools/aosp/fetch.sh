@@ -11,7 +11,7 @@ set -eu
 . "$(cd "$(dirname "$0")" && pwd)/common.sh"
 vm "s=\$(cat $VETRO_AOSP_WORK/build.status 2>/dev/null); [ \"\$s\" = OK ] || { echo \"build not successful: \$s\" >&2; exit 1; }"
 vm_rsync -a --delete "$here/remote/" "$VETRO_AOSP_HOST:$VETRO_AOSP_WORK/remote/"
-vm "VETRO_AOSP_TREE=$VETRO_AOSP_TREE VETRO_AOSP_WORK=$VETRO_AOSP_WORK bash $VETRO_AOSP_WORK/remote/pack.sh"
+vm "VETRO_AOSP_TREE=$VETRO_AOSP_TREE VETRO_AOSP_WORK=$VETRO_AOSP_WORK VETRO_AOSP_LUNCH=$VETRO_AOSP_LUNCH bash $VETRO_AOSP_WORK/remote/pack.sh"
 mkdir -p "$out/out"
 vm_rsync -a --delete --partial "$VETRO_AOSP_HOST:$VETRO_AOSP_WORK/out/" "$out/out/"
 (cd "$out/out" && shasum -a 256 -c --quiet SHA256SUMS)

@@ -6,7 +6,7 @@
 #   aosp/<version>/sources/...   (GPL sources, tools/aosp/gpl-sources.sh)
 # <version> = VETRO_AOSP_VERSION, otherwise
 # <AOSP tag>-<BUILD_ID>-<commit of guest/aosp and tools/aosp>, e.g.
-# android-15.0.0_r36-BP1A.250505.005.D1-1a2b3c4d.
+# android-15.0.0_r36-BP1A.250505.005.D1-1a2b3c4d (variants: -embed, -go after it).
 # Only our own, redistributable artifacts (AOSP Apache/GPL, microG Apache):
 # never Google's SDK image. An object already present with the same sha256
 # is not re-uploaded (idempotent); a different one under the same version is an
@@ -44,6 +44,15 @@ if [ -z "${VETRO_AOSP_VERSION:-}" ]; then
       fi ;;
   esac
   VETRO_AOSP_VERSION="${tag:-aosp}-${bid}-${rev}"
+  # Variant products (vetro_arm64_go, vetro_arm64_embed: ADR 0037, 0054) get
+  # their own version, suffixed with the variant: never mistaken for the
+  # default image built from the same commit.
+  product="$(sed -n 's/^product=//p' "$a/out/build-info.txt")"
+  case "$product" in
+    ""|vetro_arm64) ;;
+    vetro_arm64_*) VETRO_AOSP_VERSION="$VETRO_AOSP_VERSION-${product#vetro_arm64_}" ;;
+    *) echo "unknown product in build-info.txt: $product" >&2; exit 1 ;;
+  esac
 fi
 prefix="aosp/$VETRO_AOSP_VERSION"
 echo "version: $VETRO_AOSP_VERSION"

@@ -1,0 +1,17 @@
+// Vetro "embed" image (ADR 0054). In the vetro_arm64 Soong namespace (the
+// directory above).
+
+android_app {
+    // The embedded phone's HOME: one activity, no code (android.app.Activity
+    // from the framework, the manifest fixer adds hasCode="false"), the
+    // wallpaper behind it. The package name contains "launcher": the page and
+    // the snapshot tools recognise the home screen by the focused window
+    // (web/node/android.mjs, isHome). It replaces Launcher3QuickStep
+    // (overrides: main.mk's module-overrides drops it from the product).
+    name: "VetroEmbedHome",
+    manifest: "home/AndroidManifest.xml",
+    resource_dirs: ["home/res"],
+    sdk_version: "current",
+    product_specific: true,
+    overrides: ["Launcher3QuickStep"],
+}
