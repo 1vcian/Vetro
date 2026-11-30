@@ -22,10 +22,11 @@ use vetro_platform::virtio::GpuConfig;
 pub const PROFILE_VERSION: u64 = 1;
 
 /// The starter profiles, in menu order: (id, JSON).
-pub const STARTERS: [(&str, &str); 5] = [
+pub const STARTERS: [(&str, &str); 6] = [
     ("light", include_str!("../../../web/app/profiles/light.json")),
     ("default", include_str!("../../../web/app/profiles/default.json")),
     ("phone", include_str!("../../../web/app/profiles/phone.json")),
+    ("phone-light", include_str!("../../../web/app/profiles/phone-light.json")),
     ("small-phone", include_str!("../../../web/app/profiles/small-phone.json")),
     ("tablet", include_str!("../../../web/app/profiles/tablet.json")),
 ];
@@ -381,13 +382,14 @@ mod tests {
 
     /// The boot parameters each starter profile gives. The same strings are
     /// checked for the browser in tests/web/unit.mjs ("device profiles").
-    const EXPECTED: [(&str, &str); 5] = [
+    const EXPECTED: [(&str, &str); 6] = [
         ("light", "androidboot.lcd_density=180"),
         ("default", ""),
         (
             "phone",
             "androidboot.lcd_density=320 androidboot.serialno=VETROPHONE01 androidboot.hardware.sku=phone",
         ),
+        ("phone-light", "androidboot.serialno=VETROPHONE01 androidboot.hardware.sku=phone"),
         ("small-phone", "androidboot.serialno=VETROSMALL01 androidboot.hardware.sku=small-phone"),
         (
             "tablet",
@@ -436,6 +438,17 @@ mod tests {
         assert_eq!(p.width * 160 / p.density, d.width * 160 / d.density);
         assert_eq!(p.height * 160 / p.density, d.height * 160 / d.density);
         assert!(p.adb_commands().is_empty());
+    }
+
+    #[test]
+    fn light_phone_is_the_phone_layout_with_fewer_pixels() {
+        // Embedded phones (ADR 0052): the phone's dp size and identity, 56% of its pixels.
+        let p = starter("phone-light").unwrap();
+        let phone = starter("phone").unwrap();
+        assert_eq!((p.width, p.height, p.density, p.ram_mib), (540, 960, 240, 2048));
+        assert_eq!(p.width * 160 / p.density, phone.width * 160 / phone.density);
+        assert_eq!(p.height * 160 / p.density, phone.height * 160 / phone.density);
+        assert_eq!(p.adb_commands(), phone.adb_commands());
     }
 
     #[test]

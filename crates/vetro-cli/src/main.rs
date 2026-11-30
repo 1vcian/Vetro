@@ -101,7 +101,7 @@
 //! goes to stderr (`vetro-gl:`).
 //!
 //! Device profiles (M10, ADR 0035, `vetro_machine::profile`):
-//! `--profile=NAME` (a starter profile: `default`, `phone`, `small-phone`,
+//! `--profile=NAME` (a starter profile: `default`, `phone`, `phone-light`, `small-phone`,
 //! `tablet`) or `--profile=FILE` (a profile JSON file) sets the RAM (an
 //! explicit `--mem` wins), the scanout size of the virtio-gpu and, with
 //! `--boot-img`, adds the profile's `androidboot.*` parameters after

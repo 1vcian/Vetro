@@ -28,7 +28,7 @@ import { ANDROID_MACHINE, ANDROID_PARAMS } from './android.mjs';
 export const PROFILE_VERSION = 1;
 
 /** Profiles shipped with the app (web/app/profiles/<id>.json), in menu order. */
-export const STARTER_PROFILES = ['light', 'default', 'phone', 'small-phone', 'tablet'];
+export const STARTER_PROFILES = ['light', 'default', 'phone', 'phone-light', 'small-phone', 'tablet'];
 /**
  * The profile the app selects (ADR 0039): `light`, the image's layout at
  * 960x600. `default` stays the image's own machine (ANDROID_MACHINE,

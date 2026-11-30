@@ -766,6 +766,7 @@ test('device profiles: starters, boot parameters, adb commands, rejections (ADR 
     light: 'androidboot.lcd_density=180',
     default: '',
     phone: 'androidboot.lcd_density=320 androidboot.serialno=VETROPHONE01 androidboot.hardware.sku=phone',
+    'phone-light': 'androidboot.serialno=VETROPHONE01 androidboot.hardware.sku=phone',
     'small-phone': 'androidboot.serialno=VETROSMALL01 androidboot.hardware.sku=small-phone',
     tablet: 'androidboot.lcd_density=213 androidboot.serialno=VETROTABLET1 androidboot.hardware.sku=tablet',
   };
@@ -789,6 +790,8 @@ test('device profiles: starters, boot parameters, adb commands, rejections (ADR 
   eq(profileMachine(phone), { ...ANDROID_MACHINE, ramMiB: 2048, width: 720, height: 1280 }, 'phone machine');
   eq(profileAdbCommands(phone), ['cmd alarm set-timezone UTC', "settings put global device_name 'Vetro Phone'"], 'phone adb commands');
   eq(profileMachine(load('small-phone')).ramMiB, 1536, 'small phone RAM');
+  eq(profileMachine(load('phone-light')), { ...ANDROID_MACHINE, width: 540, height: 960 }, 'light phone machine (ADR 0052)');
+  eq(profileAdbCommands(load('phone-light')), profileAdbCommands(phone), 'light phone: the phone\'s identity');
   // What the guest reports, read back.
   const report = parseProfileReport('size=720x1280\ndensity=320\nserial=VETROPHONE01\nsku=phone\ntimezone=UTC\ndeviceName=Vetro Phone\n');
   eq(profileMismatches(phone, report), [], 'matching report');

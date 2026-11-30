@@ -14,7 +14,7 @@ on:
   # runs the Android jobs (from the prebuilt snapshot, and online) on that
   # commit. No differential run, no cold boot. Delete the branch afterwards.
   push:
-    branches: ["android-run/**"]
+    branches: ["android-run/**", "android-snapshot/**"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,7 +48,7 @@ jobs:
   # and profile: regenerate it (tools/aosp/prebuilt-snapshot.mjs
   # --profile=light, upload-snapshot.sh).
   android:
-    if: github.event.schedule != '0 4 * * 0'
+    if: github.event.schedule != '0 4 * * 0' && !startsWith(github.ref, 'refs/heads/android-snapshot/')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -106,7 +106,7 @@ jobs:
   # once more through Vetro Connect (relay/py/connect.py, ADR 0050), the
   # gateway users run: the system's Python, no dependencies.
   android-online:
-    if: github.event.schedule != '0 4 * * 0'
+    if: github.event.schedule != '0 4 * * 0' && !startsWith(github.ref, 'refs/heads/android-snapshot/')
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -161,7 +161,7 @@ jobs:
   # notices (readable without signing in), everything else in the artifact.
   # Measurements only: slow is not red, a path that does not finish is.
   live-path:
-    if: github.event.schedule != '0 4 * * 0'
+    if: github.event.schedule != '0 4 * * 0' && !startsWith(github.ref, 'refs/heads/android-snapshot/')
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     # One job per variant of the app's address (measurement knobs such as
@@ -254,4 +254,52 @@ jobs:
           path: |
             target/aosp/*.png
             target/aosp/chrome-measurements.json
+          if-no-files-found: ignore
+
+  # A prebuilt snapshot for a device profile (ADR 0031, 0052) made on a hosted
+  # runner when the build VM is off: pushing android-snapshot/<profile> cold
+  # boots that starter profile in headless Chrome (tools/aosp/prebuilt-chrome.mjs:
+  # settle, warm-up, compaction) and attaches <key>.snap and <key>.json to a
+  # prerelease `snapshot-<profile>-<key>`. The owner downloads them and
+  # publishes them on R2 with tools/aosp/upload-snapshot.sh (no R2 credentials
+  # in CI). Delete the branch afterwards.
+  android-snapshot:
+    if: startsWith(github.ref, 'refs/heads/android-snapshot/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - name: Cold boot in Chrome and the snapshot
+        run: |
+          set -o pipefail
+          profile="${GITHUB_REF#refs/heads/android-snapshot/}"
+          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
+      - name: Prerelease with the snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          profile="${GITHUB_REF#refs/heads/android-snapshot/}"
+          info=$(ls target/aosp/prebuilt-chrome/*.json)
+          key=$(basename "$info" .json)
+          gh release create "snapshot-$profile-$key" --prerelease --target "$GITHUB_SHA" \
+            --title "Prebuilt snapshot: $profile ($key)" \
+            --notes "Made by the android-snapshot job for upload to R2 (tools/aosp/upload-snapshot.sh). Not a Vetro release." \
+            "$info" "${info%.json}.snap"
+          echo "::notice title=Prebuilt snapshot::$profile $key $(wc -c < "${info%.json}.snap") bytes"
+      - if: always()
+        run: |
+          [ -s snapshot.log ] && echo "::notice title=snapshot.log::$(grep -vE '^\s*$' snapshot.log | tail -n 40 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-snapshot
+          path: target/aosp/prebuilt-chrome/*.png
           if-no-files-found: ignore

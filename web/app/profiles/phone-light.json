@@ -1,0 +1,11 @@
+{
+  "vetroProfile": 1,
+  "id": "phone-light",
+  "name": "Light phone",
+  "description": "The phone in portrait with fewer pixels: 540 x 960 at 240 dpi, the same 360 x 640 dp layout as the phone profile with 56% of its pixels to draw, 2 GiB of RAM. The profile of embedded phones (?embed=1); a ready-made home screen snapshot is published for it.",
+  "screen": { "width": 540, "height": 960, "density": 240 },
+  "ramMiB": 2048,
+  "locale": "en-US",
+  "timezone": "UTC",
+  "device": { "name": "Vetro Phone", "serial": "VETROPHONE01", "sku": "phone" }
+}

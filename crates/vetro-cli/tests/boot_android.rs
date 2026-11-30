@@ -201,7 +201,7 @@ fn profile_option_messages() {
     let (code, err) = run(&["--profile=nope", "--boot-img=/nonexistent/boot.img"]);
     assert_eq!(code, Some(2));
     assert!(
-        err.contains("nope: not a starter profile (light, default, phone, small-phone, tablet)"),
+        err.contains("nope: not a starter profile (light, default, phone, phone-light, small-phone, tablet)"),
         "{err}"
     );
     let dir = std::env::temp_dir().join(format!("vetro-profile-cli-{}", std::process::id()));
