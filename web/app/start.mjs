@@ -7,5 +7,16 @@
 // another host into this origin.
 const gateway = new URLSearchParams(location.search).get('gateway');
 const local = /^#local=[\w-]{16,}$/.test(location.hash) && /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(gateway ?? '');
-if (local) await import(new URL('/machine/app/main.mjs', gateway).href);
-else await import('./main.mjs');
+if (!local) await import('./main.mjs');
+else {
+  try {
+    // Chrome asks once whether this site may reach this computer (the
+    // `loopback-network` permission); a fetch waits for the answer.
+    await fetch(new URL('/health', gateway), {cache: 'no-store'});
+    await import(new URL('/machine/app/main.mjs', gateway).href);
+  } catch {
+    document.querySelector('#progress-text').textContent =
+      'Vetro cannot reach Vetro Connect on this computer. Check that Connect is running, allow this site to access ' +
+      'this computer (the icon at the left of the address bar, "Local network access"), then reload the page.';
+  }
+}
