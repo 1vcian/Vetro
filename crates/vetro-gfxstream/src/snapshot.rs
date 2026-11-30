@@ -1254,8 +1254,8 @@ fn rebuild(
             // since linking; that must not alter the resumed executable.
             let mut temporary = Vec::new();
             for (ty, source) in &p.linked_shaders {
-                let id = gl.next_id;
                 gl.next_id += 1;
+                let id = gl.next_id;
                 create(Kind::Shader, id, *ty);
                 o.op_blob(Code::ShaderSource, &[id], glsl::rewrite_for_webgl(source).as_bytes());
                 o.op(Code::CompileShader, &[id]);
