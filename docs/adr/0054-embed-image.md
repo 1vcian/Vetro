@@ -59,8 +59,21 @@ default; embedded pages select them with `manifest=`.
      snapshot pipeline then opens and pins the app as today.
    Without Launcher3 there is no recents provider
    (`config_recentsComponentName` names Launcher3's QuickStep): SystemUI's
-   overview proxy retries its bind with backoff and the Recents button does
-   nothing. With the app pinned, recents is locked anyway.
+   overview proxy retries its bind with backoff. **Open issue (measured):
+   without Launcher3 there is no navigation bar.** In bp1a,
+   `com.android.wm.shell.enable_taskbar_on_phones` and
+   `enable_taskbar_navbar_unification` are ENABLED and READ_ONLY
+   (`build/release/aconfig/bp1a`), so SystemUI's
+   `NavigationBarControllerImpl.supportsTaskbar()` is true even on a phone
+   and the 3-button bar is drawn by Launcher3's taskbar; with no Launcher3
+   the guest shows the status bar only, and in portrait (where the embedded
+   page shows no buttons of its own, ADR 0052) the visitor has no Back.
+   To decide before publishing: (a) the embedded page shows its Back/Home
+   strip in portrait too when the image has no navigation bar (no image
+   change); (b) a `frameworks/base` patch making `supportsTaskbar()` false
+   when `ro.vetro.image=embed`, so SystemUI draws its own 3-button bar (one
+   rebuild, the default image's behaviour unchanged); (c) keep
+   Launcher3QuickStep for the taskbar only (gives back most of the gain).
 3. **microG: kept.** Catalog and third-party apps may need it (push,
    location, the Play services checks many apps do at start: without it
    some show a dialog or exit). The cost is ~211 MB RSS when it runs. Making
@@ -74,8 +87,10 @@ default; embedded pages select them with `manifest=`.
    DeskClock (boot and alarm receivers), Gallery2, Contacts, and
    SettingsIntelligence (Settings' search), plus Launcher3QuickStep
    (overridden by the home). The stopped-state list is replaced by an empty
-   one: Settings also starts "stopped", so its boot receivers (battery usage
-   jobs, initialisation) do not run until something opens it. Kept:
+   one, meant to start Settings "stopped" too. Measured: it has no effect
+   (Settings runs as the shared system uid, `stopped=false` after first boot,
+   and its process starts for `SettingsInitialize`'s broadcast); to be
+   dropped in the next build. Kept:
    SystemUI (status and navigation bars, wallpaper, the pinning UI),
    Settings (apps open its screens for permissions and app details; an
    `ActivityNotFoundException` would crash them), PackageInstaller,
@@ -87,9 +102,40 @@ default; embedded pages select them with `manifest=`.
    they can still be switched on at boot with `androidboot.vetro.profile=go`).
 
 ## Results
-To be measured: images and `super.img` against vetro_arm64 (build VM), then
-the `phone-light` app-only snapshot with `manifest=` (the `android-snapshot`
-job).
+Build `b036478` (`vetro_arm64_embed`, incremental on the build VM: 6 min)
+against the published `f08b79e` (identical guest sources). App
+directories: 50 → 41 APKs (−10 removed, +VetroEmbedHome).
+
+| | f08b79e | embed b036478 |
+|---|---|---|
+| system.img | 737.9 MB | 733.2 MB |
+| system_ext.img | 342.7 MB | 295.5 MB |
+| product.img | 341.9 MB | 320.3 MB |
+| vendor.img | 132.8 MB | 132.8 MB |
+| super.img (sparse) | 1557.2 MB | 1483.9 MB (−73 MB) |
+
+QEMU 10 on the build VM, the `phone-light` machine (one vCPU, 2 GiB,
+540x960 at 240 dpi), first boot, both images side by side,
+`qemu-vm.sh idle` (10 min settle, 120 s window):
+
+| | f08b79e | embed |
+|---|---|---|
+| `boot_completed` (guest s) | 412 | 391 |
+| home focused (guest s) | 658 (Launcher3) | 464 (−194 s) |
+| RAM used (MemTotal − MemAvailable) | 879 MiB | 808 MiB (−71) |
+| anonymous memory | 399 MiB | 350 MiB (−49) |
+| PSS, user space | 990 MiB | 907 MiB (−83) |
+| system_server / systemui PSS | 202 / 144 MiB | 173 / 148 MiB |
+| home PSS | 88 MiB (launcher3) | 26 MiB (it.vetro.launcher) |
+| idle at +10 min | 89.1% | 85.4% |
+| packages | 102 | 93 |
+
+The home draws the wallpaper (194 colours on the 16-pixel grid, the page
+needs 40) and `isHome` matches it. An APK installed with adb, opened and
+pinned (`am task lock`): `mLockTaskModeState=PINNED`, Home ignored while
+pinned. The idle difference is within run-to-run noise (the embed run's
+window had the sampler at 3.8%). Still to measure: the `phone-light`
+app-only snapshot in Chrome with `manifest=` (the `android-snapshot` job).
 
 ## Consequences
 - A third image line to build and publish per AOSP change, used only by

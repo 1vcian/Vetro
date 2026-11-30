@@ -231,8 +231,35 @@ Go profile, two switchable parts:
   without its power-save exemption). Published as its own version, never as
   the site's default.
 
+## Embed image
+Product `vetro_arm64_embed` (`vetro_arm64_embed-bp1a-userdebug`,
+`vetro_arm64_embed.mk` + `embed/embed.mk`, ADR 0054), for embedded phones
+(ADR 0052) that show one pinned app:
+- `VetroEmbedHome` (`embed/Android.bp`, package `it.vetro.launcher`): the
+  HOME, one code-free direct-boot-aware activity (`android.app.Activity`)
+  showing the wallpaper; overrides `Launcher3QuickStep`. The package name
+  contains "launcher" so `isHome` (`web/node/android.mjs`) and
+  `remote/idle.sh` recognise it;
+- `VetroEmbedRemovals` (`Android.mk`): `LOCAL_OVERRIDES_MODULES` of
+  ThemePicker, WallpaperCropper, StorageManager, AvatarPicker, MusicFX,
+  DeskClock, Gallery2, Contacts, SettingsIntelligence and
+  `initial-package-stopped-states-vetro.xml`, replaced by
+  `initial-package-stopped-states-vetro-embed.xml` (empty: Settings starts
+  stopped too);
+- `ro.vetro.image=embed` in product/etc/build.prop.
+Known gap (ADR 0054): in bp1a the 3-button navigation bar on phones is
+Launcher3's taskbar (READ_ONLY `enable_taskbar_on_phones`), so this image
+has none until the decision recorded there is taken.
+Same `PRODUCT_DEVICE` as vetro_arm64: one product directory on the build
+VM; `remote/pack.sh` refuses it if the product last built there is not the
+lunch target's (`VETRO_AOSP_LUNCH`, passed by `fetch.sh`), and writes
+`product=` to `build-info.txt`. `upload.sh` suffixes variant versions
+(`…-<vetro_rev>-embed`). Published as its own version, never as the site's
+default; embedded pages and snapshots select it with `manifest=`.
+
 ## R2
-`aosp/<version>/` with `<version>` = `<tag>-<BUILD_ID>-<vetro_rev>`: the five
+`aosp/<version>/` with `<version>` = `<tag>-<BUILD_ID>-<vetro_rev>` (plus
+`-<variant>` for `vetro_arm64_<variant>` products): the five
 images, `build-info.txt`, `SHA256SUMS`, `manifest.json` (`version`,
 `base_url`, `files[]` with `path`, `size`, `sha256`) and `sources/` (GPL
 sources, README). Public URL: `R2_PUBLIC_URL` + key.
