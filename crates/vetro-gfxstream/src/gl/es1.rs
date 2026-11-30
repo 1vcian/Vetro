@@ -896,6 +896,48 @@ pub fn sources(key: u128) -> (String, String) {
     (vs, fs)
 }
 
+/// The value of uniform `i` (`UNIFORMS` order) for the state `e`, as words.
+fn uniform_value(e: &Es1, i: usize) -> Vec<u32> {
+    let top = |k: usize| e.stacks[k].last().copied().unwrap_or(IDENTITY);
+    let words = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<u32>>();
+    let per_light =
+        |f: &dyn Fn(&Light) -> [f32; 4]| words(&e.lights.iter().flat_map(f).collect::<Vec<f32>>());
+    let m = &e.material;
+    match i {
+        0 => words(&mat_mul(&top(1), &top(0))),
+        1 => words(&top(0)),
+        2 | 3 => words(&top(i)),
+        4 | 5 => words(&e.env_color[i - 4]),
+        6 => words(&[e.alpha_ref]),
+        7 => words(&e.fog_color),
+        8 => words(&e.fog_params),
+        9 => words(&[e.point_size]),
+        10 => vec![0],
+        11 => vec![1],
+        12 => words(&normal_matrix(&top(0))),
+        13 => per_light(&|l| l.ambient),
+        14 => per_light(&|l| l.diffuse),
+        15 => per_light(&|l| l.specular),
+        16 => per_light(&|l| l.position),
+        17 => per_light(&|l| [l.spot_dir[0], l.spot_dir[1], l.spot_dir[2], l.spot_exp]),
+        18 => per_light(&|l| {
+            let cut = if l.spot_cutoff >= 180.0 { -2.0 } else { l.spot_cutoff.to_radians().cos() };
+            [l.atten[0], l.atten[1], l.atten[2], cut]
+        }),
+        19 => words(&m.ambient),
+        20 => words(&m.diffuse),
+        21 => words(&m.specular),
+        22 => words(&m.emission),
+        23 => words(&[m.shininess]),
+        24 => words(&m.model_ambient),
+        25 | 26 => {
+            let c = &e.combine[i - 25];
+            words(&[c.rgb_scale, c.alpha_scale, 0.0, 0.0])
+        }
+        _ => words(&e.clip),
+    }
+}
+
 // ---- the ES1 → GLES2 opcode map ----
 
 /// For each ES1 opcode, the GLES2 opcode with the same name (or the name
@@ -1945,45 +1987,6 @@ impl Gl {
         let sprite: [bool; UNITS] = std::array::from_fn(|u| e.point_sprite && e.coord_replace[u]);
         let combine: [u64; UNITS] = std::array::from_fn(|u| e.combine[u].bits());
         let k = key(units, alpha, fog, lit, sprite, combine, e.clip_on);
-        let mv = e.stacks[0].last().copied().unwrap_or(IDENTITY);
-        let p = e.stacks[1].last().copied().unwrap_or(IDENTITY);
-        let tm: [Mat; UNITS] = std::array::from_fn(|u| e.stacks[2 + u].last().copied().unwrap_or(IDENTITY));
-        let words = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<u32>>();
-        let per_light =
-            |f: &dyn Fn(&Light) -> [f32; 4]| words(&e.lights.iter().flat_map(f).collect::<Vec<f32>>());
-        let values: [Vec<u32>; UNIFORMS.len()] = [
-            words(&mat_mul(&p, &mv)),
-            words(&mv),
-            words(&tm[0]),
-            words(&tm[1]),
-            words(&e.env_color[0]),
-            words(&e.env_color[1]),
-            words(&[e.alpha_ref]),
-            words(&e.fog_color),
-            words(&e.fog_params),
-            words(&[e.point_size]),
-            vec![0],
-            vec![1],
-            words(&normal_matrix(&mv)),
-            per_light(&|l| l.ambient),
-            per_light(&|l| l.diffuse),
-            per_light(&|l| l.specular),
-            per_light(&|l| l.position),
-            per_light(&|l| [l.spot_dir[0], l.spot_dir[1], l.spot_dir[2], l.spot_exp]),
-            per_light(&|l| {
-                let cut = if l.spot_cutoff >= 180.0 { -2.0 } else { l.spot_cutoff.to_radians().cos() };
-                [l.atten[0], l.atten[1], l.atten[2], cut]
-            }),
-            words(&m.ambient),
-            words(&m.diffuse),
-            words(&m.specular),
-            words(&m.emission),
-            words(&[m.shininess]),
-            words(&m.model_ambient),
-            words(&[e.combine[0].rgb_scale, e.combine[0].alpha_scale, 0.0, 0.0]),
-            words(&[e.combine[1].rgb_scale, e.combine[1].alpha_scale, 0.0, 0.0]),
-            words(&e.clip),
-        ];
         let program = e.programs.get(&k).map(|p| p.name);
         let name = match program {
             Some(n) => n,
@@ -1996,14 +1999,24 @@ impl Gl {
         if self.ctx(t).is_some_and(|c| c.state.program != host) {
             self.g2(t, g::glUseProgram, &[Arg::S(u64::from(name))]);
         }
-        let Some(prog) = self.es1(t).and_then(|e| e.programs.get(&k)).cloned() else { return };
-        let mut last = prog.last.clone();
-        last.resize(UNIFORMS.len(), Vec::new());
-        for (i, v) in values.iter().enumerate() {
-            let loc = prog.locs.get(i).copied().unwrap_or(-1);
-            if loc < 0 || last[i] == *v {
+        // Only the uniforms the program has, and only those that changed.
+        let Some(e) = self.es1(t) else { return };
+        let Some(prog) = e.programs.get(&k) else { return };
+        let mut changed: Vec<(usize, i32, Vec<u32>)> = Vec::new();
+        for (i, &loc) in prog.locs.iter().enumerate().take(UNIFORMS.len()) {
+            if loc < 0 {
                 continue;
             }
+            let v = uniform_value(e, i);
+            if prog.last.get(i) != Some(&v) {
+                changed.push((i, loc, v));
+            }
+        }
+        if changed.is_empty() {
+            return;
+        }
+        for (i, loc, v) in &changed {
+            let (i, loc) = (*i, *loc);
             let data: Vec<u8> = v.iter().flat_map(|w| w.to_le_bytes()).collect();
             let loc_arg = Arg::S(u64::from(loc as u32));
             match UNIFORMS[i].1 {
@@ -2014,10 +2027,12 @@ impl Gl {
                 U::I => self.g2(t, g::glUniform1i, &[loc_arg, Arg::S(u64::from(v[0]))]),
                 U::F => self.g2(t, g::glUniform1fv, &[loc_arg, Arg::S(1), Arg::In(&data)]),
             };
-            last[i] = v.clone();
         }
         if let Some(p) = self.es1_mut(t).and_then(|e| e.programs.get_mut(&k)) {
-            p.last = last;
+            p.last.resize(UNIFORMS.len(), Vec::new());
+            for (i, _, v) in changed {
+                p.last[i] = v;
+            }
         }
     }
 
