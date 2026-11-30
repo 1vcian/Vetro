@@ -326,6 +326,9 @@ pub fn scene_expected() -> Vec<u8> {
 /// kept what was drawn before the swap (EGL_SWAP_BEHAVIOR_PRESERVED).
 pub fn scene_redraw(gu: &mut Guest) -> Vec<u8> {
     let n = SCENE_SIZE;
+    // The checked-in version-2 scene predates the index buffer. Keep its
+    // original array draw while exercising restored indices for new scenes.
+    let indexed = gu.gfx.gl.ctxs.values().any(|c| c.vao_elements.get(&c.state.vao).is_some_and(|id| *id != 0));
     let c = |x: f32| V::S(u64::from(x.to_bits()));
     let quad: Vec<u8> =
         [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0].iter().flat_map(|x| x.to_bits().to_le_bytes()).collect();
@@ -339,7 +342,11 @@ pub fn scene_redraw(gu: &mut Guest) -> Vec<u8> {
         g::glVertexAttribPointerData,
         &[V::S(0), V::S(2), V::S(0x1406), V::S(0), V::S(8), V::B(&quad), V::S(32)],
     ));
-    s.extend(call(g::glDrawElementsOffset, &[V::S(5), V::S(4), V::S(0x1403), V::S(0)]));
+    if indexed {
+        s.extend(call(g::glDrawElementsOffset, &[V::S(5), V::S(4), V::S(0x1403), V::S(0)]));
+    } else {
+        s.extend(call(g::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    }
     // The scene's only window surface (also after a restore).
     let surf = *gu.gfx.gl.surfaces.keys().next().expect("the scene's window surface");
     s.extend(call(rc::rcFlushWindowColorBufferAsync, &[V::S(u64::from(surf))]));
