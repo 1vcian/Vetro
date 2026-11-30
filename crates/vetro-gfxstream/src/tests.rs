@@ -630,3 +630,25 @@ fn opengl_es1_scalar_tex_env_sets_combine() {
     assert!(e.clip_on && (e.clip[3] - 32.0).abs() < 1e-5, "{:?}", e.clip);
     assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
 }
+
+/// A gfxstream snapshot written by the version-2 code (every prebuilt
+/// snapshot published before ADR 0053, and visitors' saved phones) still
+/// restores, and the guest goes on drawing with its old program, texture
+/// alias and vertex array. Made at commit acfc2f7~1 by saving
+/// `guest::scene` with the null executor.
+#[test]
+fn a_version_2_snapshot_still_restores() {
+    let bytes = include_bytes!("../tests/fixtures/scene-snapshot-v2.bin");
+    assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 2, "the fixture is version 2");
+    let (mut gu, log) = guest();
+    gu.gfx.restore_state(&mut vetro_snapshot::Reader::new(bytes)).unwrap();
+    let progs: Vec<u32> = gu.gfx.gl.shares.values().flat_map(|s| s.programs.values().map(|p| p.id)).collect();
+    assert!(!progs.is_empty());
+    crate::guest::scene_redraw(&mut gu);
+    let o = ops(&log);
+    for id in &progs {
+        assert!(o.iter().any(|(c, a)| *c == Code::LinkProgram && a == &[*id]), "program {id} relinked");
+    }
+    assert!(o.iter().any(|(c, _)| *c == Code::DrawArrays), "the guest draws again");
+    assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
+}
