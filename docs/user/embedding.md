@@ -5,6 +5,9 @@ real phone that runs in their browser, with nothing to install. Nothing
 runs on your server or on Vetro's: the phone is emulated on the visitor's
 computer.
 
+See it working on the [live demo](https://1vcian.me/Vetro/live/), which
+also writes the snippet for the app you pick.
+
 ## The snippet
 
 ```html

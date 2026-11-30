@@ -14,6 +14,8 @@
 #                              starts the phone at once), what Vetro is, links
 #                              to docs/, the source, Vetro Connect and support
 #   app/, node/                web/app and web/node (the app imports ../node/)
+#   live/                      the live demo (web/site/live): the embedded phone
+#                              started on request, and the snippet (ADR 0052)
 #   docs/                      the user guide, docs/user/*.md as HTML
 #                              (tools/pages/markdown.mjs), with its images
 #   app/android-prebuilt.json  the prebuilt Android snapshot for this
@@ -138,6 +140,8 @@ EOF
 # from another site. Its relative links are the site's layout above.
 cp "$root/web/site/index.html" "$root/web/site/phone-home.jpg" "$out/"
 mkdir -p "$out/img" && cp "$root/web/site/img/"*.png "$out/img/"
+# The live demo (ADR 0052): the embedded phone and its snippet.
+mkdir -p "$out/live" && cp "$root/web/site/live/index.html" "$out/live/"
 {
   echo '<!doctype html><meta charset="utf-8"><title>Vetro - sources</title><h1>GPL sources</h1><pre>'
   sed 's/&/\&amp;/g; s/</\&lt;/g' "$src/README"
