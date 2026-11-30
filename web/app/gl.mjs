@@ -81,6 +81,10 @@ export class WebGlExecutor {
     this.readFbo = gl.createFramebuffer();
     this.rbSizes = new Map();
     this.texSizes = new Map();
+    this.bufferBindings = new Map();
+    this.vao = 0;
+    this.vaoElements = new Map();
+    this.elementBuffers = new Map();
     this.stats = { batches: 0, ops: 0, frames: 0, errors: 0 };
     this.log = [];
     const vs = this.#compile(gl.VERTEX_SHADER, BLIT_VS);
@@ -180,6 +184,15 @@ export class WebGlExecutor {
           }
           case O.Delete: {
             const kind = KIND[w[a]], id = w[a + 1], x = this.objs[id];
+            if (kind === 'buffer') {
+              gl.deleteBuffer(this.elementBuffers.get(id)?.buffer ?? null);
+              this.elementBuffers.delete(id);
+              for (const [target, bound] of this.bufferBindings) if (bound === id) this.bufferBindings.set(target, 0);
+              if (this.vaoElements.get(this.vao) === id) this.vaoElements.set(this.vao, 0);
+            } else if (kind === 'vertexArray') {
+              this.vaoElements.delete(id);
+              if (this.vao === id) this.vao = 0;
+            }
             if (x) {
               const del = { texture: 'deleteTexture', buffer: 'deleteBuffer', framebuffer: 'deleteFramebuffer',
                 renderbuffer: 'deleteRenderbuffer', shader: 'deleteShader', program: 'deleteProgram',
@@ -220,9 +233,18 @@ export class WebGlExecutor {
           case O.BindTexture: gl.bindTexture(w[a], this.#obj(w[a + 1])); break;
           case O.BindSampler: gl.bindSampler(w[a], this.#obj(w[a + 1])); break;
           case O.UseProgram: gl.useProgram(this.#obj(w[a])); this.program = w[a]; break;
-          case O.BindVertexArray: gl.bindVertexArray(this.#obj(w[a])); break;
-          case O.BindBuffer: gl.bindBuffer(w[a], this.#obj(w[a + 1])); break;
+          case O.BindVertexArray: gl.bindVertexArray(this.#obj(w[a])); this.vao = w[a]; break;
+          case O.BindBuffer:
+            if (w[a] === GL.ELEMENT_ARRAY_BUFFER) {
+              this.vaoElements.set(this.vao, w[a + 1]);
+              gl.bindBuffer(w[a], this.#elementBuffer(w[a + 1])?.buffer ?? null);
+            } else {
+              this.bufferBindings.set(w[a], w[a + 1]);
+              gl.bindBuffer(w[a], this.#obj(w[a + 1]));
+            }
+            break;
           case O.BindBufferRange:
+            this.bufferBindings.set(w[a], w[a + 2]);
             if (w[a + 4] === 0) gl.bindBufferBase(w[a], w[a + 1], this.#obj(w[a + 2]));
             else gl.bindBufferRange(w[a], w[a + 1], this.#obj(w[a + 2]), w[a + 3], w[a + 4]);
             break;
@@ -238,19 +260,28 @@ export class WebGlExecutor {
           case O.ClearBufferfv: gl.clearBufferfv(w[a], i32[a + 1], f32s(w[a + 2], w[a + 3])); break;
           case O.ClearBufferfi: gl.clearBufferfi(w[a], i32[a + 1], f[a + 2], i32[a + 3]); break;
           case O.DrawArrays: gl.drawArrays(w[a], i32[a + 1], i32[a + 2]); break;
-          case O.DrawElements: gl.drawElements(w[a], i32[a + 1], w[a + 2], w[a + 3]); break;
+          case O.DrawElements: this.#syncElements(); gl.drawElements(w[a], i32[a + 1], w[a + 2], w[a + 3]); break;
           case O.DrawArraysInstanced: gl.drawArraysInstanced(w[a], i32[a + 1], i32[a + 2], i32[a + 3]); break;
-          case O.DrawElementsInstanced: gl.drawElementsInstanced(w[a], i32[a + 1], w[a + 2], w[a + 3], i32[a + 4]); break;
-          case O.DrawRangeElements: gl.drawRangeElements(w[a], w[a + 1], w[a + 2], i32[a + 3], w[a + 4], w[a + 5]); break;
+          case O.DrawElementsInstanced: this.#syncElements(); gl.drawElementsInstanced(w[a], i32[a + 1], w[a + 2], w[a + 3], i32[a + 4]); break;
+          case O.DrawRangeElements: this.#syncElements(); gl.drawRangeElements(w[a], w[a + 1], w[a + 2], i32[a + 3], w[a + 4], w[a + 5]); break;
           case O.BufferData: {
             // target, size, blob, usage
             const len = w[a + 3];
-            if (len) gl.bufferData(w[a], bytes(w[a + 2], len), w[a + 4]);
-            else gl.bufferData(w[a], w[a + 1], w[a + 4]);
+            this.#bufferCall(w[a], (target) => gl.bufferData(target, len ? bytes(w[a + 2], len) : w[a + 1], w[a + 4]), true);
             break;
           }
-          case O.BufferSubData: gl.bufferSubData(w[a], w[a + 1], bytes(w[a + 2], w[a + 3])); break;
-          case O.CopyBufferSubData: gl.copyBufferSubData(w[a], w[a + 1], w[a + 2], w[a + 3], w[a + 4]); break;
+          case O.BufferSubData: this.#bufferCall(w[a], (target) => gl.bufferSubData(target, w[a + 1], bytes(w[a + 2], w[a + 3])), true); break;
+          case O.CopyBufferSubData: {
+            const read = gl.getParameter(gl.COPY_READ_BUFFER_BINDING), write = gl.getParameter(gl.COPY_WRITE_BUFFER_BINDING);
+            const dst = this.#boundBuffer(w[a + 1]);
+            gl.bindBuffer(gl.COPY_READ_BUFFER, this.#obj(this.#boundBuffer(w[a])));
+            gl.bindBuffer(gl.COPY_WRITE_BUFFER, this.#obj(dst));
+            gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.COPY_WRITE_BUFFER, w[a + 2], w[a + 3], w[a + 4]);
+            gl.bindBuffer(gl.COPY_READ_BUFFER, read);
+            gl.bindBuffer(gl.COPY_WRITE_BUFFER, write);
+            this.#bufferChanged(dst);
+            break;
+          }
           case O.TexImage2D: {
             const [t, lv, ifmt, wd, ht, b, fmt, ty, pbo, off, len] = w.subarray(a, a + 11);
             if (pbo) gl.texImage2D(t, lv, ifmt, wd, ht, b, fmt, ty, pbo - 1);
@@ -380,26 +411,35 @@ export class WebGlExecutor {
             gl.bufferData(GL.ELEMENT_ARRAY_BUFFER, bytes(off, len), GL.STREAM_DRAW);
             if (inst) gl.drawElementsInstanced(w[a], i32[a + 1], w[a + 2], 0, i32[a + 3]);
             else gl.drawElements(w[a], i32[a + 1], w[a + 2], 0);
-            gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, this.#obj(restore));
+            gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, this.#elementBuffer(restore)?.buffer ?? null);
             break;
           }
           case O.BeginQuery: gl.beginQuery(w[a], this.#obj(w[a + 1])); break;
           case O.EndQuery: gl.endQuery(w[a]); break;
           case O.BeginTransformFeedback: gl.beginTransformFeedback(w[a]); break;
-          case O.EndTransformFeedback: gl.endTransformFeedback(); break;
-          case O.PauseTransformFeedback: gl.pauseTransformFeedback(); break;
+          case O.EndTransformFeedback:
+            gl.endTransformFeedback();
+            for (const entry of this.elementBuffers.values()) entry.dirty = true;
+            break;
+          case O.PauseTransformFeedback:
+            gl.pauseTransformFeedback();
+            for (const entry of this.elementBuffers.values()) entry.dirty = true;
+            break;
           case O.ResumeTransformFeedback: gl.resumeTransformFeedback(); break;
           case O.Flush: gl.flush(); break;
           case O.Finish: break; // WebGL's finish would only stall; results are read explicitly
           case O.ReadPixels: {
             const [x, y, wd, ht, fmt, ty, pbo, len] = w.subarray(a, a + 8);
-            if (pbo) gl.readPixels(x, y, wd, ht, fmt, ty, pbo - 1);
+            if (pbo) {
+              gl.readPixels(x, y, wd, ht, fmt, ty, pbo - 1);
+              this.#bufferChanged(this.#boundBuffer(GL.PIXEL_PACK_BUFFER));
+            }
             else { gl.readPixels(x, y, wd, ht, fmt, ty, pixelArray(ty, out.subarray(o, o + len))); o += len; }
             break;
           }
           case O.GetBufferSubData: {
             const [t, off, len] = w.subarray(a, a + 3);
-            gl.getBufferSubData(t, off, out.subarray(o, o + len));
+            this.#bufferCall(t, (target) => gl.getBufferSubData(target, off, out.subarray(o, o + len)));
             o += len;
             break;
           }
@@ -442,6 +482,7 @@ export class WebGlExecutor {
           case O.BufferUpload: {
             const [id, element, usage, off, len] = w.subarray(a, a + 5);
             this.#withBuffer(id, element, (t) => gl.bufferData(t, bytes(off, len), usage));
+            this.#bufferChanged(id);
             break;
           }
           default: this.#warn(`unknown op ${code}`);
@@ -475,6 +516,9 @@ export class WebGlExecutor {
     this.program = 0;
     this.rbSizes.clear();
     this.texSizes.clear();
+    for (const { buffer } of this.elementBuffers.values()) gl.deleteBuffer(buffer);
+    this.elementBuffers.clear();
+    this.vaoElements.clear();
     this.#resetState();
   }
 
@@ -491,6 +535,8 @@ export class WebGlExecutor {
     gl.useProgram(null);
     this.program = 0;
     gl.bindVertexArray(null);
+    this.vao = 0;
+    this.bufferBindings.clear();
     for (const t of [GL.ARRAY_BUFFER, 0x8F36, 0x8F37, GL.PIXEL_PACK_BUFFER, GL.PIXEL_UNPACK_BUFFER, 0x8A11, 0x8C8E]) gl.bindBuffer(t, null);
     gl.bindFramebuffer(GL.FRAMEBUFFER, null);
     gl.bindRenderbuffer(GL.RENDERBUFFER, null);
@@ -520,24 +566,70 @@ export class WebGlExecutor {
     if (pbo) gl.bindBuffer(GL.PIXEL_PACK_BUFFER, pbo);
   }
 
-  /** Runs `f(target)` with buffer `id` bound (element buffers through a scratch vertex array, WebGL keeps them there). */
+  #boundBuffer(target) {
+    return target === GL.ELEMENT_ARRAY_BUFFER ? this.vaoElements.get(this.vao) ?? 0 : this.bufferBindings.get(target) ?? 0;
+  }
+
+  #elementBuffer(id) {
+    if (!id) return null;
+    let entry = this.elementBuffers.get(id);
+    if (!entry) {
+      entry = { buffer: this.gl.createBuffer(), dirty: true };
+      this.elementBuffers.set(id, entry);
+    }
+    return entry;
+  }
+
+  #bufferChanged(id) {
+    const entry = this.elementBuffers.get(id);
+    if (entry) entry.dirty = true;
+  }
+
+  #bufferCall(target, f, write = false) {
+    const id = this.#boundBuffer(target);
+    if (target === GL.ELEMENT_ARRAY_BUFFER) this.#withBuffer(id, true, f);
+    else f(target);
+    if (write) {
+      const entry = this.elementBuffers.get(id);
+      if (entry && !entry.dirty) {
+        // CPU uploads can update both copies directly; avoid another GPU
+        // readback when a dynamic index buffer is reused on the next frame.
+        const gl = this.gl, prev = gl.getParameter(gl.COPY_WRITE_BUFFER_BINDING);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, entry.buffer);
+        f(gl.COPY_WRITE_BUFFER);
+        gl.bindBuffer(gl.COPY_WRITE_BUFFER, prev);
+      } else this.#bufferChanged(id);
+    }
+  }
+
+  #syncElements() {
+    const id = this.vaoElements.get(this.vao) ?? 0;
+    const entry = this.#elementBuffer(id);
+    if (!entry?.dirty) return;
+    const gl = this.gl;
+    // GLES permits uploading indices through ARRAY_BUFFER (Chromium does so),
+    // but WebGL permanently separates element buffers from other buffer data.
+    // Keep one canonical buffer and refresh its element copy only after writes.
+    // WebGL also forbids copyBufferSubData across those types, requiring this
+    // readback; static indices incur it once, not once per draw or frame.
+    this.#withBuffer(id, false, (target) => {
+      const size = gl.getBufferParameter(target, gl.BUFFER_SIZE);
+      const data = new Uint8Array(size);
+      if (size) gl.getBufferSubData(target, 0, data);
+      gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, entry.buffer);
+      gl.bufferData(GL.ELEMENT_ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    });
+    entry.dirty = false;
+  }
+
+  /** Canonical buffers stay in WebGL's non-element class, including snapshots. */
   #withBuffer(id, element, f) {
     const gl = this.gl;
     const x = this.objs[id];
-    if (element) {
-      const prev = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
-      this.scratchVao ??= gl.createVertexArray();
-      gl.bindVertexArray(this.scratchVao);
-      gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, x);
-      f(GL.ELEMENT_ARRAY_BUFFER);
-      gl.bindBuffer(GL.ELEMENT_ARRAY_BUFFER, null);
-      gl.bindVertexArray(prev);
-    } else {
-      const prev = gl.getParameter(gl.COPY_WRITE_BUFFER_BINDING);
-      gl.bindBuffer(0x8F37, x);
-      f(0x8F37);
-      gl.bindBuffer(0x8F37, prev);
-    }
+    const prev = gl.getParameter(gl.COPY_WRITE_BUFFER_BINDING);
+    gl.bindBuffer(gl.COPY_WRITE_BUFFER, x);
+    f(gl.COPY_WRITE_BUFFER);
+    gl.bindBuffer(gl.COPY_WRITE_BUFFER, prev);
   }
 
   #texAlloc(tex, ifmt, width, height, fmt, ty) {
