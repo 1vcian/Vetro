@@ -59,21 +59,22 @@ default; embedded pages select them with `manifest=`.
      snapshot pipeline then opens and pins the app as today.
    Without Launcher3 there is no recents provider
    (`config_recentsComponentName` names Launcher3's QuickStep): SystemUI's
-   overview proxy retries its bind with backoff. **Open issue (measured):
-   without Launcher3 there is no navigation bar.** In bp1a,
-   `com.android.wm.shell.enable_taskbar_on_phones` and
-   `enable_taskbar_navbar_unification` are ENABLED and READ_ONLY
+   overview proxy retries its bind with backoff.
+   **Navigation bar.** In bp1a, `com.android.wm.shell.enable_taskbar_on_phones`
+   and `enable_taskbar_navbar_unification` are ENABLED and READ_ONLY
    (`build/release/aconfig/bp1a`), so SystemUI's
-   `NavigationBarControllerImpl.supportsTaskbar()` is true even on a phone
-   and the 3-button bar is drawn by Launcher3's taskbar; with no Launcher3
-   the guest shows the status bar only, and in portrait (where the embedded
-   page shows no buttons of its own, ADR 0052) the visitor has no Back.
-   To decide before publishing: (a) the embedded page shows its Back/Home
-   strip in portrait too when the image has no navigation bar (no image
-   change); (b) a `frameworks/base` patch making `supportsTaskbar()` false
-   when `ro.vetro.image=embed`, so SystemUI draws its own 3-button bar (one
-   rebuild, the default image's behaviour unchanged); (c) keep
-   Launcher3QuickStep for the taskbar only (gives back most of the gain).
+   `NavigationBarControllerImpl.supportsTaskbar()` is true on a phone and
+   the 3-button bar is Launcher3's taskbar. Measured on the first embed
+   build: without Launcher3 the guest had a status bar and no navigation
+   bar, so in portrait (where the embedded page shows no buttons, ADR 0052)
+   a visitor had no Back. Options: (a) the page's own strip in portrait too;
+   (b) a patch so SystemUI draws its own bar on this image; (c) keep
+   Launcher3 for its taskbar (most of the gain lost). Chosen (b), the
+   owner's choice: `guest/aosp/patches/frameworks/base/0002` makes
+   `supportsTaskbar()` false when `ro.vetro.image=embed`, a property only
+   `embed/embed.mk` sets (`pack.sh` checks it is absent from the other
+   products, so the default image behaves exactly as before). Apps then see
+   an ordinary Android navigation bar and Back goes through Android.
 3. **microG: kept.** Catalog and third-party apps may need it (push,
    location, the Play services checks many apps do at start: without it
    some show a dialog or exit). The cost is ~211 MB RSS when it runs. Making
@@ -86,11 +87,10 @@ default; embedded pages select them with `manifest=`.
    AvatarPicker, MusicFX (its receiver runs on every audio session),
    DeskClock (boot and alarm receivers), Gallery2, Contacts, and
    SettingsIntelligence (Settings' search), plus Launcher3QuickStep
-   (overridden by the home). The stopped-state list is replaced by an empty
-   one, meant to start Settings "stopped" too. Measured: it has no effect
-   (Settings runs as the shared system uid, `stopped=false` after first boot,
-   and its process starts for `SettingsInitialize`'s broadcast); to be
-   dropped in the next build. Kept:
+   (overridden by the home). A first build also replaced the stopped-state list to start
+   Settings "stopped": measured, it had no effect (Settings runs as the
+   shared system uid, `stopped=false`, its process starts for
+   `SettingsInitialize`'s broadcast), so it was dropped. Kept:
    SystemUI (status and navigation bars, wallpaper, the pinning UI),
    Settings (apps open its screens for permissions and app details; an
    `ActivityNotFoundException` would crash them), PackageInstaller,

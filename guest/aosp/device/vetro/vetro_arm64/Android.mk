@@ -145,19 +145,17 @@ include $(BUILD_PREBUILT)
 # The vetro_arm64_embed product only (embed/embed.mk, ADR 0054): the apps an
 # embedded phone never shows (the launcher's own pickers, storage manager,
 # avatar picker, audio effects panel, clock, gallery, contacts, settings
-# search) and the stopped-state list with Settings' exemption (replaced by
-# embed/initial-package-stopped-states-vetro-embed.xml). Launcher3QuickStep
-# is overridden by VetroEmbedHome (embed/Android.bp).
+# search). Launcher3QuickStep is overridden by VetroEmbedHome
+# (embed/Android.bp).
 include $(CLEAR_VARS)
 LOCAL_MODULE := VetroEmbedRemovals
 LOCAL_LICENSE_KINDS := legacy_notice
 LOCAL_LICENSE_CONDITIONS := notice
 LOCAL_NOTICE_FILE := $(LOCAL_PATH)/LICENSE
 LOCAL_MODULE_CLASS := ETC
-LOCAL_MODULE_STEM := initial-package-stopped-states-vetro-embed.xml
-LOCAL_SRC_FILES := embed/initial-package-stopped-states-vetro-embed.xml
+LOCAL_MODULE_STEM := vetro-embed-removals.txt
+LOCAL_SRC_FILES := embed/embed-removals.txt
 LOCAL_PRODUCT_MODULE := true
-LOCAL_MODULE_RELATIVE_PATH := sysconfig
 LOCAL_OVERRIDES_MODULES := \
     ThemePicker \
     WallpaperCropper \
@@ -167,6 +165,5 @@ LOCAL_OVERRIDES_MODULES := \
     DeskClock \
     Gallery2 \
     Contacts \
-    SettingsIntelligence \
-    initial-package-stopped-states-vetro.xml
+    SettingsIntelligence
 include $(BUILD_PREBUILT)

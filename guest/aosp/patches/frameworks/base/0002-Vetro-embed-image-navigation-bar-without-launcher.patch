@@ -1,0 +1,23 @@
+--- a/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
++++ b/packages/SystemUI/src/com/android/systemui/navigationbar/NavigationBarControllerImpl.java
+@@ -28,6 +28,7 @@ import android.hardware.devicestate.DeviceStateManager;
+ import android.hardware.display.DisplayManager;
+ import android.os.Bundle;
+ import android.os.RemoteException;
++import android.os.SystemProperties;
+ import android.os.Trace;
+ import android.util.Log;
+ import android.util.SparseArray;
+@@ -264,6 +265,12 @@ public class NavigationBarControllerImpl implements
+ 
+     @VisibleForTesting
+     boolean supportsTaskbar() {
++        // Vetro (ADR 0054): the embed image has no launcher, so nothing would draw the
++        // taskbar that replaces the navigation bar on phones (bp1a enables
++        // enable_taskbar_on_phones read-only): SystemUI draws its own navigation bar.
++        if ("embed".equals(SystemProperties.get("ro.vetro.image"))) {
++            return false;
++        }
+         // Enable for tablets, unfolded state on a foldable device, (non handheld AND flag is set),
+         // or handheld when enableTaskbarOnPhones() returns true.
+         boolean foldedOrPhone = !mIsPhone || enableTaskbarOnPhones();

@@ -86,19 +86,18 @@ done
 [ -f "$p/vendor/etc/permissions/vetro_slim.xml" ] || fail "vetro_slim.xml missing"
 grep -qx 'ro.system_settings.service.odp_enabled=false' "$p/system/build.prop" || fail "on-device personalization is not off"
 grep -qx 'config.disable_cameraservice=true' "$p/system/build.prop" || fail "the camera service proxy is not off"
+[ -f "$p/product/etc/sysconfig/initial-package-stopped-states-vetro.xml" ] || fail "initial-package-stopped-states-vetro.xml missing"
 if [ "$name" = vetro_arm64_embed ]; then
   # Embed image (ADR 0054): our home instead of Launcher3, a sample of the
-  # removed apps, Settings without the stopped-state exemption.
+  # removed apps, the property that gives back SystemUI's navigation bar.
   [ -f "$p/product/app/VetroEmbedHome/VetroEmbedHome.apk" ] || fail "VetroEmbedHome missing"
   for f in system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk system_ext/priv-app/ThemePicker/ThemePicker.apk \
-      product/app/DeskClock/DeskClock.apk product/priv-app/Contacts/Contacts.apk product/app/Gallery2/Gallery2.apk \
-      product/etc/sysconfig/initial-package-stopped-states-vetro.xml; do
+      product/app/DeskClock/DeskClock.apk product/priv-app/Contacts/Contacts.apk product/app/Gallery2/Gallery2.apk; do
     [ ! -e "$p/$f" ] || fail "/$f is still installed"
   done
-  [ -f "$p/product/etc/sysconfig/initial-package-stopped-states-vetro-embed.xml" ] || fail "initial-package-stopped-states-vetro-embed.xml missing"
   grep -qx 'ro.vetro.image=embed' "$p/product/etc/build.prop" || fail "ro.vetro.image is not embed"
 else
-  [ -f "$p/product/etc/sysconfig/initial-package-stopped-states-vetro.xml" ] || fail "initial-package-stopped-states-vetro.xml missing"
+  ! grep -q '^ro.vetro.image=' "$p/product/etc/build.prop" || fail "ro.vetro.image set outside the embed product"
 fi
 rm -rf "$o"
 mkdir -p "$o/props"

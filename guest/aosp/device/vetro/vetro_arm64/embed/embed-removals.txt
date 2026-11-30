@@ -1,0 +1,3 @@
+Apps not installed by the vetro_arm64_embed product (Vetro, ADR 0054):
+Launcher3QuickStep (replaced by VetroEmbedHome) ThemePicker WallpaperCropper
+StorageManager AvatarPicker MusicFX DeskClock Gallery2 Contacts SettingsIntelligence
