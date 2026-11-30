@@ -91,7 +91,8 @@ snapshot (ADR 0031).
 name. The web app selects `light` (`DEFAULT_PROFILE`, ADR 0039); `default` is
 the image's own machine (`ANDROID_MACHINE`, `ANDROID_PARAMS`), what `vetro
 boot` uses without `--profile`. `PREBUILT_PROFILES` lists the profiles with a
-ready-made snapshot for the default image (`light`, `default`).
+ready-made snapshot for the default image (`light`, `default`,
+`phone-light`: ADR 0052).
 
 ## Interfaces
 - Rust: `Profile::parse(&[u8]) -> Result<Profile, ProfileError>` (`field`,

@@ -182,10 +182,16 @@ function embedNote(text, fraction, kind) {
   if (text && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, 3000);
 }
 
-/** A frame of `width` x `height` is on the screen: the embedded box takes its aspect ratio. */
+/**
+ * A frame of `width` x `height` is on the screen: the embedded box takes its
+ * aspect ratio, and its orientation (in portrait Android draws its own
+ * navigation bar, so the page's buttons only show in landscape).
+ */
 function screenDrawn(width, height) {
-  document.documentElement.style.setProperty('--screen-ratio', String(width / height));
-  document.documentElement.classList.add('embed-ready');
+  const root = document.documentElement;
+  root.style.setProperty('--screen-ratio', String(width / height));
+  root.dataset.screen = width > height ? 'landscape' : 'portrait';
+  root.classList.add('embed-ready');
 }
 
 const panels = new AnalysisPanels({ post: (msg, transfer = []) => worker?.postMessage(msg, transfer), setStatus });
@@ -492,7 +498,7 @@ function applyProfile() {
   const prebuilt = PREBUILT_PROFILES.includes(p.id);
   $('prebuilt-note').hidden = !prebuilt;
   $('profile-note').textContent = `${p.description || p.name} ` + (prebuilt ? ''
-    : 'Ready-made snapshots are published for the light and full-resolution profiles: with this one the first start is usually a cold boot ' +
+    : 'Ready-made snapshots are published for the light, full-resolution and light phone profiles: with this one the first start is usually a cold boot ' +
       '(about 45 minutes), then later starts resume in seconds from the snapshot saved in the browser.');
 }
 

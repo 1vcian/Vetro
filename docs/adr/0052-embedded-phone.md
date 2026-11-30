@@ -24,9 +24,9 @@ Embedding becomes a feature of the app, driven by the URL.
 
 1. **`?embed=1`** shows only the guest's screen, whole, at its own aspect
    ratio (taken from the frames), as large as the frame allows, never
-   cropped or stretched. Under it, a phone's navigation bar (Back, Home,
-   Recents: the guest has none of its own) with a small "Vetro" link to the
-   project at its right end. The progress line covers the screen until the
+   cropped or stretched. Under it, a 40-pixel strip with a small "Vetro"
+   link to the project, and Back, Home and Recents when the screen is
+   landscape (in portrait Android draws its own navigation bar). The progress line covers the screen until the
    guest draws, then becomes a pill over the screen while something is
    happening. Everything else on the page is hidden; it starts at once.
    `advanced=1` turns embedding off.
@@ -38,8 +38,9 @@ Embedding becomes a feature of the app, driven by the URL.
 3. **A portrait profile with a ready-made snapshot.** New starter
    `phone-light`: 540x960 at 240 dpi, the `phone` profile's 360x640 dp
    layout and identity with 56% of its pixels, as `light` is to `default`.
-   Embedded Android uses it unless the URL names a profile. It joins
-   `PREBUILT_PROFILES` once its snapshot is on R2.
+   Embedded Android uses it unless the URL names a profile; it is in
+   `PREBUILT_PROFILES` (snapshot `e3db6f3f…`, 694 MiB, on R2 since
+   2026-11-30, made by the job below in 27 minutes).
 4. **Snapshots without the build VM.** Pushing `android-snapshot/<profile>`
    runs `nightly.yml`'s `android-snapshot` job: a cold boot of that starter
    in headless Chrome on a hosted runner (`prebuilt-chrome.mjs` with settle

@@ -133,17 +133,33 @@ run(async () => {
     check(!phone.form && !phone.tools && JSON.stringify(phone.support) === '[]', `the default page: ${JSON.stringify(phone)}`);
     console.log(`Launch Vetro: the phone starts by itself ("${phone.progress}"), no form, Tools closed, no browser notice` +
       (phone.refused ? ` (R2 refused origin ${srv.url}: VETRO_WEB_PORT=8080 to check the download too)` : ''));
+    // The live demo (ADR 0052): the phone starts only on request, then the
+    // frame replaces the poster (the poster stayed on top of it once).
+    await page.eval(`location.href = ${JSON.stringify(`${srv.url}/Vetro/live/`)}`);
+    const before = await page.waitFor('the live demo page', () => page.eval(`(() => { const f = document.getElementById('live');
+      return f && { src: f.getAttribute('src'), frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
+        snippet: document.getElementById('snippet').textContent }; })()`), 30_000);
+    check(!before.src && !before.frame && before.poster, `live demo before Start: ${JSON.stringify(before)}`);
+    check(before.snippet.includes('src="https://1vcian.me/Vetro/app/?embed=1&app=minesweeper"'), `live demo snippet: ${before.snippet}`);
+    await page.eval("document.getElementById('start').click()");
+    const after = await page.eval(`(() => { const f = document.getElementById('live'); const r = f.getBoundingClientRect();
+      return { src: f.src, frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
+        top: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === f }; })()`);
+    check(after.src === `${srv.url}/Vetro/app/?embed=1&app=minesweeper` && after.frame && !after.poster && after.top, `live demo after Start: ${JSON.stringify(after)}`);
+    console.log('live demo: the phone starts on request, the frame on top, the snippet for the chosen app');
     // Embedded phone (ADR 0052): only the screen, the progress line on it,
     // the button bar with the link to Vetro, the light phone profile, and
     // the URL's app waiting for the phone.
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 680, deviceScaleFactor: 1, mobile: false }, page.s);
     await page.eval(`location.href = ${JSON.stringify(`${srv.url}/Vetro/app/?embed=1&app=minesweeper`)}`);
     const EMBED = `(() => { const v = (id) => document.getElementById(id)?.checkVisibility() ?? false;
+      if (!document.getElementById('screen-box') || !window.vetroState || !window.vetroAndroid?.state().profile) return null;
       const box = document.getElementById('screen-box').getBoundingClientRect();
-      return window.vetroState && window.vetroAndroid?.state().profile && {
+      return {
         progress: window.vetroState.progress ?? '', kind: document.getElementById('progress-line').dataset.kind,
         profile: window.vetroAndroid.state().profile.id,
         visible: ['screen', 'embed-note', 'progress-line', 'nav', 'embed-badge'].filter(v),
+        landscape: document.documentElement.dataset.screen === 'landscape',
         hidden: ['setup', 'tools', 'android-box', 'connect-guide', 'power', 'net-hint'].filter((id) => !v(id)),
         header: document.querySelector('header').checkVisibility(), footer: document.querySelector('.app-foot').checkVisibility(),
         badge: document.getElementById('embed-badge').href, box: [box.left, box.top, box.width, box.height],
@@ -154,7 +170,9 @@ run(async () => {
       return r?.progress ? r : null;
     }, 120_000);
     check(emb.profile === 'phone-light', `embedded: profile ${emb.profile}, wanted phone-light`);
-    check(JSON.stringify(emb.visible) === JSON.stringify(['screen', 'embed-note', 'progress-line', 'nav', 'embed-badge']), `embedded: visible ${emb.visible}`);
+    // Back/Home/Recents only for a landscape screen: in portrait Android draws its own.
+    const wanted = ['screen', 'embed-note', 'progress-line', ...(emb.landscape ? ['nav'] : []), 'embed-badge'];
+    check(JSON.stringify(emb.visible) === JSON.stringify(wanted), `embedded: visible ${emb.visible}`);
     check(emb.hidden.length === 6 && !emb.header && !emb.footer, `embedded: everything else hidden (${emb.hidden}, header ${emb.header}, footer ${emb.footer})`);
     check(emb.badge === 'https://1vcian.me/Vetro/', `embedded: the link to Vetro is ${emb.badge}`);
     // 360 wide: the 9:16 screen (640) and the 40-pixel bar fill the frame exactly.

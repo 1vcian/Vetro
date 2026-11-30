@@ -35,8 +35,8 @@ export const STARTER_PROFILES = ['light', 'default', 'phone', 'phone-light', 'sm
  * ANDROID_PARAMS), what `vetro boot` uses without --profile.
  */
 export const DEFAULT_PROFILE = 'light';
-/** Profiles with a ready-made home-screen snapshot for the default image (ADR 0031, 0039). */
-export const PREBUILT_PROFILES = ['light', 'default'];
+/** Profiles with a ready-made home-screen snapshot for the default image (ADR 0031, 0039, 0052). */
+export const PREBUILT_PROFILES = ['light', 'default', 'phone-light'];
 
 /**
  * What the image says when the bootloader adds nothing (vendor_boot's

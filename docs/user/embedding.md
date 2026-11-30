@@ -17,8 +17,9 @@ also writes the snippet for the app you pick.
 ```
 
 - `embed=1` shows only the phone: its whole screen at its own proportions,
-  as large as the frame allows, with Back, Home and Recents under it and a
-  small **Vetro** link at the right of that bar. Nothing is cropped or
+  as large as the frame allows, with a thin strip under it that links to
+  Vetro (and holds Back, Home and Recents for a landscape screen; in
+  portrait the phone has its own). Nothing is cropped or
   stretched: a frame with other proportions leaves a black margin.
 - `app=<id>` installs that app from [Vetro's catalog](using-the-phone.md)
   if the phone does not have it yet, then opens it. Without it the phone

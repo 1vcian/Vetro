@@ -1303,8 +1303,8 @@ body[data-mode='local'] #screen-wrap { display: block; width: min(960px, 100%); 
 /* ---- Embedded phone (ADR 0052, ?embed=1) ----------------------------------
    Only the guest's screen, whole, at its own aspect ratio (--screen-ratio,
    set from the frames), as large as the frame allows, never cropped or
-   stretched; under it a phone's Back, Home and Recents bar with a small link
-   to Vetro. The progress line covers the screen until the guest draws, then
+   stretched; under it a strip with a small link to Vetro, and in landscape
+   Back, Home and Recents (Android draws its own in portrait). The progress line covers the screen until the guest draws, then
    becomes a pill over it. */
 #embed-note,
 #embed-badge { display: none; }
@@ -1400,6 +1400,12 @@ html.embed #embed-badge {
   letter-spacing: 0.02em;
   text-decoration: none;
 }
+/* In portrait (and until the first frame) Android has its own navigation
+   bar: the strip only says what runs the phone, centred. */
+html.embed:not([data-screen='landscape']) #nav { display: none !important; }
+html.embed:not([data-screen='landscape']) #embed-badge { position: static; }
+html.embed[data-screen='landscape'] .embed-badge-long { display: none; }
+html.embed .embed-badge-long { font-weight: 500; }
 html.embed #embed-badge:hover,
 html.embed #embed-badge:focus-visible { color: #fff; }
 @media (max-width: 300px) {
