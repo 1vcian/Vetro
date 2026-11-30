@@ -134,7 +134,6 @@
       <h2>Pick an app</h2>
       <div class="apps" id="apps">
         <button class="btn" type="button" data-app="minesweeper" aria-pressed="true">Minesweeper</button>
-        <button class="btn" type="button" data-app="flowit" aria-pressed="false">Flowit</button>
         <button class="btn" type="button" data-app="" aria-pressed="false">Home screen</button>
       </div>
       <p class="fine">An app is installed from Vetro's catalog the first time, then opened. The phone is saved in your browser: next time it resumes in seconds.</p>
@@ -175,7 +174,9 @@
       document.getElementById('snippet').textContent =
         `<iframe src="${publicUrl(app)}"\n        title="Try the app" allow="fullscreen"\n        style="width: 360px; height: 680px; border: 0"></iframe>`;
       for (const b of document.querySelectorAll('#apps button')) b.setAttribute('aria-pressed', String(b.dataset.app === app));
-      if (!frame.hidden) frame.src = embedUrl(app);
+      // The running phone switches apps itself (vetro:open-app): reloading
+      // it would restore the saved phone and start over.
+      if (!frame.hidden) frame.contentWindow.postMessage(app ? { type: 'vetro:open-app', app } : { type: 'vetro:home' }, site.origin);
     }
     document.getElementById('start').onclick = () => {
       frame.hidden = false;

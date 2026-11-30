@@ -44,3 +44,17 @@ export function appLauncher({ id, catalog, adbReady, progress, isOpen = () => fa
   };
 }
 
+
+/**
+ * A request from the page that embeds the phone (`postMessage` to the
+ * iframe's window): `{ type: 'vetro:open-app', app: <catalog id> }` opens
+ * that app (installed first if needed) in the running phone, without reloading
+ * it; `{ type: 'vetro:home' }` goes to the home screen. Returns `{ app }`,
+ * `{ home: true }`, or null for anything else.
+ */
+export function embedRequest(data, appId) {
+  if (!data || typeof data !== 'object') return null;
+  if (data.type === 'vetro:home') return { home: true };
+  if (data.type === 'vetro:open-app' && typeof data.app === 'string' && appId.test(data.app)) return { app: data.app };
+  return null;
+}

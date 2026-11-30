@@ -148,6 +148,13 @@ run(async () => {
       return { src: f.src, frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
         top: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === f }; })()`);
     check(after.src === `${srv.url}/Vetro/app/?embed=1&app=minesweeper` && after.frame && !after.poster && after.top, `live demo after Start: ${JSON.stringify(after)}`);
+    // Another app: asked of the running phone, not a reload (a reload restored
+    // the saved phone with the previous app and started over).
+    await page.waitFor('the embedded phone started', () => page.eval("document.getElementById('live').contentWindow.vetroState?.progress ?? null"), 60_000);
+    await page.eval("document.querySelector('[data-app=\"\"]').click()");
+    const asked = await page.waitFor('the switch to the home screen', () => page.eval(`(() => { const f = document.getElementById('live');
+      const r = f.contentWindow.vetroState?.embedRequest; return r ? { r, src: f.src } : null; })()`), 10_000);
+    check(asked.r.home === true && asked.src === after.src, `live demo, home screen: ${JSON.stringify(asked)}`);
     console.log('live demo: the phone starts on request, the frame on top, the snippet for the chosen app');
     // Embedded phone (ADR 0052): only the screen, the progress line on it,
     // the button bar with the link to Vetro, the light phone profile, and

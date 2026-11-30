@@ -70,10 +70,10 @@ import { FilePanel } from './files.mjs';
 import { AnalysisPanels } from './analysis.mjs';
 import { ANDROID_MACHINE, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
-import { CATALOG_URL } from '../node/catalog.mjs';
+import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { browserIssues, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
-import { appLauncher } from './embed.mjs';
+import { appLauncher, embedRequest } from './embed.mjs';
 import { prebuiltAppBase } from '../node/prebuilt.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
@@ -1207,13 +1207,29 @@ if (plan.embed) {
   document.documentElement.classList.add('embed');
   $('embed-note').append($('progress-line'));
 }
-const launchApp = plan.app
+let launchApp = plan.app
   ? appLauncher({
     id: plan.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress,
     // Restored from the app's own snapshot (ADR 0052): it is on the screen already.
     isOpen: () => vetroState.boot?.app === plan.app,
   })
   : null;
+// The embedding page can switch apps in the running phone (ADR 0052): no
+// reload, so no second machine on the saved data and no restore to wait for.
+if (plan.embed && plan.os === 'android') {
+  addEventListener('message', (e) => {
+    if (e.source !== parent) return;
+    const req = embedRequest(e.data, APP_ID);
+    if (!req) return;
+    vetroState.embedRequest = req;
+    if (req.home) $('nav-home').click();
+    else {
+      launchApp = appLauncher({ id: req.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress });
+      // Not ready yet: the next catalog refresh (adb connected) runs it.
+      launchApp();
+    }
+  });
+}
 if (q.has('manifest')) {
   form.elements.manifestUrl.value = q.get('manifest');
   syncVersion();

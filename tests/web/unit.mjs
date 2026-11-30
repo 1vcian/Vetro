@@ -41,7 +41,7 @@ import {
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
-import { appLauncher } from '../../web/app/embed.mjs';
+import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
@@ -783,6 +783,15 @@ test('embedded phone: the URL\'s app installed once and opened (web/app/embed.mj
   lines.length = 0;
   eq(await appLauncher({ id: 'nope', catalog: installed, adbReady: () => true, progress })(), false, 'unknown app');
   eq(lines, ['error: There is no app "nope" in Vetro\'s catalog for this phone.'], 'unknown app explained');
+});
+
+test('embedded phone: requests from the embedding page (web/app/embed.mjs, ADR 0052)', () => {
+  const id = /^[a-z0-9][a-z0-9-]{0,39}$/;
+  eq(embedRequest({ type: 'vetro:open-app', app: 'flowit' }, id), { app: 'flowit' }, 'open an app');
+  eq(embedRequest({ type: 'vetro:home' }, id), { home: true }, 'home screen');
+  for (const bad of [null, 'vetro:home', {}, { type: 'vetro:open-app' }, { type: 'vetro:open-app', app: '../x' }, { type: 'vetro:open-app', app: 7 }, { type: 'other', app: 'flowit' }]) {
+    eq(embedRequest(bad, id), null, `ignored: ${JSON.stringify(bad)}`);
+  }
 });
 
 test('one machine per site: the second tab is told, not broken (web/app/launch.mjs, ADR 0052)', async () => {

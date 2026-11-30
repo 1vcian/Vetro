@@ -65,6 +65,11 @@ Embedding becomes a feature of the app, driven by the URL.
   job's `android-snapshot/<profile>--<app>` branch, `VETRO_SNAPSHOT_APP` for
   the upload); restored from it, the app is on the screen at once and is not
   started again. Without one, the app is installed and opened as above.
+- **Switching apps without a reload.** The embedding page posts
+  `{ type: 'vetro:open-app', app }` or `{ type: 'vetro:home' }` to the
+  iframe; the running phone opens the app (installed first if needed). A
+  reload with another `app=` restored the saved phone with the previous app
+  in front and started over (the live page's app picker did that).
 - **One machine per site.** Two pages of the same site running Vetro (the
   embedded phone and the site in two tabs) would open the same saved files,
   which OPFS allows only once: the second page holds back with a message

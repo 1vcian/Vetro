@@ -32,6 +32,19 @@ For the light phone, a frame about 360 pixels wide and 680 high (the screen
 plus the 40-pixel button bar) fits with no margin. The other parameters of
 the app's address work too, for example `&net=offline`.
 
+## Switch apps from your page
+
+Buttons on your page can change the app in the running phone, without
+reloading it (a reload would restore the saved phone and start over):
+
+```js
+const phone = document.querySelector('iframe').contentWindow;
+phone.postMessage({ type: 'vetro:open-app', app: 'minesweeper' }, 'https://1vcian.me');
+phone.postMessage({ type: 'vetro:home' }, 'https://1vcian.me');
+```
+
+The app is installed first if the phone does not have it yet.
+
 ## What visitors get
 
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then
