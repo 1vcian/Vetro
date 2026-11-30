@@ -58,11 +58,49 @@ The app is installed first if the phone does not have it yet.
   [Vetro Connect](internet.md). An app that needs the internet should say
   so next to the frame.
 
-## Your own app
+## Your own app, from your own storage
 
-Only apps in Vetro's catalog open by themselves. The catalog takes free and
-open-source apps whose source is published for the exact version; ask in
-the [project's repository](https://github.com/1vcian/Vetro) to add yours.
+Any app can have its own ready-made phone: only your app, already open and
+pinned (Home and Back stay in it), with the phone's other apps switched
+off. You make it once on your computer or in your CI, host the two files
+wherever you like, and the embed loads them.
+
+1. **Make the snapshot** (Node 22 and Chrome; no Rust build, it runs on
+   the published Vetro, so it fits the engine your visitors get):
+
+   ```sh
+   git clone https://github.com/1vcian/Vetro && cd Vetro
+   node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs \
+     --site=https://1vcian.me/Vetro/ --profile=phone-light \
+     --apk=path/to/your.apk --app-only --settle=1800 --warm
+   ```
+
+   It boots the phone from scratch in a headless Chrome (about 30 to 45
+   minutes), installs your APK, opens it and saves the phone:
+   `target/aosp/prebuilt-chrome/<key>.snap` (about 0.7 GB) and
+   `<key>.json`.
+2. **Host them** under one folder, as `snapshots/<key>.snap` and
+   `snapshots/<key>.json`, on any HTTPS storage that serves large files
+   (S3, R2, a web server; GitHub Pages refuses files over 100 MB). The
+   folder must allow the origin `https://1vcian.me`
+   (CORS: `GET`, `HEAD`, the `Range` request header, and `Content-Length`,
+   `Content-Range`, `Accept-Ranges` exposed).
+3. **Embed it** with `prebuilt=` pointing at that folder:
+
+   ```html
+   <iframe src="https://1vcian.me/Vetro/app/?embed=1&prebuilt=https://your-storage.example/vetro/"
+           title="Try the app" allow="fullscreen"
+           style="width: 360px; height: 680px; border: 0"></iframe>
+   ```
+
+When Vetro's engine changes the snapshot format, a snapshot made for the
+old one no longer fits: the phone then starts from Vetro's own home screen
+instead (your app is not on it), and the snapshot has to be made again with
+step 1. Running step 1 in a scheduled CI job keeps it current.
+
+Apps in Vetro's catalog can also be opened by id with `app=<id>`; the
+catalog takes free and open-source apps whose source is published for the
+exact version.
 
 ## Licence
 
