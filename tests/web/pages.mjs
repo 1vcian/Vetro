@@ -133,6 +133,34 @@ run(async () => {
     check(!phone.form && !phone.tools && JSON.stringify(phone.support) === '[]', `the default page: ${JSON.stringify(phone)}`);
     console.log(`Launch Vetro: the phone starts by itself ("${phone.progress}"), no form, Tools closed, no browser notice` +
       (phone.refused ? ` (R2 refused origin ${srv.url}: VETRO_WEB_PORT=8080 to check the download too)` : ''));
+    // Embedded phone (ADR 0052): only the screen, the progress line on it,
+    // the button bar with the link to Vetro, the light phone profile, and
+    // the URL's app waiting for the phone.
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 680, deviceScaleFactor: 1, mobile: false }, page.s);
+    await page.eval(`location.href = ${JSON.stringify(`${srv.url}/Vetro/app/?embed=1&app=minesweeper`)}`);
+    const EMBED = `(() => { const v = (id) => document.getElementById(id)?.checkVisibility() ?? false;
+      const box = document.getElementById('screen-box').getBoundingClientRect();
+      return window.vetroState && window.vetroAndroid?.state().profile && {
+        progress: window.vetroState.progress ?? '', kind: document.getElementById('progress-line').dataset.kind,
+        profile: window.vetroAndroid.state().profile.id,
+        visible: ['screen', 'embed-note', 'progress-line', 'nav', 'embed-badge'].filter(v),
+        hidden: ['setup', 'tools', 'android-box', 'connect-guide', 'power', 'net-hint'].filter((id) => !v(id)),
+        header: document.querySelector('header').checkVisibility(), footer: document.querySelector('.app-foot').checkVisibility(),
+        badge: document.getElementById('embed-badge').href, box: [box.left, box.top, box.width, box.height],
+        scrolls: document.documentElement.scrollWidth > innerWidth || document.documentElement.scrollHeight > innerHeight }; })()`;
+    const emb = await page.waitFor('the embedded phone', async () => {
+      const r = await page.eval(EMBED);
+      if (r?.kind === 'error' && !(port !== 8080 && r.progress.includes('Failed to fetch'))) throw new Fail(`the embedded page failed: ${JSON.stringify(r)}`);
+      return r?.progress ? r : null;
+    }, 120_000);
+    check(emb.profile === 'phone-light', `embedded: profile ${emb.profile}, wanted phone-light`);
+    check(JSON.stringify(emb.visible) === JSON.stringify(['screen', 'embed-note', 'progress-line', 'nav', 'embed-badge']), `embedded: visible ${emb.visible}`);
+    check(emb.hidden.length === 6 && !emb.header && !emb.footer, `embedded: everything else hidden (${emb.hidden}, header ${emb.header}, footer ${emb.footer})`);
+    check(emb.badge === 'https://1vcian.me/Vetro/', `embedded: the link to Vetro is ${emb.badge}`);
+    // 360 wide: the 9:16 screen (640) and the 40-pixel bar fill the frame exactly.
+    check(emb.box.every((x, i) => Math.abs(x - [0, 0, 360, 680][i]) < 1) && !emb.scrolls, `embedded: the phone's box ${emb.box} in 360 x 680, scrolls ${emb.scrolls}`);
+    console.log(`embedded phone: light phone profile, only the screen and its bar in 360 x 680 ("${emb.progress}")`);
+    await cdp.send('Emulation.clearDeviceMetricsOverride', {}, page.s);
     // The Linux demo link.
     const t0 = Date.now();
     await page.eval(`location.href = ${JSON.stringify(links.demo)}`);

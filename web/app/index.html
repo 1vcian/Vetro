@@ -4,6 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vetro</title>
+  <!-- Embedded phone (ADR 0052): only the screen from the first paint;
+       main.mjs decides with launchPlan, this only avoids a flash of the app. -->
+  <script>if (/[?&]embed=1(&|$)/.test(location.search) && !/[?&]advanced=1(&|$)/.test(location.search)) document.documentElement.classList.add('embed');</script>
   <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -143,6 +146,8 @@
         <canvas id="screen" width="1280" height="800" tabindex="0" aria-label="Guest screen: click to send keyboard and mouse to the guest"></canvas>
         <canvas id="cursor" width="64" height="64" hidden></canvas>
         <div id="screen-busy" role="status" hidden></div>
+        <!-- Embedded only (ADR 0052): the progress line moves here. -->
+        <div id="embed-note"><img src="icons/icon-64.png" alt="" width="40" height="40"></div>
         <div id="screen-off" role="status">
           <p id="screen-linux"><strong>The guest is not drawing</strong> (scanout off): this demo uses the serial console, the text box of the page.
             The screen turns on when a program draws.</p>
@@ -157,6 +162,8 @@
           <button id="nav-recents" type="button" title="Recent apps"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2" fill="currentColor"/></svg>Recents</button>
         </span>
         <button id="power" type="button" title="Power button: hold it down to turn the screen off or on"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v6M4.4 4.2a5.2 5.2 0 107.2 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Power</button>
+        <!-- Embedded only (ADR 0052): what runs the phone, next to its buttons. -->
+        <a id="embed-badge" href="https://1vcian.me/Vetro/" target="_blank" rel="noopener" title="This phone runs in your browser, emulated by Vetro"><img src="icons/icon-32.png" alt="" width="14" height="14">Vetro</a>
       </div>
       <p id="net-hint" class="dim" hidden>The phone is offline. <a href="../docs/internet.html" target="_blank" rel="noopener">Give it internet with Vetro Connect</a>, a small program for your computer.</p>
     </section>

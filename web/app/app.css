@@ -1299,3 +1299,149 @@ button.quiet,
 /* Android uses touch input. Keep the host pointer when noVNC sets an empty guest cursor inline. */
 #local-display canvas { cursor: default !important; }
 body[data-mode='local'] #screen-wrap { display: block; width: min(960px, 100%); }
+
+/* ---- Embedded phone (ADR 0052, ?embed=1) ----------------------------------
+   Only the guest's screen, whole, at its own aspect ratio (--screen-ratio,
+   set from the frames), as large as the frame allows, never cropped or
+   stretched; under it a phone's Back, Home and Recents bar with a small link
+   to Vetro. The progress line covers the screen until the guest draws, then
+   becomes a pill over it. */
+#embed-note,
+#embed-badge { display: none; }
+
+html.embed,
+html.embed body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--embed-bg, #000);
+}
+html.embed body > :not(#machine) { display: none !important; }
+html.embed #machine {
+  --bar: 40px;
+  --r: var(--screen-ratio, 0.5625);
+  display: grid !important;
+  place-items: center;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 0;
+}
+html.embed #machine > :not(#screen-box),
+html.embed #screen-box > :not(#screen-wrap):not(#controls),
+html.embed #controls > :not(#nav):not(#embed-badge),
+html.embed #screen-off,
+html.embed #cursor { display: none !important; }
+html.embed #screen-box {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: min(100vw, (100dvh - var(--bar)) * var(--r));
+  margin: 0;
+}
+html.embed #screen-wrap {
+  width: 100% !important;
+  max-width: none !important;
+  aspect-ratio: var(--r);
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+html.embed #screen {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: default;
+  image-rendering: auto;
+}
+html.embed #screen:focus { box-shadow: none; }
+
+/* The phone's navigation bar: icons only, the link at its right end. */
+html.embed #controls {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: var(--bar);
+  padding: 0;
+  background: #000;
+}
+html.embed #nav {
+  display: flex !important;
+  gap: 28px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+html.embed #nav button {
+  width: 36px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: #d8dee6;
+  font-size: 0;
+}
+html.embed #nav button:hover { background: rgb(255 255 255 / 0.1); }
+html.embed #nav svg { width: 15px; height: 15px; margin: 0; }
+html.embed #embed-badge {
+  position: absolute;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #aab4c0;
+  font: 600 11px/1 system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  text-decoration: none;
+}
+html.embed #embed-badge:hover,
+html.embed #embed-badge:focus-visible { color: #fff; }
+@media (max-width: 300px) {
+  html.embed #embed-badge { font-size: 0; gap: 0; }
+}
+
+html.embed #embed-note {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: center;
+}
+html.embed #embed-note[hidden] { display: none; }
+html.embed #embed-note #progress-line {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(300px, 100%);
+}
+html.embed #embed-note #progress-bar { width: 100%; }
+html.embed #embed-note #progress-line[data-kind='error'] { color: #ff9b9b; }
+/* Once the guest draws: a pill at the bottom of the screen that lets touches through. */
+html.embed-ready #embed-note {
+  inset: auto 12px 14px;
+  padding: 8px 14px;
+  border-radius: 16px;
+  background: rgb(0 0 0 / 0.72);
+  color: #fff;
+  font-size: 13px;
+  pointer-events: none;
+}
+html.embed-ready #embed-note > img,
+html.embed-ready #embed-note #progress-bar { display: none; }
+html.embed-ready #embed-note #progress-line { gap: 0; width: auto; }

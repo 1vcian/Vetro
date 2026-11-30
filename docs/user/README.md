@@ -39,6 +39,8 @@ program on your computer ([Internet for the phone](internet.md)).
   and how to start over.
 - [Device profiles](device-profiles.md): phone, small phone or tablet:
   screen size, density, memory and device name.
+- [Put a live phone on your site](embedding.md): an iframe that shows one
+  app in a real phone, for your visitors.
 - [Privacy](privacy.md): what stays in your browser (everything) and the
   few things that are downloaded.
 

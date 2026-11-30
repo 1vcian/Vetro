@@ -21,7 +21,8 @@
 export const CATALOG_URL = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/catalog/v1.json';
 export const CATALOG_FORMAT = 1;
 
-const ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** A catalog app id (also what the page's `app=` accepts, ADR 0052). */
+export const APP_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 // An SPDX expression made of identifiers, `AND`/`OR`/`WITH` and brackets.
@@ -58,7 +59,7 @@ export function parseEntry(e, base) {
     return u.href;
   };
   const id = str('id');
-  if (!ID.test(id)) bad('id: lowercase letters, digits and dashes');
+  if (!APP_ID.test(id)) bad('id: lowercase letters, digits and dashes');
   const pkg = str('package');
   if (!PACKAGE.test(pkg)) bad('package is not a Java package name');
   const size = e.size;

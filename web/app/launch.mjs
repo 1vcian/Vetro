@@ -10,24 +10,40 @@
 // parameters (profile=, cpus=, gpu=, cold=, manifest=, kernel=, ...) work in
 // both modes.
 
+import { APP_ID } from '../node/catalog.mjs';
+
 /** The Linux demo's kernel command line: no autotest, straight to the shell. */
 export const LINUX_DEMO_CMDLINE = 'console=ttyAMA0 vetro.noautotest';
 
+/** The device profile of an embedded phone (ADR 0052) when the URL names none. */
+export const EMBED_PROFILE = 'phone-light';
+
 /**
  * The launch plan from the page's query string: `{ advanced, os, autostart,
- * cmdline }`. `os` is 'android' unless `os=linux`; `cmdline` is the Linux
- * demo's command line when the page picks it (the plain `?os=linux`), null
- * when the form's or the URL's applies.
+ * cmdline, embed, app, profile }`. `os` is 'android' unless `os=linux`;
+ * `cmdline` is the Linux demo's command line when the page picks it (the
+ * plain `?os=linux`), null when the form's or the URL's applies.
+ *
+ * Embedded phones (ADR 0052): `embed=1` shows only the guest's screen, at its
+ * own aspect ratio, filling the page (an iframe on another site); it is
+ * ignored with `advanced=1`. `app=<id>` installs that catalog app if needed
+ * and opens it once the phone is ready (null if the id is not valid).
+ * `profile` is the URL's, or the light phone when embedded with Android.
  */
 export function launchPlan(search) {
   const q = search instanceof URLSearchParams ? search : new URLSearchParams(search);
   const advanced = q.get('advanced') === '1';
   const os = q.get('os') === 'linux' ? 'linux' : 'android';
+  const embed = !advanced && q.get('embed') === '1';
+  const app = os === 'android' && APP_ID.test(q.get('app') ?? '') ? q.get('app') : null;
   return {
     advanced,
     os,
     autostart: !advanced || q.get('autostart') === '1',
     cmdline: !advanced && os === 'linux' && !q.has('cmdline') ? LINUX_DEMO_CMDLINE : null,
+    embed,
+    app,
+    profile: q.get('profile') ?? (embed && os === 'android' ? EMBED_PROFILE : null),
   };
 }
 

@@ -41,7 +41,8 @@ import {
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
-import { browserIssues, launchPlan, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { appLauncher } from '../../web/app/embed.mjs';
+import { browserIssues, EMBED_PROFILE, launchPlan, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { downloadPrebuilt, findPrebuilt, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
 
@@ -702,15 +703,80 @@ test('Android image versions and app colours (ADR 0032)', () => {
 
 test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
   const plan = (s) => launchPlan(new URLSearchParams(s));
-  eq(plan(''), { advanced: false, os: 'android', autostart: true, cmdline: null }, 'app/: the phone starts at once, nothing to choose');
+  const none = { embed: false, app: null, profile: null };
+  eq(plan(''), { advanced: false, os: 'android', autostart: true, cmdline: null, ...none }, 'app/: the phone starts at once, nothing to choose');
   eq(plan('?os=android'), plan(''), 'os=android is the default');
-  eq(plan('?os=linux'), { advanced: false, os: 'linux', autostart: true, cmdline: LINUX_DEMO_CMDLINE }, 'the Linux demo: straight to the shell');
+  eq(plan('?os=linux'), { advanced: false, os: 'linux', autostart: true, cmdline: LINUX_DEMO_CMDLINE, ...none }, 'the Linux demo: straight to the shell');
   eq(plan('?os=linux&cmdline=console%3DttyAMA0').cmdline, null, "the URL's command line wins");
   eq(plan('?os=linux&disk=/d.img&autostart=1').autostart, true, 'test URLs keep starting');
-  eq(plan('?advanced=1'), { advanced: true, os: 'android', autostart: false, cmdline: null }, 'advanced: the form, not started');
-  eq(plan('?advanced=1&os=linux&autostart=1'), { advanced: true, os: 'linux', autostart: true, cmdline: null }, 'advanced with autostart');
+  eq(plan('?advanced=1'), { advanced: true, os: 'android', autostart: false, cmdline: null, ...none }, 'advanced: the form, not started');
+  eq(plan('?advanced=1&os=linux&autostart=1'), { advanced: true, os: 'linux', autostart: true, cmdline: null, ...none }, 'advanced with autostart');
   eq(plan('?os=windows').os, 'android', 'an unknown system is the default one');
-  eq(launchPlan('?profile=phone&cpus=2'), plan(''), 'string query; other parameters do not change the plan');
+  eq(launchPlan('?cpus=2&gpu=webgl'), plan(''), 'string query; other parameters do not change the plan');
+  eq(plan('?profile=phone').profile, 'phone', 'the URL names the profile');
+  // Embedded phones (ADR 0052).
+  eq(plan('?embed=1'), { ...plan(''), embed: true, profile: EMBED_PROFILE }, 'embedded: started at once, the light phone');
+  eq(EMBED_PROFILE, 'phone-light', 'the embedded profile is a starter with a prebuilt snapshot');
+  check(STARTER_PROFILES.includes(EMBED_PROFILE), 'the embedded profile is a starter');
+  eq(plan('?embed=1&profile=tablet').profile, 'tablet', "the URL's profile wins when embedded");
+  eq(plan('?embed=1&os=linux').profile, null, 'the Linux demo has no device profile');
+  eq(plan('?embed=1&advanced=1').embed, false, 'the setup form is never embedded');
+  eq(plan('?embed=1&app=minesweeper').app, 'minesweeper', 'a catalog app to open');
+  eq(plan('?app=minesweeper').app, 'minesweeper', 'app= works without embed= too');
+  for (const bad of ['', 'Mine', '../x', 'a b', 'x'.repeat(41), 'com.example.app']) eq(plan(`?app=${encodeURIComponent(bad)}`).app, null, `not a catalog id: ${JSON.stringify(bad)}`);
+  eq(plan('?os=linux&app=minesweeper').app, null, 'no catalog on Linux');
+});
+
+test('embedded phone: the URL\'s app installed once and opened (web/app/embed.mjs, ADR 0052)', async () => {
+  const fakeCatalog = (phase) => {
+    const calls = [];
+    let release;
+    const gate = new Promise((ok) => { release = ok; });
+    const c = {
+      loaded: false,
+      entries: new Map([['minesweeper', { id: 'minesweeper', name: 'Minesweeper' }]]),
+      states: new Map([['minesweeper', { phase }]]),
+      calls,
+      release,
+      async install(id) { calls.push(`install ${id}`); await gate; c.states.set(id, { phase: c.installFails ? 'failed' : 'installed', error: c.installFails ? 'no space' : null }); return c.states.get(id); },
+      async open(id) { calls.push(`open ${id}`); return { component: 'x/y' }; },
+    };
+    return c;
+  };
+  const lines = [];
+  const progress = (text, fraction, kind = '') => lines.push(`${kind || (fraction === null ? 'busy' : 'done')}: ${text}`);
+  // Catalog loaded and adb ready can each trigger the launch, in either order and together.
+  let adb = false;
+  const c = fakeCatalog('absent');
+  const run = appLauncher({ id: 'minesweeper', catalog: c, adbReady: () => adb, progress });
+  eq(await run(), false, 'nothing loaded yet: not claimed');
+  c.loaded = true;
+  eq(await run(), false, 'adb not ready: not claimed');
+  adb = true;
+  const first = run();
+  const second = run();
+  c.release();
+  eq([await first, await second], [true, false], 'the first ready call opens the app, the concurrent one does nothing');
+  eq(c.calls, ['install minesweeper', 'open minesweeper'], 'installed once, then opened');
+  eq(lines, ['busy: Installing Minesweeper…', 'busy: Opening Minesweeper…', 'done: Minesweeper is ready'], 'progress');
+  eq(await run(), false, 'later refreshes (adb reconnects) do nothing');
+  // Already on the phone (a restored saved phone): only opened.
+  const installed = fakeCatalog('installed');
+  installed.loaded = true;
+  eq(await appLauncher({ id: 'minesweeper', catalog: installed, adbReady: () => true, progress: () => {} })(), true, 'installed: opened');
+  eq(installed.calls, ['open minesweeper'], 'not installed again');
+  // Failures are said on the progress line.
+  const failing = fakeCatalog('absent');
+  failing.loaded = true;
+  failing.installFails = true;
+  failing.release();
+  lines.length = 0;
+  eq(await appLauncher({ id: 'minesweeper', catalog: failing, adbReady: () => true, progress })(), false, 'install failed');
+  eq(lines.at(-1), 'error: Minesweeper could not be installed: no space', 'install error shown');
+  eq(failing.calls, ['install minesweeper'], 'not opened after a failed install');
+  lines.length = 0;
+  eq(await appLauncher({ id: 'nope', catalog: installed, adbReady: () => true, progress })(), false, 'unknown app');
+  eq(lines, ['error: There is no app "nope" in Vetro\'s catalog for this phone.'], 'unknown app explained');
 });
 
 test('browser check: notice instead of a silent failure (web/app/launch.mjs)', () => {

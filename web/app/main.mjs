@@ -73,6 +73,7 @@ import { CatalogPanel } from './catalog.mjs';
 import { CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { browserIssues, launchPlan, probeBrowser } from './launch.mjs';
+import { appLauncher } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -158,8 +159,33 @@ function progress(text, fraction = undefined, kind = '') {
   if (fraction === null) bar.removeAttribute('value');
   else if (fraction !== undefined) bar.value = fraction;
   vetroState.progress = text;
+  embedNote(text, fraction, kind);
   // The screen's "starting" note must not outlive a failure.
   if (kind === 'error') $('screen-android').textContent = 'Vetro stopped: the line at the top of the page says why.';
+}
+
+// ---- Embedded phone (ADR 0052) ------------------------------------------------
+
+const embedded = () => document.documentElement.classList.contains('embed');
+let embedNoteTimer = null;
+/**
+ * Embedded, the progress line is the only text on the page: over the whole
+ * screen until the guest draws (`embed-ready`), then a pill at the bottom of
+ * the screen while something is going on, gone a moment after a final
+ * message, kept for an error.
+ */
+function embedNote(text, fraction, kind) {
+  if (!embedded()) return;
+  clearTimeout(embedNoteTimer);
+  const note = $('embed-note');
+  note.hidden = !text;
+  if (text && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, 3000);
+}
+
+/** A frame of `width` x `height` is on the screen: the embedded box takes its aspect ratio. */
+function screenDrawn(width, height) {
+  document.documentElement.style.setProperty('--screen-ratio', String(width / height));
+  document.documentElement.classList.add('embed-ready');
 }
 
 const panels = new AnalysisPanels({ post: (msg, transfer = []) => worker?.postMessage(msg, transfer), setStatus });
@@ -222,6 +248,7 @@ function onFrame3d(msg) {
   }
   const t = performance.now();
   renderer.drawBitmap(msg.bitmap);
+  screenDrawn(msg.width, msg.height);
   msg.bitmap.close();
   const now = performance.now();
   const g = (vetroState.gpu ??= { mode: 'webgl' });
@@ -253,6 +280,7 @@ function onFrame(msg) {
   }
   const t = performance.now();
   renderer.draw(msg.rect, msg.pixels);
+  screenDrawn(fb.width, fb.height);
   const now = performance.now();
   const drawMs = now - t;
   perf.frames++;
@@ -640,7 +668,14 @@ async function loadCatalogPanel(manifestUrl, catalogUrl) {
     if (r.ok) version = (await r.json()).version ?? null;
   } catch {}
   await catalog.load(catalogUrl, version);
-  if (androidState.adb.state === 'ready') await catalog.refresh();
+  if (!catalog.loaded && plan.app) progress(`The app catalog could not be loaded (${catalog.error}). Reload the page to try again.`, undefined, 'error');
+  if (androidState.adb.state === 'ready') await refreshCatalog();
+}
+
+/** Reads the phone's installed apps again, then opens the URL's app (`app=`) if it is the moment. */
+async function refreshCatalog() {
+  await catalog.refresh();
+  await launchApp?.();
 }
 
 async function installApk(bytes, name = 'app.apk') {
@@ -760,7 +795,7 @@ function onAndroidMessage(msg) {
       const wasReady = androidState.adb.state === 'ready';
       androidState.adb = { state: msg.state, devices: msg.devices, error: msg.error };
       // Installed apps are read again whenever adb (re)connects (also after a restore).
-      if (msg.state === 'ready' && !wasReady) catalog.refresh();
+      if (msg.state === 'ready' && !wasReady) refreshCatalog();
       const d = msg.devices?.[0];
       $('adb-status').textContent = msg.state === 'ready' ? `connected: ${d?.serial ?? '?'} (${d?.model ?? ''}, ${msg.banner?.props?.['ro.product.name'] ?? ''})`
         : msg.state === 'connecting' ? 'connecting to adbd…' : `waiting for adbd${msg.error ? ` (${msg.error})` : ''}`;
@@ -1150,7 +1185,14 @@ $('tools').open = plan.advanced;
 form.elements.os.value = plan.os;
 showOs();
 if (plan.cmdline) form.elements.cmdline.value = plan.cmdline;
-const profilesLoaded = loadProfiles(q.get('profile'));
+const profilesLoaded = loadProfiles(plan.profile);
+if (plan.embed) {
+  document.documentElement.classList.add('embed');
+  $('embed-note').append($('progress-line'));
+}
+const launchApp = plan.app
+  ? appLauncher({ id: plan.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress })
+  : null;
 if (q.has('manifest')) {
   form.elements.manifestUrl.value = q.get('manifest');
   syncVersion();
