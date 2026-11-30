@@ -334,7 +334,8 @@ pub fn scene_redraw(gu: &mut Guest) -> Vec<u8> {
     let n = SCENE_SIZE;
     // The checked-in version-2 scene predates the index buffer. Keep its
     // original array draw while exercising restored indices for new scenes.
-    let indexed = gu.gfx.gl.ctxs.values().any(|c| c.vao_elements.get(&c.state.vao).is_some_and(|id| *id != 0));
+    let indexed =
+        gu.gfx.gl.ctxs.values().any(|c| c.vao_elements.get(&c.state.vao).is_some_and(|id| *id != 0));
     let c = |x: f32| V::S(u64::from(x.to_bits()));
     let quad: Vec<u8> =
         [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0].iter().flat_map(|x| x.to_bits().to_le_bytes()).collect();
