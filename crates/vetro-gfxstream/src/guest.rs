@@ -241,6 +241,8 @@ pub fn scene(gu: &mut Guest) -> Vec<u8> {
     let prog = gu.u32(1);
     gu.send(1, &call(g::glGenTextures, &[V::S(1), V::O(4)]));
     let tex = gu.u32(1);
+    gu.send(1, &call(g::glGenBuffers, &[V::S(1), V::O(4)]));
+    let indices = gu.u32(1);
     let (p, v, f) = (u64::from(prog), u64::from(vsh), u64::from(fsh));
     let mut s = Vec::new();
     s.extend(call(g::glShaderString, &[V::S(v), V::B(vs), V::S(vs.len() as u64)]));
@@ -276,7 +278,15 @@ pub fn scene(gu: &mut Guest) -> Vec<u8> {
         g::glVertexAttribPointerData,
         &[V::S(0), V::S(2), V::S(0x1406), V::S(0), V::S(8), V::B(&quad), V::S(32)],
     ));
-    s.extend(call(g::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    // Chromium uploads index data through ARRAY_BUFFER before using it as
+    // ELEMENT_ARRAY_BUFFER. GLES permits this; WebGL needs separate objects.
+    s.extend(call(g::glBindBuffer, &[V::S(0x8892), V::S(u64::from(indices))]));
+    s.extend(call(g::glBufferData, &[V::S(0x8892), V::S(8), V::B(&[0; 8]), V::S(0x88E4)]));
+    s.extend(call(g::glBindBuffer, &[V::S(0x8893), V::S(u64::from(indices))]));
+    s.extend(call(g::glDrawElementsOffset, &[V::S(5), V::S(4), V::S(0x1403), V::S(0)]));
+    // Updating after the first draw must refresh any cached element copy.
+    s.extend(call(g::glBufferSubData, &[V::S(0x8892), V::S(0), V::S(8), V::B(&[0, 0, 1, 0, 2, 0, 3, 0])]));
+    s.extend(call(g::glDrawElementsOffset, &[V::S(5), V::S(4), V::S(0x1403), V::S(0)]));
     s.extend(call(rc::rcFlushWindowColorBufferAsync, &[V::S(u64::from(surf))]));
     gu.send(1, &s);
     gu.gfx.scanout(0, Some((7, Rect::new(0, 0, n, n))));
@@ -329,7 +339,7 @@ pub fn scene_redraw(gu: &mut Guest) -> Vec<u8> {
         g::glVertexAttribPointerData,
         &[V::S(0), V::S(2), V::S(0x1406), V::S(0), V::S(8), V::B(&quad), V::S(32)],
     ));
-    s.extend(call(g::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    s.extend(call(g::glDrawElementsOffset, &[V::S(5), V::S(4), V::S(0x1403), V::S(0)]));
     // The scene's only window surface (also after a restore).
     let surf = *gu.gfx.gl.surfaces.keys().next().expect("the scene's window surface");
     s.extend(call(rc::rcFlushWindowColorBufferAsync, &[V::S(u64::from(surf))]));
