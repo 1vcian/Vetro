@@ -250,6 +250,12 @@ pub fn scene(gu: &mut Guest) -> Vec<u8> {
     s.extend(call(g::glAttachShader, &[V::S(p), V::S(v)]));
     s.extend(call(g::glAttachShader, &[V::S(p), V::S(f)]));
     s.extend(call(g::glLinkProgram, &[V::S(p)]));
+    // Skia discards its shader objects after linking. The linked executable
+    // must remain drawable, including when a snapshot rebuilds its program.
+    for shader in [v, f] {
+        s.extend(call(g::glDetachShader, &[V::S(p), V::S(shader)]));
+        s.extend(call(g::glDeleteShader, &[V::S(shader)]));
+    }
     // Background, then the bottom-left quadrant red.
     let c = |x: f32| V::S(u64::from(x.to_bits()));
     s.extend(call(g::glViewport, &[V::S(0), V::S(0), V::S(u64::from(n)), V::S(u64::from(n))]));
@@ -323,6 +329,13 @@ pub fn scene_redraw(gu: &mut Guest) -> Vec<u8> {
     s.extend(call(g::glEnable, &[V::S(0x0C11)]));
     s.extend(call(g::glScissor, &[V::S(0), V::S(0), V::S(u64::from(n / 2)), V::S(u64::from(n / 2))]));
     s.extend(call(g::glClearColor, &[c(0.0), c(0.0), c(0.0), c(1.0)]));
+    s.extend(call(g::glClear, &[V::S(0x4000)]));
+    // Clear the textured quadrant too: otherwise preserved surface pixels
+    // could hide a failed draw from a program that did not survive restore.
+    s.extend(call(
+        g::glScissor,
+        &[V::S(u64::from(n / 2)), V::S(u64::from(n / 2)), V::S(u64::from(n / 2)), V::S(u64::from(n / 2))],
+    ));
     s.extend(call(g::glClear, &[V::S(0x4000)]));
     s.extend(call(g::glDisable, &[V::S(0x0C11)]));
     s.extend(call(

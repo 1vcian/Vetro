@@ -85,6 +85,9 @@ pub struct ProgramObj {
     pub id: u32,
     /// Attached shaders (guest names).
     pub shaders: Vec<u32>,
+    /// The last linked executable outlives detached/deleted shader objects.
+    /// Retain its sources so a snapshot can rebuild it on another GPU context.
+    pub linked_shaders: Vec<(u32, String)>,
     /// glBindAttribLocation before link.
     pub binds: BTreeMap<String, u32>,
     pub linked: bool,
@@ -1233,6 +1236,12 @@ impl Gl {
             }
         }
         let binds = p.binds.clone();
+        let linked_shaders = p
+            .shaders
+            .iter()
+            .filter_map(|name| share.shaders.get(name))
+            .map(|shader| (shader.ty, shader.source.clone()))
+            .collect();
         let pid = p.id;
         // Uniforms: vertex first, then fragment ones not already seen.
         let mut uniforms: Vec<UniformLoc> = Vec::new();
@@ -1295,6 +1304,7 @@ impl Gl {
         let blocks: Vec<glsl::Block> = vs.blocks.iter().chain(&fs.blocks).cloned().collect();
         if let Some(p) = self.program_mut(t, name) {
             p.linked = true;
+            p.linked_shaders = linked_shaders;
             p.uniforms = uniforms;
             p.attribs = attribs;
             p.blocks = blocks;
