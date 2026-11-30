@@ -50,22 +50,31 @@ export function launchPlan(search) {
 /** The Web Lock held by the page whose machine uses the site's saved data (OPFS). */
 export const MACHINE_LOCK = 'vetro-machine';
 
+/** How long a page waits for the machine lock before saying another page holds it. */
+export const MACHINE_LOCK_WAIT_MS = 4000;
+
 /**
  * Takes the site's machine lock for as long as the page lives: true if this
- * page got it, false if another tab or frame of the same site holds it.
- * Two machines on the same saved phone open the same files and the second
- * one breaks (OPFS access handles are exclusive), so the second page says so
- * instead (ADR 0052: an embedded phone and the site in two tabs). Without
- * the Web Locks API (old browsers) the page goes ahead.
+ * page got it, false if another tab or frame of the same site still holds it
+ * after `waitMs`. Two machines on the same saved phone open the same files
+ * and the second one breaks (OPFS access handles are exclusive), so the
+ * second page says so instead (ADR 0052: an embedded phone and the site in
+ * two tabs). The wait covers a page that is going away while this one
+ * starts (a reload, a tab just closed, an embedding page switching frames):
+ * its lock is released a moment later. Without the Web Locks API (old
+ * browsers) the page goes ahead.
  */
-export function holdMachineLock(locks = globalThis.navigator?.locks) {
+export function holdMachineLock(locks = globalThis.navigator?.locks, waitMs = MACHINE_LOCK_WAIT_MS) {
   if (!locks?.request) return Promise.resolve(true);
   return new Promise((done) => {
-    Promise.resolve(locks.request(MACHINE_LOCK, { ifAvailable: true }, (lock) => {
+    const opts = waitMs > 0 && typeof AbortSignal?.timeout === 'function'
+      ? { signal: AbortSignal.timeout(waitMs) }
+      : { ifAvailable: true };
+    Promise.resolve(locks.request(MACHINE_LOCK, opts, (lock) => {
       done(Boolean(lock));
       // Held until the page goes away.
       return lock ? new Promise(() => {}) : undefined;
-    })).catch(() => done(true));
+    })).catch((e) => done(e?.name !== 'AbortError' && e?.name !== 'TimeoutError'));
   });
 }
 

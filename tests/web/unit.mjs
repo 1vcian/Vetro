@@ -795,20 +795,39 @@ test('embedded phone: requests from the embedding page (web/app/embed.mjs, ADR 0
 });
 
 test('one machine per site: the second tab is told, not broken (web/app/launch.mjs, ADR 0052)', async () => {
-  // A fake of navigator.locks with ifAvailable: one holder per name.
-  const held = new Set();
+  // Node's AbortSignal.timeout does not keep the process alive: this does.
+  const keep = setInterval(() => {}, 1000);
+  // A fake of navigator.locks: one holder per name, ifAvailable, and waiting
+  // requests that a signal can abort (as Chrome does).
+  const held = new Map();
   const locks = {
     async request(name, opts, cb) {
-      if (opts.ifAvailable && held.has(name)) return cb(null);
-      held.add(name);
-      try { return await cb({ name }); } finally { held.delete(name); }
+      if (held.has(name)) {
+        if (opts.ifAvailable) return cb(null);
+        await new Promise((ok, fail) => {
+          held.get(name).waiters.push(ok);
+          opts.signal?.addEventListener('abort', () => fail(opts.signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' })));
+        });
+      }
+      held.set(name, { waiters: [] });
+      try { return await cb({ name }); } finally { const h = held.get(name); held.delete(name); h.waiters.shift()?.(); }
     },
   };
-  eq(await holdMachineLock(locks), true, 'the first page gets the machine');
+  eq(await holdMachineLock(locks, 50), true, 'the first page gets the machine');
   check(held.has(MACHINE_LOCK), 'and keeps holding it');
-  eq(await holdMachineLock(locks), false, 'a second page is refused');
+  eq(await holdMachineLock(locks, 50), false, 'a second page is refused once the wait is over');
+  eq(await holdMachineLock(locks, 0), false, 'without waiting too');
+  // A page going away (a reload): its lock comes free during the wait.
+  const freeLocks = { request: locks.request };
+  held.clear();
+  let release;
+  freeLocks.request(MACHINE_LOCK, {}, () => new Promise((ok) => { release = ok; }));
+  await new Promise((ok) => setTimeout(ok, 0));
+  setTimeout(() => release(), 30);
+  eq(await holdMachineLock(freeLocks, 2000), true, 'the page that reloads gets the machine when the old one leaves');
   eq(await holdMachineLock(undefined), true, 'no Web Locks: go ahead');
   eq(await holdMachineLock({ request: () => Promise.reject(new Error('SecurityError')) }), true, 'Web Locks refused: go ahead');
+  clearInterval(keep);
 });
 
 test('app snapshots: looked up first, the image\'s snapshot after (web/node/prebuilt.mjs, ADR 0052)', async () => {
