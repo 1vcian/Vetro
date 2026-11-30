@@ -955,7 +955,9 @@ async function start() {
       // own, with the app installed and open, if one was made for it.
       prebuiltBase: q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href
         : plan.app ? prebuiltAppBase(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, plan.app) : null,
-      prebuiltFallback: !q.has('prebuilt') } : null,
+      // An embedded phone never cold boots for a missing third-party snapshot
+      // (made for an older engine): the image's own one is better than 45 min.
+      prebuiltFallback: !q.has('prebuilt') || plan.embed } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
     // choice; `?net=offline` keeps the sinkhole (analysis), `?gateway=URL`

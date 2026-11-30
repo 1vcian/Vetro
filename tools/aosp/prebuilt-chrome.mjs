@@ -28,11 +28,21 @@
 //   --out=DIR       output directory (default target/aosp/prebuilt-chrome)
 //   --minutes=N     gives up after N minutes (default 300)
 //   --settle=S, --settle-load=L, --warm, --no-compact: see above
-//   --app=ID        a catalog app's own snapshot (ADR 0052): after the
-//                   compaction the app is installed from the catalog and
-//                   opened, given --app-settle=S seconds (default 60) and
+//   --app=ID        a catalog app's own snapshot (ADR 0052): the app is
+//                   installed from the catalog before the compaction, opened
+//                   after it, given --app-settle=S seconds (default 60) and
 //                   checked in the foreground; the files are published under
 //                   apps/<ID>/ (VETRO_SNAPSHOT_APP=ID upload-snapshot.sh)
+//   --apk=FILE|URL  the same with any APK (a file, or an https URL), for a
+//                   snapshot hosted by its author (prebuilt=, ADR 0052)
+//   --app-only      with --app or --apk: only that app. The other launcher
+//                   apps are disabled (pm disable-user; Settings, Files and
+//                   microG stay), background processes are stopped before the
+//                   compaction, and the app is pinned (lock task mode: Home
+//                   and Back stay in it)
+//   --site=URL      run against a published Vetro (https://1vcian.me/Vetro/)
+//                   instead of this checkout: the snapshot then fits the
+//                   engine visitors get, with no Rust build
 //   --cpus=N        guest cores (ADR 0042; default 1), in parallel in the page
 //                   (`cpus=N`: cross-origin isolation through the app's
 //                   service worker); the snapshot's key changes with N
@@ -46,9 +56,9 @@
 // snapshot restores on any WebGL2 that meets the profile's limits.
 
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
@@ -76,17 +86,24 @@ const keepProfile = arg('chrome-profile', null);
 const appId = arg('app', null);
 const appSettleMs = Number(arg('app-settle', 60)) * 1000;
 if (appId !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(appId)) throw new Error(`--app: not a catalog id: ${appId}`);
+const apkArg = arg('apk', null);
+if (appId && apkArg) throw new Error('--app and --apk: one or the other');
+const appOnly = flag('app-only');
+if (appOnly && !appId && !apkArg) throw new Error('--app-only needs --app or --apk');
+const site = arg('site', null);
+/** Launcher apps that stay with --app-only: settings, the file picker, microG (apps may need them). */
+const APP_ONLY_KEEP = ['com.android.settings', 'com.android.documentsui', 'com.google.android.gms'];
 
 const t0 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)} s] ${s}`);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-const srv = await serve({ mounts: appMounts(), port });
+const srv = site ? null : await serve({ mounts: appMounts(), port });
 const query = new URLSearchParams({ os: 'android', cold: '1', cpus, profile: profileId, manifest });
 // Always explicit: the app's default is webgl since ADR 0047, so leaving the
 // parameter out for swiftshader made a webgl snapshot.
 query.set('gpu', gpu);
-const url = `${srv.url}/app/?${query}`;
+const url = site ? new URL(`app/?${query}`, site).href : `${srv.url}/app/?${query}`;
 log(`page ${url}`);
 const chrome = findChrome();
 if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
@@ -142,29 +159,75 @@ try {
     for (const c of ANDROID_WARMUP(width, height)) log(`warm-up: ${c}: ${(await sh(c)).trim().split('\n').slice(-1)[0] ?? ''}`);
     measures.warmup = { ms: Date.now() - tw };
   }
+  let target = null;
+  if (appId || apkArg) {
+    const ta = Date.now();
+    if (appId) {
+      const id = JSON.stringify(appId);
+      const cat = await until('the app catalog', '(() => { const c = window.vetroCatalog?.state(); return c && (c.loaded || c.error) ? c : null; })()', 2000);
+      if (!cat.loaded) throw new Error(`the app catalog did not load: ${cat.error}`);
+      const entry = cat.apps.find((a) => a.id === appId);
+      if (!entry) throw new Error(`no app ${appId} in the catalog for this image`);
+      const state = await ev(`window.vetroCatalog.install(${id})`);
+      if (state.phase !== 'installed') throw new Error(`${appId} not installed: ${state.error}`);
+      target = { package: entry.package };
+    } else {
+      const bytes = /^https:\/\//.test(apkArg) ? Buffer.from(await (await fetch(apkArg)).arrayBuffer()) : readFileSync(apkArg);
+      // Into the page in pieces (the protocol's messages stay small).
+      await ev('window.__apk = []');
+      for (let at = 0; at < bytes.length; at += 4 << 20) {
+        await ev(`window.__apk.push(Uint8Array.from(atob(${JSON.stringify(bytes.subarray(at, at + (4 << 20)).toString('base64'))}), (c) => c.charCodeAt(0)))`);
+      }
+      const r = await ev(`(async () => {
+        const parts = window.__apk; delete window.__apk;
+        const b = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+        let o = 0; for (const p of parts) { b.set(p, o); o += p.length; }
+        await window.vetroAndroid.install(b, 'app.apk');
+        const e = window.vetroAndroid.state().installs.at(-1);
+        return { package: e?.info?.package ?? null, error: e?.error ?? null };
+      })()`);
+      if (!r.package) throw new Error(`the APK was not installed: ${r.error}`);
+      target = { package: r.package };
+    }
+    measures.app = { id: appId, apk: apkArg ? basename(apkArg) : null, package: target.package, installMs: Date.now() - ta, appOnly };
+    log(`app ${target.package} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
+    await sh('input keyevent KEYCODE_HOME');
+  }
+  if (appOnly) {
+    const listed = await sh('cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER');
+    const others = [...new Set([...listed.matchAll(/^\s+([\w.]+)\//gm)].map((m) => m[1]))].filter((p) => p !== target.package && !APP_ONLY_KEEP.includes(p));
+    for (const p of others) log(`disabled ${p}: ${(await sh(`pm disable-user --user 0 ${p}`)).trim()}`);
+    await sh('am force-stop com.android.settings; am kill-all');
+    measures.app.disabled = others;
+  }
   if (compact) {
     const tc = Date.now();
     const out = (await sh(ANDROID_COMPACT)).trim();
     measures.compaction = { ms: Date.now() - tc, output: out };
     log(`compaction in ${((Date.now() - tc) / 1000).toFixed(0)} s: ${out.split('\n').join(' | ')}`);
   }
-  if (appId) {
+  if (target) {
     // After the compaction: filling the free memory could stop the app.
     const ta = Date.now();
-    const id = JSON.stringify(appId);
-    const cat = await until('the app catalog', '(() => { const c = window.vetroCatalog?.state(); return c && (c.loaded || c.error) ? c : null; })()', 2000);
-    if (!cat.loaded) throw new Error(`the app catalog did not load: ${cat.error}`);
-    const entry = cat.apps.find((a) => a.id === appId);
-    if (!entry) throw new Error(`no app ${appId} in the catalog for this image`);
-    const state = await ev(`window.vetroCatalog.install(${id})`);
-    if (state.phase !== 'installed') throw new Error(`${appId} not installed: ${state.error}`);
-    log(`app ${appId} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
-    await ev(`window.vetroCatalog.open(${id})`);
+    const component = (await sh(`cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${target.package}`)).trim().split('\n').pop();
+    if (!/^[\w.]+\/[\w.$]+$/.test(component)) throw new Error(`no launcher activity for ${target.package}: ${component}`);
+    log(`opening ${component}: ${(await sh(`am start -W -n '${component}' | tail -n 2`)).trim().split('\n').join(' | ')}`);
     await sleep(appSettleMs);
+    if (appOnly) {
+      const task = /Task\{\w+ #(\d+) type=standard A=\d+:([\w.]+)/.exec(await sh(`dumpsys activity activities | grep -m1 'type=standard A=.*:${target.package}'`));
+      if (!task) throw new Error(`no task for ${target.package}`);
+      await sh(`am task lock ${task[1]}`);
+      await sleep(5000);
+      const mode = (await sh('dumpsys activity activities | grep mLockTaskModeState')).trim();
+      if (!mode.includes('PINNED')) throw new Error(`${target.package} not pinned: ${mode}`);
+      log(`pinned task ${task[1]}: ${mode}`);
+      // The pinning toast goes away before the snapshot.
+      await sleep(10_000);
+    }
     const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
-    if (!focus.includes(entry.package)) throw new Error(`${appId} is not in the foreground: ${focus}`);
-    measures.app = { id: appId, package: entry.package, ms: Date.now() - ta, focus };
-    log(`app ${appId} open: ${focus}`);
+    if (!focus.includes(target.package)) throw new Error(`${target.package} is not in the foreground: ${focus}`);
+    Object.assign(measures.app, { openMs: Date.now() - ta, focus });
+    log(`app open: ${focus}`);
   }
   const n = await ev('window.vetroState.snapshots.length');
   await ev("document.getElementById('save').click()");
@@ -206,7 +269,8 @@ try {
   const chunks = [];
   for (let at = 0; at < size; at += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(bytes.subarray(at, Math.min(size, at + PREBUILT_CHUNK))).digest('hex'));
   const { size: _s, ...rest } = appMeta;
-  const meta = { ...rest, why: appId ? `prebuilt (${appId} open)` : 'prebuilt (home screen)', prebuilt: true, ...(appId ? { app: appId } : {}) };
+  const meta = { ...rest, why: target ? `prebuilt (${appId ?? target.package} open${appOnly ? ', only app' : ''})` : 'prebuilt (home screen)', prebuilt: true,
+    ...(appId ? { app: appId } : {}), ...(target ? { package: target.package, appOnly } : {}) };
   // The key's parts as the page computed them (androidKeyParts, in the Worker).
   const keyParts = await ev('window.vetroState.snapshotKey ?? null');
   const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };
@@ -217,5 +281,5 @@ try {
 } finally {
   // closeChrome deletes the profile it is given: not the one to keep.
   await closeChrome(proc, cdp, keepProfile ? mkdtempSync(join(tmpdir(), 'vetro-prebuilt-keep-')) : profileDir);
-  srv.close();
+  srv?.close();
 }

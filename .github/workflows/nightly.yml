@@ -259,7 +259,9 @@ jobs:
   # A prebuilt snapshot for a device profile (ADR 0031, 0052) made on a hosted
   # runner when the build VM is off: pushing android-snapshot/<profile> (or
   # android-snapshot/<profile>--<app>: that catalog app installed and open,
-  # published with VETRO_SNAPSHOT_APP=<app>) cold boots that starter profile in headless Chrome (tools/aosp/prebuilt-chrome.mjs:
+  # published with VETRO_SNAPSHOT_APP=<app>; a branch-only commit may add
+  # .github/android-snapshot.args, e.g. "--app-only" or "--apk=URL") cold
+  # boots that starter profile in headless Chrome (tools/aosp/prebuilt-chrome.mjs:
   # settle, warm-up, compaction) and attaches <key>.snap and <key>.json to a
   # prerelease `snapshot-<profile>-<key>`. The owner downloads them and
   # publishes them on R2 with tools/aosp/upload-snapshot.sh (no R2 credentials
@@ -284,7 +286,9 @@ jobs:
           name="${GITHUB_REF#refs/heads/android-snapshot/}"
           profile="${name%%--*}"
           app=""; [ "$name" != "$profile" ] && app="--app=${name#*--}"
-          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" $app --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
+          # A branch-only commit can add options (--apk=URL --app-only --site=URL).
+          extra=""; [ -f .github/android-snapshot.args ] && extra=$(cat .github/android-snapshot.args)
+          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" $app $extra --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
       - name: Prerelease with the snapshot
         env:
           GH_TOKEN: ${{ github.token }}
@@ -292,7 +296,7 @@ jobs:
           name="${GITHUB_REF#refs/heads/android-snapshot/}"
           info=$(ls target/aosp/prebuilt-chrome/*.json)
           key=$(basename "$info" .json)
-          gh release create "snapshot-$name-$key" --prerelease --target "$GITHUB_SHA" \
+          gh release create "snapshot-$name-$key-$GITHUB_RUN_ID" --prerelease --target "$GITHUB_SHA" \
             --title "Prebuilt snapshot: $name ($key)" \
             --notes "Made by the android-snapshot job for upload to R2 (tools/aosp/upload-snapshot.sh). Not a Vetro release." \
             "$info" "${info%.json}.snap"
