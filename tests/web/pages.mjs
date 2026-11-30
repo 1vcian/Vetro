@@ -137,7 +137,9 @@ run(async () => {
     // frame replaces the poster (the poster stayed on top of it once).
     await page.eval(`location.href = ${JSON.stringify(`${srv.url}/Vetro/live/`)}`);
     const before = await page.waitFor('the live demo page', () => page.eval(`(() => { const f = document.getElementById('live');
-      return f && { src: f.getAttribute('src'), frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
+      // Until the navigation is done this is still the app, which has a #live of its own.
+      if (!f || !document.getElementById('poster')) return null;
+      return { src: f.getAttribute('src'), frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
         snippet: document.getElementById('snippet').textContent }; })()`), 30_000);
     check(!before.src && !before.frame && before.poster, `live demo before Start: ${JSON.stringify(before)}`);
     check(before.snippet.includes('src="https://1vcian.me/Vetro/app/?embed=1&app=minesweeper"'), `live demo snippet: ${before.snippet}`);
