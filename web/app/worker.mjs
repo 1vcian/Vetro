@@ -902,6 +902,9 @@ function androidTick() {
     adb.connect().then(async (banner) => {
       // A virtual machine in the page: the screen stays on.
       await adb.shell(ANDROID_WAKE);
+      // A restored VM retains the snapshot's wall clock. TLS certificates
+      // and expiring server sessions must instead use the visitor's time.
+      await adb.shell(`su 0 date -u @${Math.floor(Date.now() / 1000)}`);
       // Lighter graphics unless the page asked for Android's own (ADR 0039).
       await adb.shell(ANDROID_GRAPHICS[cfg.android.graphics] ?? ANDROID_GRAPHICS.light);
       // The device profile's settings kept in /data (ADR 0035): idempotent,
