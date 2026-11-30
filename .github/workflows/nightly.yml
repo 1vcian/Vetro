@@ -257,8 +257,9 @@ jobs:
           if-no-files-found: ignore
 
   # A prebuilt snapshot for a device profile (ADR 0031, 0052) made on a hosted
-  # runner when the build VM is off: pushing android-snapshot/<profile> cold
-  # boots that starter profile in headless Chrome (tools/aosp/prebuilt-chrome.mjs:
+  # runner when the build VM is off: pushing android-snapshot/<profile> (or
+  # android-snapshot/<profile>--<app>: that catalog app installed and open,
+  # published with VETRO_SNAPSHOT_APP=<app>) cold boots that starter profile in headless Chrome (tools/aosp/prebuilt-chrome.mjs:
   # settle, warm-up, compaction) and attaches <key>.snap and <key>.json to a
   # prerelease `snapshot-<profile>-<key>`. The owner downloads them and
   # publishes them on R2 with tools/aosp/upload-snapshot.sh (no R2 credentials
@@ -280,20 +281,22 @@ jobs:
       - name: Cold boot in Chrome and the snapshot
         run: |
           set -o pipefail
-          profile="${GITHUB_REF#refs/heads/android-snapshot/}"
-          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
+          name="${GITHUB_REF#refs/heads/android-snapshot/}"
+          profile="${name%%--*}"
+          app=""; [ "$name" != "$profile" ] && app="--app=${name#*--}"
+          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" $app --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
       - name: Prerelease with the snapshot
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          profile="${GITHUB_REF#refs/heads/android-snapshot/}"
+          name="${GITHUB_REF#refs/heads/android-snapshot/}"
           info=$(ls target/aosp/prebuilt-chrome/*.json)
           key=$(basename "$info" .json)
-          gh release create "snapshot-$profile-$key" --prerelease --target "$GITHUB_SHA" \
-            --title "Prebuilt snapshot: $profile ($key)" \
+          gh release create "snapshot-$name-$key" --prerelease --target "$GITHUB_SHA" \
+            --title "Prebuilt snapshot: $name ($key)" \
             --notes "Made by the android-snapshot job for upload to R2 (tools/aosp/upload-snapshot.sh). Not a Vetro release." \
             "$info" "${info%.json}.snap"
-          echo "::notice title=Prebuilt snapshot::$profile $key $(wc -c < "${info%.json}.snap") bytes"
+          echo "::notice title=Prebuilt snapshot::$name $key $(wc -c < "${info%.json}.snap") bytes"
       - if: always()
         run: |
           [ -s snapshot.log ] && echo "::notice title=snapshot.log::$(grep -vE '^\s*$' snapshot.log | tail -n 40 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true

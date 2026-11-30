@@ -47,6 +47,28 @@ export function launchPlan(search) {
   };
 }
 
+/** The Web Lock held by the page whose machine uses the site's saved data (OPFS). */
+export const MACHINE_LOCK = 'vetro-machine';
+
+/**
+ * Takes the site's machine lock for as long as the page lives: true if this
+ * page got it, false if another tab or frame of the same site holds it.
+ * Two machines on the same saved phone open the same files and the second
+ * one breaks (OPFS access handles are exclusive), so the second page says so
+ * instead (ADR 0052: an embedded phone and the site in two tabs). Without
+ * the Web Locks API (old browsers) the page goes ahead.
+ */
+export function holdMachineLock(locks = globalThis.navigator?.locks) {
+  if (!locks?.request) return Promise.resolve(true);
+  return new Promise((done) => {
+    Promise.resolve(locks.request(MACHINE_LOCK, { ifAvailable: true }, (lock) => {
+      done(Boolean(lock));
+      // Held until the page goes away.
+      return lock ? new Promise(() => {}) : undefined;
+    })).catch(() => done(true));
+  });
+}
+
 /**
  * The smallest module with a SIMD instruction (wasm-feature-detect's probe):
  * `WebAssembly.validate` says whether the engine has fixed-width SIMD, which

@@ -69,6 +69,28 @@ export function prebuiltProblem(info, key) {
 }
 
 /**
+ * Where an app's own prebuilt snapshots live (ADR 0052): the image's
+ * snapshots with that catalog app installed and open, under
+ * `apps/<id>/snapshots/` next to the manifest.
+ */
+export const prebuiltAppBase = (manifestUrl, app) => new URL(`apps/${app}/`, manifestUrl).href;
+
+/**
+ * The first of `bases` (each a manifest-like URL, see `findPrebuilt`) with a
+ * usable snapshot for `key`: { info, url, base }, or { missing } with every
+ * base's reason.
+ */
+export async function findPrebuiltIn(bases, key, opts = {}) {
+  const reasons = [];
+  for (const base of bases) {
+    const found = await findPrebuilt(base, key, opts);
+    if (found.info) return { ...found, base };
+    reasons.push(found.missing);
+  }
+  return { missing: reasons.join('; ') };
+}
+
+/**
  * The info file for `key` next to the manifest: { info } if there is a usable
  * one, { missing: reason } otherwise (404 included: no prebuilt snapshot for
  * this vetro-wasm and image).

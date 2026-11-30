@@ -126,7 +126,7 @@ import { ANDROID_DISK, ANDROID_HOME_NS, ANDROID_PARAMS, ANDROID_WAKE, ANDROID_GR
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { androidSnapshotKey, downloadPrebuilt, findPrebuilt, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltSnapUrl } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, findPrebuiltIn, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltSnapUrl } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -224,6 +224,8 @@ const inputLog = [];
 let overlays = [];
 let store = null;
 let snapKey = null;
+/** Where the restored prebuilt snapshot came from (its prefetch list is there too). */
+let prebuiltFrom = null;
 /** The compiled vetro-wasm module (the saver Worker instantiates it too). */
 let wasmModule = null;
 /** The saver Worker (ADR 0046): a promise of it, or of null if there is none. */
@@ -663,7 +665,7 @@ async function start(c) {
       android.savedBoot = true;
     }
     times.total = performance.now() - t0;
-    post({ type: 'restored', steps: Number(m.steps), size: restored.size, times, savedAt: restored.meta.savedAt, console: tail, prebuilt: restored.prebuilt,
+    post({ type: 'restored', steps: Number(m.steps), size: restored.size, times, savedAt: restored.meta.savedAt, console: tail, prebuilt: restored.prebuilt, app: restored.meta.app ?? null,
       progress: android?.progress.events ?? null, memory: m.memoryBytes }, [tail.buffer]);
   } else if (android) {
     if (prebuilt) status('the prebuilt snapshot could not be restored: cold boot');
@@ -719,7 +721,7 @@ async function start(c) {
  * (404) or another disk: nothing happens.
  */
 async function startPrefetch(layout) {
-  const base = cfg.android?.prebuiltBase ?? android.manifestUrl;
+  const base = prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl;
   const url = prebuiltBlocksUrl(base, snapKey);
   try {
     const res = await fetch(url, { cache: 'no-cache' });
@@ -791,8 +793,14 @@ async function prepareAndroid(c, sources) {
  */
 async function fetchPrebuilt(times) {
   const t0 = performance.now();
-  const base = cfg.android?.prebuiltBase ?? android.manifestUrl;
-  const found = await findPrebuilt(base, snapKey);
+  // `prebuilt=` or the URL's app (ADR 0052) first; the image's own snapshot
+  // after it when the page allows the fallback (an app's snapshot not made).
+  const bases = cfg.android?.prebuiltBase
+    ? [cfg.android.prebuiltBase, ...(cfg.android.prebuiltFallback ? [android.manifestUrl] : [])]
+    : [android.manifestUrl];
+  const found = await findPrebuiltIn(bases, snapKey);
+  prebuiltFrom = found.base ?? null;
+  const base = found.base;
   times.prebuiltLookup = performance.now() - t0;
   if (!found.info) {
     status(`cold boot: ${found.missing}`);

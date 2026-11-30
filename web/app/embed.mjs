@@ -10,10 +10,11 @@
  * call that finds the catalog loaded and adb ready claims the launch, so the
  * app is never installed twice; later calls do nothing. Installs the app if
  * the phone does not have it, then opens it. `progress(text, fraction, kind)`
- * is the page's progress line (fraction null: busy; kind 'error').
+ * is the page's progress line (fraction null: busy; kind 'error'). `isOpen()`
+ * says the app is on the screen already (restored from its own snapshot).
  * Resolves true once the app is open.
  */
-export function appLauncher({ id, catalog, adbReady, progress }) {
+export function appLauncher({ id, catalog, adbReady, progress, isOpen = () => false }) {
   let claimed = false;
   return async function run() {
     if (claimed || !catalog.loaded || !adbReady()) return false;
@@ -21,6 +22,12 @@ export function appLauncher({ id, catalog, adbReady, progress }) {
     const entry = catalog.entries.get(id);
     try {
       if (!entry) throw new Error(`There is no app "${id}" in Vetro's catalog for this phone.`);
+      // The app's own prebuilt snapshot was restored: it is open already, and
+      // starting it again would interrupt the visitor.
+      if (catalog.states.get(id)?.phase === 'installed' && isOpen()) {
+        progress(`${entry.name} is ready`);
+        return true;
+      }
       if (catalog.states.get(id)?.phase !== 'installed') {
         progress(`Installing ${entry.name}…`, null);
         const state = await catalog.install(id);

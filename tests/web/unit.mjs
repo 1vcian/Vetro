@@ -42,9 +42,9 @@ import {
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher } from '../../web/app/embed.mjs';
-import { browserIssues, EMBED_PROFILE, launchPlan, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
-import { downloadPrebuilt, findPrebuilt, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
+import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
 let count = 0;
@@ -765,6 +765,12 @@ test('embedded phone: the URL\'s app installed once and opened (web/app/embed.mj
   installed.loaded = true;
   eq(await appLauncher({ id: 'minesweeper', catalog: installed, adbReady: () => true, progress: () => {} })(), true, 'installed: opened');
   eq(installed.calls, ['open minesweeper'], 'not installed again');
+  // Restored from the app's own snapshot: already open, not started again.
+  const restored = fakeCatalog('installed');
+  restored.loaded = true;
+  lines.length = 0;
+  eq(await appLauncher({ id: 'minesweeper', catalog: restored, adbReady: () => true, progress, isOpen: () => true })(), true, 'app snapshot: ready');
+  eq([restored.calls, lines], [[], ['done: Minesweeper is ready']], 'nothing installed or opened');
   // Failures are said on the progress line.
   const failing = fakeCatalog('absent');
   failing.loaded = true;
@@ -777,6 +783,43 @@ test('embedded phone: the URL\'s app installed once and opened (web/app/embed.mj
   lines.length = 0;
   eq(await appLauncher({ id: 'nope', catalog: installed, adbReady: () => true, progress })(), false, 'unknown app');
   eq(lines, ['error: There is no app "nope" in Vetro\'s catalog for this phone.'], 'unknown app explained');
+});
+
+test('one machine per site: the second tab is told, not broken (web/app/launch.mjs, ADR 0052)', async () => {
+  // A fake of navigator.locks with ifAvailable: one holder per name.
+  const held = new Set();
+  const locks = {
+    async request(name, opts, cb) {
+      if (opts.ifAvailable && held.has(name)) return cb(null);
+      held.add(name);
+      try { return await cb({ name }); } finally { held.delete(name); }
+    },
+  };
+  eq(await holdMachineLock(locks), true, 'the first page gets the machine');
+  check(held.has(MACHINE_LOCK), 'and keeps holding it');
+  eq(await holdMachineLock(locks), false, 'a second page is refused');
+  eq(await holdMachineLock(undefined), true, 'no Web Locks: go ahead');
+  eq(await holdMachineLock({ request: () => Promise.reject(new Error('SecurityError')) }), true, 'Web Locks refused: go ahead');
+});
+
+test('app snapshots: looked up first, the image\'s snapshot after (web/node/prebuilt.mjs, ADR 0052)', async () => {
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  eq(prebuiltAppBase(manifest, 'minesweeper'), 'https://r2.example/aosp/v1/apps/minesweeper/', 'app folder next to the manifest');
+  const key = 'a'.repeat(32);
+  const info = { format: PREBUILT_FORMAT, version: 1, key, size: 1, chunk: PREBUILT_CHUNK, chunks: ['x'], meta: {} };
+  const asked = [];
+  const fetchWith = (have) => async (url) => {
+    asked.push(url);
+    return have.some((b) => url.startsWith(b)) ? { ok: true, status: 200, json: async () => info } : { ok: false, status: 404 };
+  };
+  const app = prebuiltAppBase(manifest, 'minesweeper');
+  const both = await findPrebuiltIn([app, manifest], key, { fetch: fetchWith([app, 'https://r2.example/aosp/v1/snapshots/']) });
+  eq([both.base, asked], [app, [`${app}snapshots/${key}.json`]], 'the app\'s own snapshot wins');
+  asked.length = 0;
+  const generic = await findPrebuiltIn([app, manifest], key, { fetch: fetchWith(['https://r2.example/aosp/v1/snapshots/']) });
+  eq([generic.base, asked.length], [manifest, 2], 'no app snapshot: the image\'s');
+  const none = await findPrebuiltIn([app, manifest], key, { fetch: fetchWith([]) });
+  check(!none.info && none.missing.split('; ').length === 2, `neither: ${none.missing}`);
 });
 
 test('browser check: notice instead of a silent failure (web/app/launch.mjs)', () => {

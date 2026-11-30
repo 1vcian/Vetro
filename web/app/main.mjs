@@ -72,8 +72,9 @@ import { ANDROID_MACHINE, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASE
 import { CatalogPanel } from './catalog.mjs';
 import { CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
-import { browserIssues, launchPlan, probeBrowser } from './launch.mjs';
+import { browserIssues, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
 import { appLauncher } from './embed.mjs';
+import { prebuiltAppBase } from '../node/prebuilt.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -950,7 +951,11 @@ async function start() {
       graphics: el.fullGraphics.checked ? 'full' : 'light',
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
       // with snapshots/<key>.json): next to the image by default.
-      prebuiltBase: q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href : null } : null,
+      // `prebuilt=` names a snapshot folder; the URL's app (ADR 0052) has its
+      // own, with the app installed and open, if one was made for it.
+      prebuiltBase: q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href
+        : plan.app ? prebuiltAppBase(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, plan.app) : null,
+      prebuiltFallback: !q.has('prebuilt') } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
     // choice; `?net=offline` keeps the sinkhole (analysis), `?gateway=URL`
@@ -985,6 +990,12 @@ async function start() {
   // With the phone the serial console is a developer's log: under Tools.
   // The Linux demo's shell is the console: it stays next to the screen.
   if (android) $('tools-body').prepend($('console-box'));
+  // One machine per site on the saved data: a second tab or frame waits.
+  if (config.opfs && !(await holdMachineLock())) {
+    setStatus('another tab of this site is running Vetro');
+    progress('Vetro is already running in another tab or window of this site. Close it, then reload this page.', undefined, 'error');
+    return;
+  }
   progress(android ? 'Starting the phone…' : 'Starting Linux…', null);
   if (android) {
     renderPhases();
@@ -1045,7 +1056,7 @@ async function start() {
         if (msg.input) perf.input = msg.input;
         break;
       case 'restored': {
-        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt };
+        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null };
         if (msg.progress) {
           androidState.phases = msg.progress.map((p) => ({ ...p, wallMs: undefined }));
           androidState.booted = { restored: true };
@@ -1197,7 +1208,11 @@ if (plan.embed) {
   $('embed-note').append($('progress-line'));
 }
 const launchApp = plan.app
-  ? appLauncher({ id: plan.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress })
+  ? appLauncher({
+    id: plan.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress,
+    // Restored from the app's own snapshot (ADR 0052): it is on the screen already.
+    isOpen: () => vetroState.boot?.app === plan.app,
+  })
   : null;
 if (q.has('manifest')) {
   form.elements.manifestUrl.value = q.get('manifest');

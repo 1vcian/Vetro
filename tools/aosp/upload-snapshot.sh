@@ -12,6 +12,8 @@
 # different one under the same key is an error unless VETRO_REPLACE=1.
 # Before uploading, the snapshot's size and sha256 are checked against the
 # info file.
+# A catalog app's own snapshot (prebuilt-chrome.mjs --app, ADR 0052) goes
+# under aosp/<version>/apps/<id>/snapshots/ with VETRO_SNAPSHOT_APP=<id>.
 # Usage: tools/aosp/upload-snapshot.sh [DIR/<key>.json]
 #   (default: the only *.json in target/aosp/prebuilt)
 # Credentials in ~/.config/vetro/r2.env, never printed.
@@ -59,6 +61,16 @@ put() {
   s3 s3 cp --only-show-errors --metadata "sha256=$fsha" --content-type "$type" --cache-control "$cache" "$file" "s3://$R2_BUCKET/$obj"
   echo "uploaded: $obj"
 }
-put "$snap" "$prefix/snapshots/$key.snap" application/octet-stream "public, max-age=3600"
-put "$info" "$prefix/snapshots/$key.json" application/json "no-cache"
-echo "$R2_PUBLIC_URL/$prefix/snapshots/$key.json"
+# A catalog app's own snapshot (ADR 0052): under apps/<id>/ next to the image.
+app="${VETRO_SNAPSHOT_APP:-}"
+if [ -n "$app" ]; then
+  echo "$app" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || { echo "VETRO_SNAPSHOT_APP: not a catalog id: $app" >&2; exit 1; }
+  [ "$(field "i.meta.app ?? ''")" = "$app" ] || { echo "$info is not a snapshot of $app (meta.app)" >&2; exit 1; }
+  dir="$prefix/apps/$app/snapshots"
+else
+  [ -z "$(field "i.meta.app ?? ''")" ] || { echo "$info is an app's snapshot: set VETRO_SNAPSHOT_APP" >&2; exit 1; }
+  dir="$prefix/snapshots"
+fi
+put "$snap" "$dir/$key.snap" application/octet-stream "public, max-age=3600"
+put "$info" "$dir/$key.json" application/json "no-cache"
+echo "$R2_PUBLIC_URL/$dir/$key.json"

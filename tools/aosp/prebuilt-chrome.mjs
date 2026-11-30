@@ -28,6 +28,11 @@
 //   --out=DIR       output directory (default target/aosp/prebuilt-chrome)
 //   --minutes=N     gives up after N minutes (default 300)
 //   --settle=S, --settle-load=L, --warm, --no-compact: see above
+//   --app=ID        a catalog app's own snapshot (ADR 0052): after the
+//                   compaction the app is installed from the catalog and
+//                   opened, given --app-settle=S seconds (default 60) and
+//                   checked in the foreground; the files are published under
+//                   apps/<ID>/ (VETRO_SNAPSHOT_APP=ID upload-snapshot.sh)
 //   --cpus=N        guest cores (ADR 0042; default 1), in parallel in the page
 //                   (`cpus=N`: cross-origin isolation through the app's
 //                   service worker); the snapshot's key changes with N
@@ -68,6 +73,9 @@ const warm = flag('warm');
 const compact = !flag('no-compact');
 const cpus = String(Number(arg('cpus', 1)));
 const keepProfile = arg('chrome-profile', null);
+const appId = arg('app', null);
+const appSettleMs = Number(arg('app-settle', 60)) * 1000;
+if (appId !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(appId)) throw new Error(`--app: not a catalog id: ${appId}`);
 
 const t0 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)} s] ${s}`);
@@ -140,6 +148,24 @@ try {
     measures.compaction = { ms: Date.now() - tc, output: out };
     log(`compaction in ${((Date.now() - tc) / 1000).toFixed(0)} s: ${out.split('\n').join(' | ')}`);
   }
+  if (appId) {
+    // After the compaction: filling the free memory could stop the app.
+    const ta = Date.now();
+    const id = JSON.stringify(appId);
+    const cat = await until('the app catalog', '(() => { const c = window.vetroCatalog?.state(); return c && (c.loaded || c.error) ? c : null; })()', 2000);
+    if (!cat.loaded) throw new Error(`the app catalog did not load: ${cat.error}`);
+    const entry = cat.apps.find((a) => a.id === appId);
+    if (!entry) throw new Error(`no app ${appId} in the catalog for this image`);
+    const state = await ev(`window.vetroCatalog.install(${id})`);
+    if (state.phase !== 'installed') throw new Error(`${appId} not installed: ${state.error}`);
+    log(`app ${appId} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
+    await ev(`window.vetroCatalog.open(${id})`);
+    await sleep(appSettleMs);
+    const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+    if (!focus.includes(entry.package)) throw new Error(`${appId} is not in the foreground: ${focus}`);
+    measures.app = { id: appId, package: entry.package, ms: Date.now() - ta, focus };
+    log(`app ${appId} open: ${focus}`);
+  }
   const n = await ev('window.vetroState.snapshots.length');
   await ev("document.getElementById('save').click()");
   await until('the requested snapshot', `window.vetroState.snapshots.length > ${n}`, 2000);
@@ -180,7 +206,7 @@ try {
   const chunks = [];
   for (let at = 0; at < size; at += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(bytes.subarray(at, Math.min(size, at + PREBUILT_CHUNK))).digest('hex'));
   const { size: _s, ...rest } = appMeta;
-  const meta = { ...rest, why: 'prebuilt (home screen)', prebuilt: true };
+  const meta = { ...rest, why: appId ? `prebuilt (${appId} open)` : 'prebuilt (home screen)', prebuilt: true, ...(appId ? { app: appId } : {}) };
   // The key's parts as the page computed them (androidKeyParts, in the Worker).
   const keyParts = await ev('window.vetroState.snapshotKey ?? null');
   const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };

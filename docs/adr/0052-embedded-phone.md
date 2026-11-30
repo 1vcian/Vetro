@@ -58,8 +58,16 @@ Embedding becomes a feature of the app, driven by the URL.
   seconds. The saved phone lives in the browser's storage for the
   embedding site (storage is partitioned by top-level site), so two sites
   embedding Vetro do not share phones.
-- Per-app snapshots (the app already open in the prebuilt) would make the
-  first visit faster still; they are left for later: the same job can make
-  them once `prebuilt-chrome.mjs` can install an app before saving.
+- **Per-app snapshots** (update of 2026-11-30): with `app=<id>` the page
+  looks for `apps/<id>/snapshots/<key>.json` next to the image first, then
+  the image's own snapshot. The app's snapshot is the light phone with the
+  app installed from the catalog and open (`prebuilt-chrome.mjs --app`, the
+  job's `android-snapshot/<profile>--<app>` branch, `VETRO_SNAPSHOT_APP` for
+  the upload); restored from it, the app is on the screen at once and is not
+  started again. Without one, the app is installed and opened as above.
+- **One machine per site.** Two pages of the same site running Vetro (the
+  embedded phone and the site in two tabs) would open the same saved files,
+  which OPFS allows only once: the second page holds back with a message
+  (Web Lock `vetro-machine`, `holdMachineLock`).
 - Only catalog apps open by themselves. An app not in the catalog has to
   be added to it first (the catalog's licence and source rules apply).
