@@ -167,6 +167,636 @@ pub mod rc {
     pub const rcGetHostExtensionsString: u32 = 10069;
 }
 
+pub const GLES1_BASE: u32 = 1024;
+pub static GLES1: [Op; 293] = [
+    Op { name: "glAlphaFunc", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glClearColor", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glClearDepthf", params: &[P::S4], ret: 0 },
+    Op { name: "glClipPlanef", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glColor4f", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glDepthRangef", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glFogf", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glFogfv", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glFrustumf", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glGetClipPlanef", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetFloatv", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetLightfv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetMaterialfv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetTexEnvfv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetTexParameterfv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glLightModelf", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glLightModelfv", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glLightf", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glLightfv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glLineWidth", params: &[P::S4], ret: 0 },
+    Op { name: "glLoadMatrixf", params: &[P::In], ret: 0 },
+    Op { name: "glMaterialf", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glMaterialfv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glMultMatrixf", params: &[P::In], ret: 0 },
+    Op { name: "glMultiTexCoord4f", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glNormal3f", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glOrthof", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glPointParameterf", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glPointParameterfv", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glPointSize", params: &[P::S4], ret: 0 },
+    Op { name: "glPolygonOffset", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glRotatef", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glScalef", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexEnvf", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexEnvfv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTexParameterf", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexParameterfv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTranslatef", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glActiveTexture", params: &[P::S4], ret: 0 },
+    Op { name: "glAlphaFuncx", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glBindBuffer", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glBindTexture", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glBlendFunc", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glBufferData", params: &[P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glBufferSubData", params: &[P::S4, P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glClear", params: &[P::S4], ret: 0 },
+    Op { name: "glClearColorx", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glClearDepthx", params: &[P::S4], ret: 0 },
+    Op { name: "glClearStencil", params: &[P::S4], ret: 0 },
+    Op { name: "glClientActiveTexture", params: &[P::S4], ret: 0 },
+    Op { name: "glColor4ub", params: &[P::S1, P::S1, P::S1, P::S1], ret: 0 },
+    Op { name: "glColor4x", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glColorMask", params: &[P::S1, P::S1, P::S1, P::S1], ret: 0 },
+    Op { name: "glColorPointer", params: &[P::S4, P::S4, P::S4, P::In], ret: 0 },
+    Op {
+        name: "glCompressedTexImage2D",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::In],
+        ret: 0,
+    },
+    Op {
+        name: "glCompressedTexSubImage2D",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::In],
+        ret: 0,
+    },
+    Op {
+        name: "glCopyTexImage2D",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4],
+        ret: 0,
+    },
+    Op {
+        name: "glCopyTexSubImage2D",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4],
+        ret: 0,
+    },
+    Op { name: "glCullFace", params: &[P::S4], ret: 0 },
+    Op { name: "glDeleteBuffers", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glDeleteTextures", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glDepthFunc", params: &[P::S4], ret: 0 },
+    Op { name: "glDepthMask", params: &[P::S1], ret: 0 },
+    Op { name: "glDepthRangex", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glDisable", params: &[P::S4], ret: 0 },
+    Op { name: "glDisableClientState", params: &[P::S4], ret: 0 },
+    Op { name: "glDrawArrays", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glDrawElements", params: &[P::S4, P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glEnable", params: &[P::S4], ret: 0 },
+    Op { name: "glEnableClientState", params: &[P::S4], ret: 0 },
+    Op { name: "glFinish", params: &[], ret: 0 },
+    Op { name: "glFlush", params: &[], ret: 0 },
+    Op { name: "glFogx", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glFogxv", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glFrontFace", params: &[P::S4], ret: 0 },
+    Op { name: "glFrustumx", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glGetBooleanv", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetBufferParameteriv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glClipPlanex", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glGenBuffers", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGenTextures", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetError", params: &[], ret: 4 },
+    Op { name: "glGetFixedv", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetIntegerv", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetLightxv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetMaterialxv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetPointerv", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glGetString", params: &[P::S4], ret: 4 },
+    Op { name: "glGetTexEnviv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetTexEnvxv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetTexParameteriv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetTexParameterxv", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glHint", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glIsBuffer", params: &[P::S4], ret: 1 },
+    Op { name: "glIsEnabled", params: &[P::S4], ret: 1 },
+    Op { name: "glIsTexture", params: &[P::S4], ret: 1 },
+    Op { name: "glLightModelx", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glLightModelxv", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glLightx", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glLightxv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glLineWidthx", params: &[P::S4], ret: 0 },
+    Op { name: "glLoadIdentity", params: &[], ret: 0 },
+    Op { name: "glLoadMatrixx", params: &[P::In], ret: 0 },
+    Op { name: "glLogicOp", params: &[P::S4], ret: 0 },
+    Op { name: "glMaterialx", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glMaterialxv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glMatrixMode", params: &[P::S4], ret: 0 },
+    Op { name: "glMultMatrixx", params: &[P::In], ret: 0 },
+    Op { name: "glMultiTexCoord4x", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glNormal3x", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glNormalPointer", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glOrthox", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glPixelStorei", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glPointParameterx", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glPointParameterxv", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glPointSizex", params: &[P::S4], ret: 0 },
+    Op { name: "glPolygonOffsetx", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glPopMatrix", params: &[], ret: 0 },
+    Op { name: "glPushMatrix", params: &[], ret: 0 },
+    Op { name: "glReadPixels", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glRotatex", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glSampleCoverage", params: &[P::S4, P::S1], ret: 0 },
+    Op { name: "glSampleCoveragex", params: &[P::S4, P::S1], ret: 0 },
+    Op { name: "glScalex", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glScissor", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glShadeModel", params: &[P::S4], ret: 0 },
+    Op { name: "glStencilFunc", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glStencilMask", params: &[P::S4], ret: 0 },
+    Op { name: "glStencilOp", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexCoordPointer", params: &[P::S4, P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTexEnvi", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexEnvx", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexEnviv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTexEnvxv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op {
+        name: "glTexImage2D",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::In],
+        ret: 0,
+    },
+    Op { name: "glTexParameteri", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexParameterx", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexParameteriv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTexParameterxv", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op {
+        name: "glTexSubImage2D",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::In],
+        ret: 0,
+    },
+    Op { name: "glTranslatex", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glVertexPointer", params: &[P::S4, P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glViewport", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glPointSizePointerOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glVertexPointerOffset", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glColorPointerOffset", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glNormalPointerOffset", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glPointSizePointerOffset", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexCoordPointerOffset", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glWeightPointerOffset", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glMatrixIndexPointerOffset", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glVertexPointerData", params: &[P::S4, P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glColorPointerData", params: &[P::S4, P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glNormalPointerData", params: &[P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glTexCoordPointerData", params: &[P::S4, P::S4, P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glPointSizePointerData", params: &[P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glWeightPointerData", params: &[P::S4, P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glMatrixIndexPointerData", params: &[P::S4, P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glDrawElementsOffset", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glDrawElementsData", params: &[P::S4, P::S4, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glGetCompressedTextureFormats", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glFinishRoundTrip", params: &[], ret: 4 },
+    Op { name: "glBlendEquationSeparateOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glBlendFuncSeparateOES", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glBlendEquationOES", params: &[P::S4], ret: 0 },
+    Op { name: "glDrawTexsOES", params: &[P::S2, P::S2, P::S2, P::S2, P::S2], ret: 0 },
+    Op { name: "glDrawTexiOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glDrawTexxOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glDrawTexsvOES", params: &[P::In], ret: 0 },
+    Op { name: "glDrawTexivOES", params: &[P::In], ret: 0 },
+    Op { name: "glDrawTexxvOES", params: &[P::In], ret: 0 },
+    Op { name: "glDrawTexfOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glDrawTexfvOES", params: &[P::In], ret: 0 },
+    Op { name: "glEGLImageTargetTexture2DOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glEGLImageTargetRenderbufferStorageOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glAlphaFuncxOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glClearColorxOES", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glClearDepthxOES", params: &[P::S4], ret: 0 },
+    Op { name: "glClipPlanexOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glClipPlanexIMG", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glColor4xOES", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glDepthRangexOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glFogxOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glFogxvOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glFrustumxOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glGetClipPlanexOES", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetClipPlanex", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetFixedvOES", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glGetLightxvOES", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetMaterialxvOES", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetTexEnvxvOES", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetTexParameterxvOES", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glLightModelxOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glLightModelxvOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glLightxOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glLightxvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glLineWidthxOES", params: &[P::S4], ret: 0 },
+    Op { name: "glLoadMatrixxOES", params: &[P::In], ret: 0 },
+    Op { name: "glMaterialxOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glMaterialxvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glMultMatrixxOES", params: &[P::In], ret: 0 },
+    Op { name: "glMultiTexCoord4xOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glNormal3xOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glOrthoxOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glPointParameterxOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glPointParameterxvOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glPointSizexOES", params: &[P::S4], ret: 0 },
+    Op { name: "glPolygonOffsetxOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glRotatexOES", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glSampleCoveragexOES", params: &[P::S4, P::S1], ret: 0 },
+    Op { name: "glScalexOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexEnvxOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexEnvxvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTexParameterxOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexParameterxvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTranslatexOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glIsRenderbufferOES", params: &[P::S4], ret: 1 },
+    Op { name: "glBindRenderbufferOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glDeleteRenderbuffersOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glGenRenderbuffersOES", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glRenderbufferStorageOES", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glGetRenderbufferParameterivOES", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glIsFramebufferOES", params: &[P::S4], ret: 1 },
+    Op { name: "glBindFramebufferOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glDeleteFramebuffersOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glGenFramebuffersOES", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glCheckFramebufferStatusOES", params: &[P::S4], ret: 4 },
+    Op { name: "glFramebufferRenderbufferOES", params: &[P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glFramebufferTexture2DOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glGetFramebufferAttachmentParameterivOES", params: &[P::S4, P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glGenerateMipmapOES", params: &[P::S4], ret: 0 },
+    Op { name: "glMapBufferOES", params: &[P::S4, P::S4], ret: 4 },
+    Op { name: "glUnmapBufferOES", params: &[P::S4], ret: 1 },
+    Op { name: "glGetBufferPointervOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glCurrentPaletteMatrixOES", params: &[P::S4], ret: 0 },
+    Op { name: "glLoadPaletteFromModelViewMatrixOES", params: &[], ret: 0 },
+    Op { name: "glMatrixIndexPointerOES", params: &[P::S4, P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glWeightPointerOES", params: &[P::S4, P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glQueryMatrixxOES", params: &[P::Out, P::Out], ret: 4 },
+    Op { name: "glDepthRangefOES", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glFrustumfOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glOrthofOES", params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glClipPlanefOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glClipPlanefIMG", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glGetClipPlanefOES", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glClearDepthfOES", params: &[P::S4], ret: 0 },
+    Op { name: "glTexGenfOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexGenfvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTexGeniOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexGenivOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glTexGenxOES", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glTexGenxvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glGetTexGenfvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glGetTexGenivOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glGetTexGenxvOES", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glBindVertexArrayOES", params: &[P::S4], ret: 0 },
+    Op { name: "glDeleteVertexArraysOES", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glGenVertexArraysOES", params: &[P::S4, P::Out], ret: 0 },
+    Op { name: "glIsVertexArrayOES", params: &[P::S4], ret: 1 },
+    Op { name: "glDiscardFramebufferEXT", params: &[P::S4, P::S4, P::In], ret: 0 },
+    Op { name: "glMultiDrawArraysEXT", params: &[P::S4, P::In, P::In, P::S4], ret: 0 },
+    Op { name: "glMultiDrawElementsEXT", params: &[P::S4, P::In, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glMultiDrawArraysSUN", params: &[P::S4, P::In, P::In, P::S4], ret: 0 },
+    Op { name: "glMultiDrawElementsSUN", params: &[P::S4, P::In, P::S4, P::In, P::S4], ret: 0 },
+    Op { name: "glRenderbufferStorageMultisampleIMG", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op {
+        name: "glFramebufferTexture2DMultisampleIMG",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4],
+        ret: 0,
+    },
+    Op { name: "glDeleteFencesNV", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glGenFencesNV", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glIsFenceNV", params: &[P::S4], ret: 1 },
+    Op { name: "glTestFenceNV", params: &[P::S4], ret: 1 },
+    Op { name: "glGetFenceivNV", params: &[P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glFinishFenceNV", params: &[P::S4], ret: 0 },
+    Op { name: "glSetFenceNV", params: &[P::S4, P::S4], ret: 0 },
+    Op { name: "glGetDriverControlsQCOM", params: &[P::Out, P::S4, P::Out], ret: 0 },
+    Op { name: "glGetDriverControlStringQCOM", params: &[P::S4, P::S4, P::Out, P::Out], ret: 0 },
+    Op { name: "glEnableDriverControlQCOM", params: &[P::S4], ret: 0 },
+    Op { name: "glDisableDriverControlQCOM", params: &[P::S4], ret: 0 },
+    Op { name: "glExtGetTexturesQCOM", params: &[P::Out, P::S4, P::Out], ret: 0 },
+    Op { name: "glExtGetBuffersQCOM", params: &[P::Out, P::S4, P::Out], ret: 0 },
+    Op { name: "glExtGetRenderbuffersQCOM", params: &[P::Out, P::S4, P::Out], ret: 0 },
+    Op { name: "glExtGetFramebuffersQCOM", params: &[P::Out, P::S4, P::Out], ret: 0 },
+    Op { name: "glExtGetTexLevelParameterivQCOM", params: &[P::S4, P::S4, P::S4, P::S4, P::Out], ret: 0 },
+    Op { name: "glExtTexObjectStateOverrideiQCOM", params: &[P::S4, P::S4, P::S4], ret: 0 },
+    Op {
+        name: "glExtGetTexSubImageQCOM",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::Out],
+        ret: 0,
+    },
+    Op { name: "glExtGetBufferPointervQCOM", params: &[P::S4, P::In], ret: 0 },
+    Op { name: "glExtGetShadersQCOM", params: &[P::Out, P::S4, P::Out], ret: 0 },
+    Op { name: "glExtGetProgramsQCOM", params: &[P::Out, P::S4, P::Out], ret: 0 },
+    Op { name: "glExtIsProgramBinaryQCOM", params: &[P::S4], ret: 1 },
+    Op { name: "glExtGetProgramBinarySourceQCOM", params: &[P::S4, P::S4, P::In, P::In], ret: 0 },
+    Op { name: "glStartTilingQCOM", params: &[P::S4, P::S4, P::S4, P::S4, P::S4], ret: 0 },
+    Op { name: "glEndTilingQCOM", params: &[P::S4], ret: 0 },
+    Op { name: "glGetGraphicsResetStatusEXT", params: &[], ret: 4 },
+    Op {
+        name: "glReadnPixelsEXT",
+        params: &[P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::S4, P::Out],
+        ret: 0,
+    },
+];
+
+#[allow(non_upper_case_globals, dead_code)]
+pub mod gles1 {
+    pub const glAlphaFunc: u32 = 1024;
+    pub const glClearColor: u32 = 1025;
+    pub const glClearDepthf: u32 = 1026;
+    pub const glClipPlanef: u32 = 1027;
+    pub const glColor4f: u32 = 1028;
+    pub const glDepthRangef: u32 = 1029;
+    pub const glFogf: u32 = 1030;
+    pub const glFogfv: u32 = 1031;
+    pub const glFrustumf: u32 = 1032;
+    pub const glGetClipPlanef: u32 = 1033;
+    pub const glGetFloatv: u32 = 1034;
+    pub const glGetLightfv: u32 = 1035;
+    pub const glGetMaterialfv: u32 = 1036;
+    pub const glGetTexEnvfv: u32 = 1037;
+    pub const glGetTexParameterfv: u32 = 1038;
+    pub const glLightModelf: u32 = 1039;
+    pub const glLightModelfv: u32 = 1040;
+    pub const glLightf: u32 = 1041;
+    pub const glLightfv: u32 = 1042;
+    pub const glLineWidth: u32 = 1043;
+    pub const glLoadMatrixf: u32 = 1044;
+    pub const glMaterialf: u32 = 1045;
+    pub const glMaterialfv: u32 = 1046;
+    pub const glMultMatrixf: u32 = 1047;
+    pub const glMultiTexCoord4f: u32 = 1048;
+    pub const glNormal3f: u32 = 1049;
+    pub const glOrthof: u32 = 1050;
+    pub const glPointParameterf: u32 = 1051;
+    pub const glPointParameterfv: u32 = 1052;
+    pub const glPointSize: u32 = 1053;
+    pub const glPolygonOffset: u32 = 1054;
+    pub const glRotatef: u32 = 1055;
+    pub const glScalef: u32 = 1056;
+    pub const glTexEnvf: u32 = 1057;
+    pub const glTexEnvfv: u32 = 1058;
+    pub const glTexParameterf: u32 = 1059;
+    pub const glTexParameterfv: u32 = 1060;
+    pub const glTranslatef: u32 = 1061;
+    pub const glActiveTexture: u32 = 1062;
+    pub const glAlphaFuncx: u32 = 1063;
+    pub const glBindBuffer: u32 = 1064;
+    pub const glBindTexture: u32 = 1065;
+    pub const glBlendFunc: u32 = 1066;
+    pub const glBufferData: u32 = 1067;
+    pub const glBufferSubData: u32 = 1068;
+    pub const glClear: u32 = 1069;
+    pub const glClearColorx: u32 = 1070;
+    pub const glClearDepthx: u32 = 1071;
+    pub const glClearStencil: u32 = 1072;
+    pub const glClientActiveTexture: u32 = 1073;
+    pub const glColor4ub: u32 = 1074;
+    pub const glColor4x: u32 = 1075;
+    pub const glColorMask: u32 = 1076;
+    pub const glColorPointer: u32 = 1077;
+    pub const glCompressedTexImage2D: u32 = 1078;
+    pub const glCompressedTexSubImage2D: u32 = 1079;
+    pub const glCopyTexImage2D: u32 = 1080;
+    pub const glCopyTexSubImage2D: u32 = 1081;
+    pub const glCullFace: u32 = 1082;
+    pub const glDeleteBuffers: u32 = 1083;
+    pub const glDeleteTextures: u32 = 1084;
+    pub const glDepthFunc: u32 = 1085;
+    pub const glDepthMask: u32 = 1086;
+    pub const glDepthRangex: u32 = 1087;
+    pub const glDisable: u32 = 1088;
+    pub const glDisableClientState: u32 = 1089;
+    pub const glDrawArrays: u32 = 1090;
+    pub const glDrawElements: u32 = 1091;
+    pub const glEnable: u32 = 1092;
+    pub const glEnableClientState: u32 = 1093;
+    pub const glFinish: u32 = 1094;
+    pub const glFlush: u32 = 1095;
+    pub const glFogx: u32 = 1096;
+    pub const glFogxv: u32 = 1097;
+    pub const glFrontFace: u32 = 1098;
+    pub const glFrustumx: u32 = 1099;
+    pub const glGetBooleanv: u32 = 1100;
+    pub const glGetBufferParameteriv: u32 = 1101;
+    pub const glClipPlanex: u32 = 1102;
+    pub const glGenBuffers: u32 = 1103;
+    pub const glGenTextures: u32 = 1104;
+    pub const glGetError: u32 = 1105;
+    pub const glGetFixedv: u32 = 1106;
+    pub const glGetIntegerv: u32 = 1107;
+    pub const glGetLightxv: u32 = 1108;
+    pub const glGetMaterialxv: u32 = 1109;
+    pub const glGetPointerv: u32 = 1110;
+    pub const glGetString: u32 = 1111;
+    pub const glGetTexEnviv: u32 = 1112;
+    pub const glGetTexEnvxv: u32 = 1113;
+    pub const glGetTexParameteriv: u32 = 1114;
+    pub const glGetTexParameterxv: u32 = 1115;
+    pub const glHint: u32 = 1116;
+    pub const glIsBuffer: u32 = 1117;
+    pub const glIsEnabled: u32 = 1118;
+    pub const glIsTexture: u32 = 1119;
+    pub const glLightModelx: u32 = 1120;
+    pub const glLightModelxv: u32 = 1121;
+    pub const glLightx: u32 = 1122;
+    pub const glLightxv: u32 = 1123;
+    pub const glLineWidthx: u32 = 1124;
+    pub const glLoadIdentity: u32 = 1125;
+    pub const glLoadMatrixx: u32 = 1126;
+    pub const glLogicOp: u32 = 1127;
+    pub const glMaterialx: u32 = 1128;
+    pub const glMaterialxv: u32 = 1129;
+    pub const glMatrixMode: u32 = 1130;
+    pub const glMultMatrixx: u32 = 1131;
+    pub const glMultiTexCoord4x: u32 = 1132;
+    pub const glNormal3x: u32 = 1133;
+    pub const glNormalPointer: u32 = 1134;
+    pub const glOrthox: u32 = 1135;
+    pub const glPixelStorei: u32 = 1136;
+    pub const glPointParameterx: u32 = 1137;
+    pub const glPointParameterxv: u32 = 1138;
+    pub const glPointSizex: u32 = 1139;
+    pub const glPolygonOffsetx: u32 = 1140;
+    pub const glPopMatrix: u32 = 1141;
+    pub const glPushMatrix: u32 = 1142;
+    pub const glReadPixels: u32 = 1143;
+    pub const glRotatex: u32 = 1144;
+    pub const glSampleCoverage: u32 = 1145;
+    pub const glSampleCoveragex: u32 = 1146;
+    pub const glScalex: u32 = 1147;
+    pub const glScissor: u32 = 1148;
+    pub const glShadeModel: u32 = 1149;
+    pub const glStencilFunc: u32 = 1150;
+    pub const glStencilMask: u32 = 1151;
+    pub const glStencilOp: u32 = 1152;
+    pub const glTexCoordPointer: u32 = 1153;
+    pub const glTexEnvi: u32 = 1154;
+    pub const glTexEnvx: u32 = 1155;
+    pub const glTexEnviv: u32 = 1156;
+    pub const glTexEnvxv: u32 = 1157;
+    pub const glTexImage2D: u32 = 1158;
+    pub const glTexParameteri: u32 = 1159;
+    pub const glTexParameterx: u32 = 1160;
+    pub const glTexParameteriv: u32 = 1161;
+    pub const glTexParameterxv: u32 = 1162;
+    pub const glTexSubImage2D: u32 = 1163;
+    pub const glTranslatex: u32 = 1164;
+    pub const glVertexPointer: u32 = 1165;
+    pub const glViewport: u32 = 1166;
+    pub const glPointSizePointerOES: u32 = 1167;
+    pub const glVertexPointerOffset: u32 = 1168;
+    pub const glColorPointerOffset: u32 = 1169;
+    pub const glNormalPointerOffset: u32 = 1170;
+    pub const glPointSizePointerOffset: u32 = 1171;
+    pub const glTexCoordPointerOffset: u32 = 1172;
+    pub const glWeightPointerOffset: u32 = 1173;
+    pub const glMatrixIndexPointerOffset: u32 = 1174;
+    pub const glVertexPointerData: u32 = 1175;
+    pub const glColorPointerData: u32 = 1176;
+    pub const glNormalPointerData: u32 = 1177;
+    pub const glTexCoordPointerData: u32 = 1178;
+    pub const glPointSizePointerData: u32 = 1179;
+    pub const glWeightPointerData: u32 = 1180;
+    pub const glMatrixIndexPointerData: u32 = 1181;
+    pub const glDrawElementsOffset: u32 = 1182;
+    pub const glDrawElementsData: u32 = 1183;
+    pub const glGetCompressedTextureFormats: u32 = 1184;
+    pub const glFinishRoundTrip: u32 = 1185;
+    pub const glBlendEquationSeparateOES: u32 = 1186;
+    pub const glBlendFuncSeparateOES: u32 = 1187;
+    pub const glBlendEquationOES: u32 = 1188;
+    pub const glDrawTexsOES: u32 = 1189;
+    pub const glDrawTexiOES: u32 = 1190;
+    pub const glDrawTexxOES: u32 = 1191;
+    pub const glDrawTexsvOES: u32 = 1192;
+    pub const glDrawTexivOES: u32 = 1193;
+    pub const glDrawTexxvOES: u32 = 1194;
+    pub const glDrawTexfOES: u32 = 1195;
+    pub const glDrawTexfvOES: u32 = 1196;
+    pub const glEGLImageTargetTexture2DOES: u32 = 1197;
+    pub const glEGLImageTargetRenderbufferStorageOES: u32 = 1198;
+    pub const glAlphaFuncxOES: u32 = 1199;
+    pub const glClearColorxOES: u32 = 1200;
+    pub const glClearDepthxOES: u32 = 1201;
+    pub const glClipPlanexOES: u32 = 1202;
+    pub const glClipPlanexIMG: u32 = 1203;
+    pub const glColor4xOES: u32 = 1204;
+    pub const glDepthRangexOES: u32 = 1205;
+    pub const glFogxOES: u32 = 1206;
+    pub const glFogxvOES: u32 = 1207;
+    pub const glFrustumxOES: u32 = 1208;
+    pub const glGetClipPlanexOES: u32 = 1209;
+    pub const glGetClipPlanex: u32 = 1210;
+    pub const glGetFixedvOES: u32 = 1211;
+    pub const glGetLightxvOES: u32 = 1212;
+    pub const glGetMaterialxvOES: u32 = 1213;
+    pub const glGetTexEnvxvOES: u32 = 1214;
+    pub const glGetTexParameterxvOES: u32 = 1215;
+    pub const glLightModelxOES: u32 = 1216;
+    pub const glLightModelxvOES: u32 = 1217;
+    pub const glLightxOES: u32 = 1218;
+    pub const glLightxvOES: u32 = 1219;
+    pub const glLineWidthxOES: u32 = 1220;
+    pub const glLoadMatrixxOES: u32 = 1221;
+    pub const glMaterialxOES: u32 = 1222;
+    pub const glMaterialxvOES: u32 = 1223;
+    pub const glMultMatrixxOES: u32 = 1224;
+    pub const glMultiTexCoord4xOES: u32 = 1225;
+    pub const glNormal3xOES: u32 = 1226;
+    pub const glOrthoxOES: u32 = 1227;
+    pub const glPointParameterxOES: u32 = 1228;
+    pub const glPointParameterxvOES: u32 = 1229;
+    pub const glPointSizexOES: u32 = 1230;
+    pub const glPolygonOffsetxOES: u32 = 1231;
+    pub const glRotatexOES: u32 = 1232;
+    pub const glSampleCoveragexOES: u32 = 1233;
+    pub const glScalexOES: u32 = 1234;
+    pub const glTexEnvxOES: u32 = 1235;
+    pub const glTexEnvxvOES: u32 = 1236;
+    pub const glTexParameterxOES: u32 = 1237;
+    pub const glTexParameterxvOES: u32 = 1238;
+    pub const glTranslatexOES: u32 = 1239;
+    pub const glIsRenderbufferOES: u32 = 1240;
+    pub const glBindRenderbufferOES: u32 = 1241;
+    pub const glDeleteRenderbuffersOES: u32 = 1242;
+    pub const glGenRenderbuffersOES: u32 = 1243;
+    pub const glRenderbufferStorageOES: u32 = 1244;
+    pub const glGetRenderbufferParameterivOES: u32 = 1245;
+    pub const glIsFramebufferOES: u32 = 1246;
+    pub const glBindFramebufferOES: u32 = 1247;
+    pub const glDeleteFramebuffersOES: u32 = 1248;
+    pub const glGenFramebuffersOES: u32 = 1249;
+    pub const glCheckFramebufferStatusOES: u32 = 1250;
+    pub const glFramebufferRenderbufferOES: u32 = 1251;
+    pub const glFramebufferTexture2DOES: u32 = 1252;
+    pub const glGetFramebufferAttachmentParameterivOES: u32 = 1253;
+    pub const glGenerateMipmapOES: u32 = 1254;
+    pub const glMapBufferOES: u32 = 1255;
+    pub const glUnmapBufferOES: u32 = 1256;
+    pub const glGetBufferPointervOES: u32 = 1257;
+    pub const glCurrentPaletteMatrixOES: u32 = 1258;
+    pub const glLoadPaletteFromModelViewMatrixOES: u32 = 1259;
+    pub const glMatrixIndexPointerOES: u32 = 1260;
+    pub const glWeightPointerOES: u32 = 1261;
+    pub const glQueryMatrixxOES: u32 = 1262;
+    pub const glDepthRangefOES: u32 = 1263;
+    pub const glFrustumfOES: u32 = 1264;
+    pub const glOrthofOES: u32 = 1265;
+    pub const glClipPlanefOES: u32 = 1266;
+    pub const glClipPlanefIMG: u32 = 1267;
+    pub const glGetClipPlanefOES: u32 = 1268;
+    pub const glClearDepthfOES: u32 = 1269;
+    pub const glTexGenfOES: u32 = 1270;
+    pub const glTexGenfvOES: u32 = 1271;
+    pub const glTexGeniOES: u32 = 1272;
+    pub const glTexGenivOES: u32 = 1273;
+    pub const glTexGenxOES: u32 = 1274;
+    pub const glTexGenxvOES: u32 = 1275;
+    pub const glGetTexGenfvOES: u32 = 1276;
+    pub const glGetTexGenivOES: u32 = 1277;
+    pub const glGetTexGenxvOES: u32 = 1278;
+    pub const glBindVertexArrayOES: u32 = 1279;
+    pub const glDeleteVertexArraysOES: u32 = 1280;
+    pub const glGenVertexArraysOES: u32 = 1281;
+    pub const glIsVertexArrayOES: u32 = 1282;
+    pub const glDiscardFramebufferEXT: u32 = 1283;
+    pub const glMultiDrawArraysEXT: u32 = 1284;
+    pub const glMultiDrawElementsEXT: u32 = 1285;
+    pub const glMultiDrawArraysSUN: u32 = 1286;
+    pub const glMultiDrawElementsSUN: u32 = 1287;
+    pub const glRenderbufferStorageMultisampleIMG: u32 = 1288;
+    pub const glFramebufferTexture2DMultisampleIMG: u32 = 1289;
+    pub const glDeleteFencesNV: u32 = 1290;
+    pub const glGenFencesNV: u32 = 1291;
+    pub const glIsFenceNV: u32 = 1292;
+    pub const glTestFenceNV: u32 = 1293;
+    pub const glGetFenceivNV: u32 = 1294;
+    pub const glFinishFenceNV: u32 = 1295;
+    pub const glSetFenceNV: u32 = 1296;
+    pub const glGetDriverControlsQCOM: u32 = 1297;
+    pub const glGetDriverControlStringQCOM: u32 = 1298;
+    pub const glEnableDriverControlQCOM: u32 = 1299;
+    pub const glDisableDriverControlQCOM: u32 = 1300;
+    pub const glExtGetTexturesQCOM: u32 = 1301;
+    pub const glExtGetBuffersQCOM: u32 = 1302;
+    pub const glExtGetRenderbuffersQCOM: u32 = 1303;
+    pub const glExtGetFramebuffersQCOM: u32 = 1304;
+    pub const glExtGetTexLevelParameterivQCOM: u32 = 1305;
+    pub const glExtTexObjectStateOverrideiQCOM: u32 = 1306;
+    pub const glExtGetTexSubImageQCOM: u32 = 1307;
+    pub const glExtGetBufferPointervQCOM: u32 = 1308;
+    pub const glExtGetShadersQCOM: u32 = 1309;
+    pub const glExtGetProgramsQCOM: u32 = 1310;
+    pub const glExtIsProgramBinaryQCOM: u32 = 1311;
+    pub const glExtGetProgramBinarySourceQCOM: u32 = 1312;
+    pub const glStartTilingQCOM: u32 = 1313;
+    pub const glEndTilingQCOM: u32 = 1314;
+    pub const glGetGraphicsResetStatusEXT: u32 = 1315;
+    pub const glReadnPixelsEXT: u32 = 1316;
+}
+
 pub const GLES2_BASE: u32 = 2048;
 pub static GLES2: [Op; 439] = [
     Op { name: "glActiveTexture", params: &[P::S4], ret: 0 },

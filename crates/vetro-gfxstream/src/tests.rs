@@ -482,3 +482,126 @@ fn deferred_save_is_the_normal_save_and_the_hint_is_its_readbacks() {
     other.gfx.restore_state(&mut sec).unwrap();
     assert!(other.gfx.gl.log.is_empty(), "{:?}", other.gfx.gl.log);
 }
+
+/// An OpenGL ES 1 app (ADR 0053), driven like `libGLESv1_CM_emulation`:
+/// matrices, a fixed-point client array, a texture with GENERATE_MIPMAP and
+/// a draw become a generated program, attribute data and uniforms; the
+/// state survives a snapshot and the app goes on drawing. Before ES1 was
+/// emulated every one of these calls was skipped and the app drew nothing.
+#[test]
+fn opengl_es1_draws_through_a_generated_program_and_survives_a_snapshot() {
+    use crate::tables::gles1 as e;
+    let (mut gu, log) = guest();
+    let rgba = Create3d {
+        target: 2,
+        format: formats::VIRGL_FORMAT_R8G8B8A8_UNORM,
+        bind: formats::VIRGL_BIND_RENDER_TARGET | formats::VIRGL_BIND_SCANOUT,
+        width: 64,
+        height: 32,
+        depth: 1,
+        array_size: 1,
+        ..Create3d::default()
+    };
+    gu.gfx.resource_create(7, &rgba).unwrap();
+    gu.open(1, "pipe:opengles");
+    let mut s = 0u32.to_le_bytes().to_vec();
+    s.extend(call(rc::rcCreateContext, &[V::S(1), V::S(0), V::S(1)])); // GLES 1
+    gu.send(1, &s);
+    let ctx = gu.u32(1);
+    gu.send(1, &call(rc::rcCreateWindowSurface, &[V::S(1), V::S(64), V::S(32)]));
+    let surf = gu.u32(1);
+    let mut s = call(rc::rcSetWindowColorBuffer, &[V::S(u64::from(surf)), V::S(7)]);
+    s.extend(call(rc::rcMakeCurrent, &[V::S(u64::from(ctx)), V::S(u64::from(surf)), V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    assert_eq!(gu.u32(1), 1);
+
+    let f = |v: f32| V::S(u64::from(v.to_bits()));
+    let fixed: Vec<u8> = [0i32, 0, 64 << 16, 0, 0, 32 << 16].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let uv: Vec<u8> = [0f32, 0., 1., 0., 0., 1.].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut s = Vec::new();
+    s.extend(call(e::glMatrixMode, &[V::S(0x1701)]));
+    s.extend(call(e::glLoadIdentity, &[]));
+    s.extend(call(e::glOrthof, &[f(0.), f(64.), f(0.), f(32.), f(-1.), f(1.)]));
+    s.extend(call(e::glMatrixMode, &[V::S(0x1700)]));
+    s.extend(call(e::glLoadIdentity, &[]));
+    s.extend(call(e::glTranslatex, &[V::S(1 << 16), V::S(0), V::S(0)]));
+    s.extend(call(e::glColor4f, &[f(1.), f(0.5), f(0.), f(1.)]));
+    s.extend(call(e::glGenTextures, &[V::S(1), V::O(4)]));
+    s.extend(call(e::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    let tex = u32::from_le_bytes(gu.recv(1, 8)[..4].try_into().unwrap());
+    let mut s = Vec::new();
+    s.extend(call(e::glBindTexture, &[V::S(0x0DE1), V::S(u64::from(tex))]));
+    s.extend(call(e::glTexParameteri, &[V::S(0x0DE1), V::S(0x8191), V::S(1)])); // GENERATE_MIPMAP
+    s.extend(call(
+        e::glTexImage2D,
+        &[
+            V::S(0x0DE1),
+            V::S(0),
+            V::S(0x1906),
+            V::S(2),
+            V::S(2),
+            V::S(0),
+            V::S(0x1906),
+            V::S(0x1401),
+            V::B(&[9; 4]),
+        ],
+    ));
+    s.extend(call(e::glEnable, &[V::S(0x0DE1)]));
+    s.extend(call(e::glTexEnvx, &[V::S(0x2300), V::S(0x2200), V::S(0x2100)])); // MODULATE, unscaled
+    s.extend(call(e::glAlphaFunc, &[V::S(0x0204), f(0.5)])); // GREATER
+    s.extend(call(e::glEnable, &[V::S(0x0BC0)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8074)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8078)]));
+    s.extend(call(e::glVertexPointerData, &[V::S(2), V::S(0x140C), V::S(0), V::B(&fixed), V::S(24)]));
+    s.extend(call(e::glTexCoordPointerData, &[V::S(0), V::S(2), V::S(0x1406), V::S(0), V::B(&uv), V::S(24)]));
+    s.extend(call(e::glDrawArrays, &[V::S(4), V::S(0), V::S(3)]));
+    s.extend(call(e::glGetFloatv, &[V::S(0x0BA6), V::O(64)])); // MODELVIEW_MATRIX
+    s.extend(call(e::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    let mv = gu.recv(1, 68);
+    assert_eq!(f32::from_le_bytes(mv[48..52].try_into().unwrap()), 1.0, "glTranslatex(1.0) in the modelview");
+
+    let o = ops(&log);
+    let codes: Vec<Code> = o.iter().map(|(c, _)| *c).collect();
+    assert!(
+        o.iter().any(|(c, a)| *c == Code::VertexAttrib4f && a[0] == 1 && a[2] == 0.5f32.to_bits()),
+        "current color"
+    );
+    assert!(codes.contains(&Code::GenerateMipmap), "GENERATE_MIPMAP after the level-0 upload");
+    let data = o.iter().find(|(c, a)| *c == Code::VertexData && a[0] == 0).expect("vertex data");
+    assert_eq!(&data.1[..4], &[0, 2, 0x1406, 0], "GL_FIXED arrives as float, unnormalized");
+    let link = codes.iter().position(|c| *c == Code::LinkProgram).expect("a generated program");
+    let use_p = codes.iter().position(|c| *c == Code::UseProgram).unwrap();
+    let draw = codes.iter().rposition(|c| *c == Code::DrawArrays).unwrap();
+    assert!(link < use_p && use_p < draw);
+    assert!(codes[use_p..draw].contains(&Code::UniformMatrixfv), "u_mvp before the draw");
+    let blob: Vec<u8> = log.borrow().batches.iter().flat_map(|b| b.1.clone()).collect();
+    let text = String::from_utf8_lossy(&blob);
+    assert!(text.contains("c.a *= t.a;"), "an ALPHA texture under MODULATE");
+    assert!(text.contains("if (!(c.a > u_aref)) discard;"));
+    assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
+
+    // A snapshot keeps the fixed-function state and the program.
+    let mut w = vetro_snapshot::Writer::new();
+    gu.gfx.save_state(&mut w);
+    let bytes = w.into_bytes();
+    let (mut other, log2) = guest();
+    other.gfx.restore_state(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
+    let e1 = other.gfx.gl.ctxs[&ctx].es1.as_deref().expect("ES1 state restored");
+    assert_eq!(e1.stacks[0].last().unwrap()[12], 1.0);
+    assert!(e1.alpha_test && e1.tex2d[0]);
+    let links = ops(&log2).iter().filter(|(c, _)| *c == Code::LinkProgram).count();
+    let mut s = call(e::glDrawArrays, &[V::S(4), V::S(0), V::S(3)]);
+    s.extend(call(e::glFinishRoundTrip, &[]));
+    other.send(1, &s);
+    other.recv(1, 4);
+    let o = ops(&log2);
+    assert!(o.iter().any(|(c, _)| *c == Code::DrawArrays));
+    assert_eq!(
+        o.iter().filter(|(c, _)| *c == Code::LinkProgram).count(),
+        links,
+        "the restored program is reused"
+    );
+    assert!(other.gfx.gl.log.is_empty(), "{:?}", other.gfx.gl.log);
+}

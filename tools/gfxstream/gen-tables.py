@@ -28,6 +28,7 @@ OUT = os.path.join(ROOT, 'crates', 'vetro-gfxstream', 'src', 'tables.rs')
 APIS = [
     # (name in Rust, spec base name, base opcode)
     ('RC', 'renderControl', 10000),
+    ('GLES1', 'gles1', 1024),
     ('GLES2', 'gles2', 2048),
 ]
 

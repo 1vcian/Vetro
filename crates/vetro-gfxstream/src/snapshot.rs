@@ -16,6 +16,7 @@ use vetro_snapshot::{Error, Reader, Result, Writer};
 
 use crate::exec::{CODES, Code, Kind, OpBuf};
 use crate::formats::{self, Tex};
+use crate::gl::es1::{self, Es1, Program as Es1Program};
 use crate::gl::{
     AttribPtr, ColorBuffer, Ctx, Gl, LevelSpec, Names, ProgramObj, ShaderObj, Share, Surface, TexInfo,
     Thread, UniformLoc,
@@ -23,7 +24,8 @@ use crate::gl::{
 use crate::state::{self, GlState};
 use crate::{Gfxstream, Pipe, Res, ResKind, VCtx, glsl};
 
-const VERSION: u32 = 2;
+/// 3: ES1 contexts' fixed-function state (ADR 0053); 2 is still read.
+const VERSION: u32 = 3;
 
 // ---- small helpers ----
 
@@ -471,7 +473,8 @@ impl Gfxstream {
 
     /// Restores a [`Gfxstream::save`] and rebuilds the executor's objects.
     pub(crate) fn restore(&mut self, r: &mut Reader<'_>) -> Result<()> {
-        if r.u32()? != VERSION {
+        let version = r.u32()?;
+        if !(2..=VERSION).contains(&version) {
             return Err(Error::invalid("gfxstream snapshot version"));
         }
         let cbs: BTreeMap<u32, Vec<u8>> =
@@ -552,7 +555,7 @@ impl Gfxstream {
         self.ctxs = ctxs;
         self.resources = resources;
         self.scanouts = scanouts;
-        restore_gl(&mut self.gl, r)?;
+        restore_gl(&mut self.gl, r, version)?;
         rebuild(&mut self.gl, &cbs, &levels, &bufs, &surfs);
         Ok(())
     }
@@ -713,9 +716,90 @@ fn save_gl(gl: &Gl, w: &mut Writer) {
         w.u32(k);
         w.u64(v);
     });
+    // Version 3: the ES1 state of the contexts that have one.
+    let es1s: Vec<(u32, &Es1)> = gl.ctxs.iter().filter_map(|(&h, c)| Some((h, c.es1.as_deref()?))).collect();
+    w.seq(es1s, |w, (h, e)| {
+        w.u32(h);
+        w_es1(w, e);
+    });
 }
 
-fn restore_gl(gl: &mut Gl, r: &mut Reader<'_>) -> Result<()> {
+fn w_f32s(w: &mut Writer, v: &[f32]) {
+    for x in v {
+        w.u32(x.to_bits());
+    }
+}
+
+fn r_f32s<const N: usize>(r: &mut Reader<'_>) -> Result<[f32; N]> {
+    let mut v = [0f32; N];
+    for x in &mut v {
+        *x = f32::from_bits(r.u32()?);
+    }
+    Ok(v)
+}
+
+fn w_es1(w: &mut Writer, e: &Es1) {
+    w.u32(e.matrix_mode);
+    for s in &e.stacks {
+        w.seq(s, |w, m| w_f32s(w, m));
+    }
+    w.u32(e.client_unit);
+    for u in 0..es1::UNITS {
+        w.bool(e.tex2d[u]);
+        w.u32(e.env_mode[u]);
+        w_f32s(w, &e.env_color[u]);
+    }
+    w.bool(e.alpha_test);
+    w.u32(e.alpha_func);
+    w_f32s(w, &[e.alpha_ref]);
+    w.bool(e.fog);
+    w.u32(e.fog_mode);
+    w_f32s(w, &e.fog_params);
+    w_f32s(w, &e.fog_color);
+    w.bool(e.lighting);
+    w_f32s(w, &[e.point_size]);
+    w.seq(&e.gen_mipmap, |w, &t| w.u32(t));
+    w.seq(&e.programs, |w, (&k, p)| {
+        w.u32(k);
+        w.u32(p.name);
+        w.seq(&p.locs, |w, &l| w.u32(l as u32));
+    });
+}
+
+fn r_es1(r: &mut Reader<'_>) -> Result<Es1> {
+    let mut e = Es1 { matrix_mode: r.u32()?, ..Es1::default() };
+    for s in &mut e.stacks {
+        *s = r.seq(64, r_f32s::<16>)?;
+        if s.is_empty() {
+            return Err(Error::invalid("empty ES1 matrix stack"));
+        }
+    }
+    e.client_unit = r.u32()?.min(es1::UNITS as u32 - 1);
+    for u in 0..es1::UNITS {
+        e.tex2d[u] = r.bool()?;
+        e.env_mode[u] = r.u32()?;
+        e.env_color[u] = r_f32s::<4>(r)?;
+    }
+    e.alpha_test = r.bool()?;
+    e.alpha_func = r.u32()?;
+    e.alpha_ref = r_f32s::<1>(r)?[0];
+    e.fog = r.bool()?;
+    e.fog_mode = r.u32()?;
+    e.fog_params = r_f32s::<3>(r)?;
+    e.fog_color = r_f32s::<4>(r)?;
+    e.lighting = r.bool()?;
+    e.point_size = r_f32s::<1>(r)?[0];
+    e.gen_mipmap = r.seq(4, Reader::u32)?.into_iter().collect();
+    for _ in 0..r.len_of(12)? {
+        let k = r.u32()?;
+        let name = r.u32()?;
+        let locs = r.seq(4, |r| Ok(r.u32()? as i32))?;
+        e.programs.insert(k, Es1Program { name, locs, last: Vec::new() });
+    }
+    Ok(e)
+}
+
+fn restore_gl(gl: &mut Gl, r: &mut Reader<'_>, version: u32) -> Result<()> {
     gl.next_id = r.u32()?;
     gl.next_handle = r.u32()?;
     gl.next_sync = r.u64()?;
@@ -842,6 +926,7 @@ fn restore_gl(gl: &mut Gl, r: &mut Reader<'_>) -> Result<()> {
             attachments,
             fb_ops,
             vao_attribs,
+            es1: None,
         };
         ctxs.insert(h, c);
     }
@@ -869,6 +954,15 @@ fn restore_gl(gl: &mut Gl, r: &mut Reader<'_>) -> Result<()> {
     }
     gl.images = r.seq(8, |r| Ok((r.u32()?, r.u32()?)))?.into_iter().collect();
     gl.owners = r.seq(12, |r| Ok((r.u32()?, r.u64()?)))?.into_iter().collect();
+    if version >= 3 {
+        for _ in 0..r.len_of(8)? {
+            let h = r.u32()?;
+            let e = r_es1(r)?;
+            if let Some(c) = ctxs.get_mut(&h) {
+                c.es1 = Some(Box::new(e));
+            }
+        }
+    }
     gl.shares = shares;
     gl.ctxs = ctxs;
     gl.surfaces = surfaces;

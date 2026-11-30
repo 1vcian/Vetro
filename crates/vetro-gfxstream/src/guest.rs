@@ -8,7 +8,7 @@ use vetro_platform::virtio::gpu::{Backing, Box3d, Create3d, Rect, Renderer3d, Tr
 use vetro_platform::virtio::{GuestRam, RamError};
 
 use crate::exec::GlExecutor;
-use crate::tables::{GLES2, GLES2_BASE, RC, RC_BASE, gles2 as g, rc};
+use crate::tables::{GLES1, GLES1_BASE, GLES2, GLES2_BASE, RC, RC_BASE, gles2 as g, rc};
 use crate::wire::P;
 use crate::{Gfxstream, formats};
 
@@ -37,7 +37,13 @@ pub enum V<'a> {
 
 /// One call encoded like emugen's encoders.
 pub fn call(op: u32, args: &[V<'_>]) -> Vec<u8> {
-    let spec = if op >= RC_BASE { &RC[(op - RC_BASE) as usize] } else { &GLES2[(op - GLES2_BASE) as usize] };
+    let spec = if op >= RC_BASE {
+        &RC[(op - RC_BASE) as usize]
+    } else if op >= GLES2_BASE {
+        &GLES2[(op - GLES2_BASE) as usize]
+    } else {
+        &GLES1[(op - GLES1_BASE) as usize]
+    };
     assert_eq!(spec.params.len(), args.len(), "{}", spec.name);
     let mut body = Vec::new();
     for (p, a) in spec.params.iter().zip(args) {
@@ -346,4 +352,110 @@ pub fn scene_redraw_expected() -> Vec<u8> {
             if x < n / 2 && y >= n / 2 { vec![0, 0, 0, 255] } else { p.to_vec() }
         })
         .collect()
+}
+
+/// An OpenGL ES 1 frame (ADR 0053), encoded like `libGLESv1_CM_emulation`,
+/// on a 64x64 window (ColorBuffer 7): an orthographic projection, a
+/// GL_FIXED vertex array, an unsigned-byte color array (right half red, moved
+/// there by the modelview), a LUMINANCE texture with GENERATE_MIPMAP and a
+/// mipmapped filter (incomplete, hence black, without the generated levels)
+/// modulating the current color (left quarter green, next quarter black),
+/// and a translucent quad over everything that the alpha test discards.
+pub fn scene_es1(gu: &mut Guest) -> Vec<u8> {
+    use crate::tables::gles1 as e;
+    let n = SCENE_SIZE;
+    gu.color_buffer(7, formats::VIRGL_FORMAT_R8G8B8A8_UNORM, n, n);
+    gu.open(1, "pipe:opengles");
+    let mut s = 0u32.to_le_bytes().to_vec();
+    s.extend(call(rc::rcCreateContext, &[V::S(0), V::S(0), V::S(1)]));
+    gu.send(1, &s);
+    let ctx = gu.u32(1);
+    gu.send(1, &call(rc::rcCreateWindowSurface, &[V::S(0), V::S(u64::from(n)), V::S(u64::from(n))]));
+    let surf = gu.u32(1);
+    let mut s = call(rc::rcSetWindowColorBuffer, &[V::S(u64::from(surf)), V::S(7)]);
+    s.extend(call(rc::rcMakeCurrent, &[V::S(u64::from(ctx)), V::S(u64::from(surf)), V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    assert_eq!(gu.u32(1), 1);
+    gu.send(1, &call(e::glGenTextures, &[V::S(1), V::O(4)]));
+    let tex = gu.u32(1);
+
+    let c = |x: f32| V::S(u64::from(x.to_bits()));
+    let h = n as i32;
+    // A 32 x 64 quad as a triangle strip, 16.16 fixed point.
+    let quad: Vec<u8> =
+        [0, 0, 32, 0, 0, h, 32, h].iter().flat_map(|v: &i32| (v << 16).to_le_bytes()).collect();
+    let red: Vec<u8> = [[255u8, 0, 0, 255]; 4].concat();
+    let uv: Vec<u8> = [0f32, 0., 1., 0., 0., 1., 1., 1.].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut s = Vec::new();
+    s.extend(call(e::glViewport, &[V::S(0), V::S(0), V::S(u64::from(n)), V::S(u64::from(n))]));
+    s.extend(call(e::glClearColor, &[c(0.), c(0.), c(0.), c(1.)]));
+    s.extend(call(e::glClear, &[V::S(0x4000)]));
+    s.extend(call(e::glMatrixMode, &[V::S(0x1701)]));
+    s.extend(call(e::glLoadIdentity, &[]));
+    s.extend(call(e::glOrthof, &[c(0.), c(n as f32), c(0.), c(n as f32), c(-1.), c(1.)]));
+    s.extend(call(e::glMatrixMode, &[V::S(0x1700)]));
+    s.extend(call(e::glPushMatrix, &[]));
+    s.extend(call(e::glTranslatef, &[c(32.), c(0.), c(0.)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8074)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8076)]));
+    s.extend(call(e::glVertexPointerData, &[V::S(2), V::S(0x140C), V::S(0), V::B(&quad), V::S(32)]));
+    s.extend(call(e::glColorPointerData, &[V::S(4), V::S(0x1401), V::S(0), V::B(&red), V::S(16)]));
+    s.extend(call(e::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    s.extend(call(e::glPopMatrix, &[]));
+    s.extend(call(e::glDisableClientState, &[V::S(0x8076)]));
+    // The texture: two texels, white then black.
+    s.extend(call(e::glBindTexture, &[V::S(0x0DE1), V::S(u64::from(tex))]));
+    s.extend(call(e::glTexParameteri, &[V::S(0x0DE1), V::S(0x2801), V::S(0x2700)])); // NEAREST_MIPMAP_NEAREST
+    s.extend(call(e::glTexParameteri, &[V::S(0x0DE1), V::S(0x2800), V::S(0x2600)])); // NEAREST
+    s.extend(call(e::glTexParameteri, &[V::S(0x0DE1), V::S(0x8191), V::S(1)])); // GENERATE_MIPMAP
+    s.extend(call(e::glPixelStorei, &[V::S(0x0CF5), V::S(1)]));
+    s.extend(call(
+        e::glTexImage2D,
+        &[
+            V::S(0x0DE1),
+            V::S(0),
+            V::S(0x1909),
+            V::S(2),
+            V::S(1),
+            V::S(0),
+            V::S(0x1909),
+            V::S(0x1401),
+            V::B(&[255, 0]),
+        ],
+    ));
+    s.extend(call(e::glEnable, &[V::S(0x0DE1)]));
+    s.extend(call(e::glColor4f, &[c(0.), c(1.), c(0.), c(1.)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8078)]));
+    s.extend(call(e::glTexCoordPointerData, &[V::S(0), V::S(2), V::S(0x1406), V::S(0), V::B(&uv), V::S(32)]));
+    s.extend(call(e::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    // A translucent white quad over the whole window: discarded.
+    s.extend(call(e::glDisable, &[V::S(0x0DE1)]));
+    s.extend(call(e::glDisableClientState, &[V::S(0x8078)]));
+    s.extend(call(e::glColor4f, &[c(1.), c(1.), c(1.), c(0.25)]));
+    s.extend(call(e::glAlphaFunc, &[V::S(0x0204), c(0.5)]));
+    s.extend(call(e::glEnable, &[V::S(0x0BC0)]));
+    s.extend(call(e::glScalef, &[c(2.), c(1.), c(1.)]));
+    s.extend(call(e::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    s.extend(call(rc::rcFlushWindowColorBufferAsync, &[V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    gu.gfx.scanout(0, Some((7, Rect::new(0, 0, n, n))));
+    Renderer3d::flush(&mut gu.gfx, 0, 7, Rect::new(0, 0, n, n));
+    gu.download(7, n, n, 4)
+}
+
+/// The image of [`scene_es1`]: columns 0..16 green, 16..32 black, 32..64
+/// red, on every row.
+pub fn scene_es1_expected() -> Vec<u8> {
+    let n = SCENE_SIZE;
+    let mut v = Vec::new();
+    for _y in 0..n {
+        for x in 0..n {
+            v.extend_from_slice(match x {
+                0..16 => &[0, 255, 0, 255],
+                16..32 => &[0, 0, 0, 255],
+                _ => &[255, 0, 0, 255],
+            });
+        }
+    }
+    v
 }
