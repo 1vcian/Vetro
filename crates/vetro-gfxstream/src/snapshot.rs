@@ -24,8 +24,8 @@ use crate::gl::{
 use crate::state::{self, GlState};
 use crate::{Gfxstream, Pipe, Res, ResKind, VCtx, glsl};
 
-/// 3: ES1 contexts' fixed-function state (ADR 0053); 2 is still read.
-const VERSION: u32 = 3;
+/// 4: linked shader sources; versions 2 and 3 are still read.
+const VERSION: u32 = 4;
 
 // ---- small helpers ----
 
@@ -611,6 +611,10 @@ fn save_gl(gl: &Gl, w: &mut Writer) {
                 w.u32(k);
                 w.u32(v);
             });
+            w.seq(&p.linked_shaders, |w, (ty, source)| {
+                w.u32(*ty);
+                w.str(source);
+            });
         });
         w.seq(&s.buffer_sizes, |w, (&k, &v)| {
             w.u32(k);
@@ -839,6 +843,17 @@ fn restore_gl(gl: &mut Gl, r: &mut Reader<'_>, version: u32) -> Result<()> {
             p.values = r.seq(8, |r| Ok((r.u32()? as i32, r_u32s(r)?)))?.into_iter().collect();
             p.delete_pending = r.bool()?;
             p.block_bindings = r.seq(8, |r| Ok((r.u32()?, r.u32()?)))?.into_iter().collect();
+            p.linked_shaders = if version >= 4 {
+                r.seq(8, |r| Ok((r.u32()?, r.string()?)))?
+            } else {
+                // Older snapshots only retain attached shaders. Recover what
+                // is available without pretending deleted sources still exist.
+                p.shaders
+                    .iter()
+                    .filter_map(|name| s.shaders.get(name))
+                    .map(|shader| (shader.ty, shader.source.clone()))
+                    .collect()
+            };
             s.programs.insert(name, p);
         }
         s.buffer_sizes = r.seq(12, |r| Ok((r.u32()?, r.u64()? as i64)))?.into_iter().collect();
@@ -1115,13 +1130,26 @@ fn rebuild(
         }
         for p in s.programs.values() {
             create(Kind::Program, p.id, 0);
-            for name in &p.shaders {
-                if let Some(sh) = s.shaders.get(name) {
-                    o.op(Code::AttachShader, &[p.id, sh.id]);
-                }
-            }
             if !p.linked {
+                for name in &p.shaders {
+                    if let Some(sh) = s.shaders.get(name) {
+                        o.op(Code::AttachShader, &[p.id, sh.id]);
+                    }
+                }
                 continue;
+            }
+            // Relink from the executable's sources, then restore the current
+            // attachments. The guest may have detached or replaced shaders
+            // since linking; that must not alter the resumed executable.
+            let mut temporary = Vec::new();
+            for (ty, source) in &p.linked_shaders {
+                let id = gl.next_id;
+                gl.next_id += 1;
+                create(Kind::Shader, id, *ty);
+                o.op_blob(Code::ShaderSource, &[id], glsl::rewrite_for_webgl(source).as_bytes());
+                o.op(Code::CompileShader, &[id]);
+                o.op(Code::AttachShader, &[p.id, id]);
+                temporary.push(id);
             }
             for (v, l) in &p.attribs {
                 if *l >= 0 && v.location.is_none() {
@@ -1129,6 +1157,15 @@ fn rebuild(
                 }
             }
             o.op(Code::LinkProgram, &[p.id]);
+            for id in temporary {
+                o.op(Code::DetachShader, &[p.id, id]);
+                o.op(Code::Delete, &[Kind::Shader as u32, id]);
+            }
+            for name in &p.shaders {
+                if let Some(sh) = s.shaders.get(name) {
+                    o.op(Code::AttachShader, &[p.id, sh.id]);
+                }
+            }
             let mut words = vec![p.id];
             let mut names = Vec::new();
             for u in &p.uniforms {
