@@ -384,7 +384,7 @@ function slotFor(id) {
 }
 
 screen.addEventListener('pointerdown', (e) => {
-  screen.focus();
+  screen.focus({ preventScroll: true });
   screen.setPointerCapture(e.pointerId);
   e.preventDefault();
   const [x, y] = abs(e);
@@ -694,7 +694,7 @@ async function installApk(bytes, name = 'app.apk') {
     const entry = { name, ...r, ms: performance.now() - t0 };
     androidState.installs.push(entry);
     $('apk-status').textContent = `${r.info.package} installed (${(r.installMs / 1000).toFixed(1)} s) and opened (${(r.openMs / 1000).toFixed(1)} s): ${r.component ?? 'no main activity'}`;
-    screen.focus();
+    screen.focus({ preventScroll: true });
     return entry;
   } catch (e) {
     androidState.installs.push({ name, error: e.message });

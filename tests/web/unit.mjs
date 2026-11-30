@@ -822,6 +822,16 @@ test('app snapshots: looked up first, the image\'s snapshot after (web/node/preb
   check(!none.info && none.missing.split('; ').length === 2, `neither: ${none.missing}`);
 });
 
+test('the embedded screen never scrolls the page around it (web/app/main.mjs, ADR 0052)', () => {
+  // focus() on an element of an iframe scrolls the embedding page to it
+  // (seen on the portfolio: the page jumped by ~2400 px when an app was
+  // installed). Every focus of the screen passes preventScroll.
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  const calls = main.match(/\bscreen\.focus\([^)]*\)/g) ?? [];
+  check(calls.length > 0, 'the screen is focused somewhere');
+  eq(calls.filter((c) => !c.includes('preventScroll: true')), [], 'screen.focus() without preventScroll');
+});
+
 test('browser check: notice instead of a silent failure (web/app/launch.mjs)', () => {
   check(WebAssembly.validate(SIMD_PROBE), 'the SIMD probe validates in V8');
   check(WebAssembly.validate(TAIL_CALL_PROBE), 'the tail call probe validates in V8');
