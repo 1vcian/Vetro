@@ -24,8 +24,9 @@ use crate::gl::{
 use crate::state::{self, GlState};
 use crate::{Gfxstream, Pipe, Res, ResKind, VCtx, glsl};
 
-/// 3: ES1 contexts' fixed-function state (ADR 0053); 2 is still read.
-const VERSION: u32 = 3;
+/// 3: ES1 contexts' fixed-function state (ADR 0053); 4: ES1 lighting,
+/// point sprites and 64-bit program keys. 2 and 3 are still read.
+const VERSION: u32 = 4;
 
 // ---- small helpers ----
 
@@ -760,13 +761,34 @@ fn w_es1(w: &mut Writer, e: &Es1) {
     w_f32s(w, &[e.point_size]);
     w.seq(&e.gen_mipmap, |w, &t| w.u32(t));
     w.seq(&e.programs, |w, (&k, p)| {
-        w.u32(k);
+        w.u64(k);
         w.u32(p.name);
         w.seq(&p.locs, |w, &l| w.u32(l as u32));
     });
+    // Version 4.
+    for l in &e.lights {
+        w.bool(l.on);
+        for v in [l.ambient, l.diffuse, l.specular, l.position] {
+            w_f32s(w, &v);
+        }
+        w_f32s(w, &l.spot_dir);
+        w_f32s(w, &[l.spot_exp, l.spot_cutoff]);
+        w_f32s(w, &l.atten);
+    }
+    let m = &e.material;
+    for v in [m.ambient, m.diffuse, m.specular, m.emission, m.model_ambient] {
+        w_f32s(w, &v);
+    }
+    w_f32s(w, &[m.shininess]);
+    for b in [m.two_side, m.color_material, m.normalize, e.point_sprite] {
+        w.bool(b);
+    }
+    for &b in &e.coord_replace {
+        w.bool(b);
+    }
 }
 
-fn r_es1(r: &mut Reader<'_>) -> Result<Es1> {
+fn r_es1(r: &mut Reader<'_>, version: u32) -> Result<Es1> {
     let mut e = Es1 { matrix_mode: r.u32()?, ..Es1::default() };
     for s in &mut e.stacks {
         *s = r.seq(64, r_f32s::<16>)?;
@@ -791,10 +813,36 @@ fn r_es1(r: &mut Reader<'_>) -> Result<Es1> {
     e.point_size = r_f32s::<1>(r)?[0];
     e.gen_mipmap = r.seq(4, Reader::u32)?.into_iter().collect();
     for _ in 0..r.len_of(12)? {
-        let k = r.u32()?;
+        let k = if version >= 4 { r.u64()? } else { u64::from(r.u32()?) };
         let name = r.u32()?;
         let locs = r.seq(4, |r| Ok(r.u32()? as i32))?;
         e.programs.insert(k, Es1Program { name, locs, last: Vec::new() });
+    }
+    if version >= 4 {
+        for l in &mut e.lights {
+            l.on = r.bool()?;
+            l.ambient = r_f32s::<4>(r)?;
+            l.diffuse = r_f32s::<4>(r)?;
+            l.specular = r_f32s::<4>(r)?;
+            l.position = r_f32s::<4>(r)?;
+            l.spot_dir = r_f32s::<3>(r)?;
+            [l.spot_exp, l.spot_cutoff] = r_f32s::<2>(r)?;
+            l.atten = r_f32s::<3>(r)?;
+        }
+        let m = &mut e.material;
+        m.ambient = r_f32s::<4>(r)?;
+        m.diffuse = r_f32s::<4>(r)?;
+        m.specular = r_f32s::<4>(r)?;
+        m.emission = r_f32s::<4>(r)?;
+        m.model_ambient = r_f32s::<4>(r)?;
+        m.shininess = r_f32s::<1>(r)?[0];
+        m.two_side = r.bool()?;
+        m.color_material = r.bool()?;
+        m.normalize = r.bool()?;
+        e.point_sprite = r.bool()?;
+        for b in &mut e.coord_replace {
+            *b = r.bool()?;
+        }
     }
     Ok(e)
 }
@@ -957,7 +1005,7 @@ fn restore_gl(gl: &mut Gl, r: &mut Reader<'_>, version: u32) -> Result<()> {
     if version >= 3 {
         for _ in 0..r.len_of(8)? {
             let h = r.u32()?;
-            let e = r_es1(r)?;
+            let e = r_es1(r, version)?;
             if let Some(c) = ctxs.get_mut(&h) {
                 c.es1 = Some(Box::new(e));
             }

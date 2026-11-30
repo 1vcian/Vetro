@@ -459,3 +459,81 @@ pub fn scene_es1_expected() -> Vec<u8> {
     }
     v
 }
+
+/// A lit OpenGL ES 1 frame (ADR 0053), 64x64: the left half lit by a white
+/// directional light0 along +z with a material of diffuse (0.5, 0.25, 0),
+/// the light model's ambient set to black (orange); the right half with
+/// color material on (current color (0, 0.5, 0)), a modelview scaling z by
+/// 1/2 and the normal (0, 0, 4) normalized (green at half: without
+/// GL_NORMALIZE the normal would be 2 long and the green saturate), and the
+/// light set while the modelview was a rotation of the z axis away from the
+/// quad, so its stored direction must have been transformed: (0, 0, 1)
+/// rotated back to +z.
+pub fn scene_es1_lit(gu: &mut Guest) -> Vec<u8> {
+    use crate::tables::gles1 as e;
+    let n = SCENE_SIZE;
+    gu.color_buffer(7, formats::VIRGL_FORMAT_R8G8B8A8_UNORM, n, n);
+    gu.open(1, "pipe:opengles");
+    let mut s = 0u32.to_le_bytes().to_vec();
+    s.extend(call(rc::rcCreateContext, &[V::S(0), V::S(0), V::S(1)]));
+    gu.send(1, &s);
+    let ctx = gu.u32(1);
+    gu.send(1, &call(rc::rcCreateWindowSurface, &[V::S(0), V::S(u64::from(n)), V::S(u64::from(n))]));
+    let surf = gu.u32(1);
+    let mut s = call(rc::rcSetWindowColorBuffer, &[V::S(u64::from(surf)), V::S(7)]);
+    s.extend(call(rc::rcMakeCurrent, &[V::S(u64::from(ctx)), V::S(u64::from(surf)), V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    assert_eq!(gu.u32(1), 1);
+
+    let c = |x: f32| V::S(u64::from(x.to_bits()));
+    let fv = |v: &[f32]| v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    let h = n as f32;
+    let left = fv(&[0., 0., 32., 0., 0., h, 32., h]);
+    let right = fv(&[32., 0., 64., 0., 32., h, 64., h]);
+    let mut s = Vec::new();
+    s.extend(call(e::glViewport, &[V::S(0), V::S(0), V::S(u64::from(n)), V::S(u64::from(n))]));
+    s.extend(call(e::glClearColor, &[c(0.), c(0.), c(0.), c(1.)]));
+    s.extend(call(e::glClear, &[V::S(0x4000)]));
+    s.extend(call(e::glMatrixMode, &[V::S(0x1701)]));
+    s.extend(call(e::glOrthof, &[c(0.), c(h), c(0.), c(h), c(-10.), c(10.)]));
+    s.extend(call(e::glMatrixMode, &[V::S(0x1700)]));
+    // The light, given in a rotated frame: (0, 1, 0) there is +z in eye space.
+    s.extend(call(e::glRotatef, &[c(90.), c(1.), c(0.), c(0.)]));
+    s.extend(call(e::glLightfv, &[V::S(0x4000), V::S(0x1203), V::B(&fv(&[0., 1., 0., 0.]))]));
+    s.extend(call(e::glLoadIdentity, &[]));
+    s.extend(call(e::glLightModelfv, &[V::S(0x0B53), V::B(&fv(&[0., 0., 0., 1.]))]));
+    s.extend(call(e::glMaterialfv, &[V::S(0x0408), V::S(0x1200), V::B(&fv(&[0., 0., 0., 1.]))]));
+    s.extend(call(e::glMaterialfv, &[V::S(0x0408), V::S(0x1201), V::B(&fv(&[0.5, 0.25, 0., 1.]))]));
+    s.extend(call(e::glEnable, &[V::S(0x0B50)])); // LIGHTING
+    s.extend(call(e::glEnable, &[V::S(0x4000)])); // LIGHT0
+    s.extend(call(e::glNormal3f, &[c(0.), c(0.), c(1.)]));
+    s.extend(call(e::glEnableClientState, &[V::S(0x8074)]));
+    s.extend(call(e::glVertexPointerData, &[V::S(2), V::S(0x1406), V::S(0), V::B(&left), V::S(32)]));
+    s.extend(call(e::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    // Right: color material, a scaled modelview, a long normal, normalized.
+    s.extend(call(e::glEnable, &[V::S(0x0B57)])); // COLOR_MATERIAL
+    s.extend(call(e::glEnable, &[V::S(0x0BA1)])); // NORMALIZE
+    s.extend(call(e::glColor4f, &[c(0.), c(0.5), c(0.), c(1.)]));
+    s.extend(call(e::glScalef, &[c(1.), c(1.), c(0.5)]));
+    s.extend(call(e::glNormal3f, &[c(0.), c(0.), c(4.)]));
+    s.extend(call(e::glVertexPointerData, &[V::S(2), V::S(0x1406), V::S(0), V::B(&right), V::S(32)]));
+    s.extend(call(e::glDrawArrays, &[V::S(5), V::S(0), V::S(4)]));
+    s.extend(call(rc::rcFlushWindowColorBufferAsync, &[V::S(u64::from(surf))]));
+    gu.send(1, &s);
+    gu.gfx.scanout(0, Some((7, Rect::new(0, 0, n, n))));
+    Renderer3d::flush(&mut gu.gfx, 0, 7, Rect::new(0, 0, n, n));
+    gu.download(7, n, n, 4)
+}
+
+/// The image of [`scene_es1_lit`]: columns 0..32 (128, 64, 0), 32..64
+/// (0, 128, 0), on every row.
+pub fn scene_es1_lit_expected() -> Vec<u8> {
+    let n = SCENE_SIZE;
+    let mut v = Vec::new();
+    for _y in 0..n {
+        for x in 0..n {
+            v.extend_from_slice(if x < 32 { &[128, 64, 0, 255] } else { &[0, 128, 0, 255] });
+        }
+    }
+    v
+}

@@ -14,11 +14,15 @@
 //! color, normal and texture coordinates are those attributes' current
 //! values, which is what ES1 means by them.
 //!
-//! Not emulated yet (logged once when used): lighting and materials, user
-//! clip planes, logic ops, point sprites and point parameters, texture
-//! coordinate generation, `GL_COMBINE` (drawn as `GL_MODULATE`), the
-//! `OES_draw_texture` and matrix palette extensions, `GL_FIXED` arrays in
-//! buffer objects.
+//! Lighting is per vertex, as ES 1.1's section 2.12 defines it (eight
+//! lights, one material for both faces, the light model's ambient and two
+//! sides, color material, normalization); point sprites replace texture
+//! coordinates with `gl_PointCoord`.
+//!
+//! Not emulated yet (logged once when used): user clip planes, logic ops,
+//! point parameters, texture coordinate generation, `GL_COMBINE` (drawn as
+//! `GL_MODULATE`), the `OES_draw_texture` and matrix palette extensions,
+//! `GL_FIXED` arrays in buffer objects.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -76,6 +80,93 @@ const GL_VERTEX_ARRAY: u32 = 0x8074;
 const GL_NORMAL_ARRAY: u32 = 0x8075;
 const GL_COLOR_ARRAY: u32 = 0x8076;
 const GL_TEXTURE_COORD_ARRAY: u32 = 0x8078;
+const GL_LIGHT0: u32 = 0x4000;
+const GL_AMBIENT: u32 = 0x1200;
+const GL_DIFFUSE: u32 = 0x1201;
+const GL_SPECULAR: u32 = 0x1202;
+const GL_POSITION: u32 = 0x1203;
+const GL_SPOT_DIRECTION: u32 = 0x1204;
+const GL_SPOT_EXPONENT: u32 = 0x1205;
+const GL_SPOT_CUTOFF: u32 = 0x1206;
+const GL_CONSTANT_ATTENUATION: u32 = 0x1207;
+const GL_LINEAR_ATTENUATION: u32 = 0x1208;
+const GL_QUADRATIC_ATTENUATION: u32 = 0x1209;
+const GL_EMISSION: u32 = 0x1600;
+const GL_SHININESS: u32 = 0x1601;
+const GL_AMBIENT_AND_DIFFUSE: u32 = 0x1602;
+const GL_LIGHT_MODEL_TWO_SIDE: u32 = 0x0B52;
+const GL_LIGHT_MODEL_AMBIENT: u32 = 0x0B53;
+const GL_COLOR_MATERIAL: u32 = 0x0B57;
+const GL_NORMALIZE: u32 = 0x0BA1;
+const GL_RESCALE_NORMAL: u32 = 0x803A;
+const GL_POINT_SPRITE: u32 = 0x8861;
+const GL_COORD_REPLACE: u32 = 0x8862;
+
+/// Lights of the fixed-function pipeline (`GL_MAX_LIGHTS`).
+pub const LIGHTS: usize = 8;
+
+/// One light, as ES 1.1 keeps it: position and spot direction in eye
+/// coordinates (transformed by the modelview when they were set).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Light {
+    pub on: bool,
+    pub ambient: [f32; 4],
+    pub diffuse: [f32; 4],
+    pub specular: [f32; 4],
+    pub position: [f32; 4],
+    pub spot_dir: [f32; 3],
+    pub spot_exp: f32,
+    pub spot_cutoff: f32,
+    /// Constant, linear, quadratic.
+    pub atten: [f32; 3],
+}
+
+impl Light {
+    fn initial(i: usize) -> Self {
+        let white = if i == 0 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] };
+        Self {
+            on: false,
+            ambient: [0.0, 0.0, 0.0, 1.0],
+            diffuse: white,
+            specular: white,
+            position: [0.0, 0.0, 1.0, 0.0],
+            spot_dir: [0.0, 0.0, -1.0],
+            spot_exp: 0.0,
+            spot_cutoff: 180.0,
+            atten: [1.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// The material (ES1 has one for both faces) and the light model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Material {
+    pub ambient: [f32; 4],
+    pub diffuse: [f32; 4],
+    pub specular: [f32; 4],
+    pub emission: [f32; 4],
+    pub shininess: f32,
+    pub model_ambient: [f32; 4],
+    pub two_side: bool,
+    pub color_material: bool,
+    pub normalize: bool,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Self {
+            ambient: [0.2, 0.2, 0.2, 1.0],
+            diffuse: [0.8, 0.8, 0.8, 1.0],
+            specular: [0.0, 0.0, 0.0, 1.0],
+            emission: [0.0, 0.0, 0.0, 1.0],
+            shininess: 0.0,
+            model_ambient: [0.2, 0.2, 0.2, 1.0],
+            two_side: false,
+            color_material: false,
+            normalize: false,
+        }
+    }
+}
 
 /// One generated program: its guest name in the share group, its uniform
 /// locations (in `UNIFORMS` order) and the values last sent (not saved: a
@@ -109,7 +200,12 @@ pub struct Es1 {
     /// Host textures with `GL_GENERATE_MIPMAP` on.
     pub gen_mipmap: BTreeSet<u32>,
     /// Program key → program.
-    pub programs: BTreeMap<u32, Program>,
+    pub programs: BTreeMap<u64, Program>,
+    pub lights: [Light; LIGHTS],
+    pub material: Material,
+    pub point_sprite: bool,
+    /// GL_COORD_REPLACE_OES per unit.
+    pub coord_replace: [bool; UNITS],
 }
 
 impl Default for Es1 {
@@ -132,6 +228,10 @@ impl Default for Es1 {
             point_size: 1.0,
             gen_mipmap: BTreeSet::new(),
             programs: BTreeMap::new(),
+            lights: std::array::from_fn(Light::initial),
+            material: Material::default(),
+            point_sprite: false,
+            coord_replace: [false; UNITS],
         }
     }
 }
@@ -221,13 +321,79 @@ fn frustum(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat {
     m
 }
 
+fn transform(m: &Mat, v: [f32; 4]) -> [f32; 4] {
+    std::array::from_fn(|r| (0..4).map(|k| m[k * 4 + r] * v[k]).sum())
+}
+
+/// The normal matrix: the inverse transpose of the modelview's upper 3x3
+/// (column-major), the identity if that is singular.
+pub fn normal_matrix(m: &Mat) -> [f32; 9] {
+    let a = |r: usize, c: usize| m[c * 4 + r];
+    // Cofactors: inverse transpose = cofactor matrix / determinant.
+    let cof = |r: usize, c: usize| {
+        let (r1, r2) = ((r + 1) % 3, (r + 2) % 3);
+        let (c1, c2) = ((c + 1) % 3, (c + 2) % 3);
+        a(r1, c1) * a(r2, c2) - a(r1, c2) * a(r2, c1)
+    };
+    let det = a(0, 0) * cof(0, 0) + a(0, 1) * cof(0, 1) + a(0, 2) * cof(0, 2);
+    if det.abs() < 1e-20 {
+        return [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    }
+    std::array::from_fn(|i| cof(i % 3, i / 3) / det)
+}
+
 // ---- program generation ----
 
-/// Uniforms of a generated program, in `Program::locs` order.
-const UNIFORMS: [&str; 12] = [
-    "u_mvp", "u_mv", "u_tm0", "u_tm1", "u_env0", "u_env1", "u_aref", "u_fogc", "u_fogp", "u_psize", "u_s0",
-    "u_s1",
+/// How a uniform is sent.
+#[derive(Clone, Copy, Debug)]
+enum U {
+    M4,
+    M3,
+    V4(u32),
+    V3,
+    F,
+    I,
+}
+
+/// Uniforms of a generated program, in `Program::locs` order (programs
+/// restored from an older snapshot may have fewer: the rest are absent).
+const UNIFORMS: [(&str, U); 25] = [
+    ("u_mvp", U::M4),
+    ("u_mv", U::M4),
+    ("u_tm0", U::M4),
+    ("u_tm1", U::M4),
+    ("u_env0", U::V4(1)),
+    ("u_env1", U::V4(1)),
+    ("u_aref", U::F),
+    ("u_fogc", U::V4(1)),
+    ("u_fogp", U::V3),
+    ("u_psize", U::F),
+    ("u_s0", U::I),
+    ("u_s1", U::I),
+    ("u_nm", U::M3),
+    ("u_lamb", U::V4(LIGHTS as u32)),
+    ("u_ldif", U::V4(LIGHTS as u32)),
+    ("u_lspe", U::V4(LIGHTS as u32)),
+    ("u_lpos", U::V4(LIGHTS as u32)),
+    ("u_lspot", U::V4(LIGHTS as u32)),
+    ("u_latt", U::V4(LIGHTS as u32)),
+    ("u_mamb", U::V4(1)),
+    ("u_mdif", U::V4(1)),
+    ("u_mspe", U::V4(1)),
+    ("u_memi", U::V4(1)),
+    ("u_mshin", U::F),
+    ("u_lmamb", U::V4(1)),
 ];
+
+/// What lighting a program does (none: no `Lit`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Lit {
+    /// Enabled lights, bit i = GL_LIGHTi.
+    pub lights: u8,
+    pub color_material: bool,
+    pub normalize: bool,
+    pub two_side: bool,
+}
 
 /// Base format of a texture as the texture environment sees it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -260,32 +426,94 @@ fn env_index(mode: u32) -> u32 {
 }
 
 /// The program key: per unit 7 bits (on, environment, base format), then
-/// the alpha test function (4 bits, 0 = off) and the fog mode (2 bits).
-pub fn key(units: [Option<(u32, Base)>; UNITS], alpha: Option<u32>, fog: Option<u32>) -> u32 {
-    let mut k = 0u32;
+/// the alpha test function (4 bits, 0 = off), the fog mode (2 bits), the
+/// enabled lights (8 bits), lighting, color material, normalization, two
+/// sides, then coordinate replacement per unit (point sprites).
+pub fn key(
+    units: [Option<(u32, Base)>; UNITS],
+    alpha: Option<u32>,
+    fog: Option<u32>,
+    lit: Option<Lit>,
+    sprite: [bool; UNITS],
+) -> u64 {
+    let mut k = 0u64;
     for (u, x) in units.iter().enumerate() {
         if let Some((env, base)) = x {
-            k |= (1 | env_index(*env) << 1 | (*base as u32) << 4) << (7 * u);
+            k |= u64::from(1 | env_index(*env) << 1 | (*base as u32) << 4) << (7 * u);
         }
     }
-    k |= alpha.map_or(0, |f| (f & 7) + 1) << 14;
+    k |= u64::from(alpha.map_or(0, |f| (f & 7) + 1)) << 14;
     k |= match fog {
-        Some(GL_LINEAR) => 1,
+        Some(GL_LINEAR) => 1u64,
         Some(GL_EXP) => 2,
         Some(GL_EXP2) => 3,
         _ => 0,
     } << 18;
+    if let Some(l) = lit {
+        k |= u64::from(l.lights) << 20 | 1 << 28;
+        k |= u64::from(l.color_material) << 29 | u64::from(l.normalize) << 30 | u64::from(l.two_side) << 31;
+    }
+    for (u, on) in sprite.iter().enumerate() {
+        k |= u64::from(*on) << (32 + u);
+    }
     k
 }
 
+/// The vertex shader's lighting function (ES 1.1, 2.12.1): one light's
+/// contribution, with the light's position and spot direction in eye
+/// coordinates; `at` is (constant, linear, quadratic, cos(cutoff) or -2 for
+/// no spot), `sp` (direction, exponent).
+const LIGHT_FN: &str = "
+uniform vec4 u_lamb[8];
+uniform vec4 u_ldif[8];
+uniform vec4 u_lspe[8];
+uniform vec4 u_lpos[8];
+uniform vec4 u_lspot[8];
+uniform vec4 u_latt[8];
+uniform vec4 u_mamb;
+uniform vec4 u_mdif;
+uniform vec4 u_mspe;
+uniform vec4 u_memi;
+uniform float u_mshin;
+uniform vec4 u_lmamb;
+vec4 light(vec3 n, vec3 v, vec4 ma, vec4 md, vec4 la, vec4 ld, vec4 ls, vec4 lp, vec4 sp, vec4 at) {
+  vec3 l;
+  float att = 1.0;
+  if (lp.w != 0.0) {
+    vec3 d = lp.xyz / lp.w - v;
+    float dist = length(d);
+    l = dist > 0.0 ? d / dist : vec3(0.0, 0.0, 1.0);
+    att = 1.0 / max(at.x + at.y * dist + at.z * dist * dist, 1e-6);
+  } else {
+    l = normalize(lp.xyz);
+  }
+  if (at.w > -1.5) {
+    float s = dot(-l, normalize(sp.xyz));
+    att *= s >= at.w ? (sp.w == 0.0 ? 1.0 : pow(max(s, 0.0), sp.w)) : 0.0;
+  }
+  float nl = dot(n, l);
+  vec4 c = ma * la + max(nl, 0.0) * md * ld;
+  if (nl > 0.0) {
+    float nh = max(dot(n, normalize(l + vec3(0.0, 0.0, 1.0))), 0.0);
+    c += (u_mshin == 0.0 ? 1.0 : pow(nh, u_mshin)) * u_mspe * ls;
+  }
+  return att * c;
+}
+";
+
 /// GLSL ES 1.00 sources (vertex, fragment) of the program for `key`.
-pub fn sources(key: u32) -> (String, String) {
+pub fn sources(key: u64) -> (String, String) {
     let unit = |u: usize| {
-        let b = key >> (7 * u);
+        let b = (key >> (7 * u)) as u32;
         (b & 1 != 0).then_some(((b >> 1) & 7, (b >> 4) & 7))
     };
-    let alpha = (key >> 14) & 15;
+    let alpha = ((key >> 14) & 15) as u32;
     let fog = (key >> 18) & 3;
+    let lit = (key >> 28) & 1 != 0;
+    let lights = ((key >> 20) & 0xFF) as u8;
+    let (color_material, normalize, two_side) =
+        ((key >> 29) & 1 != 0, (key >> 30) & 1 != 0, (key >> 31) & 1 != 0);
+    let sprite = |u: usize| (key >> (32 + u)) & 1 != 0;
     let mut vs = String::from(
         "attribute vec4 a_pos;\nattribute vec4 a_color;\nuniform mat4 u_mvp;\nuniform float u_psize;\nvarying vec4 v_color;\n",
     );
@@ -293,12 +521,46 @@ pub fn sources(key: u32) -> (String, String) {
     let mut vmain =
         String::from("  gl_Position = u_mvp * a_pos;\n  v_color = a_color;\n  gl_PointSize = u_psize;\n");
     let mut fmain = String::from("  vec4 c = v_color;\n  vec4 t;\n");
+    if fog != 0 || lit {
+        vs += "uniform mat4 u_mv;\n";
+    }
+    if lit {
+        vs += "attribute vec3 a_normal;\nuniform mat3 u_nm;\n";
+        vs += LIGHT_FN;
+        let (ma, md) = if color_material { ("a_color", "a_color") } else { ("u_mamb", "u_mdif") };
+        vmain += "  vec4 eye = u_mv * a_pos;\n  vec3 v = eye.xyz / eye.w;\n  vec3 n = u_nm * a_normal;\n";
+        if normalize {
+            vmain += "  n = normalize(n);\n";
+        }
+        let shade = |n: &str| {
+            let mut x = format!("u_memi + {ma} * u_lmamb");
+            for i in 0..LIGHTS {
+                if lights & (1 << i) != 0 {
+                    x += &format!(
+                        " + light({n}, v, {ma}, {md}, u_lamb[{i}], u_ldif[{i}], u_lspe[{i}], u_lpos[{i}], u_lspot[{i}], u_latt[{i}])"
+                    );
+                }
+            }
+            format!("vec4(clamp(({x}).rgb, 0.0, 1.0), {md}.a)")
+        };
+        vmain += &format!("  v_color = {};\n", shade("n"));
+        if two_side {
+            vs += "varying vec4 v_back;\n";
+            fs += "varying vec4 v_back;\n";
+            vmain += &format!("  v_back = {};\n", shade("-n"));
+            fmain = "  vec4 c = gl_FrontFacing ? v_color : v_back;\n  vec4 t;\n".into();
+        }
+    }
     for u in 0..UNITS {
         let Some((env, base)) = unit(u) else { continue };
         vs += &format!("attribute vec4 a_tc{u};\nuniform mat4 u_tm{u};\nvarying vec4 v_tc{u};\n");
         vmain += &format!("  v_tc{u} = u_tm{u} * a_tc{u};\n");
         fs += &format!("uniform sampler2D u_s{u};\nuniform vec4 u_env{u};\nvarying vec4 v_tc{u};\n");
-        fmain += &format!("  t = texture2DProj(u_s{u}, v_tc{u});\n");
+        if sprite(u) {
+            fmain += &format!("  t = texture2D(u_s{u}, gl_PointCoord);\n");
+        } else {
+            fmain += &format!("  t = texture2DProj(u_s{u}, v_tc{u});\n");
+        }
         // ES 1.1 table 3.15/3.16, by base format: A, L, LA, RGB, RGBA.
         let (rgb_only, alpha_only) = (base == 1 || base == 3, base == 0);
         let line = match env {
@@ -342,7 +604,7 @@ pub fn sources(key: u32) -> (String, String) {
         fmain += &format!("  if (!({pass})) discard;\n");
     }
     if fog != 0 {
-        vs += "uniform mat4 u_mv;\nvarying float v_eyez;\n";
+        vs += "varying float v_eyez;\n";
         vmain += "  v_eyez = abs((u_mv * a_pos).z);\n";
         fs += "uniform vec4 u_fogc;\nuniform vec3 u_fogp;\nvarying float v_eyez;\n";
         let f = match fog {
@@ -630,14 +892,16 @@ impl Gl {
                     GL_TEXTURE_2D => e.tex2d[unit] = on,
                     GL_ALPHA_TEST => e.alpha_test = on,
                     GL_FOG => e.fog = on,
-                    GL_LIGHTING => {
-                        e.lighting = on;
-                        if on {
-                            self.warn_es1("lighting");
-                        }
+                    GL_LIGHTING => e.lighting = on,
+                    GL_COLOR_MATERIAL => e.material.color_material = on,
+                    // Rescaling is drawn as normalizing (the same for
+                    // uniform scales, which is what it is for).
+                    GL_NORMALIZE | GL_RESCALE_NORMAL => e.material.normalize = on,
+                    GL_POINT_SPRITE => e.point_sprite = on,
+                    l if (GL_LIGHT0..GL_LIGHT0 + LIGHTS as u32).contains(&l) => {
+                        e.lights[(l - GL_LIGHT0) as usize].on = on;
                     }
-                    // Lights, color material, normalization, smoothing,
-                    // multisampling, point sprites, clip planes, logic ops:
+                    // Smoothing, multisampling, clip planes, logic ops:
                     // accepted, not emulated.
                     _ => {}
                 }
@@ -660,6 +924,12 @@ impl Gl {
                         GL_ALPHA_TEST => e.alpha_test,
                         GL_FOG => e.fog,
                         GL_LIGHTING => e.lighting,
+                        GL_COLOR_MATERIAL => e.material.color_material,
+                        GL_NORMALIZE | GL_RESCALE_NORMAL => e.material.normalize,
+                        GL_POINT_SPRITE => e.point_sprite,
+                        l if (GL_LIGHT0..GL_LIGHT0 + LIGHTS as u32).contains(&l) => {
+                            e.lights[(l - GL_LIGHT0) as usize].on
+                        }
                         _ => false,
                     })
                 }));
@@ -674,8 +944,21 @@ impl Gl {
             | e::glTexEnvxv
             | e::glTexEnvxvOES => {
                 let (target, pname) = (a.u(0), a.u(1));
+                if target == GL_POINT_SPRITE && pname == GL_COORD_REPLACE {
+                    let v = if name.contains('v') { a.u32s(2).first().copied().unwrap_or(0) } else { a.u(2) };
+                    let on = if matches!(op, e::glTexEnvf | e::glTexEnvfv) {
+                        f32::from_bits(v) != 0.0
+                    } else {
+                        v != 0
+                    };
+                    let unit = self.active_unit(t);
+                    if let Some(e) = self.es1_mut(t) {
+                        e.coord_replace[unit] = on;
+                    }
+                    return;
+                }
                 if target != GL_TEXTURE_ENV {
-                    return; // POINT_SPRITE_OES's COORD_REPLACE
+                    return;
                 }
                 let vector = name.contains('v');
                 let vals: Vec<f32> = if vector {
@@ -891,14 +1174,120 @@ impl Gl {
                 }
             }
             // ---- not emulated: replies stay zero ----
-            _ if name.starts_with("glLight")
-                || name.starts_with("glMaterial")
-                || name.starts_with("glClipPlane")
+            // ---- lighting ----
+            e::glLightf | e::glLightfv | e::glLightx | e::glLightxv | e::glLightxOES | e::glLightxvOES => {
+                let (light, pname) = (a.u(0).wrapping_sub(GL_LIGHT0) as usize, a.u(1));
+                if light >= LIGHTS {
+                    return;
+                }
+                let vals = if name.contains('v') { floats(a, 2, fixed) } else { vec![scalar(a, 2, fixed)] };
+                let mv = self.es1(t).and_then(|e| e.stacks[0].last().copied()).unwrap_or(IDENTITY);
+                let Some(e) = self.es1_mut(t) else { return };
+                let l = &mut e.lights[light];
+                let v4 = |d: [f32; 4]| std::array::from_fn(|i| vals.get(i).copied().unwrap_or(d[i]));
+                let first = vals.first().copied().unwrap_or(0.0);
+                match pname {
+                    GL_AMBIENT => l.ambient = v4(l.ambient),
+                    GL_DIFFUSE => l.diffuse = v4(l.diffuse),
+                    GL_SPECULAR => l.specular = v4(l.specular),
+                    GL_POSITION => l.position = transform(&mv, v4([0.0, 0.0, 1.0, 0.0])),
+                    GL_SPOT_DIRECTION => {
+                        let d = transform(&mv, v4([0.0, 0.0, -1.0, 0.0]));
+                        l.spot_dir = [d[0], d[1], d[2]];
+                    }
+                    GL_SPOT_EXPONENT => l.spot_exp = first,
+                    GL_SPOT_CUTOFF => l.spot_cutoff = first,
+                    GL_CONSTANT_ATTENUATION => l.atten[0] = first,
+                    GL_LINEAR_ATTENUATION => l.atten[1] = first,
+                    GL_QUADRATIC_ATTENUATION => l.atten[2] = first,
+                    _ => {}
+                }
+            }
+            e::glMaterialf
+            | e::glMaterialfv
+            | e::glMaterialx
+            | e::glMaterialxv
+            | e::glMaterialxOES
+            | e::glMaterialxvOES => {
+                let pname = a.u(1);
+                let vals = if name.contains('v') { floats(a, 2, fixed) } else { vec![scalar(a, 2, fixed)] };
+                let Some(e) = self.es1_mut(t) else { return };
+                let m = &mut e.material;
+                let v4 = |d: [f32; 4]| std::array::from_fn(|i| vals.get(i).copied().unwrap_or(d[i]));
+                match pname {
+                    GL_AMBIENT => m.ambient = v4(m.ambient),
+                    GL_DIFFUSE => m.diffuse = v4(m.diffuse),
+                    GL_AMBIENT_AND_DIFFUSE => {
+                        m.ambient = v4(m.ambient);
+                        m.diffuse = v4(m.diffuse);
+                    }
+                    GL_SPECULAR => m.specular = v4(m.specular),
+                    GL_EMISSION => m.emission = v4(m.emission),
+                    GL_SHININESS => m.shininess = vals.first().copied().unwrap_or(0.0).clamp(0.0, 128.0),
+                    _ => {}
+                }
+            }
+            e::glLightModelf
+            | e::glLightModelfv
+            | e::glLightModelx
+            | e::glLightModelxv
+            | e::glLightModelxOES
+            | e::glLightModelxvOES => {
+                let pname = a.u(0);
+                let vals = if name.contains('v') { floats(a, 1, fixed) } else { vec![scalar(a, 1, fixed)] };
+                let Some(e) = self.es1_mut(t) else { return };
+                match pname {
+                    GL_LIGHT_MODEL_AMBIENT if vals.len() >= 4 => {
+                        e.material.model_ambient = std::array::from_fn(|i| vals[i]);
+                    }
+                    GL_LIGHT_MODEL_TWO_SIDE => e.material.two_side = vals.first().is_some_and(|v| *v != 0.0),
+                    _ => {}
+                }
+            }
+            e::glGetLightfv
+            | e::glGetLightxv
+            | e::glGetLightxvOES
+            | e::glGetMaterialfv
+            | e::glGetMaterialxv
+            | e::glGetMaterialxvOES => {
+                let pname = a.u(1);
+                let Some(e) = self.es1(t) else { return };
+                let vals: Vec<f32> = if name.starts_with("glGetLight") {
+                    let Some(l) = e.lights.get(a.u(0).wrapping_sub(GL_LIGHT0) as usize) else { return };
+                    match pname {
+                        GL_AMBIENT => l.ambient.to_vec(),
+                        GL_DIFFUSE => l.diffuse.to_vec(),
+                        GL_SPECULAR => l.specular.to_vec(),
+                        GL_POSITION => l.position.to_vec(),
+                        GL_SPOT_DIRECTION => l.spot_dir.to_vec(),
+                        GL_SPOT_EXPONENT => vec![l.spot_exp],
+                        GL_SPOT_CUTOFF => vec![l.spot_cutoff],
+                        GL_CONSTANT_ATTENUATION => vec![l.atten[0]],
+                        GL_LINEAR_ATTENUATION => vec![l.atten[1]],
+                        GL_QUADRATIC_ATTENUATION => vec![l.atten[2]],
+                        _ => return,
+                    }
+                } else {
+                    let m = &e.material;
+                    match pname {
+                        GL_AMBIENT => m.ambient.to_vec(),
+                        GL_DIFFUSE => m.diffuse.to_vec(),
+                        GL_SPECULAR => m.specular.to_vec(),
+                        GL_EMISSION => m.emission.to_vec(),
+                        GL_SHININESS => vec![m.shininess],
+                        _ => return,
+                    }
+                };
+                if fixed {
+                    r.out_i32s(0, &vals.iter().map(|v| (v * 65536.0) as i32).collect::<Vec<_>>());
+                } else {
+                    r.out_f32s(0, &vals);
+                }
+            }
+            _ if name.starts_with("glClipPlane")
                 || name.starts_with("glPointParameter")
                 || name.starts_with("glTexGen")
                 || name.starts_with("glDrawTex")
-                || name.starts_with("glGetLight")
-                || name.starts_with("glGetMaterial")
                 || name.starts_with("glGetClipPlane")
                 || name.starts_with("glGetTexEnv")
                 || name.starts_with("glGetTexGen")
@@ -1059,12 +1448,22 @@ impl Gl {
         let alpha =
             (e.alpha_test && e.alpha_func != GL_ALWAYS).then_some(e.alpha_func.wrapping_sub(0x0200) & 7);
         let fog = e.fog.then_some(e.fog_mode);
-        let k = key(units, alpha, fog);
+        let m = &e.material;
+        let lit = e.lighting.then(|| Lit {
+            lights: e.lights.iter().enumerate().fold(0u8, |b, (i, l)| b | u8::from(l.on) << i),
+            color_material: m.color_material,
+            normalize: m.normalize,
+            two_side: m.two_side,
+        });
+        let sprite: [bool; UNITS] = std::array::from_fn(|u| e.point_sprite && e.coord_replace[u]);
+        let k = key(units, alpha, fog, lit, sprite);
         let mv = e.stacks[0].last().copied().unwrap_or(IDENTITY);
         let p = e.stacks[1].last().copied().unwrap_or(IDENTITY);
         let tm: [Mat; UNITS] = std::array::from_fn(|u| e.stacks[2 + u].last().copied().unwrap_or(IDENTITY));
         let words = |v: &[f32]| v.iter().map(|f| f.to_bits()).collect::<Vec<u32>>();
-        let values: [Vec<u32>; 12] = [
+        let per_light =
+            |f: &dyn Fn(&Light) -> [f32; 4]| words(&e.lights.iter().flat_map(f).collect::<Vec<f32>>());
+        let values: [Vec<u32>; UNIFORMS.len()] = [
             words(&mat_mul(&p, &mv)),
             words(&mv),
             words(&tm[0]),
@@ -1077,6 +1476,22 @@ impl Gl {
             words(&[e.point_size]),
             vec![0],
             vec![1],
+            words(&normal_matrix(&mv)),
+            per_light(&|l| l.ambient),
+            per_light(&|l| l.diffuse),
+            per_light(&|l| l.specular),
+            per_light(&|l| l.position),
+            per_light(&|l| [l.spot_dir[0], l.spot_dir[1], l.spot_dir[2], l.spot_exp]),
+            per_light(&|l| {
+                let cut = if l.spot_cutoff >= 180.0 { -2.0 } else { l.spot_cutoff.to_radians().cos() };
+                [l.atten[0], l.atten[1], l.atten[2], cut]
+            }),
+            words(&m.ambient),
+            words(&m.diffuse),
+            words(&m.specular),
+            words(&m.emission),
+            words(&[m.shininess]),
+            words(&m.model_ambient),
         ];
         let program = e.programs.get(&k).map(|p| p.name);
         let name = match program {
@@ -1094,18 +1509,19 @@ impl Gl {
         let mut last = prog.last.clone();
         last.resize(UNIFORMS.len(), Vec::new());
         for (i, v) in values.iter().enumerate() {
-            let loc = prog.locs[i];
+            let loc = prog.locs.get(i).copied().unwrap_or(-1);
             if loc < 0 || last[i] == *v {
                 continue;
             }
             let data: Vec<u8> = v.iter().flat_map(|w| w.to_le_bytes()).collect();
             let loc_arg = Arg::S(u64::from(loc as u32));
-            match v.len() {
-                16 => self.g2(t, g::glUniformMatrix4fv, &[loc_arg, Arg::S(1), Arg::S(0), Arg::In(&data)]),
-                4 => self.g2(t, g::glUniform4fv, &[loc_arg, Arg::S(1), Arg::In(&data)]),
-                3 => self.g2(t, g::glUniform3fv, &[loc_arg, Arg::S(1), Arg::In(&data)]),
-                _ if i >= 10 => self.g2(t, g::glUniform1i, &[loc_arg, Arg::S(u64::from(v[0]))]),
-                _ => self.g2(t, g::glUniform1fv, &[loc_arg, Arg::S(1), Arg::In(&data)]),
+            match UNIFORMS[i].1 {
+                U::M4 => self.g2(t, g::glUniformMatrix4fv, &[loc_arg, Arg::S(1), Arg::S(0), Arg::In(&data)]),
+                U::M3 => self.g2(t, g::glUniformMatrix3fv, &[loc_arg, Arg::S(1), Arg::S(0), Arg::In(&data)]),
+                U::V4(n) => self.g2(t, g::glUniform4fv, &[loc_arg, Arg::S(u64::from(n)), Arg::In(&data)]),
+                U::V3 => self.g2(t, g::glUniform3fv, &[loc_arg, Arg::S(1), Arg::In(&data)]),
+                U::I => self.g2(t, g::glUniform1i, &[loc_arg, Arg::S(u64::from(v[0]))]),
+                U::F => self.g2(t, g::glUniform1fv, &[loc_arg, Arg::S(1), Arg::In(&data)]),
             };
             last[i] = v.clone();
         }
@@ -1116,7 +1532,7 @@ impl Gl {
 
     /// Creates and links the program for `key` through the GLES2 handlers;
     /// returns its guest name (0 if the context is gone).
-    fn es1_program(&mut self, t: &mut Thread, key: u32) -> u32 {
+    fn es1_program(&mut self, t: &mut Thread, key: u64) -> u32 {
         let (vs, fs) = sources(key);
         let prog = self.g2(t, g::glCreateProgram, &[]) as u32;
         for (ty, src) in [(0x8B31u64, vs), (0x8B30, fs)] {
@@ -1138,7 +1554,7 @@ impl Gl {
         self.g2(t, g::glLinkProgram, &[Arg::S(u64::from(prog))]);
         let locs = UNIFORMS
             .iter()
-            .map(|u| {
+            .map(|(u, _)| {
                 let mut n = u.as_bytes().to_vec();
                 n.push(0);
                 self.g2(t, g::glGetUniformLocation, &[Arg::S(u64::from(prog)), Arg::In(&n)]) as u32 as i32
@@ -1190,13 +1606,33 @@ mod tests {
 
     #[test]
     fn shaders_follow_the_texture_environment() {
-        let k = key([Some((GL_MODULATE, Base::Alpha)), None], Some(4), None);
+        let k = key([Some((GL_MODULATE, Base::Alpha)), None], Some(4), None, None, [false; UNITS]);
         let (vs, fs) = sources(k);
         assert!(vs.contains("v_tc0 = u_tm0 * a_tc0"));
         assert!(!vs.contains("a_tc1"));
         assert!(fs.contains("c.a *= t.a;"), "an alpha texture modulates only alpha:\n{fs}");
         assert!(fs.contains("if (!(c.a > u_aref)) discard;"), "GL_GREATER:\n{fs}");
-        let (_, fs) = sources(key([Some((GL_REPLACE, Base::Rgba)), None], None, Some(GL_LINEAR)));
+        let (_, fs) =
+            sources(key([Some((GL_REPLACE, Base::Rgba)), None], None, Some(GL_LINEAR), None, [false; UNITS]));
         assert!(fs.contains("c = t;") && fs.contains("u_fogp.z - v_eyez"));
+    }
+
+    #[test]
+    fn lighting_shaders_and_the_normal_matrix() {
+        let lit = Lit { lights: 0b101, color_material: true, normalize: true, two_side: true };
+        let (vs, fs) = sources(key([None, None], None, None, Some(lit), [false; UNITS]));
+        assert!(vs.contains("u_lpos[0]") && vs.contains("u_lpos[2]") && !vs.contains("u_lpos[1]"), "{vs}");
+        assert!(vs.contains("light(n, v, a_color, a_color,"), "color material: {vs}");
+        assert!(vs.contains("n = normalize(n);") && vs.contains("v_back ="));
+        assert!(fs.contains("gl_FrontFacing ? v_color : v_back"));
+        let (_, fs) = sources(key([Some((GL_MODULATE, Base::Rgba)), None], None, None, None, [true, false]));
+        assert!(fs.contains("texture2D(u_s0, gl_PointCoord)"));
+        // Scaling x by 2 scales normals' x by 1/2.
+        let n = normal_matrix(&scale(2.0, 1.0, 1.0));
+        assert_eq!([n[0], n[4], n[8]], [0.5, 1.0, 1.0]);
+        // A rotation is its own normal matrix.
+        let r = rotate(30.0, 0.0, 0.0, 1.0);
+        let n = normal_matrix(&r);
+        assert!((n[1] - r[1]).abs() < 1e-6 && (n[3] - r[4]).abs() < 1e-6);
     }
 }

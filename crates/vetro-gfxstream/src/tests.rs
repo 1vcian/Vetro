@@ -582,6 +582,14 @@ fn opengl_es1_draws_through_a_generated_program_and_survives_a_snapshot() {
     assert!(text.contains("if (!(c.a > u_aref)) discard;"));
     assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
 
+    // Lighting state too (snapshot version 4).
+    let amb: Vec<u8> = [0.1f32, 0.2, 0.3, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut s = call(e::glEnable, &[V::S(0x4003)]); // LIGHT3
+    s.extend(call(e::glLightfv, &[V::S(0x4003), V::S(0x1200), V::B(&amb)]));
+    s.extend(call(e::glMaterialf, &[V::S(0x0408), V::S(0x1601), f(12.0)]));
+    s.extend(call(e::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    gu.recv(1, 4);
     // A snapshot keeps the fixed-function state and the program.
     let mut w = vetro_snapshot::Writer::new();
     gu.gfx.save_state(&mut w);
@@ -591,6 +599,7 @@ fn opengl_es1_draws_through_a_generated_program_and_survives_a_snapshot() {
     let e1 = other.gfx.gl.ctxs[&ctx].es1.as_deref().expect("ES1 state restored");
     assert_eq!(e1.stacks[0].last().unwrap()[12], 1.0);
     assert!(e1.alpha_test && e1.tex2d[0]);
+    assert!(e1.lights[3].on && e1.lights[3].ambient == [0.1, 0.2, 0.3, 1.0] && e1.material.shininess == 12.0);
     let links = ops(&log2).iter().filter(|(c, _)| *c == Code::LinkProgram).count();
     let mut s = call(e::glDrawArrays, &[V::S(4), V::S(0), V::S(3)]);
     s.extend(call(e::glFinishRoundTrip, &[]));

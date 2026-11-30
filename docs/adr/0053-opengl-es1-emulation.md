@@ -55,3 +55,15 @@ with generated shaders.
   vetro-gfxstream` checks the op stream and the snapshot round trip.
 - One extra uniform upload pass per ES1 draw, skipped for unchanged values.
 - An ES1 app that relies on lighting draws unlit until the next slice.
+
+## Addendum (2026-11-30, second slice)
+Lighting (eight lights, material, light model, color material,
+normalization, two sides) and point sprites are emulated: per-vertex
+lighting in the generated vertex shader, light positions and spot
+directions transformed into eye coordinates when they are set, the normal
+matrix computed on the host. Program keys become 64-bit and the gfxstream
+snapshot goes to version 4 (2 and 3 still read). Still logged and not
+emulated: clip planes, logic ops, point parameters, texture coordinate
+generation, GL_COMBINE, OES_draw_texture, the matrix palette, GL_FIXED
+arrays in buffer objects. `tests/web/gl.mjs` checks a lit frame in WebGL2.
+

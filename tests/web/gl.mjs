@@ -119,27 +119,32 @@ run(async () => {
     check(r.bad === 0, `scene differs from the expected image in ${r.bad} bytes (first: ${JSON.stringify(r.first)}); see target/gl/scene.png`);
     console.log('synthetic scene: identical to the expected image (clears, scissor, BGRA buffer as external texture, client-side arrays)');
 
-    // OpenGL ES 1 (ADR 0053): the fixed-function frame drawn by generated
+    // OpenGL ES 1 (ADR 0053): fixed-function frames drawn by generated
     // programs on the same WebGL2 context type.
-    const es1 = await page.eval(`(async () => {
-      const { WebGlExecutor, replayRecording } = await import('/app/gl.mjs');
-      let frames = 0;
-      const exec = new WebGlExecutor(new OffscreenCanvas(64, 64), (b) => { frames++; b.close(); });
-      const bytes = new Uint8Array(await (await fetch('/data/scene-es1.bin')).arrayBuffer());
-      const expected = new Uint8Array(await (await fetch('/data/scene-es1-expected.rgba')).arrayBuffer());
-      let last = null;
-      replayRecording(exec, bytes, { onBatch: (o) => { if (o.length) last = o.slice(); } });
-      let bad = 0, first = null;
-      for (let i = 0; i < expected.length; i++) {
-        if (Math.abs(expected[i] - (last?.[i] ?? -99)) > 2) { bad++; if (first === null) first = { i, want: expected[i], got: last?.[i] }; }
-      }
-      return { bad, first, frames, log: exec.log, got: last ? Array.from(last) : null };
-    })()`);
-    if (es1.got) writeFileSync(join(out, 'scene-es1.png'), png(64, 64, Uint8Array.from(es1.got)));
-    check(es1.log.length === 0, `executor errors in the OpenGL ES 1 frame: ${es1.log.join('\n')}`);
-    check(es1.frames === 1, `OpenGL ES 1: expected one presented frame, got ${es1.frames}`);
-    check(es1.bad === 0, `the OpenGL ES 1 frame differs in ${es1.bad} bytes (first: ${JSON.stringify(es1.first)}); see target/gl/scene-es1.png`);
-    console.log('OpenGL ES 1 frame: identical (matrices, GL_FIXED and color arrays, LUMINANCE texture with GENERATE_MIPMAP, alpha test)');
+    for (const [name, what] of [
+      ['scene-es1', 'matrices, GL_FIXED and color arrays, LUMINANCE texture with GENERATE_MIPMAP, alpha test'],
+      ['scene-es1-lit', 'a directional light set in a rotated frame, material, color material, GL_NORMALIZE'],
+    ]) {
+      const es1 = await page.eval(`(async () => {
+        const { WebGlExecutor, replayRecording } = await import('/app/gl.mjs');
+        let frames = 0;
+        const exec = new WebGlExecutor(new OffscreenCanvas(64, 64), (b) => { frames++; b.close(); });
+        const bytes = new Uint8Array(await (await fetch('/data/${name}.bin')).arrayBuffer());
+        const expected = new Uint8Array(await (await fetch('/data/${name}-expected.rgba')).arrayBuffer());
+        let last = null;
+        replayRecording(exec, bytes, { onBatch: (o) => { if (o.length) last = o.slice(); } });
+        let bad = 0, first = null;
+        for (let i = 0; i < expected.length; i++) {
+          if (Math.abs(expected[i] - (last?.[i] ?? -99)) > 2) { bad++; if (first === null) first = { i, want: expected[i], got: last?.[i] }; }
+        }
+        return { bad, first, frames, log: exec.log, got: last ? Array.from(last) : null };
+      })()`);
+      if (es1.got) writeFileSync(join(out, `${name}.png`), png(64, 64, Uint8Array.from(es1.got)));
+      check(es1.log.length === 0, `executor errors in ${name}: ${es1.log.join('\n')}`);
+      check(es1.frames === 1, `${name}: expected one presented frame, got ${es1.frames}`);
+      check(es1.bad === 0, `${name} differs in ${es1.bad} bytes (first: ${JSON.stringify(es1.first)}); see target/gl/${name}.png`);
+      console.log(`OpenGL ES 1, ${name}: identical (${what})`);
+    }
 
     // Snapshot with GPU resources: phase A in WebGL gives the read-back
     // contents, phase B (Rust) saves with them and restores into a new
