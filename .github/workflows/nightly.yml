@@ -64,6 +64,7 @@ jobs:
           plat=$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)
           bt=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
           VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/tocco/build.sh
+          VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/webpage/build.sh
       - name: Prebuilt snapshot for this vetro-wasm
         run: node tools/aosp/prebuilt-key.mjs --require
       - name: Android in Chrome from the prebuilt snapshot
@@ -231,6 +232,7 @@ jobs:
           plat=$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)
           bt=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
           VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/tocco/build.sh
+          VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/webpage/build.sh
       - name: Android cold boot in Chrome, then the second start
         run: |
           set -o pipefail
