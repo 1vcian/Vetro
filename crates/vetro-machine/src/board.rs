@@ -548,6 +548,24 @@ impl Ram {
         unsafe { AtomicU32::from_ptr(p.cast()).load(Ordering::Relaxed) }
     }
 
+    /// [`Ram::read`] at offset `o` (inside a page from
+    /// [`Ram::page_offset`], `buf` not past its end).
+    #[inline]
+    pub(crate) fn read_at(&self, o: usize, buf: &mut [u8]) {
+        assert!(o + buf.len() <= self.bytes.len);
+        self.bytes.load(o, buf);
+    }
+
+    /// [`Ram::write_watched`] at offset `o` (as [`Ram::read_at`]): the
+    /// deferred save's trap, the bytes and the watched code pages.
+    #[inline]
+    pub(crate) fn write_at(&self, o: usize, data: &[u8]) {
+        assert!(o + data.len() <= self.bytes.len);
+        self.before_write(o, data.len());
+        self.bytes.store(o, data);
+        self.touch(o, data.len());
+    }
+
     pub fn read(&self, pa: u64, buf: &mut [u8]) -> bool {
         match self.range(pa, buf.len()) {
             Some(o) => {

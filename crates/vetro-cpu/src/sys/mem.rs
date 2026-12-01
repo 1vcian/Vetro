@@ -133,12 +133,29 @@ impl<'a, B: SysBus + ?Sized> SysMem<'a, B> {
     }
 }
 
+/// An access the bus may serve from its cache (`SysBus::read_cached`,
+/// ADR 0059): a power of two of at most 16 bytes aligned to its size (so
+/// within a page, with no alignment fault), with little-endian data.
+#[inline]
+fn cacheable(addr: u64, len: usize, sctlr_v: u64, el: u8) -> bool {
+    let big = if el == 0 { sctlr::E0E } else { sctlr::EE };
+    len.is_power_of_two() && len <= 16 && addr & (len as u64 - 1) == 0 && sctlr_v & big == 0
+}
+
 impl<B: SysBus + ?Sized> Memory for SysMem<'_, B> {
+    #[inline]
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> Result<(), MemFault> {
+        if cacheable(addr, buf.len(), self.regs.sctlr, self.el) && self.bus.read_cached(addr, buf) {
+            return Ok(());
+        }
         self.read_as(addr, buf, self.el)
     }
 
+    #[inline]
     fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), MemFault> {
+        if cacheable(addr, data.len(), self.regs.sctlr, self.el) && self.bus.write_cached(addr, data) {
+            return Ok(());
+        }
         self.write_as(addr, data, self.el)
     }
 

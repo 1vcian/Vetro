@@ -16,6 +16,7 @@ use crate::net::{self, NetLink, NetSetup, NetStack, TappedFrame};
 use crate::psci::{self, Call};
 
 mod parallel;
+mod plain;
 mod record;
 pub mod smp;
 mod snapshot;
@@ -170,6 +171,8 @@ pub struct Machine {
     hooks: Hooks,
     /// Counters for measurements (not in snapshots, no effect on execution).
     perf: Perf,
+    /// Words decoded by plain steps (ADR 0059): not state.
+    decoded: plain::Decoded,
     /// The other cores and their round robin, with more than one core
     /// (ADR 0042); `cpu`, `interp` and `wfi_pending` are the running core's.
     smp: Option<Box<smp::Smp>>,
@@ -358,6 +361,7 @@ impl Machine {
             replay_status: None,
             hooks: Hooks::default(),
             perf: Perf::default(),
+            decoded: plain::Decoded::new(),
             smp: (cfg.cpus > 1).then(|| Box::new(smp::Smp::new(cfg.cpus as usize))),
             ncpu: u64::from(cfg.cpus),
             speed: 1,
@@ -1005,11 +1009,12 @@ impl Machine {
         let mut plain_until = 0;
         // The last step was a plain one (CNTPCT not written for it).
         let mut plain_last = false;
-        // The page plain steps fetch from (`step_plain`).
+        // The page plain steps fetch from, and their data pages (`step_plain`).
         let mut code = None;
+        let mut data = plain::DataPages::new();
         while self.steps < end {
             if self.steps < plain_until {
-                if let Some((ev, more)) = self.step_plain(core, &mut code) {
+                if let Some((ev, more)) = self.step_plain(core, &mut code, &mut data) {
                     plain_last = true;
                     if !more {
                         plain_until = 0;
@@ -1106,6 +1111,7 @@ impl Machine {
                     // nothing a whole step checks can change before the next
                     // timer deadline, unless an instruction is not plain.
                     plain_until = self.plain_limit(end);
+                    data.enter(self.cpu.translation_regs(), self.cpu.sys.el);
                 }
             } else {
                 self.interp = Next::Jit;
@@ -1179,7 +1185,12 @@ impl Machine {
     /// step), so the word is read straight from RAM; the bytes are read
     /// every time, so code written meanwhile is what runs.
     #[inline]
-    fn step_plain(&mut self, core: usize, code: &mut Option<CodePage>) -> Option<(SysEvent, bool)> {
+    fn step_plain(
+        &mut self,
+        core: usize,
+        code: &mut Option<CodePage>,
+        data: &mut plain::DataPages,
+    ) -> Option<(SysEvent, bool)> {
         let old_pc = self.cpu.pc;
         let mut phys = Phys::single(&self.board, core, &mut self.waits);
         let ram = self.board.ram();
@@ -1195,8 +1206,10 @@ impl Machine {
                 ram.word(offset + (pa & 0xffc) as usize)
             }
         };
-        let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
-        let ev = self.cpu.exec_plain(&mut bus, raw)?;
+        let insn = self.decoded.get(old_pc, raw)?;
+        let el = self.cpu.sys.el;
+        let mut bus = plain::PlainBus { bus: MmuBus::new(&mut self.mmu, &mut phys), pages: data, el };
+        let ev = self.cpu.exec_plain_insn(&mut bus, raw, insn)?;
         let mmio = phys.mmio;
         self.steps += 1;
         self.perf.interp_steps += 1;
@@ -1590,6 +1603,231 @@ mod tests {
         assert_eq!(whole.cpu.x[5], 100, "the new page's instruction");
         assert_eq!((plain.steps, plain.cpu.pc, plain.cpu.x), (whole.steps, whole.cpu.pc, whole.cpu.x));
         assert!(plain.perf().interp_plain >= 7, "{} plain steps", plain.perf().interp_plain);
+    }
+
+    /// A machine running `code` at the start of RAM (and `extra` words at
+    /// their offsets), every block cold with `jit` (whole steps if `None`).
+    fn plain_probe(code: &[u32], extra: &[(u64, &[u32])], jit: Option<Box<dyn SysJitDyn>>) -> Machine {
+        let mut m = Machine::new(&MachineConfig { ram_size: 1 << 20, ..MachineConfig::default() });
+        {
+            let b = m.board.borrow_mut();
+            for (i, w) in code.iter().enumerate() {
+                assert!(b.ram.write(map::RAM_BASE + 4 * i as u64, &w.to_le_bytes()));
+            }
+            for (off, words) in extra {
+                for (i, w) in words.iter().enumerate() {
+                    assert!(b.ram.write(map::RAM_BASE + off + 4 * i as u64, &w.to_le_bytes()));
+                }
+            }
+        }
+        m.cpu.pc = map::RAM_BASE;
+        m.set_jit(jit);
+        m
+    }
+
+    /// Synchronous exception from the current EL: ESR in x20, FAR in x21,
+    /// return to the next instruction (at VBAR + 0x200, VBAR = RAM + 0x800).
+    const SKIP_FAULT: [u32; 6] = [
+        0xd5385214, // mrs x20, ESR_EL1
+        0xd5386015, // mrs x21, FAR_EL1
+        0xd538402a, // mrs x10, ELR_EL1
+        0x9100114a, // add x10, x10, #0x4
+        0xd518402a, // msr ELR_EL1, x10
+        0xd69f03e0, // eret
+    ];
+
+    /// The data pages of plain steps (ADR 0059) follow the TLB and the EL:
+    /// with the MMU on, the guest stores to and loads from a page (recorded),
+    /// makes it read-only for EL1 (and not accessible to EL0) with a TLBI,
+    /// then stores to it again in a run of plain steps: a permission fault,
+    /// as with whole steps; then from EL0 it loads from it: a permission
+    /// fault too. Red without the stamp check (the store goes through) or
+    /// without the context check (the EL0 load goes through).
+    #[test]
+    fn plain_data_pages_follow_the_tlb_and_the_el() {
+        // printf '...' | tools/a64asm.sh
+        let code = [
+            0x10004000u32, // adr x0, 0x800 <vectors>
+            0xd518c000,    // msr VBAR_EL1, x0
+            0xd2a80048,    // mov x8, #0x40020000
+            0xd2800aa1,    // mov x1, #0x55
+            0xf9000101,    // str x1, [x8]
+            0xf9400102,    // ldr x2, [x8]
+            0xf9000501,    // str x1, [x8, #0x8]
+            0xf9400503,    // ldr x3, [x8, #0x8]
+            0xd2a80103,    // mov x3, #0x40080000
+            0xf2842003,    // movk x3, #0x2100 (the data page's descriptor)
+            0xd2a80044,    // mov x4, #0x40020000
+            0xf2809064,    // movk x4, #0x483 (AP = 0b10: EL1 read-only)
+            0xf9000064,    // str x4, [x3]
+            0xd5033b9f,    // dsb ish
+            0xd34cfd05,    // lsr x5, x8, #12
+            0xd5088725,    // tlbi vae1, x5
+            0xd5033b9f,    // dsb ish
+            0xd5033fdf,    // isb
+            0xf9000901,    // str x1, [x8, #0x10]  (permission fault)
+            0x910004e7,    // add x7, x7, #0x1
+            0xf9400106,    // ldr x6, [x8]  (a plain step: records the page for reads)
+            0xd518401f,    // msr SPSR_EL1, xzr
+            0xd2a8000a,    // mov x10, #0x40000000
+            0xf280800a,    // movk x10, #0x400
+            0xd518402a,    // msr ELR_EL1, x10
+            0xd69f03e0,    // eret
+        ];
+        let el0 = [
+            0xd503201fu32, // nop
+            0xd503201f,    // nop
+            0xf940010b,    // ldr x11, [x8]  (permission fault)
+            0x14000000,    // b .
+        ];
+        // Lower EL synchronous (VBAR + 0x400): ESR in x22, ELR in x23.
+        let lower = [
+            0xd5385216u32, // mrs x22, ESR_EL1
+            0xd5384037,    // mrs x23, ELR_EL1
+            0x14000000,    // b .
+        ];
+        let base = map::RAM_BASE;
+        let machine = |cold: bool| {
+            let jit: Option<Box<dyn SysJitDyn>> = if cold { Some(Box::new(ColdJit)) } else { None };
+            let mut m = plain_probe(&code, &[(0x400, &el0), (0xa00, &SKIP_FAULT), (0xc00, &lower)], jit);
+            {
+                let b = m.board.borrow_mut();
+                let w64 = |a: u64, w: u64| assert!(b.ram.write(a, &w.to_le_bytes()));
+                // 4 KiB granule, 39-bit VA: L1, L2, L3; the first MiB of RAM
+                // at its own address, EL1 read-write, EL0 no access.
+                let (l1, l2, l3) = (base + 0x8_0000, base + 0x8_1000, base + 0x8_2000);
+                w64(l1 + 8, l2 | 3);
+                w64(l2, l3 | 3);
+                for i in 0..256 {
+                    w64(l3 + 8 * i, (base + 0x1000 * i) | 0x403);
+                }
+            }
+            let s = &mut m.cpu.sys;
+            s.mair_el1 = 0xff;
+            s.tcr_el1 = 25 | 1 << 23;
+            s.ttbr0_el1 = base + 0x8_0000;
+            s.sctlr_el1 |= 1;
+            m
+        };
+        let (mut whole, mut plain) = (machine(false), machine(true));
+        assert_eq!(whole.run(200), Stop::Budget);
+        assert_eq!(plain.run(200), Stop::Budget);
+        let x = whole.cpu.x;
+        assert_eq!(x[20], 0x9600_004f, "EL1 store: permission fault, level 3, WnR");
+        assert_eq!(x[21], base + 0x2_0010);
+        assert_eq!(x[6], 0x55, "still readable at EL1");
+        assert_eq!(x[22], 0x9200_000f, "EL0 load: permission fault, level 3");
+        assert_eq!(x[23], base + 0x408);
+        assert_eq!(x[11], 0, "nothing loaded at EL0");
+        assert_eq!((plain.steps, plain.cpu.pc, plain.cpu.x), (whole.steps, whole.cpu.pc, whole.cpu.x));
+        assert!(plain.perf().interp_plain >= 10, "{} plain steps", plain.perf().interp_plain);
+    }
+
+    /// Plain steps' cached data accesses (ADR 0059) keep the exclusives and
+    /// the alignment faults as whole steps have them: a store between LDXR
+    /// and STXR to the same address (served from the data page) makes the
+    /// STXR fail, the next pair succeeds; with SCTLR_EL1.A an unaligned
+    /// load from a recorded page takes an alignment fault.
+    #[test]
+    fn plain_data_pages_keep_exclusives_and_alignment() {
+        // printf '...' | tools/a64asm.sh
+        let excl = [
+            0xd2a80048u32, // mov x8, #0x40020000
+            0x910004a5,    // loop: add x5, x5, #0x1
+            0xc85f7d01,    // ldxr x1, [x8]
+            0x91001c24,    // add x4, x1, #0x7
+            0xf9000104,    // str x4, [x8]
+            0x91000421,    // add x1, x1, #0x1
+            0xc8027d01,    // stxr w2, x1, [x8]  (fails: the store came in between)
+            0x8b0200c6,    // add x6, x6, x2
+            0xc85f7d01,    // ldxr x1, [x8]
+            0x91000421,    // add x1, x1, #0x1
+            0xc8037d01,    // stxr w3, x1, [x8]  (succeeds)
+            0x8b0300e7,    // add x7, x7, x3
+            0xf9400109,    // ldr x9, [x8]
+            0x8b09014a,    // add x10, x10, x9
+            0x17fffff3,    // b loop
+        ];
+        let (mut whole, mut plain) =
+            (plain_probe(&excl, &[], None), plain_probe(&excl, &[], Some(Box::new(ColdJit))));
+        assert_eq!(whole.run(14 * 500 + 1), Stop::Budget);
+        assert_eq!(plain.run(14 * 500 + 1), Stop::Budget);
+        let x = plain.cpu.x;
+        assert_eq!((x[5], x[6], x[7]), (500, 500, 0), "every first STXR fails, every second succeeds");
+        assert_eq!(x[9], 8 * 500, "+7 by the store, +1 by the second STXR");
+        assert_eq!((plain.steps, plain.cpu.pc, plain.cpu.x), (whole.steps, whole.cpu.pc, whole.cpu.x));
+        assert!(plain.perf().interp_plain > 14 * 400, "{} plain steps", plain.perf().interp_plain);
+
+        let align = [
+            0x10004000u32, // adr x0, 0x800 <vectors>
+            0xd518c000,    // msr VBAR_EL1, x0
+            0xd5381000,    // mrs x0, SCTLR_EL1
+            0xb27f0000,    // orr x0, x0, #0x2 (A)
+            0xd5181000,    // msr SCTLR_EL1, x0
+            0xd2a80048,    // mov x8, #0x40020000
+            0xd2800ee1,    // mov x1, #0x77
+            0xf9000101,    // str x1, [x8]
+            0xf9400102,    // ldr x2, [x8]
+            0xf8401103,    // ldur x3, [x8, #0x1]  (alignment fault)
+            0x91000484,    // add x4, x4, #0x1
+            0x14000000,    // b .
+        ];
+        let probe = |jit: Option<Box<dyn SysJitDyn>>| plain_probe(&align, &[(0xa00, &SKIP_FAULT)], jit);
+        let (mut whole, mut plain) = (probe(None), probe(Some(Box::new(ColdJit))));
+        assert_eq!(whole.run(100), Stop::Budget);
+        assert_eq!(plain.run(100), Stop::Budget);
+        let x = plain.cpu.x;
+        assert_eq!((x[20], x[21]), (0x9600_0021, map::RAM_BASE + 0x2_0001), "alignment fault");
+        assert_eq!((x[2], x[3], x[4]), (0x77, 0, 1));
+        assert_eq!((plain.steps, plain.cpu.pc, plain.cpu.x), (whole.steps, whole.cpu.pc, whole.cpu.x));
+        assert!(plain.perf().interp_plain >= 4, "{} plain steps", plain.perf().interp_plain);
+    }
+
+    /// A cold JIT that watches one code page at every run, as a JIT that
+    /// translates code from it would.
+    struct WatchJit(u64);
+
+    impl SysJitDyn for WatchJit {
+        fn run(
+            &mut self,
+            _cpu: &mut Cpu,
+            _mmu: &mut Mmu,
+            phys: &mut dyn vetro_jit::SysPhys,
+            _budget: u64,
+        ) -> vetro_jit::SysRun {
+            assert!(phys.watch_code(self.0));
+            vetro_jit::SysRun { steps: 0, next: Next::Cold, flushed: 0 }
+        }
+        fn stats(&self) -> SysJitStats {
+            SysJitStats::default()
+        }
+        fn set_stops(&mut self, _stops: &[u64]) {}
+        fn set_yields(&mut self, _on: bool) {}
+    }
+
+    /// A store of a plain step served from a data page (ADR 0059) to a page
+    /// the JIT watches marks it written, as any store does: the page is
+    /// watched again before every block and written by plain stores in it,
+    /// so every loop leaves it in the written list. Red if cached stores
+    /// skip the watched pages.
+    #[test]
+    fn plain_data_stores_mark_watched_code_written() {
+        // printf '...' | tools/a64asm.sh
+        let code = [
+            0xd2a80048u32, // mov x8, #0x40020000
+            0x910004a5,    // loop: add x5, x5, #0x1
+            0xf9000105,    // str x5, [x8]
+            0xf9000505,    // str x5, [x8, #0x8]
+            0x17fffffd,    // b loop
+        ];
+        let page = (map::RAM_BASE + 0x2_0000) >> 12;
+        let mut m = plain_probe(&code, &[], Some(Box::new(WatchJit(page))));
+        assert_eq!(m.run(1 + 4 * 300), Stop::Budget);
+        assert_eq!(m.cpu.x[5], 300);
+        let mut written = Vec::new();
+        m.board.borrow().ram.take_code_dirty(&mut written);
+        assert_eq!(written, vec![page; 300], "written in every loop");
+        assert!(m.perf().interp_plain >= 2 * 299, "{} plain steps", m.perf().interp_plain);
     }
 
     /// The guest CPU speed (ADR 0051): at a change the counter goes on from
