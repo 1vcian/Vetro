@@ -832,8 +832,11 @@ fn tlb_fast_paths(f: &mut Func, el: u8, write: bool, bytes: u32, va: u32, e: u32
     if bytes > 1 {
         // Unaligned: TLB of the unaligned accesses, if it does not
         // cross into the next page.
+        // Three conditions, each 0 or 1 (ADR 0060: the misalignment itself,
+        // ANDed with the others, left only the odd offsets on this path).
         let tu = area::tlb_u(el, write);
         f.local_get(va).op(op::I32_WRAP_I64).i32_const(bytes as i32 - 1).op(op::I32_AND);
+        f.i32_const(0).op(op::I32_NE);
         f.local_get(e).i64_load(tu).local_get(va).i64_const(!0xfff).op(op::I64_AND).op(op::I64_EQ);
         f.op(op::I32_AND);
         f.local_get(va).op(op::I32_WRAP_I64).i32_const(0xfff).op(op::I32_AND);

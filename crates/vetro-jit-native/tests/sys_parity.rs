@@ -753,6 +753,76 @@ fn tlb_non_allineata_non_sconfina() {
     assert!(checked > 0, "no suitable case");
 }
 
+/// The unaligned software TLB (ADR 0024) serves every misalignment, not only
+/// the odd ones (ADR 0060): loads and stores of 2, 4 and 8 bytes at offsets
+/// 1, 2, 4 and 6 of a Normal page, in a loop that gets compiled, reach the
+/// host only to fill the TLB. Same trace as the interpreter. Failed with the
+/// fast path's old test (`(va & (n - 1)) & hit`, true only for odd offsets):
+/// every even misalignment went to the host at every iteration.
+#[test]
+fn unaligned_tlb_serves_even_misalignments() {
+    let l3 = TABLES + 0x2000;
+    let pte = |ram: &[u8], i: u64| {
+        let o = (l3 + 8 * i - RAM_BASE) as usize;
+        u64::from_le_bytes(ram[o..o + 8].try_into().unwrap())
+    };
+    let prog = [
+        0xb9400023u32, // top: ldr w3, [x1]
+        0xf9400044,    // ldr x4, [x2]
+        0xf9400125,    // ldr x5, [x9]
+        0x79400146,    // ldrh w6, [x10]
+        0xb9000163,    // str w3, [x11]
+        0xf9000184,    // str x4, [x12]
+        0xf90001a5,    // str x5, [x13]
+        0x790001c6,    // strh w6, [x14]
+        0x8b0300e7,    // add x7, x7, x3
+        0x8b040108,    // add x8, x8, x4
+        0xd1000673,    // sub x19, x19, #0x1
+        0xb5fffeb3,    // cbnz x19, top
+        0x14000000,    // b .
+    ];
+    const ROUNDS: u64 = 200;
+    let mut checked = 0;
+    for seed in 0..400 {
+        let (mut cpu, mut ram) = setup(seed);
+        if cpu.sys.el != 1 {
+            continue;
+        }
+        let normal = |d: u64| d & 3 == VALID_PAGE && d & (1 << 2) == ATTR_NORMAL && d & (0b10 << 6) == 0;
+        let Some(i) = (1..511).find(|&i| normal(pte(&ram, i))) else { continue };
+        let page = DATA + i * 0x1000;
+        let o = (START - RAM_BASE) as usize;
+        for (k, w) in prog.iter().enumerate() {
+            ram[o + 4 * k..o + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        cpu.sys.sctlr_el1 &= !sctlr::A;
+        cpu.pc = START;
+        cpu.x[19] = ROUNDS;
+        (cpu.x[1], cpu.x[2], cpu.x[9], cpu.x[10]) = (page + 2, page + 0x14, page + 0x26, page + 0x31);
+        (cpu.x[11], cpu.x[12], cpu.x[13], cpu.x[14]) =
+            (page + 0x102, page + 0x204, page + 0x306, page + 0x401);
+        let want = run_interp(cpu.clone(), ram.clone());
+        assert_eq!(want.cpu.x[19], 0, "seed {seed}: the loop must finish");
+        let (got, s) = run_jit(cpu, &ram, seed);
+        assert_eq!(got, want, "seed {seed}");
+        assert!(s.jit_steps > 1000, "seed {seed}: not run in regions: {s:?}");
+        // Without the unaligned TLB: 8 host accesses per compiled iteration.
+        assert!(
+            s.host_lds + s.host_sts < 64,
+            "seed {seed}: unaligned accesses through the host: {} + {} (why {:?} {:?})",
+            s.host_lds,
+            s.host_sts,
+            s.ld_why,
+            s.st_why
+        );
+        checked += 1;
+        if checked == 8 {
+            break;
+        }
+    }
+    assert!(checked > 0, "no suitable case");
+}
+
 /// Inline pairs and Qs (ADR 0049): LDP/STP of W and X registers, LDR/STR Q
 /// and LDP/STP Q at the end of a Normal page followed by an unmapped one (the
 /// pair or Q inside the page, or straddling it: the second half faults), and
