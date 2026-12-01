@@ -850,7 +850,13 @@ pub unsafe extern "C" fn vetro_jit_stats(vm: *const Vm, out: *mut u64, cap: usiz
         s.jc_ctx,
         s.map_entries,
         s.front_hits,
+        s.ld_el0,
+        s.st_el0,
+        s.flushed_entries,
+        s.flushed_base,
     ];
+    // Then the reasons of the host accesses (ADR 0060): loads, stores.
+    let v: Vec<u64> = v.iter().chain(&s.ld_why).chain(&s.st_why).copied().collect();
     let n = v.len().min(cap);
     if n > 0 {
         unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);

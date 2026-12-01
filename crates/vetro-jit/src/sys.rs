@@ -266,7 +266,53 @@ pub struct SysJitStats {
     pub map_entries: u64,
     /// Lookups answered by the cold front ([`Cache::front`]) without the map.
     pub front_hits: u64,
+    /// Why the accesses that reached the host (`host_lds`, `host_sts`) left
+    /// the software TLB, by [`Why`] (ADR 0060).
+    pub ld_why: [u64; N_WHY],
+    pub st_why: [u64; N_WHY],
+    /// Of `host_lds`/`host_sts`, those at EL0 (with the EL0 permissions).
+    pub ld_el0: u64,
+    pub st_el0: u64,
+    /// Valid software TLB entries emptied by flushes (all causes) and, of
+    /// those, by a change of table base (another process).
+    pub flushed_entries: u64,
+    pub flushed_base: u64,
 }
+
+/// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum Why {
+    /// Refused before translating: crossing a page, an alignment fault with
+    /// SCTLR_EL1.A, big-endian.
+    Cross,
+    /// MMU fault (translation, permission, alignment on Device memory).
+    Fault,
+    /// Not RAM (MMIO).
+    Mmio,
+    /// LDTR/STTR at EL1 while the EL0 tables belong to other table bases.
+    Unpriv,
+    /// RAM the engine cannot reach, a page written through the host only
+    /// (watched code, deferred snapshot), DC ZVA: never in the TLB.
+    NoFill,
+    /// Unaligned access without an entry in the unaligned TLB.
+    Unaligned,
+    /// Empty slot, the page was not the last one there.
+    Cold,
+    /// Empty slot, the page was the last one there (emptied by a flush).
+    Flushed,
+    /// Another page in the slot.
+    Conflict,
+    /// Another page in the slot, which pushed this one out.
+    PingPong,
+    /// The same page with another top byte (TBI) in the slot.
+    Tbi,
+    /// The page is in the slot: the path did not look (or a store to
+    /// watched code that stopped the block).
+    Present,
+}
+
+pub const N_WHY: usize = Why::Present as usize + 1;
 
 /// Outcome of [`SysJit::run`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -572,6 +618,9 @@ struct Cache<M> {
     /// Address of `JitState` in the engine's memory.
     at: usize,
     stats: SysJitStats,
+    /// For every software TLB slot (all 8 tables): the last valid tag that
+    /// left it (overwritten or flushed). Measurements only ([`Why`]).
+    victims: Box<[u64]>,
 }
 
 impl<M> Cache<M> {
@@ -598,6 +647,7 @@ impl<M> Cache<M> {
             missed: None,
             at,
             stats: SysJitStats::default(),
+            victims: vec![area::TLB_INVALID; 8 * area::TLB_ENTRIES as usize].into_boxed_slice(),
         }
     }
 
@@ -912,7 +962,7 @@ impl<M> SysHost<'_, M> {
     /// Translation of a data access of `size` bytes (1, 2, 4, 8, or
     /// [`ZVA_BYTES`] for DC ZVA).
     /// Also returns whether the access was aligned.
-    fn translate(&mut self, va: u64, size: u32, access: Access) -> Result<(u64, bool), ()> {
+    fn translate(&mut self, va: u64, size: u32, access: Access) -> Result<(u64, bool), Why> {
         // Half of a 16-byte access not aligned to 16 (`SIZE_PART_OF_MISALIGNED`):
         // the permissions and alignment are those of the whole access.
         let part = size & translate::SIZE_PART_OF_MISALIGNED != 0;
@@ -929,12 +979,44 @@ impl<M> SysHost<'_, M> {
             || (!aligned && !zva && self.regs.sctlr & sctlr::A != 0)
             || (va & 0xfff) + size as u64 > 0x1000
         {
-            return Err(());
+            return Err(Why::Cross);
         }
         let mut ram = RamOnly(&mut *self.phys);
         let mut bus = MmuBus::new(&mut *self.mmu, &mut ram);
-        let pa = bus.translate(&self.regs, va, AccessReq { access, el, aligned }).map_err(|_| ())?;
+        let pa = bus.translate(&self.regs, va, AccessReq { access, el, aligned }).map_err(|_| Why::Fault)?;
         Ok((pa, aligned))
+    }
+
+    /// Why a successful access to RAM at `va` (translated to `pa`) was not
+    /// served by the software TLB of `el` (ADR 0060, measurements only).
+    fn why(&self, mem: &[u8], va: u64, pa: u64, write: bool, aligned: bool, el: u8) -> Why {
+        let Some((base, _, len)) = self.ram else { return Why::NoFill };
+        let page = pa & !0xfff;
+        if page < base
+            || page + 0x1000 > base + len
+            || (write && (self.phys.is_watched(pa >> 12) || self.phys.write_trapped(pa >> 12)))
+        {
+            return Why::NoFill;
+        }
+        if !aligned {
+            return Why::Unaligned;
+        }
+        let vpage = va & !0xfff;
+        let idx = ((va >> 12) & (area::TLB_ENTRIES as u64 - 1)) as usize * 16;
+        let e = self.cache.at + area::tlb(el, write) as usize + idx;
+        let tag = state::read_u64(mem, e, 0);
+        let victim = self.cache.victims[(e - self.cache.at - area::TLB as usize) / 16];
+        if tag == vpage {
+            Why::Present
+        } else if tag == area::TLB_INVALID {
+            if victim == vpage { Why::Flushed } else { Why::Cold }
+        } else if (tag ^ vpage) & ((1 << 56) - 1) == 0 {
+            Why::Tbi
+        } else if victim == vpage {
+            Why::PingPong
+        } else {
+            Why::Conflict
+        }
     }
 
     /// Software TLB entries for the page of `va` (translated to `pa`):
@@ -956,6 +1038,10 @@ impl<M> SysHost<'_, M> {
         let g = &mut self.cache.groups[(el * 2 + half(va)) as usize];
         for t in tables.into_iter().flatten() {
             let e = self.cache.at + t as usize + idx;
+            let old = state::read_u64(mem, e, 0);
+            if old != area::TLB_INVALID && old != vpage {
+                self.cache.victims[(e - self.cache.at - area::TLB as usize) / 16] = old;
+            }
             mem[e..e + 8].copy_from_slice(&vpage.to_le_bytes());
             mem[e + 8..e + 16].copy_from_slice(&host.wrapping_sub(vpage).to_le_bytes());
             g.note(e as u32);
@@ -967,35 +1053,77 @@ impl<M> SysHost<'_, M> {
 impl<M> Host for SysHost<'_, M> {
     fn ld(&mut self, mem: &mut [u8], va: u64, size: u32) -> Result<u64, ()> {
         self.cache.stats.host_lds += 1;
-        let (pa, aligned) = self.translate(va, size, Access::Read)?;
         let unpriv = size & translate::SIZE_UNPRIV != 0;
+        if self.el == 0 || unpriv {
+            self.cache.stats.ld_el0 += 1;
+        }
+        let (pa, aligned) = match self.translate(va, size, Access::Read) {
+            Ok(t) => t,
+            Err(w) => {
+                self.cache.stats.ld_why[w as usize] += 1;
+                return Err(());
+            }
+        };
         let size = size & !(translate::SIZE_PART_OF_MISALIGNED | translate::SIZE_UNPRIV);
         let mut b = [0u8; 8];
         if !self.phys.ram_read(pa, &mut b[..size as usize]) {
+            self.cache.stats.ld_why[Why::Mmio as usize] += 1;
             return Err(());
         }
         // Checked with the permissions of EL0: an entry of the EL0 tables,
         // if they belong to the current table bases (ADR 0041).
-        if !unpriv {
+        let w = if !unpriv {
+            let w = self.why(mem, va, pa, false, aligned, self.el);
             self.fill(mem, va, pa, false, aligned, self.el);
+            w
         } else if self.cache.utlb_ok() {
+            let w = self.why(mem, va, pa, false, aligned, 0);
             self.fill(mem, va, pa, false, aligned, 0);
-        }
+            w
+        } else {
+            Why::Unpriv
+        };
+        self.cache.stats.ld_why[w as usize] += 1;
         Ok(u64::from_le_bytes(b))
     }
 
     fn st(&mut self, mem: &mut [u8], va: u64, size: u32, value: u64) -> Result<bool, ()> {
         self.cache.stats.host_sts += 1;
-        let (pa, aligned) = self.translate(va, size, Access::Write)?;
         let unpriv = size & translate::SIZE_UNPRIV != 0;
+        if self.el == 0 || unpriv {
+            self.cache.stats.st_el0 += 1;
+        }
+        let (pa, aligned) = match self.translate(va, size, Access::Write) {
+            Ok(t) => t,
+            Err(w) => {
+                self.cache.stats.st_why[w as usize] += 1;
+                return Err(());
+            }
+        };
         let size = size & !(translate::SIZE_PART_OF_MISALIGNED | translate::SIZE_UNPRIV);
         if size == ZVA_BYTES {
-            return self.phys.ram_write(pa, &[0u8; ZVA_BYTES as usize]).ok_or(());
+            let r = self.phys.ram_write(pa, &[0u8; ZVA_BYTES as usize]).ok_or(());
+            let w = if r.is_err() { Why::Mmio } else { Why::NoFill };
+            self.cache.stats.st_why[w as usize] += 1;
+            return r;
         }
+        let el = if unpriv { 0 } else { self.el };
+        let w = if unpriv && !self.cache.utlb_ok() {
+            Why::Unpriv
+        } else {
+            self.why(mem, va, pa, true, aligned, el)
+        };
         match self.phys.ram_write(pa, &value.to_le_bytes()[..size as usize]) {
-            None => Err(()),
-            Some(true) => Ok(true),
+            None => {
+                self.cache.stats.st_why[Why::Mmio as usize] += 1;
+                Err(())
+            }
+            Some(true) => {
+                self.cache.stats.st_why[Why::NoFill as usize] += 1;
+                Ok(true)
+            }
             Some(false) => {
+                self.cache.stats.st_why[w as usize] += 1;
                 if !unpriv {
                     self.fill(mem, va, pa, true, aligned, self.el);
                 } else if self.cache.utlb_ok() {
@@ -1195,6 +1323,7 @@ impl<E: Engine> SysJit<E> {
         for g in &mut self.cache.groups {
             *g = TlbGroup::default();
         }
+        self.cache.victims.fill(area::TLB_INVALID);
         self.cache.stats.tlb_flushes += 1;
     }
 
@@ -1208,12 +1337,14 @@ impl<E: Engine> SysJit<E> {
 
     /// Empties TLB group `g` (`el * 2 + half`): the entries it filled, or,
     /// if it lost count, every entry of its EL whose page is in its half.
-    fn flush_group(&mut self, g: usize, writes_only: bool) {
+    fn flush_group(&mut self, g: usize, writes_only: bool) -> u64 {
         let at = self.cache.at;
         // In place: the list keeps its allocation (ADR 0041: with the software
         // PAN's TTBR0 switches followed within the run, this runs at every
         // kernel entry and exit).
         let group = &mut self.cache.groups[g];
+        let victims = &mut self.cache.victims;
+        let mut n = 0u64;
         let m = self.engine.memory();
         let is_write = |e: usize| ((e - at - area::TLB as usize) / area::TLB_SIZE as usize) & 1 == 1;
         let invalid = area::TLB_INVALID.to_le_bytes();
@@ -1229,6 +1360,8 @@ impl<E: Engine> SysJit<E> {
                         let tag = state::read_u64(m, e, 0);
                         if tag != area::TLB_INVALID && half(tag) == h {
                             m[e..e + 8].copy_from_slice(&invalid);
+                            victims[(e - at - area::TLB as usize) / 16] = tag;
+                            n += 1;
                         }
                     }
                 }
@@ -1242,11 +1375,18 @@ impl<E: Engine> SysJit<E> {
                 if writes_only && !is_write(e) {
                     true
                 } else {
+                    let tag = state::read_u64(m, e, 0);
+                    if tag != area::TLB_INVALID {
+                        victims[(e - at - area::TLB as usize) / 16] = tag;
+                        n += 1;
+                    }
                     m[e..e + 8].copy_from_slice(&invalid);
                     false
                 }
             });
         }
+        self.cache.stats.flushed_entries += n;
+        n
     }
 
     /// After TLBIs by VA: forgets the software TLB entries and the jump cache
@@ -1262,6 +1402,8 @@ impl<E: Engine> SysJit<E> {
             let tag = state::read_u64(m, e, 0);
             if tag != area::TLB_INVALID && hit(tag) {
                 m[e..e + 8].copy_from_slice(&area::TLB_INVALID.to_le_bytes());
+                self.cache.victims[i] = tag;
+                self.cache.stats.flushed_entries += 1;
             }
         }
         for i in 0..area::JC_ENTRIES as usize {
@@ -1373,7 +1515,7 @@ impl<E: Engine> SysJit<E> {
             let g = el * 2 + h;
             let key = if h == 0 { lo } else { hi };
             if self.cache.groups[g].key != Some(key) {
-                self.flush_group(g, false);
+                self.cache.stats.flushed_base += self.flush_group(g, false);
                 self.cache.groups[g].key = Some(key);
             }
         }

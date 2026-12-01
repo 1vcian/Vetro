@@ -85,6 +85,9 @@ const cpu = () => {
 const wall = () => (performance.now() - t0) / 1000;
 const log = (s) => console.log(`[${wall().toFixed(1)} s] ${s}`);
 const mib = (n) => (n / 2 ** 20).toFixed(0);
+// Host accesses of the JIT by reason (ADR 0060), the nonzero ones.
+const why = (j, k) => Object.keys(j).filter((n) => n.startsWith(k) && /^[A-Z]/.test(n.slice(2)) && !n.endsWith('El0') && j[n])
+  .map((n) => `${n.slice(2)} ${j[n]}`).join(', ');
 
 /** Disk blocks cached in a sparse file plus a presence map (Node). */
 class FileCache {
@@ -242,7 +245,9 @@ async function main() {
       (j ? `, jit ${(j.jitSteps / 1e6).toFixed(0)} M, ${j.blocks} regions, ${mib(j.wasmBytes)} MiB wasm, epochs ${j.epochsRegs}/${j.epochsTlbi}/${j.epochsCode}, ` +
         `resolves ${j.resolves}, host ld/st ${j.hostLds}/${j.hostSts}, faults ${j.faults}, svcs ${j.svcs}, runs ${j.runs}, calls ${j.calls}, ` +
         `yields ${j.yields}, resets ${j.resets}` + (j.evictions !== undefined ? `, evictions ${j.evictions} (${j.evictedModules} modules), regime switches ${j.regimeSwitches}, memo ${j.memoHits}` : '') +
-        (j.dispatches ? `, region calls ${j.dispatches} (${(j.jitSteps / j.dispatches).toFixed(1)} instructions each)` : '') : ''));
+        (j.dispatches ? `, region calls ${j.dispatches} (${(j.jitSteps / j.dispatches).toFixed(1)} instructions each)` : '') +
+        (j.ldCold !== undefined ? `\n   host ld why: ${why(j, 'ld')}; el0 ${j.ldEl0}\n   host st why: ${why(j, 'st')}; el0 ${j.stEl0}; ` +
+          `TLB fills ${j.tlbFills}, flushes ${j.tlbFlushes}, entries flushed ${j.flushedEntries} (base switch ${j.flushedBase}), base switches ${j.baseSwitches}` : '') : ''));
     mark = now;
     return p;
   };

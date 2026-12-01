@@ -41,6 +41,9 @@ export const INOTIFY = {
 };
 
 const utf8 = new TextDecoder();
+
+/** Why a JIT access reached the host, in the order of `vetro_jit::sys::Why` (ADR 0060). */
+const WHY = ['Cross', 'Fault', 'Mmio', 'Unpriv', 'NoFill', 'Unaligned', 'Cold', 'Flushed', 'Conflict', 'PingPong', 'Tbi', 'Present'];
 /**
  * Initial memory pages of the threads build (`--initial-memory` in
  * tools/wasm-threads.sh: 32 MiB).
@@ -1224,14 +1227,16 @@ export class Machine {
     return this.#u64s(this.#x.vetro_perf, ['interpSteps', 'wfiSteps', 'wfis', 'syncs', 'services', 'interpCold', 'interpPlain']);
   }
 
-  /** JIT counters (`SysJitStats`), or null without JIT. */
+  /** JIT counters (`SysJitStats`), or null without JIT. The `ld*`/`st*` reasons follow `vetro_jit::sys::Why` (ADR 0060). */
   jitStats() {
     const x = this.#x;
     const names = ['jitSteps', 'runs', 'resolves', 'calls', 'blocks', 'modules', 'reused', 'invalidatedPages', 'faults',
       'svcs', 'stops', 'epochs', 'tlbFlushes', 'tlbFills', 'resets', 'yields', 'hostLds', 'hostSts', 'epochsRegs', 'epochsTlbi',
       'epochsCode', 'wasmBytes', 'baseSwitches', 'tlbiPartial', 'jcProbes', 'memoHits', 'regimeSwitches', 'evictions', 'evictedModules', 'dispatches',
       'chains', 'chainCalls', 'exitInPage', 'exitCallOut', 'exitOut', 'exitRet', 'exitBr', 'exitBlr', 'exitLimit',
-      'resolveHits', 'lookups', 'lookNew', 'lookCold', 'lookWait', 'lookOne', 'runCold', 'runOne', 'jcEvicts', 'jcCtx', 'mapEntries', 'frontHits'];
+      'resolveHits', 'lookups', 'lookNew', 'lookCold', 'lookWait', 'lookOne', 'runCold', 'runOne', 'jcEvicts', 'jcCtx', 'mapEntries', 'frontHits',
+      'ldEl0', 'stEl0', 'flushedEntries', 'flushedBase',
+      ...['ld', 'st'].flatMap((k) => WHY.map((w) => `${k}${w}`))];
     const p = x.vetro_alloc(8 * names.length) >>> 0;
     const n = x.vetro_jit_stats(this.#vm, p, names.length);
     const v = new BigUint64Array(x.memory.buffer, p, names.length);
