@@ -57,13 +57,57 @@ pub fn guest_kernel() -> Option<(PathBuf, PathBuf)> {
     (image.is_file() && initrd.is_file()).then_some((image, initrd))
 }
 
-/// The `qemu-system-aarch64` command: variable or PATH.
+/// The `qemu-system-aarch64` command: variable or PATH. `None`, with the
+/// reason on stderr, if it reports a release older than [`QEMU_MIN_VERSION`]:
+/// an outdated oracle counts as a missing one (skip, or failure with
+/// `VETRO_REQUIRE_SYSTEM_ORACLE=1`), never as the reference.
 pub fn qemu_system() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("VETRO_QEMU_SYSTEM_AARCH64") {
-        return Some(PathBuf::from(p));
+    let p = match std::env::var_os("VETRO_QEMU_SYSTEM_AARCH64") {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path).map(|d| d.join("qemu-system-aarch64")).find(|p| p.is_file())?
+        }
+    };
+    if let Some(why) = qemu_too_old(&p) {
+        eprintln!("qemu-system-aarch64 not usable as the oracle: {why}");
+        return None;
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join("qemu-system-aarch64")).find(|p| p.is_file())
+    Some(p)
+}
+
+/// Oldest QEMU release accepted as the oracle (ADR 0058), the one CI installs
+/// (Ubuntu 24.04, 8.2); twin of `vetro_diff::qemu::MIN_VERSION`, which this
+/// crate can't depend on (it also builds for wasm32). Ubuntu 22.04's 6.2 boots
+/// the guest with PSCI 0.2, 224 GICv3 SPIs and a 1024x768 virtio-gpu
+/// preferred mode, so its log and the self-test differ from CI's.
+pub const QEMU_MIN_VERSION: (u32, u32) = (8, 2);
+
+/// `major.minor` from the first line of `qemu-* --version`.
+pub fn parse_qemu_version(text: &str) -> Option<(u32, u32)> {
+    let rest = text.lines().next()?.split("version ").nth(1)?;
+    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// `Some(reason)` if `bin --version` reports a release older than
+/// [`QEMU_MIN_VERSION`]. Unreadable versions are accepted, and the Docker
+/// wrappers (pinned image, Debian trixie's QEMU 10.0) aren't probed, so as not
+/// to start a container.
+pub fn qemu_too_old(bin: &Path) -> Option<String> {
+    if bin.file_name().is_some_and(|n| n.to_string_lossy().contains("docker")) {
+        return None;
+    }
+    let out = Command::new(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let (major, minor) = parse_qemu_version(&String::from_utf8_lossy(&out.stdout))?;
+    ((major, minor) < QEMU_MIN_VERSION).then(|| {
+        format!(
+            "{} is QEMU {major}.{minor}, older than {}.{} (ADR 0058); set VETRO_QEMU_SYSTEM_AARCH64 to a newer one",
+            bin.display(),
+            QEMU_MIN_VERSION.0,
+            QEMU_MIN_VERSION.1
+        )
+    })
 }
 
 pub fn timeout() -> Duration {
@@ -353,6 +397,32 @@ mod tests {
         assert_eq!(line, AUTOTEST_OK);
         assert_eq!(end, "x\r\nVETRO-AUTOTEST-FINE: ok\r\n".len());
         con.finish(Duration::from_secs(10));
+    }
+
+    /// Ubuntu 22.04's QEMU 6.2 (the build VM's /usr/bin) is refused; CI's
+    /// 8.2 and the VM's 10.0 are accepted, as are unreadable versions.
+    #[cfg(unix)]
+    #[test]
+    fn refuses_oracles_older_than_ci() {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            parse_qemu_version("QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6.31)"),
+            Some((6, 2))
+        );
+        assert_eq!(parse_qemu_version("QEMU emulator version 10.0.0\nCopyright"), Some((10, 0)));
+        let dir = std::env::temp_dir().join(format!("vetro-fake-qemu-system-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = |name: &str, out: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\nprintf '{out}\\n'\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let old = fake("qemu-old", "QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6.31)");
+        assert!(qemu_too_old(&old).is_some_and(|why| why.contains("QEMU 6.2")));
+        assert_eq!(qemu_too_old(&fake("qemu-ci", "QEMU emulator version 8.2.2")), None);
+        assert_eq!(qemu_too_old(&fake("qemu-vm", "QEMU emulator version 10.0.0")), None);
+        assert_eq!(qemu_too_old(&fake("qemu-odd", "no version here")), None);
     }
 
     #[test]

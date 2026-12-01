@@ -363,7 +363,8 @@ fn check_oracle(records: &[SyscallRecord]) {
         std::fs::metadata(repo_root().join("guest/kernel/initramfs/autotest.sh")).unwrap().len() as i64;
     assert_eq!(sends, [size, 0], "sendfile: the whole file, then 0");
     assert_eq!(open.ret, Some(3));
-    // Like tests/diff/src/qemu.rs: the variable, otherwise qemu-aarch64 in the PATH.
+    // Like tests/diff/src/qemu.rs: the variable, otherwise qemu-aarch64 in the PATH,
+    // and not older than the oldest accepted oracle (ADR 0058).
     let qemu = std::env::var_os("VETRO_QEMU_AARCH64").map(std::path::PathBuf::from).or_else(|| {
         std::env::split_paths(&std::env::var_os("PATH")?)
             .map(|d| d.join("qemu-aarch64"))
@@ -376,6 +377,10 @@ fn check_oracle(records: &[SyscallRecord]) {
         );
         return;
     };
+    if let Some(why) = qemu_too_old(&qemu) {
+        skip_or_fail("VETRO_REQUIRE_ORACLE", &format!("syscall oracle: {why}"));
+        return;
+    }
     let root = repo_root();
     let out = Command::new(qemu)
         .arg("-strace")

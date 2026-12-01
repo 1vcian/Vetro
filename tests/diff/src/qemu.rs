@@ -58,11 +58,56 @@ pub fn required() -> bool {
     std::env::var("VETRO_REQUIRE_ORACLE").is_ok_and(|v| v == "1")
 }
 
+/// Oldest QEMU release accepted as the oracle (ADR 0058): the one CI installs
+/// (Ubuntu 24.04's `qemu-user` and `qemu-system-arm`, 8.2). Older releases
+/// differ from the architecture and from newer QEMU in ways the tests see:
+/// Ubuntu 22.04's 6.2 runs misaligned LDXR/LDAR in user mode without the
+/// alignment fault (no SIGBUS), and its `virt` machine has PSCI 0.2, 224
+/// SPIs and a 1024x768 virtio-gpu preferred mode.
+pub const MIN_VERSION: (u32, u32) = (8, 2);
+
+/// `major.minor` from the first line of `qemu-* --version`
+/// (`qemu-aarch64 version 10.0.0`, `QEMU emulator version 6.2.0 (Debian ...)`).
+pub fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let rest = text.lines().next()?.split("version ").nth(1)?;
+    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// Why `bin` can't be the oracle: `Some(reason)` if it reports a version
+/// older than [`MIN_VERSION`]. A binary whose version can't be read (the Docker
+/// wrappers, which aren't probed so as not to start a container) is accepted:
+/// their image is pinned (Debian trixie, QEMU 10.0).
+pub fn too_old(bin: &Path) -> Option<String> {
+    if bin.file_name().is_some_and(|n| n.to_string_lossy().contains("docker")) {
+        return None;
+    }
+    let out = Command::new(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let (major, minor) = parse_version(&String::from_utf8_lossy(&out.stdout))?;
+    ((major, minor) < MIN_VERSION).then(|| {
+        format!(
+            "{} is QEMU {major}.{minor}, older than the oldest accepted oracle {}.{} (ADR 0058); \
+             point VETRO_QEMU_AARCH64 / VETRO_QEMU_SYSTEM_AARCH64 at a newer QEMU",
+            bin.display(),
+            MIN_VERSION.0,
+            MIN_VERSION.1
+        )
+    })
+}
+
 /// Returns the oracle, or `None` after printing the reason for the
-/// skip. Panics if the oracle is mandatory but absent.
+/// skip. Panics if the oracle is mandatory but absent or too old.
 pub fn locate_or_skip(test: &str) -> Option<PathBuf> {
     match locate() {
-        Some(p) => Some(p),
+        Some(p) => {
+            static CHECKED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+            let Some(why) = CHECKED.get_or_init(|| too_old(&p)) else { return Some(p) };
+            if required() {
+                panic!("{test}: {why} and VETRO_REQUIRE_ORACLE=1");
+            }
+            eprintln!("SKIP {test}: {why}");
+            None
+        }
         None if required() => {
             panic!("{test}: qemu-aarch64 not found and VETRO_REQUIRE_ORACLE=1")
         }
@@ -248,4 +293,46 @@ pub fn run_program_with(
         stdout: t_out.join().expect("thread stdout")?,
         stderr: t_err.join().expect("thread stderr")?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_qemu_version_lines() {
+        assert_eq!(parse_version("qemu-aarch64 version 10.0.0\nCopyright"), Some((10, 0)));
+        assert_eq!(
+            parse_version("QEMU emulator version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6.31)"),
+            Some((6, 2))
+        );
+        assert_eq!(parse_version("qemu-aarch64 version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.4)"), Some((8, 2)));
+        assert_eq!(parse_version("usage: qemu-aarch64-docker.sh"), None);
+    }
+
+    /// A stand-in `qemu-*` that prints `out` for `--version`.
+    #[cfg(unix)]
+    fn fake(name: &str, out: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("vetro-fake-qemu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\nprintf '{out}\\n'\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    /// Ubuntu 22.04's QEMU 6.2 (the build VM's /usr/bin) is refused; CI's 8.2
+    /// and the VM's 10.0 are accepted, as are binaries without a readable
+    /// version.
+    #[cfg(unix)]
+    #[test]
+    fn refuses_oracles_older_than_ci() {
+        let old = fake("qemu-old", "qemu-aarch64 version 6.2.0 (Debian 1:6.2+dfsg-2ubuntu6.31)");
+        assert!(too_old(&old).is_some_and(|why| why.contains("QEMU 6.2")));
+        assert_eq!(too_old(&fake("qemu-ci", "qemu-aarch64 version 8.2.2")), None);
+        assert_eq!(too_old(&fake("qemu-vm", "QEMU emulator version 10.0.0")), None);
+        assert_eq!(too_old(&fake("qemu-odd", "no version here")), None);
+        assert_eq!(too_old(Path::new("/nonexistent/qemu-aarch64")), None);
+    }
 }
