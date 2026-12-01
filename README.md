@@ -23,6 +23,15 @@ proportions, with nothing running on your server. See the
 and the [embedding guide](docs/user/embedding.md) (catalog apps by id, or
 your own app on your own site).
 
+**Faster, with Vetro Connect:** a small optional program for your own
+computer (Windows, macOS, Linux; or `python3 relay/py/connect.py`). It gives
+the phone in the browser real internet, and it can also run the same
+Android image on your computer itself, with its hardware accelerator
+(QEMU with HVF or KVM on ARM64 machines), while the Vetro page stays the
+screen, the app catalog and the tools: much faster than the in-browser
+emulator. Nothing of ours sits in between. See
+[Internet for the phone](docs/user/internet.md).
+
 **User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, using the phone,
 internet with Vetro Connect, the network inspector and timeline, the file
@@ -144,7 +153,8 @@ Android runs in the browser (M5, M6). The project's AOSP 15 image reaches
 the home screen in Chrome from a prebuilt snapshot; an APK dropped on the
 page installs and opens; a second start from the snapshot saved in the
 browser takes under 15 seconds. The phone is online when Vetro Connect runs
-on the same computer. Any site can embed a phone with one app already open
+on the same computer, and Vetro Connect can also run the phone natively
+with the computer's hardware accelerator (ADR 0050). Any site can embed a phone with one app already open
 (ADR 0052).
 
 In progress: network analysis on Android (M7), Binder and privacy (M8),
