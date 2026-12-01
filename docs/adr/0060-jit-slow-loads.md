@@ -146,3 +146,8 @@ the others), medians 175.5 → 171.6.
   the moved entry is not listed); the existing TLBI, TTBR0, LDTR/STTR and
   random parity tests (`tlbi_by_va_forgets_the_whole_block` red when the
   range TLBI skips the lists, tried).
+- On the build VM (`tools/remote/test.sh`, QEMU 10): `VETRO_JIT=1
+  VETRO_REQUIRE_ORACLE=1` `vetro-linux-tests`, `VETRO_JIT=1` boot test
+  (`--test vetro`), all of `vetro-boot-tests`, `vetro-cpu`, `vetro-mmu`,
+  `vetro-machine`, `vetro-jit`, `vetro-jit-native`; the full Android Chrome
+  test (`tests/web/android-chrome.mjs`, prebuilt images) exits 0.
