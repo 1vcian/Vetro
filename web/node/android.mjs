@@ -98,8 +98,10 @@ export const ANDROID_WAKE = 'svc power stayon true; settings put system screen_o
  * guest's /data and idempotent (they run again after every connection):
  * `light` (the app's default and the prebuilt snapshot's): no window and
  * transition animations (full-screen frames the emulated phone draws slowly;
- * they also lengthen opening an app), in-app animations at half their length
- * (motion cues stay), no window blurs; `full`: Android's own values.
+ * they also lengthen opening an app), no in-app animations or window blurs;
+ * `full`: Android's own values. Even half-length animators compete with a
+ * loading WebView for the guest CPU: disabling them reduced a warm first
+ * Search from 28.0-32.8 s / 50 frames to 21.5 s / 26 frames in Vetro.
  */
 function graphicsSettings(windowScale, animatorScale, disableBlurs) {
   const values = {
@@ -116,7 +118,7 @@ function graphicsSettings(windowScale, animatorScale, disableBlurs) {
 }
 
 export const ANDROID_GRAPHICS = {
-  light: graphicsSettings('0', '0.5', '1'),
+  light: graphicsSettings('0', '0', '1'),
   full: graphicsSettings('1', '1', '0'),
 };
 

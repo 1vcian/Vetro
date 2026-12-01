@@ -644,7 +644,7 @@ test('disk map: extents, fills, holes, LayoutSource over HTTP', async () => {
 });
 
 test('Android graphics setup only writes changed or missing settings', () => {
-  const current = ['window_animation_scale=0', 'transition_animation_scale=0', 'animator_duration_scale=0.5', 'disable_window_blurs=1'];
+  const current = ['window_animation_scale=0', 'transition_animation_scale=0', 'animator_duration_scale=0', 'disable_window_blurs=1'];
   const writes = (profile, lines) => execFileSync('sh', ['-c', `
     settings() {
       if [ "$1" = list ]; then printf '%s\\n' "$LIST"; else echo "$@"; fi
@@ -653,7 +653,7 @@ test('Android graphics setup only writes changed or missing settings', () => {
   `], { encoding: 'utf8', env: { ...process.env, LIST: lines.join('\n') } }).trim();
   eq(writes('light', current), '', 'matching settings are left alone');
   eq(writes('light', [...current.slice(0, 2), 'other_animator_duration_scale=0.5', 'disable_window_blurs=10']),
-    'put global animator_duration_scale 0.5\nput global disable_window_blurs 1', 'whole key and value matches');
+    'put global animator_duration_scale 0\nput global disable_window_blurs 1', 'whole key and value matches');
   eq(writes('full', []), 'put global window_animation_scale 1\nput global transition_animation_scale 1\nput global animator_duration_scale 1\nput global disable_window_blurs 0',
     'all full graphics settings applied with an empty listing');
 });
