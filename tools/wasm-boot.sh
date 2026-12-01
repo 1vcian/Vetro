@@ -6,7 +6,8 @@
 #   2. interpreter compiled to wasm, in Node/V8 (web/node/boot.mjs);
 #   3. with --jit, also the system-mode JIT in Node/V8
 #      (web/node/boot.mjs --jit, ADR 0013), and again with the modules
-#      compiled in a Worker (--jit-background, ADR 0038), and with the threads
+#      compiled in a Worker (--jit-background, ADR 0038), with the warm-up
+#      Worker (--jit-warm, ADR 0062), and with the threads
 #      build of vetro-wasm (shared memory, tools/wasm-threads.sh, ADR 0042);
 #   4. with --jit, two guest cores in turns (ADR 0042): natively with the
 #      interpreter and with the JIT in V8, same instructions and log.
@@ -88,6 +89,16 @@ if [ "$jit" -eq 1 ]; then
   bg_ms=$(sed -n 's/^VETRO-NODE-BOOT .*ms=\([0-9]*\).*/\1/p' target/guest-kernel/node-boot-jit-bg.out)
   cmp target/guest-kernel/vetro-boot.log target/guest-kernel/node-boot-jit.log \
     || { echo "ERROR: the console log with background JIT compilation differs from the native one" >&2; exit 1; }
+  # ADR 0062: the warm-up Worker (the app's default), same instructions and log.
+  echo "==> boot with the JIT in Node, regions also compiled by the warm-up Worker (ADR 0062)"
+  status=0
+  node web/node/boot.mjs --wasm "$wasm" --jit --jit-warm --expect-steps "$steps" > target/guest-kernel/node-boot-jit-warm.out \
+    || status=$?
+  cat target/guest-kernel/node-boot-jit-warm.out
+  [ "$status" -eq 0 ] || exit "$status"
+  warm_ms=$(sed -n 's/^VETRO-NODE-BOOT .*ms=\([0-9]*\).*/\1/p' target/guest-kernel/node-boot-jit-warm.out)
+  cmp target/guest-kernel/vetro-boot.log target/guest-kernel/node-boot-jit.log \
+    || { echo "ERROR: the console log with the warm-up Worker differs from the native one" >&2; exit 1; }
 fi
 
 if [ "$jit" -eq 1 ]; then
@@ -131,6 +142,7 @@ echo "    interpreter in V8:   $(node -p "($node_ms / 1000).toFixed(2)") s"
 if [ "$jit" -eq 1 ]; then
   echo "    JIT in V8:           $(node -p "($jit_ms / 1000).toFixed(2)") s"
   echo "    JIT, Worker compile: $(node -p "($bg_ms / 1000).toFixed(2)") s"
+  echo "    JIT, warm-up Worker: $(node -p "($warm_ms / 1000).toFixed(2)") s"
   echo "    JIT, threads build:  $(node -p "($threads_ms / 1000).toFixed(2)") s"
   # M4 threshold: the JIT in V8 no slower than the native interpreter.
   if [ "$(node -p "$jit_ms / 1000 <= $native_s")" != true ]; then
