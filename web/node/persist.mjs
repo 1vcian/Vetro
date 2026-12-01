@@ -465,6 +465,21 @@ export class SnapshotStore {
     await this.#remove(`${key}.json`);
     await this.#remove(`${key}.snap`);
     await this.#remove(`${key}.part.json`);
+    await this.#remove(`${key}.jit`);
+  }
+
+  /**
+   * The JIT's hot region starts kept next to snapshot `key` (ADR 0063,
+   * `Machine.jitHot`): a hint for the next restore, not part of the
+   * snapshot. A stale or missing file only changes when code is compiled.
+   */
+  async saveJitHot(key, bytes) {
+    await this.#write(`${key}.jit`, bytes);
+  }
+
+  /** The hint of `saveJitHot`, or null. */
+  async loadJitHot(key) {
+    return this.#read(`${key}.jit`);
   }
 }
 

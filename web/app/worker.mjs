@@ -232,6 +232,8 @@ let wasmModule = null;
 let saver = null;
 /** The deferred save in progress (BackgroundSave), or null. */
 let bgSave = null;
+/** The JIT hint of ADR 0063: region starts seeded at restore, the last one saved. */
+const jitHint = { seeded: null, saved: null };
 /** Metadata of the last snapshot saved or restored in this session. */
 let lastSnapshot = null;
 let saveRequested = false;
@@ -426,6 +428,14 @@ async function resumeCores() {
 async function saveSnapshot(why) {
   await pauseCores();
   try {
+    // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
+    // the next restore (`?jithot=1`).
+    if (cfg.jit && cfg.jitHot) {
+      const t = performance.now();
+      const hot = m.jitHot();
+      await store.saveJitHot(snapKey, hot).catch((e) => status(`JIT hint not saved: ${e.message ?? e}`));
+      jitHint.saved = { bytes: hot.length, ms: performance.now() - t };
+    }
     if (!(await saveSnapshotBackground(why))) await saveSnapshotNow(why);
   } finally {
     await resumeCores();
@@ -684,6 +694,13 @@ async function start(c) {
   // ?jitprofile=1 and ?jitcount=1 name the regions and count their calls,
   // chains and exits (ADR 0041, 0049); only ?jitprofile=1 counts the classes.
   if (c.jit) m.setJit(c.jitThreshold ?? JIT_THRESHOLD, c.jitBatch ?? JIT_BATCH, { profile: !!c.jitProfile, names: !!(c.jitProfile || c.jitCount) });
+  // ADR 0063: the region starts that were hot when the snapshot was saved
+  // are compiled the first time they are entered.
+  if (c.jit && c.jitHot && restored && store) {
+    const hot = await store.loadJitHot(snapKey).catch(() => null);
+    if (hot) m.jitSeed(hot);
+    jitHint.seeded = hot ? hot.length / 9 : 0;
+  }
   jitProfileOn = !!(c.jit && c.jitProfile);
   // The uplink's mode before the cores go parallel: its inputs enter the
   // machine while the cores are still in turns, and the cores' status line
@@ -1574,6 +1591,7 @@ async function loop() {
         diskTrace: feeder.disks.map((d) => d.trace),
         jit: m.jitStats(),
         jitHost: jitHost?.stats ?? null,
+        jitHint,
         // The network gateway (ADR 0048): state, lanes, connections, counters.
         gateway: gateway ? { ...gateway.status(), machine: m.relayState() } : null,
         // With ?jitprofile=1, every 5 s: the report of the classes run by

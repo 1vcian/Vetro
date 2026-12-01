@@ -96,7 +96,9 @@ use display::WebDisplay;
 /// 18: region chaining (ADR 0049): import `vetro_jit.shared`; `chains`,
 /// `chainCalls` and the `NEXT` exits by kind at the end of `vetro_jit_stats`.
 /// 19: the guest CPU speed (ADR 0051): `vetro_speed`, `vetro_speed_set`.
-pub const ABI_VERSION: u32 = 19;
+/// 20: the JIT's hot region starts (ADR 0063): `vetro_jit_hot`,
+/// `vetro_jit_seed`.
+pub const ABI_VERSION: u32 = 20;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -889,6 +891,39 @@ pub unsafe extern "C" fn vetro_jit_profile(vm: *mut Vm, n: u32) -> usize {
         s.push_str(&h);
     }
     vm.set_result(s.into_bytes())
+}
+
+/// The starts of the regions the JIT has compiled (ADR 0063), in the result
+/// buffer: 9 bytes each, `pc` (u64 LE) then the region parameters (u8).
+/// Returns the length; 0 without the JIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_jit_hot(vm: *mut Vm) -> usize {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    let keys = vm.m.jit_hot_starts();
+    let mut out = Vec::with_capacity(keys.len() * 9);
+    for (pc, fl) in keys {
+        out.extend_from_slice(&pc.to_le_bytes());
+        out.push(fl);
+    }
+    vm.set_result(out)
+}
+
+/// Makes the region starts at `ptr` (`len` bytes, as [`vetro_jit_hot`]
+/// writes them) hot at once (ADR 0063): each is compiled the first time it is
+/// entered. The execution does not change; without the JIT nothing happens.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_jit_seed(vm: *mut Vm, ptr: *const u8, len: usize) {
+    // SAFETY: `vm` comes from `vetro_machine_new`, `ptr` is valid for `len` bytes.
+    let vm = unsafe { &mut *vm };
+    let bytes = if len == 0 { &[][..] } else { unsafe { core::slice::from_raw_parts(ptr, len) } };
+    let keys: Vec<(u64, u8)> = bytes
+        .as_chunks::<9>()
+        .0
+        .iter()
+        .map(|c| (u64::from_le_bytes(c[..8].try_into().expect("8 bytes")), c[8]))
+        .collect();
+    vm.m.jit_seed_hot(&keys);
 }
 
 /// Machine measurement counters (`vetro_machine::Perf`, in field order) in

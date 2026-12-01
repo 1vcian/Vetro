@@ -535,6 +535,22 @@ impl Machine {
         self.jit.as_ref().map(|j| j.stats())
     }
 
+    /// The starts of the regions the JIT has compiled (ADR 0063); empty
+    /// without the JIT. Host-side knowledge only: not part of the state.
+    pub fn jit_hot_starts(&self) -> Vec<(u64, u8)> {
+        self.jit.as_ref().map(|j| j.hot_starts()).unwrap_or_default()
+    }
+
+    /// Makes these region starts hot at once (ADR 0063): they are compiled
+    /// the first time they are entered instead of after the threshold. The
+    /// execution does not change (same instructions, same interrupts), only
+    /// which tier runs it.
+    pub fn jit_seed_hot(&mut self, keys: &[(u64, u8)]) {
+        if let Some(j) = self.jit.as_mut() {
+            j.seed_hot(keys);
+        }
+    }
+
     /// Interpreter instructions per class, if the JIT counts them
     /// (`SysJitConfig::profile`).
     pub fn jit_profile(&self) -> Option<&vetro_jit::Profile> {

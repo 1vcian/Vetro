@@ -1442,6 +1442,17 @@ test('snapshot cache: metadata and reading into a given buffer', async () => {
   eq(await store.loadMeta('altro'), null, 'missing key');
 });
 
+test('snapshot cache: the JIT hint next to a snapshot, removed with it (ADR 0063)', async () => {
+  const store = SnapshotStore.memory();
+  await store.save('k', { why: 'test' }, new Uint8Array([1, 2]));
+  eq(await store.loadJitHot('k'), null, 'no hint yet');
+  await store.saveJitHot('k', new Uint8Array([9, 8, 7]));
+  eq([...(await store.loadJitHot('k'))], [9, 8, 7], 'hint read back');
+  eq(await store.loadJitHot('other'), null, 'another key has none');
+  await store.remove('k');
+  eq(await store.loadJitHot('k'), null, 'removed with the snapshot');
+});
+
 test('prebuilt snapshot: lookup, verified download, retries, resume, damage (ADR 0031)', async () => {
   const dir = join(root, 'target/web-test/prebuilt/snapshots');
   mkdirSync(dir, { recursive: true });

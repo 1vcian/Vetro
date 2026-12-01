@@ -8,6 +8,7 @@
 //
 //   node web/node/boot.mjs [--wasm FILE] [--kernel DIR] [--expect-steps N]
 //                          [--jit [--jit-threshold N] [--jit-batch N] [--jit-background]]
+//                          [--jit-hot-out FILE] [--jit-hot-in FILE]
 //                          [--speed N]
 //                          [--cpus N]
 //
@@ -16,6 +17,9 @@
 // log goes to target/guest-kernel/node-boot-jit.log. --jit-background
 // compiles the modules in a Worker (ADR 0038): still the same instructions
 // and log; the loop then yields to the event loop after every quantum.
+// --jit-hot-out writes the JIT's hot region starts at the end (ADR 0063);
+// --jit-hot-in seeds them before the first instruction: still the same
+// instructions and log, only which tier runs them changes.
 // --cpus N boots N guest cores (ADR 0042, deterministic turns): the log goes
 // to node-boot-smpN[-jit].log. With --parallel (threads build) cores 1..N
 // run in Workers of their own: not deterministic (no --expect-steps check),
@@ -77,6 +81,8 @@ async function main() {
   m.loadLinux(image, initrd, CMDLINE);
   if (background) await engine.startBackground();
   if (jit) m.setJit(jitThreshold, jitBatch);
+  // ADR 0063: region starts hot from the first instruction.
+  if (jit && opt('--jit-hot-in', null)) m.jitSeed(readFileSync(opt('--jit-hot-in')));
   // --speed N: the guest CPU speed (ADR 0051), from the first instruction.
   if (speed !== 1 && !m.setSpeed(speed)) throw new Error(`speed ${speed} refused`);
   if (parallel) await m.startParallel({ jit: jit ? { threshold: jitThreshold, batch: jitBatch } : null });
@@ -127,6 +133,7 @@ async function main() {
   }
   if (stop !== 'PowerOff') throw new Fail(`poweroff -f did not turn the machine off: ${stop}`);
   const t1 = performance.now();
+  if (jit && opt('--jit-hot-out', null)) writeFileSync(opt('--jit-hot-out'), m.jitHot());
   if (parallel) {
     const reports = await m.stopParallel();
     console.log(`parallel cores: ${JSON.stringify(reports.map((r) => ({ stop: r.stop, executed: r.executed })))}`);

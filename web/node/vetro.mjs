@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 19;
+export const ABI_VERSION = 20;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
 
@@ -1244,6 +1244,27 @@ export class Machine {
     const out = n ? Object.fromEntries(names.slice(0, n).map((k, i) => [k, Number(v[i])])) : null;
     x.vetro_free(p, 8 * names.length);
     return out;
+  }
+
+  /**
+   * The starts of the regions the JIT has compiled (ADR 0063): 9 bytes each
+   * (`pc` u64 LE, region parameters u8); empty without the JIT. Host-side
+   * knowledge, not machine state.
+   */
+  jitHot() {
+    return this.#result(this.#x.vetro_jit_hot(this.#vm));
+  }
+
+  /**
+   * Makes region starts (as `jitHot` returns them) hot at once (ADR 0063):
+   * compiled the first time they are entered. The guest's execution does not
+   * change.
+   */
+  jitSeed(bytes) {
+    const x = this.#x;
+    const [p, n] = copyIn(x, bytes);
+    x.vetro_jit_seed(this.#vm, p, n - (n % 9));
+    if (n) x.vetro_free(p, n);
   }
 
   /** Instructions executed (BigInt). */

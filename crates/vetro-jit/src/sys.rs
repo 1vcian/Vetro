@@ -823,6 +823,22 @@ impl<M> Cache<M> {
         }
     }
 
+    /// Makes `keys` hot at once ([`SysJit::seed_hot`]): one entry short of
+    /// the threshold, so the next lookup translates.
+    fn seed(&mut self, keys: &[Key]) {
+        let threshold = self.hot_threshold;
+        if threshold <= 1 {
+            return;
+        }
+        for &key in keys {
+            // A key is in the front or in the map, never both.
+            let f = &mut self.front[front_index(key)];
+            let seen = if f.key == key { std::mem::replace(f, FrontSlot::EMPTY).seen } else { 0 };
+            let e = self.blocks.entry(key).or_default();
+            e.seen = e.seen.max(seen).max(threshold - 1);
+        }
+    }
+
     /// Puts the cold `key` (not in the map) in the front with count `seen`;
     /// the key it replaces goes to the map with its count.
     fn put_front(&mut self, key: Key, seen: u32) {
@@ -1312,6 +1328,26 @@ impl<E: Engine> SysJit<E> {
 
     pub fn stats(&self) -> SysJitStats {
         SysJitStats { map_entries: self.cache.blocks.len() as u64, ..self.cache.stats }
+    }
+
+    /// The starts of the regions compiled and still alive (ADR 0063): the
+    /// lookup keys (`pc`, region parameters) of the code that became hot,
+    /// sorted. The entries inside the regions are not included: seeded, they
+    /// would become region starts of their own.
+    pub fn hot_starts(&self) -> Vec<(u64, u8)> {
+        let mut keys: Vec<(u64, u8)> = self.cache.compiled.keys().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
+    /// Makes `keys` hot at once (ADR 0063): the next lookup of each
+    /// translates its region instead of counting entries up to the
+    /// threshold. Only *when* a region is compiled changes, never what it
+    /// does: it is translated from the guest's memory at that point as
+    /// usual, and a key never entered again costs only its map entry.
+    pub fn seed_hot(&mut self, keys: &[(u64, u8)]) {
+        self.cache.seed(keys);
     }
 
     /// With `cfg.profile`: counts the class of the instruction that the interpreter
@@ -2228,6 +2264,12 @@ pub trait SysJitDyn {
     fn profile(&self) -> Option<&Profile> {
         None
     }
+    /// The starts of the compiled regions ([`SysJit::hot_starts`]).
+    fn hot_starts(&self) -> Vec<(u64, u8)> {
+        Vec::new()
+    }
+    /// Keys hot at once ([`SysJit::seed_hot`]).
+    fn seed_hot(&mut self, _keys: &[(u64, u8)]) {}
 }
 
 impl<E: Engine> SysJitDyn for SysJit<E> {
@@ -2236,6 +2278,12 @@ impl<E: Engine> SysJitDyn for SysJit<E> {
     }
     fn stats(&self) -> SysJitStats {
         SysJit::stats(self)
+    }
+    fn hot_starts(&self) -> Vec<(u64, u8)> {
+        SysJit::hot_starts(self)
+    }
+    fn seed_hot(&mut self, keys: &[(u64, u8)]) {
+        SysJit::seed_hot(self, keys)
     }
     fn profiling(&self) -> bool {
         self.profile.is_some()
@@ -2394,5 +2442,40 @@ mod tests {
             assert_eq!(look, want, "lookup {n} of {k:x?} (count {seen})");
         }
         assert!(c.stats.front_hits > 500 && c.stats.look_new == keys.len() as u64, "{:?}", c.stats);
+    }
+
+    /// ADR 0063: a seeded key translates at its first lookup, also when it
+    /// was already counting in the cold front or in the map; the keys not
+    /// seeded still wait for the threshold. Fails if the seed leaves a key
+    /// in the front (it would be counted from there and stay cold) or sets
+    /// it at the threshold minus more than one.
+    #[test]
+    fn seeded_keys_are_hot_at_their_first_lookup() {
+        const THRESHOLD: u32 = 256;
+        let mut cpu = Cpu::new();
+        cpu.reset_system(SysConfig::default());
+        let regs = translation_regs(&cpu);
+        let mut mmu = Mmu::new(Mmu::PA_BITS_CORTEX_A53);
+        let mut c: Cache<()> = Cache::new(THRESHOLD, 16);
+        let mut look = |c: &mut Cache<()>, k: Key| {
+            c.lookup(k.0, k.1, 1 << CTX_SHIFT | k.1 as u32, &regs, 1, &mut mmu, &mut NoRam)
+        };
+        let (in_front, in_map, fresh, other) =
+            ((0x4000_0000, 1), (0x4000_1000, 0), (0x4000_2000, 1), (0x4000_3000, 1));
+        // One key counting in the front, one pushed into the map.
+        for _ in 0..3 {
+            assert_eq!(look(&mut c, in_front), Look::Cold);
+        }
+        c.record(in_map, 0x9000, None);
+        c.seed(&[in_front, in_map, fresh, fresh]);
+        assert_ne!(c.front[front_index(in_front)].key, in_front, "a seeded key left in the front");
+        assert_eq!(look(&mut c, in_front), Look::Translate(in_front.0));
+        assert_eq!(look(&mut c, fresh), Look::Translate(fresh.0));
+        // `in_map` has a variant for another page: translated for this one.
+        assert_eq!(look(&mut c, in_map), Look::Translate(in_map.0));
+        for n in 1..THRESHOLD {
+            assert_eq!(look(&mut c, other), Look::Cold, "unseeded key, entry {n}");
+        }
+        assert_eq!(look(&mut c, other), Look::Translate(other.0));
     }
 }
