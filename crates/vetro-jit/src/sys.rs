@@ -287,6 +287,9 @@ pub struct SysJitStats {
     /// address), and of those, the ones in the very page of an address.
     pub jc_tlbi: u64,
     pub jc_tlbi_page: u64,
+    /// Of `calls`, the cold entries counted without a run
+    /// ([`SysJit::enter_cold`], ADR 0061).
+    pub cold_entries: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -1687,6 +1690,45 @@ impl<E: Engine> SysJit<E> {
         }
     }
 
+    /// An entry into cold code that [`run`](Self::run) would only count
+    /// (ADR 0061): `pc`'s key is in the cold front ([`Cache::front`]) and
+    /// stays below the hot threshold. Then this counts it exactly as `run`
+    /// would (the same counters too) and returns true: the caller interprets
+    /// the block as after a run that returned [`Next::Cold`] with no steps.
+    /// Without the rest of a run: a key in the front has no variant, so no
+    /// jump cache entry can name it either, and nothing a run would bring
+    /// up to date first (written code pages, table bases, the clock, RAM)
+    /// changes what it does with it; the next run does it. TLBIs and changes
+    /// of SCTLR/TCR/MAIR since the last run, and cores in parallel (an abort
+    /// flag), take the whole run: what it remembers of them stays exact.
+    /// False: nothing done, call `run`.
+    pub fn enter_cold(&mut self, cpu: &Cpu, mmu: &Mmu) -> bool {
+        let threshold = self.cache.hot_threshold;
+        let s = &cpu.sys;
+        if threshold <= 1
+            || !cpu.pc.is_multiple_of(4)
+            || self.abort.is_some()
+            || mmu.tlb().flushes() != self.flushes
+            || self.common != Some((s.sctlr_el1, s.tcr_el1, s.mair_el1))
+        {
+            return false;
+        }
+        let key = (cpu.pc, flags(target(cpu, self.yields, self.parallel)));
+        let f = &mut self.cache.front[front_index(key)];
+        if f.key != key || f.seen + 1 >= threshold {
+            return false;
+        }
+        f.seen += 1;
+        let st = &mut self.cache.stats;
+        st.calls += 1;
+        st.lookups += 1;
+        st.look_cold += 1;
+        st.front_hits += 1;
+        st.run_cold += 1;
+        st.cold_entries += 1;
+        true
+    }
+
     /// Executes translated blocks for at most `budget` steps (see the module
     /// contract).
     pub fn run(&mut self, cpu: &mut Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys, budget: u64) -> SysRun {
@@ -2280,6 +2322,11 @@ impl<E: Engine> SysJit<E> {
 /// does not know the engine).
 pub trait SysJitDyn {
     fn run(&mut self, cpu: &mut Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys, budget: u64) -> SysRun;
+    /// An entry into cold code counted without a run ([`SysJit::enter_cold`]):
+    /// true means what a run returning [`Next::Cold`] with no steps means.
+    fn enter_cold(&mut self, _cpu: &Cpu, _mmu: &Mmu) -> bool {
+        false
+    }
     fn stats(&self) -> SysJitStats;
     /// True if it counts the interpreter's instructions ([`SysJit::profile_step`]).
     fn profiling(&self) -> bool {
@@ -2310,6 +2357,9 @@ pub trait SysJitDyn {
 impl<E: Engine> SysJitDyn for SysJit<E> {
     fn run(&mut self, cpu: &mut Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys, budget: u64) -> SysRun {
         SysJit::run(self, cpu, mmu, phys, budget)
+    }
+    fn enter_cold(&mut self, cpu: &Cpu, mmu: &Mmu) -> bool {
+        SysJit::enter_cold(self, cpu, mmu)
     }
     fn stats(&self) -> SysJitStats {
         SysJit::stats(self)

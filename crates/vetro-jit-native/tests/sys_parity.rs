@@ -302,6 +302,9 @@ std::thread_local! {
     static CFG: core::cell::Cell<Option<(u32, usize, bool)>> = const { core::cell::Cell::new(None) };
     /// The engine's `shared_table` for the next runs instead of one by seed.
     static SHARED: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
+    /// Cold entries through `SysJit::enter_cold` before every run, as the
+    /// machine does (ADR 0061), instead of one choice by seed.
+    static COLD: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
 }
 
 impl CpuEnv for NoEnv {
@@ -563,6 +566,7 @@ fn run_jit_on<E: Engine>(
     let mut n = 0;
     let mut hits = 0;
     let mut interp = Next::Jit;
+    let cold = COLD.get().unwrap_or(seed % 5 != 4);
     loop {
         if n >= STEP_LIMIT {
             break;
@@ -571,14 +575,20 @@ fn run_jit_on<E: Engine>(
         if interp == Next::Jit && !cpu.sys.il && cpu.pc & 3 == 0 {
             let budget = (STEP_LIMIT - n).min(1 + rng.below(300));
             // The clock (sometimes not: an MRS of the counter exits to the interpreter).
-            if rng.below(8) != 0 {
-                jit.set_time(vetro_jit::Clock { div: DIV.get(), ..vetro_jit::Clock::new(n, CNTVOFF) });
-            }
-            let r = jit.run(&mut cpu, &mut mmu, &mut phys, budget);
-            n += r.steps;
-            interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
-            if r.steps > 0 {
-                continue;
+            let clock = rng.below(8) != 0;
+            // Like the machine (ADR 0061): cold code a run would only count.
+            if cold && jit.enter_cold(&cpu, &mmu) {
+                interp = Next::Cold;
+            } else {
+                if clock {
+                    jit.set_time(vetro_jit::Clock { div: DIV.get(), ..vetro_jit::Clock::new(n, CNTVOFF) });
+                }
+                let r = jit.run(&mut cpu, &mut mmu, &mut phys, budget);
+                n += r.steps;
+                interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
+                if r.steps > 0 {
+                    continue;
+                }
             }
         }
         let old = cpu.pc;
@@ -1595,6 +1605,40 @@ fn self_modifying_code_drops_the_hot_variant() {
         assert_eq!(got, want, "seed {seed}: interpreter and JIT differ ({s:?})");
         assert!(s.jit_steps > 300 && s.invalidated_pages > 20, "seed {seed}: test too weak: {s:?}");
     }
+}
+
+/// Cold entries without a run (ADR 0061): `SysJit::enter_cold` before every
+/// run, as the machine does, against runs alone, on the random programs.
+/// Same trace, and the same counts of everything a cold entry touches
+/// (lookups, cold front, compiled blocks and steps), so the same blocks
+/// become hot at the same entries. Fails if the fast path counts an entry
+/// the run would not (tried: without the threshold check), and the fast
+/// path is really taken.
+#[test]
+fn cold_entries_without_a_run_count_like_runs() {
+    let mut taken = 0;
+    for seed in 0..60 {
+        let (cpu, ram) = setup(seed);
+        let threshold = 2 + seed as u32 % 4;
+        let run = |cold: bool| {
+            CFG.set(Some((threshold, 1 + seed as usize % 3, false)));
+            COLD.set(Some(cold));
+            let r = run_jit(cpu.clone(), &ram, seed);
+            CFG.set(None);
+            COLD.set(None);
+            r
+        };
+        let (want, a) = run(false);
+        let (got, b) = run(true);
+        assert_eq!(got, want, "seed {seed}: traces differ");
+        let key = |s: &vetro_jit::SysJitStats| {
+            (s.jit_steps, s.blocks, s.lookups, s.look_new, s.look_cold, s.look_wait, s.look_one, s.front_hits)
+        };
+        assert_eq!(key(&b), key(&a), "seed {seed}: counts differ: {b:?} against {a:?}");
+        assert_eq!((b.calls, b.run_cold), (a.calls, a.run_cold), "seed {seed}");
+        taken += b.cold_entries;
+    }
+    assert!(taken > 500, "the fast path was hardly taken: {taken}");
 }
 
 /// A write to code empties only the jump cache entries of its page (ADR

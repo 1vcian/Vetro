@@ -862,7 +862,7 @@ pub unsafe extern "C" fn vetro_jit_stats(vm: *const Vm, out: *mut u64, cap: usiz
         .iter()
         .chain(&s.ld_why)
         .chain(&s.st_why)
-        .chain(&[s.jc_cleared, s.jc_tlbi, s.jc_tlbi_page])
+        .chain(&[s.jc_cleared, s.jc_tlbi, s.jc_tlbi_page, s.cold_entries])
         .copied()
         .collect();
     let n = v.len().min(cap);

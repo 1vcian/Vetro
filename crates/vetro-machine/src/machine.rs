@@ -1049,14 +1049,20 @@ impl Machine {
                 // CPU speed, ADR 0051).
                 let (clock, rate) = (self.clock(), self.rate());
                 let jit = self.jit.as_mut().expect("checked above");
-                let cntvoff = self.board.borrow().virt.timer().cntvoff;
-                jit.set_time(vetro_jit::Clock { div: rate, ..vetro_jit::Clock::new(clock, cntvoff) });
-                let mut phys = Phys::single(&self.board, core, &mut self.waits);
-                let r = jit.run(&mut self.cpu, &mut self.mmu, &mut phys, limit);
-                self.steps += r.steps;
-                self.interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
-                if r.steps > 0 {
-                    continue;
+                // Cold code the run would only count (ADR 0061): as after a
+                // run that returned `Cold` with no steps.
+                if jit.enter_cold(&self.cpu, &self.mmu) {
+                    self.interp = Next::Cold;
+                } else {
+                    let cntvoff = self.board.borrow().virt.timer().cntvoff;
+                    jit.set_time(vetro_jit::Clock { div: rate, ..vetro_jit::Clock::new(clock, cntvoff) });
+                    let mut phys = Phys::single(&self.board, core, &mut self.waits);
+                    let r = jit.run(&mut self.cpu, &mut self.mmu, &mut phys, limit);
+                    self.steps += r.steps;
+                    self.interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
+                    if r.steps > 0 {
+                        continue;
+                    }
                 }
             }
             let old_pc = self.cpu.pc;
