@@ -287,6 +287,10 @@ pub struct SysJitStats {
     /// Jump cache entries emptied because their code page was written
     /// (ADR 0061): before, every such write started a new epoch.
     pub jc_cleared: u64,
+    /// Jump cache entries emptied by TLBIs by VA (the 1 GiB around each
+    /// address), and of those, the ones in the very page of an address.
+    pub jc_tlbi: u64,
+    pub jc_tlbi_page: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -392,6 +396,8 @@ fn flags(sys: SysTarget) -> u8 {
 /// that a TLBI by VA may have changed.
 const RANGE: u64 = ((1 << 56) - 1) & !((1 << 30) - 1);
 
+/// VA[55:12]: the page of an address for the TLBIs by VA.
+const PAGE56: u64 = ((1 << 56) - 1) & !0xfff;
 /// ASID field of TTBR0_EL1/TTBR1_EL1.
 const TTBR_ASID: u64 = 0xffff << 48;
 
@@ -1498,7 +1504,7 @@ impl<E: Engine> SysJit<E> {
 
     /// After TLBIs by VA: forgets the software TLB entries and the jump cache
     /// entries whose page is in one of `ranges` (VA[55:0] & [`RANGE`]).
-    fn invalidate_ranges(&mut self, ranges: &[u64]) {
+    fn invalidate_ranges(&mut self, ranges: &[u64], pages: &[u64]) {
         // The fetch translations remembered by the lookups may be among them.
         self.cache.inval_gen = self.cache.inval_gen.wrapping_add(1);
         let at = self.cache.at;
@@ -1548,6 +1554,11 @@ impl<E: Engine> SysJit<E> {
             let e = at + area::JC as usize + i * 16;
             // Context 0 is never handed out: a zeroed entry matches nothing.
             if state::read_u32(m, e, 8) != 0 && hit(state::read_u64(m, e, 0)) {
+                self.cache.stats.jc_tlbi += 1;
+                let pc = state::read_u64(m, e, 0);
+                if pages.contains(&(pc & PAGE56)) {
+                    self.cache.stats.jc_tlbi_page += 1;
+                }
                 m[e..e + 16].fill(0);
             }
         }
@@ -1627,7 +1638,17 @@ impl<E: Engine> SysJit<E> {
             if let Some(mut ranges) = ranges {
                 ranges.sort_unstable();
                 ranges.dedup();
-                self.invalidate_ranges(&ranges);
+                let pages: Vec<u64> = mmu
+                    .tlb()
+                    .invalidations_since(self.flushes)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|i| match i {
+                        Inval::Va(va) => Some(va & PAGE56),
+                        Inval::All => None,
+                    })
+                    .collect();
+                self.invalidate_ranges(&ranges, &pages);
                 self.cache.stats.tlbi_partial += 1;
                 self.flushes = f;
             }
