@@ -36,7 +36,7 @@ while :; do
   sleep 30
 done
 log "boot_completed seen at guest $(up)"
-sh_ "svc power stayon true; settings put system screen_off_timeout 2147483647; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0.5; settings put global disable_window_blurs 1" >/dev/null
+sh_ "svc power stayon true; settings put system screen_off_timeout 2147483647; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; settings put global disable_window_blurs 1" >/dev/null
 st WAIT-HOME
 while :; do
   sh_ dumpsys window | grep -q 'mCurrentFocus=.*[Ll]auncher' && break
