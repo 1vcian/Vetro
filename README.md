@@ -16,6 +16,13 @@ your browser (Chrome or Edge on a desktop): the project's own AOSP 15 image
 with microG, from a prebuilt snapshot. A small Linux guest with a BusyBox
 shell is there too, as a [quick demo](https://1vcian.me/Vetro/app/?os=linux).
 
+**Put a live phone on your site:** one `<iframe>` shows an Android app in a
+real phone that runs in your visitors' browsers, at the screen's own
+proportions, with nothing running on your server. See the
+[live demo](https://1vcian.me/Vetro/live/), which also writes the snippet,
+and the [embedding guide](docs/user/embedding.md) (catalog apps by id, or
+your own app on your own site).
+
 **User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, using the phone,
 internet with Vetro Connect, the network inspector and timeline, the file
@@ -77,9 +84,10 @@ flowchart TD
   PL011, PL031, virtio-mmio) with a generated device tree.
 - **Guest:** GKI kernel and AOSP 15 (API 35) arm64, built from source as
   `userdebug` with full symbols.
-- **Host:** virtio-gpu to a canvas, with the guest's OpenGL ES drawn by the
-  browser's GPU (gfxstream to WebGL, ADR 0047; SwiftShader in the guest as
-  the fallback), virtio-input from pointer events, virtio-blk over HTTP
+- **Host:** virtio-gpu to a canvas, with the guest's OpenGL ES 2.0/3.0
+  drawn by the browser's GPU (gfxstream to WebGL, ADR 0047) and OpenGL ES
+  1.x emulated on top of it with generated shaders (ADR 0053); SwiftShader in
+  the guest as the fallback, virtio-input from pointer events, virtio-blk over HTTP
   Range with an OPFS cache, virtio-net into a WASM TCP/IP stack (a sinkhole,
   or real internet through Vetro Connect, a small gateway on your own
   computer, ADR 0050), adb over a virtio channel.
@@ -136,7 +144,8 @@ Android runs in the browser (M5, M6). The project's AOSP 15 image reaches
 the home screen in Chrome from a prebuilt snapshot; an APK dropped on the
 page installs and opens; a second start from the snapshot saved in the
 browser takes under 15 seconds. The phone is online when Vetro Connect runs
-on the same computer.
+on the same computer. Any site can embed a phone with one app already open
+(ADR 0052).
 
 In progress: network analysis on Android (M7), Binder and privacy (M8),
 record and replay with the 30 reference apps (M10). It is usable and slow:
@@ -182,6 +191,15 @@ tests/    per-instruction, differential (vs QEMU), boot, apps, e2e
 tools/    CI script, QEMU oracle wrapper, benchmarks
 docs/     plan, ADRs, component specs, progress log
 ```
+
+## Contributing
+
+Bug reports, test results and pull requests are welcome. A pull request
+should come with the test that proves it (a bug fix with a test that fails
+without the fix), keep the existing tests green, and be written in English.
+The rules every change follows are in [`CLAUDE.md`](CLAUDE.md) (principles,
+commands, boundaries); larger decisions are recorded as ADRs in
+[`docs/adr/`](docs/adr/).
 
 ## Support
 
