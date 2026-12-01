@@ -23,7 +23,6 @@
 //                    (tools/aosp/perf-report.mjs; no other cost)
 //   --no-jit         interpreter only
 //   --bg-compile     JIT modules compiled in a Worker (ADR 0038)
-//   --warm-compile   the warm-up Worker (ADR 0062): modules compiled here, their regions also in a Worker
 //   --threshold=N    JIT hot threshold (default 64, the app's)
 //   --jit-budget=MIB live JIT code budget in V8 (default CODE_BUDGET of jit-engine.mjs)
 //   --cpus=N         guest cores (ADR 0042; default 1): the snapshot (--snap)
@@ -146,8 +145,6 @@ async function main() {
   const budget = arg('jit-budget', null);
   const { exports, jit: engine } = await instantiate(readFileSync(wasmPath), budget ? { jitBudget: Number(budget) << 20 } : {});
   if (flag('bg-compile')) await engine.startBackground();
-  // --warm-compile: the warm-up Worker (ADR 0062), the execution unchanged.
-  else if (flag('warm-compile')) await engine.startWarmer();
   // ADR 0042: --cpus=N cores (deterministic turns); the snapshot must be one
   // made with the same number (tools/aosp/prebuilt-snapshot.mjs --cpus=N).
   const profileArg = arg('profile', null);

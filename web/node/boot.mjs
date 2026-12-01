@@ -7,7 +7,7 @@
 // everything goes well.
 //
 //   node web/node/boot.mjs [--wasm FILE] [--kernel DIR] [--expect-steps N]
-//                          [--jit [--jit-threshold N] [--jit-batch N] [--jit-background | --jit-warm]]
+//                          [--jit [--jit-threshold N] [--jit-batch N] [--jit-background]]
 //                          [--speed N]
 //                          [--cpus N]
 //
@@ -16,9 +16,6 @@
 // log goes to target/guest-kernel/node-boot-jit.log. --jit-background
 // compiles the modules in a Worker (ADR 0038): still the same instructions
 // and log; the loop then yields to the event loop after every quantum.
-// --jit-warm adds the warm-up Worker (ADR 0062): the modules are compiled
-// here as without it, and the Worker compiles their regions too; the
-// instructions and the log must not change.
 // --cpus N boots N guest cores (ADR 0042, deterministic turns): the log goes
 // to node-boot-smpN[-jit].log. With --parallel (threads build) cores 1..N
 // run in Workers of their own: not deterministic (no --expect-steps check),
@@ -57,7 +54,6 @@ const jitThreshold = Number(opt('--jit-threshold', '64'));
 const jitBatch = Number(opt('--jit-batch', '16'));
 const speed = Number(opt('--speed', '1'));
 const background = jit && args.includes('--jit-background');
-const warmer = jit && !background && args.includes('--jit-warm');
 /** ADR 0042: guest cores, in turns on this thread (deterministic). */
 const cpus = Number(opt('--cpus', '1'));
 /** ADR 0042: cores 1..n in Workers of their own (threads build). */
@@ -80,7 +76,6 @@ async function main() {
   const m = new Machine(exports, { cpus });
   m.loadLinux(image, initrd, CMDLINE);
   if (background) await engine.startBackground();
-  if (warmer) await engine.startWarmer();
   if (jit) m.setJit(jitThreshold, jitBatch);
   // --speed N: the guest CPU speed (ADR 0051), from the first instruction.
   if (speed !== 1 && !m.setSpeed(speed)) throw new Error(`speed ${speed} refused`);
@@ -157,9 +152,6 @@ async function main() {
   console.log(`VETRO-NODE-BOOT steps=${steps} ms=${Math.round(t1 - tLoad)}`);
   if (expectSteps !== null && !parallel && BigInt(expectSteps) !== steps) {
     throw new Fail(`instructions: ${steps} in Node, expected ${expectSteps} (the machine is deterministic)`);
-  }
-  if (warmer && engine.stats.warmed !== engine.stats.modules) {
-    throw new Fail(`warm-up Worker: ${engine.stats.warmed} modules warmed of ${engine.stats.modules}`);
   }
   m.free();
 }

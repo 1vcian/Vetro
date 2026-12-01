@@ -681,9 +681,6 @@ async function start(c) {
     post({ type: 'cold', times });
   }
   if (c.jit && c.jitBackground) await jitEngine.startBackground();
-  // The warm-up Worker (ADR 0062): the regions' compilation off this thread,
-  // the execution unchanged. `jitwarm=0` turns it off.
-  else if (c.jit && c.jitWarm) await jitEngine.startWarmer();
   // ?jitprofile=1 and ?jitcount=1 name the regions and count their calls,
   // chains and exits (ADR 0041, 0049); only ?jitprofile=1 counts the classes.
   if (c.jit) m.setJit(c.jitThreshold ?? JIT_THRESHOLD, c.jitBatch ?? JIT_BATCH, { profile: !!c.jitProfile, names: !!(c.jitProfile || c.jitCount) });

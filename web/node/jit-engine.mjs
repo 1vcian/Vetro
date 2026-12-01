@@ -58,12 +58,10 @@ export class JitEngine {
   #free = [];
   /** Background compilation (ADR 0038): the Worker, the generation (reset), id -> { bytes, places }. */
   #bg = null;
-  /** The warm-up Worker (ADR 0062), or null. */
-  #warmer = null;
   #gen = 0;
   #pending = new Map();
   /** Compiled modules, bytes and resets, for the benchmarks. */
-  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, background: 0, workerMs: 0, instantiateMs: 0, forced: 0, stale: 0, dropped: 0, warmed: 0 };
+  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, background: 0, workerMs: 0, instantiateMs: 0, forced: 0, stale: 0, dropped: 0 };
 
   /** Whether region modules import the block table (ADR 0049): null = not probed yet. */
   #shared = null;
@@ -151,28 +149,6 @@ export class JitEngine {
     this.#bg = port;
   }
 
-  /**
-   * Turns on the warm-up Worker (ADR 0062): modules are still compiled and
-   * instantiated here, at once, as without a Worker (the execution does not
-   * change), and each is also posted to the Worker, which calls its regions
-   * once so that V8 compiles them there (the code lands in the module they
-   * share). The regions this thread has not called yet then cost it nothing
-   * when it first does; a region it calls first is compiled here, as before.
-   */
-  async startWarmer() {
-    if (this.#warmer || this.#bg) return;
-    const url = new URL('./jit-compiler.mjs', import.meta.url);
-    if (typeof Worker === 'function' && typeof process === 'undefined') {
-      const w = new Worker(url, { type: 'module' });
-      this.#warmer = { post: (m) => w.postMessage(m), stop: () => w.terminate() };
-    } else {
-      const { Worker: NodeWorker } = await import('node:worker_threads');
-      const w = new NodeWorker(url);
-      w.unref();
-      this.#warmer = { post: (m) => w.postMessage(m), stop: () => w.terminate() };
-    }
-  }
-
   /** Stops the Worker (modules still compiling are compiled here when needed). */
   stopBackground() {
     this.#bg?.stop();
@@ -246,17 +222,12 @@ export class JitEngine {
       this.#bg.post({ id, gen: this.#gen, bytes });
     } else {
       const t0 = performance.now();
-      const module = new WebAssembly.Module(bytes);
-      const instance = new WebAssembly.Instance(module, {
+      const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
         env: { mem: v.memory, tbl: this.#tbl(), ld: v.vetro_jit_ld, st: v.vetro_jit_st, resolve: v.vetro_jit_resolve },
         rt: this.#rt,
       });
       this.stats.compileMs += performance.now() - t0;
       this.#instances.set(id, instance.exports);
-      if (this.#warmer) {
-        this.#warmer.post({ warm: module });
-        this.stats.warmed++;
-      }
     }
     this.stats.modules++;
     this.stats.bytes += bytes.length;
