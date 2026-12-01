@@ -223,7 +223,18 @@ pub struct Perf {
     pub interp_plain: u64,
 }
 
-/// The page a cold run's plain steps fetch from ([`Machine::step_plain`]).
+/// How [`Machine::plain_run`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlainEnd {
+    /// At its limit, the cold run going on.
+    Limit,
+    /// At an instruction that is not plain (not executed).
+    NotPlain,
+    /// After an instruction that ends the cold run, with its event.
+    Ended(SysEvent),
+}
+
+/// The page a cold run's plain steps fetch from ([`Machine::plain_run`]).
 #[derive(Clone, Copy)]
 struct CodePage {
     /// Virtual page (`pc >> 12`).
@@ -1004,31 +1015,34 @@ impl Machine {
         }
         let smp = self.smp.is_some();
         let core = self.current_cpu();
-        // The cold run goes on with plain steps (`step_plain`) up to this
+        // The cold run goes on with plain steps (`plain_run`) up to this
         // instruction count (exclusive; 0: whole steps).
         let mut plain_until = 0;
         // The last step was a plain one (CNTPCT not written for it).
         let mut plain_last = false;
-        // The page plain steps fetch from, and their data pages (`step_plain`).
+        // The page plain steps fetch from, and their data pages (`plain_run`).
         let mut code = None;
         let mut data = plain::DataPages::new();
         while self.steps < end {
             if self.steps < plain_until {
-                if let Some((ev, more)) = self.step_plain(core, &mut code, &mut data) {
-                    plain_last = true;
-                    if !more {
-                        plain_until = 0;
-                    }
-                    if let SysEvent::Unimplemented { raw, what } = ev {
+                let (n, last) = self.plain_run(core, &mut code, &mut data, plain_until);
+                plain_last |= n > 0;
+                match last {
+                    // Up to `plain_until`: the loop's checks follow.
+                    PlainEnd::Limit => continue,
+                    PlainEnd::Ended(SysEvent::Unimplemented { raw, what }) => {
                         self.steps -= 1;
                         self.set_clock_at(self.steps);
                         return Exit::Stop(Stop::Unimplemented { pc: self.cpu.pc, raw, what });
                     }
                     // Executed, or an exception taken: nothing else to do.
-                    continue;
+                    PlainEnd::Ended(_) => {
+                        plain_until = 0;
+                        continue;
+                    }
+                    // Not a plain instruction: a whole step, as before.
+                    PlainEnd::NotPlain => plain_until = 0,
                 }
-                // Not a plain instruction: a whole step, as before.
-                plain_until = 0;
             }
             plain_last = false;
             code = None;
@@ -1107,7 +1121,7 @@ impl Machine {
                 if !(ev == SysEvent::Executed && self.cpu.pc == next && next >> 12 == old_pc >> 12) {
                     self.interp = Next::Jit;
                 } else if quiet && !hooked && !self.jit.as_ref().is_some_and(|j| j.profiling()) {
-                    // The cold run goes on with plain steps (`step_plain`):
+                    // The cold run goes on with plain steps (`plain_run`):
                     // nothing a whole step checks can change before the next
                     // timer deadline, unless an instruction is not plain.
                     plain_until = self.plain_limit(end);
@@ -1163,19 +1177,20 @@ impl Machine {
         Exit::Stop(Stop::Budget)
     }
 
-    /// One plain step of a cold run (ADR 0057): the next instruction if it
-    /// is plain ([`Cpu::step_plain`]), with none of the checks of a whole
-    /// step in `run_cpu`. Exact because the whole step before it (or a
-    /// plain one) left nothing for them to find, and a plain step changes
-    /// none of it: no interrupt line, device or timer (an access to a
-    /// device ends the run), no PSTATE mask, no system register, and the
-    /// run ends before the next timer deadline ([`Machine::plain_limit`]).
-    /// CNTPCT on the board is not brought up to date: only devices and
-    /// system registers read it, and the next whole step (or the end of
-    /// `run_cpu`) writes it. `None`: not plain, nothing done.
-    /// `Some((event, more))` once executed: `more` if the cold run goes on
-    /// with plain steps (no device accessed, and the next instruction is the
-    /// following one in the same page).
+    /// Plain steps of a cold run (ADR 0057) up to instruction count `until`
+    /// (exclusive): the next instructions while they are plain
+    /// ([`Cpu::exec_plain_insn`]), with none of the checks of a whole step in
+    /// `run_cpu`. Exact because the whole step before them left nothing for
+    /// them to find, and a plain step changes none of it: no interrupt line,
+    /// device or timer (an access to a device ends the run), no PSTATE mask,
+    /// no system register, and the run ends before the next timer deadline
+    /// ([`Machine::plain_limit`]). CNTPCT on the board is not brought up to
+    /// date: only devices and system registers read it, and the next whole
+    /// step (or the end of `run_cpu`) writes it. Returns how many were
+    /// executed and how the run ended: at `until` with the cold run going
+    /// on, at an instruction that is not plain (not executed), or after an
+    /// instruction that ends it (an exception taken, a branch, the end of the
+    /// page, a device access).
     ///
     /// The fetch goes through `code`, the page of the run's code: virtual
     /// page, offset of its physical page in RAM and the MMU's stamp for it
@@ -1183,46 +1198,58 @@ impl Machine {
     /// would give the same page (the translation registers and the EL do
     /// not change in plain steps, and `code` is dropped at every whole
     /// step), so the word is read straight from RAM; the bytes are read
-    /// every time, so code written meanwhile is what runs.
+    /// every time, so code written meanwhile is what runs. Words are decoded
+    /// once ([`plain::Decoded`]) and data accesses go through `data`
+    /// ([`plain::PlainBus`], ADR 0059).
     #[inline]
-    fn step_plain(
+    fn plain_run(
         &mut self,
         core: usize,
         code: &mut Option<CodePage>,
         data: &mut plain::DataPages,
-    ) -> Option<(SysEvent, bool)> {
-        let old_pc = self.cpu.pc;
+        until: u64,
+    ) -> (u64, PlainEnd) {
         let mut phys = Phys::single(&self.board, core, &mut self.waits);
         let ram = self.board.ram();
-        let raw = match *code {
-            Some(c) if c.vpage == old_pc >> 12 && self.mmu.stamp(old_pc) == c.stamp => {
-                ram.word(c.offset + (old_pc & 0xffc) as usize)
+        let el = self.cpu.sys.el;
+        let mut n = 0;
+        let last = loop {
+            if self.steps + n >= until {
+                break PlainEnd::Limit;
             }
-            _ => {
-                let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
-                let pa = self.cpu.plain_fetch_pa(&mut bus)?;
-                let offset = ram.page_offset(pa)?;
-                *code = Some(CodePage { vpage: old_pc >> 12, offset, stamp: self.mmu.stamp(old_pc) });
-                ram.word(offset + (pa & 0xffc) as usize)
+            let old_pc = self.cpu.pc;
+            let raw = match *code {
+                Some(c) if c.vpage == old_pc >> 12 && self.mmu.stamp(old_pc) == c.stamp => {
+                    ram.word(c.offset + (old_pc & 0xffc) as usize)
+                }
+                _ => {
+                    let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
+                    let Some(pa) = self.cpu.plain_fetch_pa(&mut bus) else { break PlainEnd::NotPlain };
+                    let Some(offset) = ram.page_offset(pa) else { break PlainEnd::NotPlain };
+                    *code = Some(CodePage { vpage: old_pc >> 12, offset, stamp: self.mmu.stamp(old_pc) });
+                    ram.word(offset + (pa & 0xffc) as usize)
+                }
+            };
+            let Some(insn) = self.decoded.get(old_pc, raw) else { break PlainEnd::NotPlain };
+            let mut bus = plain::PlainBus { bus: MmuBus::new(&mut self.mmu, &mut phys), pages: data, el };
+            let Some(ev) = self.cpu.exec_plain_insn(&mut bus, raw, insn) else { break PlainEnd::NotPlain };
+            n += 1;
+            let next = old_pc.wrapping_add(4);
+            let cold = ev == SysEvent::Executed && self.cpu.pc == next && next >> 12 == old_pc >> 12;
+            if !cold {
+                self.interp = Next::Jit;
+            }
+            // After a device access the next step is a whole one: its checks
+            // look at the lines and the devices again.
+            if !cold || phys.mmio {
+                break PlainEnd::Ended(ev);
             }
         };
-        let insn = self.decoded.get(old_pc, raw)?;
-        let el = self.cpu.sys.el;
-        let mut bus = plain::PlainBus { bus: MmuBus::new(&mut self.mmu, &mut phys), pages: data, el };
-        let ev = self.cpu.exec_plain_insn(&mut bus, raw, insn)?;
-        let mmio = phys.mmio;
-        self.steps += 1;
-        self.perf.interp_steps += 1;
-        self.perf.interp_cold += 1;
-        self.perf.interp_plain += 1;
-        let next = old_pc.wrapping_add(4);
-        let cold = ev == SysEvent::Executed && self.cpu.pc == next && next >> 12 == old_pc >> 12;
-        if !cold {
-            self.interp = Next::Jit;
-        }
-        // After a device access the next step is a whole one: its checks
-        // look at the lines and the devices again.
-        Some((ev, cold && !mmio))
+        self.steps += n;
+        self.perf.interp_steps += n;
+        self.perf.interp_cold += n;
+        self.perf.interp_plain += n;
+        (n, last)
     }
 
     /// CNTPCT on the board as a whole step at instruction count `steps`
