@@ -1,0 +1,30 @@
+# The Node network gateway in a locked-down container (ADR 0048).
+#
+#   cd relay
+#   echo "TOKEN_SECRET=$(openssl rand -hex 32)" > .env
+#   docker compose up -d
+#
+# Then open the site with ?gateway=http://127.0.0.1:8787 (same computer), or
+# put the gateway behind HTTPS (a reverse proxy, Cloudflare Tunnel) and use
+# ?gateway=https://your-host. GATEWAY_BIND=0.0.0.0 exposes the port beyond
+# this computer; ALLOWED_ORIGINS lists the pages allowed to use it.
+services:
+  gateway:
+    build: .
+    restart: unless-stopped
+    environment:
+      TOKEN_SECRET: ${TOKEN_SECRET:?set TOKEN_SECRET in relay/.env (openssl rand -hex 32)}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://1vcian.me}
+    ports:
+      - ${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8787}:8787
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 64
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: '2'

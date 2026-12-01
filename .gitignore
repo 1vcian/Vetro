@@ -8,3 +8,6 @@ dist/
 .claude/worktrees/
 __pycache__/
 .wrangler/
+
+# The Docker gateway's secret (relay/compose.yaml).
+relay/.env

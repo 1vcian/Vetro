@@ -28,6 +28,7 @@ jobs:
       kernel: ${{ steps.f.outputs.kernel }}
       web: ${{ steps.f.outputs.web }}
       site: ${{ steps.f.outputs.site }}
+      relay: ${{ steps.f.outputs.relay }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -188,6 +189,31 @@ jobs:
             [ -s "$f" ] || continue
             echo "::error title=$f::$(grep -vE '^\s*$' "$f" | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           done
+
+  # The Node gateway's container (relay/Dockerfile, relay/compose.yaml): built
+  # and started with compose's own locked-down settings, then /health and a
+  # session token asked for from an allowed origin, refused from another one.
+  gateway-docker:
+    needs: changes
+    if: needs.changes.outputs.relay == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start
+        working-directory: relay
+        run: |
+          echo "TOKEN_SECRET=$(openssl rand -hex 32)" > .env
+          docker compose up -d --build --wait --wait-timeout 60
+      - name: Health, a session, a refused origin
+        run: |
+          set -e
+          curl -fsS http://127.0.0.1:8787/health | tee /dev/stderr | grep -q '"ok":true'
+          curl -fsS -X POST -H 'origin: https://1vcian.me' -H 'content-type: application/json' -d '{}' http://127.0.0.1:8787/session | tee /dev/stderr | grep -q token
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'origin: https://example.com' -d '{}' http://127.0.0.1:8787/session)
+          echo "other origin: $code"; [ "$code" = 403 ]
+      - if: always()
+        working-directory: relay
+        run: docker compose logs --no-color | tail -n 40; docker compose down
 
   # The GitHub Pages site (tools/pages/build.sh): the web app with the guest kernel
   # and the GPL sources. It is built and tested (Chrome, under /Vetro/ without

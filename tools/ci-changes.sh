@@ -14,12 +14,13 @@
 #   kernel  guest configuration/initramfs         -> kselftest inside boot
 #   web     web app, vetro-wasm, web tests        -> reduced boot (web tests only)
 #   site    whatever ends up on GitHub Pages      -> pages, deploy
+#   relay   the Node gateway and its container    -> gateway-docker
 # Documents only (docs/, *.md): no heavy job, except the user guide
 # (docs/user/), which is on the site and link-checked by the web unit tests.
 set -euo pipefail
 
 all() {
-  for k in rust linux boot kernel web site; do echo "$k=true"; done
+  for k in rust linux boot kernel web site relay; do echo "$k=true"; done
   exit 0
 }
 
@@ -49,3 +50,4 @@ echo "boot=$(match '^(crates/|tests/boot/|guest/kernel/|tools/(guest-kernel|gues
 echo "kernel=$(match '^(guest/kernel/(config|initramfs|kselftest)/|tools/guest-kernel/|tools/guest-bins/)')"
 echo "web=$(match '^(web/|relay/|docs/user/|tests/web/|crates/vetro-(wasm|analysis|machine|net)/|tools/(web-test\.sh|web-serve\.mjs|pages/))')"
 echo "site=$(match '^(web/|docs/user/|crates/|guest/kernel/|tools/(pages|guest-kernel)/|tests/web/(pages|chrome|lib)\.mjs$|Cargo\.lock$)')"
+echo "relay=$(match '^relay/(src/|package(-lock)?\.json$|Dockerfile$|compose\.yaml$|\.dockerignore$)')"

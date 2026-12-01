@@ -117,7 +117,8 @@ user's own computer, or on a server they choose.
   also run the same Android image natively (QEMU with the computer's hardware
   virtualization: HVF, KVM or WHPX) while the page stays the screen, the app
   catalog and the tools; or the same gateway protocol on a server
-  (`relay/src`: Node, or a Cloudflare Worker), chosen with `?gateway=URL`.
+  (`relay/src`: Node, also as a Docker container with `relay/compose.yaml`,
+  or a Cloudflare Worker), chosen with `?gateway=URL`.
   Without either, everything still works, offline.
 
 First target browsers are desktop Chrome and Edge (SharedArrayBuffer with
