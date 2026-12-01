@@ -1273,10 +1273,9 @@ pub fn dispatcher_with(memory: MemoryImport, count: bool) -> Vec<u8> {
     let (s, pc, e, w, code, i) = (0, 1, 2, 3, 4, 5);
     let mut f = Func { locals: vec![(1, I64), (4, I32)], ..Func::default() };
     f.loop_(BLOCK_EMPTY);
-    // i = ((pc >> 2) ^ salt) & (JC_ENTRIES - 1); e = s + i * 16
+    // i = (pc >> 2) & (JC_ENTRIES - 1); e = s + i * 16
     f.local_get(s).i64_load(off::PC).local_tee(pc);
     f.i64_const(2).op(op::I64_SHR_U).op(op::I32_WRAP_I64);
-    f.local_get(s).i32_load(area::JC_SALT).op(op::I32_XOR);
     f.i32_const((area::JC_ENTRIES - 1) as i32).op(op::I32_AND).local_tee(i).i32_const(4).op(op::I32_SHL);
     f.local_get(s).op(op::I32_ADD).local_set(e);
     let miss = |f: &mut Func| {
@@ -1479,7 +1478,6 @@ fn chain_tail(f: &mut Func, c: Chain) {
     let (i, e, w) = (t32(0), t32(1), t32(2));
     f.block(BLOCK_EMPTY);
     f.local_get(L_EXIT_PC).i64_const(2).op(op::I64_SHR_U).op(op::I32_WRAP_I64);
-    f.local_get(L_STATE).i32_load(area::JC_SALT).op(op::I32_XOR);
     f.i32_const((area::JC_ENTRIES - 1) as i32).op(op::I32_AND).local_tee(i);
     f.i32_const(4).op(op::I32_SHL).local_get(L_STATE).op(op::I32_ADD).local_set(e);
     let miss = |f: &mut Func| {

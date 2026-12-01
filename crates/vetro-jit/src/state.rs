@@ -154,10 +154,7 @@ pub mod off {
 /// its start): the dispatcher's jump cache and the blocks' software TLB.
 pub mod area {
     /// Jump cache: 16-byte entries `{pc: u64, ctx: u32, w: u32}` with
-    /// `w = slot << 8 | maximum steps of the block`, index
-    /// `((pc >> 2) ^ salt) & (JC_ENTRIES - 1)` and its neighbour (`^ 1`, the
-    /// second way), `salt` = [`jc_salt`] of the context ([`JC_SALT`], ADR 0061;
-    /// 0 in user mode).
+    /// `w = slot << 8 | maximum steps of the block`, index `(pc >> 2) & (JC_ENTRIES - 1)`.
     pub const JC: u32 = 1024;
     pub const JC_ENTRIES: u32 = 8192;
     /// Software TLB: 4 tables (EL0 read, EL0 write, EL1 read,
@@ -190,19 +187,9 @@ pub mod area {
     /// `NEXT` exits of the regions by kind (`translate::Exit`, u64 each, ADR
     /// 0049), with `SysJitConfig::names`.
     pub const EXITS: u32 = CHAIN_CALLS + 8;
-    /// [`jc_salt`] of `JitState::ctx` (u32, written by the host with `ctx`,
-    /// ADR 0061): the same `pc` in different contexts (processes sharing
-    /// library addresses) lands in different jump cache entries.
-    pub const JC_SALT: u32 = EXITS + 8 * 8;
     /// Total bytes of the area: the software TLB tables, the clock of several
-    /// cores, the chain and exit counters, the jump cache salt.
-    pub const SIZE: u32 = JC_SALT + 8;
-
-    /// The jump cache salt of context `ctx` (ADR 0061): bits of the index,
-    /// even (an entry and its second way stay a pair).
-    pub const fn jc_salt(ctx: u32) -> u32 {
-        (ctx.wrapping_mul(0x9E37_79B1) >> 16) & (JC_ENTRIES - 1) & !1
-    }
+    /// cores, the chain and exit counters.
+    pub const SIZE: u32 = EXITS + 8 * 8;
 
     /// Slot of `va` in every software TLB table: `(va >> 12) & (TLB_ENTRIES -
     /// 1)`. (Folding higher bits in took fewer conflicts but grew every
