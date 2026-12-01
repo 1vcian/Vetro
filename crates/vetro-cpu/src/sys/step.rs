@@ -67,25 +67,6 @@ fn is_store(insn: &Insn) -> bool {
     matches!(insn, Insn::Exclusive { load: false, .. } | Insn::StoreRelease { .. })
 }
 
-/// A word decoded for [`Cpu::exec_plain_insn`]: an instruction that is not
-/// a system one (ADR 0057), and whether the FP trap applies to it. A pure
-/// function of the word, so whoever keeps it next to the word may reuse it
-/// whenever the same word is fetched again (ADR 0059).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlainInsn {
-    insn: Insn,
-    fp: bool,
-}
-
-impl PlainInsn {
-    /// `None` for an instruction that only a whole step executes.
-    #[inline]
-    pub fn decode(raw: u32) -> Option<PlainInsn> {
-        let insn = decode(raw);
-        (!is_system(&insn)).then(|| PlainInsn { insn, fp: is_fp(&insn) })
-    }
-}
-
 impl Cpu {
     /// Executes an instruction in system mode, or takes an interrupt
     /// or an exception. Requires [`Cpu::reset_system`] (or
@@ -161,24 +142,16 @@ impl Cpu {
     /// done, otherwise.
     #[inline]
     pub fn exec_plain<B: SysBus + ?Sized>(&mut self, bus: &mut B, raw: u32) -> Option<SysEvent> {
-        self.exec_plain_insn(bus, raw, PlainInsn::decode(raw)?)
-    }
-
-    /// [`Cpu::exec_plain`] with the word already decoded
-    /// ([`PlainInsn::decode`] of `raw`, ADR 0059).
-    #[inline]
-    pub fn exec_plain_insn<B: SysBus + ?Sized>(
-        &mut self,
-        bus: &mut B,
-        raw: u32,
-        d: PlainInsn,
-    ) -> Option<SysEvent> {
         let pc = self.pc;
-        if pc & 3 != 0 || self.sys.il || d.fp && self.fp_trapped() {
+        if pc & 3 != 0 || self.sys.il {
+            return None;
+        }
+        let insn = decode(raw);
+        if is_system(&insn) || self.fp_trapped() && is_fp(&insn) {
             return None;
         }
         let mut mem = SysMem::new(bus, self.translation_regs(), self.sys.el);
-        Some(self.exec_common(d.insn, raw, pc, &mut mem))
+        Some(self.exec_common(insn, raw, pc, &mut mem))
     }
 
     /// The common interpreter for `insn` (fetched at `pc`) and what follows

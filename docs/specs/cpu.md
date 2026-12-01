@@ -48,12 +48,7 @@ modes (ADR 0009):
   interrupts, if it is plain (not a system instruction, no FP trap, PSTATE.IL
   clear, aligned PC, fetched from RAM with `read_phys_ram`); `None`, with
   nothing observable changed, otherwise. For a caller that knows no
-  interrupt can be taken before it. `Cpu::exec_plain(bus, raw)` is its second
-  half; `PlainInsn::decode(raw)` (`None` for a system instruction) and
-  `Cpu::exec_plain_insn(bus, raw, PlainInsn)` split it again, so a caller
-  may keep the decoding of a word and reuse it for the same word (ADR 0059).
-- `Cpu::translation_regs() -> TranslationRegs`: the registers every access
-  passes to the bus (ADR 0059: the context of a caller's data pages).
+  interrupt can be taken before it.
 - `Cpu::take_exception(kind, esr, far, preferred)`: entry into an
   exception at EL1, also for the platform (e.g. delivering an
   Undefined after an HVC it does not want to handle).
@@ -62,12 +57,7 @@ modes (ADR 0009):
   `translate(&TranslationRegs, va, AccessReq { access, el, aligned })`
   → PA or `BusFault::{Abort { fsc, ea }, Unimplemented}`; `read_phys`,
   `write_phys` (one piece within a page); `read_phys_ram` (a read only where
-  it has no side effects, default: none; ADR 0057); `read_cached` /
-  `write_cached(va, ..)` (an aligned data access of a power of two up to 16
-  bytes with the CPU's own privilege and little-endian data, served without a
-  translation only where the bus can tell `translate` plus
-  `read_phys`/`write_phys` would do the same; default: never; ADR 0059);
-  `at(...) -> AtResult`;
+  it has no side effects, default: none; ADR 0057); `at(...) -> AtResult`;
   `tlbi(TlbiOp, xt)`; `tlb_flush_all()`.
 - `trait CpuEnv` (implemented by the platform): `irq_line()`, `fiq_line()`
   (default false), `read_sysreg(EnvReg)`, `write_sysreg(EnvReg, v)`.

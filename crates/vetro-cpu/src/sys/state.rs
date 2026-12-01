@@ -223,7 +223,7 @@ impl Cpu {
         u64::from(self.nzcv & 0xf000_0000) | u64::from(self.sys.il) << 20 | u64::from(self.sys.daif) | m
     }
 
-    pub fn translation_regs(&self) -> TranslationRegs {
+    pub(crate) fn translation_regs(&self) -> TranslationRegs {
         let s = &self.sys;
         TranslationRegs {
             sctlr: s.sctlr_el1,

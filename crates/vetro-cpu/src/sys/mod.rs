@@ -15,7 +15,6 @@ mod mem;
 mod regs;
 mod state;
 mod step;
-pub use step::PlainInsn;
 #[cfg(test)]
 mod tests;
 
@@ -93,22 +92,6 @@ pub trait SysBus {
     /// by [`Cpu::step_plain`](crate::Cpu::step_plain) for its fetch; the
     /// default never reads (ADR 0057).
     fn read_phys_ram(&mut self, _pa: u64, _buf: &mut [u8]) -> bool {
-        false
-    }
-    /// A data read of `buf.len()` bytes (a power of two, at most 16) at
-    /// `va`, aligned to its size, with the CPU's own privilege: served
-    /// without a translation if the bus can tell that the full path
-    /// (`translate` and `read_phys`) would read the same bytes with no fault
-    /// and no side effect; true if it read, false (nothing done) otherwise.
-    /// The default never serves it (ADR 0059).
-    #[inline]
-    fn read_cached(&mut self, _va: u64, _buf: &mut [u8]) -> bool {
-        false
-    }
-    /// Like [`read_cached`](Self::read_cached) for a data write: true if it
-    /// wrote as `translate` and `write_phys` would have (ADR 0059).
-    #[inline]
-    fn write_cached(&mut self, _va: u64, _data: &[u8]) -> bool {
         false
     }
     /// Physical write (a piece that does not cross pages).
