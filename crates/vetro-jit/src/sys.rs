@@ -211,9 +211,8 @@ pub struct SysJitStats {
     /// fault, MMIO).
     pub host_lds: u64,
     pub host_sts: u64,
-    /// Why the epoch changed: translation registers, TLBI; and the code
-    /// invalidations (runs that dropped the blocks of written pages: since
-    /// ADR 0061 they empty only those pages' jump cache entries, no epoch).
+    /// Why the epoch changed: translation registers, TLBI, code
+    /// invalidation.
     pub epochs_regs: u64,
     pub epochs_tlbi: u64,
     pub epochs_code: u64,
@@ -280,16 +279,6 @@ pub struct SysJitStats {
     pub flushed_base: u64,
     /// Software TLB entries looked at by flushes and range TLBIs.
     pub tlb_scanned: u64,
-    /// Jump cache entries emptied because their code page was written
-    /// (ADR 0061): before, every such write started a new epoch.
-    pub jc_cleared: u64,
-    /// Jump cache entries emptied by TLBIs by VA (the 1 GiB around each
-    /// address), and of those, the ones in the very page of an address.
-    pub jc_tlbi: u64,
-    pub jc_tlbi_page: u64,
-    /// Of `calls`, the cold entries counted without a run
-    /// ([`SysJit::enter_cold`], ADR 0061).
-    pub cold_entries: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -395,8 +384,6 @@ fn flags(sys: SysTarget) -> u8 {
 /// that a TLBI by VA may have changed.
 const RANGE: u64 = ((1 << 56) - 1) & !((1 << 30) - 1);
 
-/// VA[55:12]: the page of an address for the TLBIs by VA.
-const PAGE56: u64 = ((1 << 56) - 1) & !0xfff;
 /// ASID field of TTBR0_EL1/TTBR1_EL1.
 const TTBR_ASID: u64 = 0xffff << 48;
 
@@ -592,9 +579,8 @@ enum Flow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
-    /// A ready region: its jump cache word and the physical address of
-    /// `pc` (the page its jump cache entry depends on, ADR 0061).
-    Hot(u32, u64),
+    /// A ready region: its jump cache word.
+    Hot(u32),
     Translate(u64),
     One,
     Cold,
@@ -634,10 +620,6 @@ struct Cache<M> {
     ids: FastMap<(u8, u64, u64), u32>,
     /// Last context number handed out.
     next_id: u32,
-    /// The last key of `ids` looked up and its number: the same at nearly
-    /// every call ([`Cache::ctx`] runs at every entry from the host). Cleared
-    /// with `ids` (ADR 0061).
-    last_id: Option<((u8, u64, u64), u32)>,
     /// Generation of the partial TLBIs (by VA): a remembered fetch
     /// translation ([`Entry::memo`]) is valid only in its own.
     inval_gen: u32,
@@ -657,16 +639,7 @@ struct Cache<M> {
     /// For every software TLB slot (all 8 tables): the last valid tag that
     /// left it (overwritten or flushed). Measurements only ([`Why`]).
     victims: Box<[u64]>,
-    /// For every jump cache entry: the physical page of the code it was
-    /// installed for ([`JC_NO_PAGE`] if none). Only the host writes the jump
-    /// cache ([`Cache::install_jc`]), so this covers every valid entry: a write
-    /// to a code page empties the entries of that page instead of starting a
-    /// new epoch (ADR 0061).
-    jc_pages: Box<[u64]>,
 }
-
-/// [`Cache::jc_pages`] of an entry installed for no page.
-const JC_NO_PAGE: u64 = u64::MAX;
 
 impl<M> Cache<M> {
     fn new(hot_threshold: u32, at: usize) -> Self {
@@ -684,7 +657,6 @@ impl<M> Cache<M> {
             since_sweep: 0,
             ids: FastMap::default(),
             next_id: 0,
-            last_id: None,
             inval_gen: 0,
             lo: 0,
             hi: 0,
@@ -695,7 +667,6 @@ impl<M> Cache<M> {
             stats: SysJitStats::default(),
             victims: vec![area::TLB_INVALID; area::TLB_TABLES as usize * area::TLB_ENTRIES as usize]
                 .into_boxed_slice(),
-            jc_pages: vec![JC_NO_PAGE; area::JC_ENTRIES as usize].into_boxed_slice(),
         }
     }
 
@@ -715,18 +686,11 @@ impl<M> Cache<M> {
     /// the kernel runs with the reserved TTBR0, user code with its own).
     fn ctx(&mut self, fl: u8) -> u32 {
         let key = (fl & 1, self.lo, self.hi);
-        let id = match self.last_id {
-            Some((k, id)) if k == key => id,
-            _ => {
-                let next = &mut self.next_id;
-                let id = *self.ids.entry(key).or_insert_with(|| {
-                    *next += 1;
-                    *next
-                });
-                self.last_id = Some((key, id));
-                id
-            }
-        };
+        let next = &mut self.next_id;
+        let id = *self.ids.entry(key).or_insert_with(|| {
+            *next += 1;
+            *next
+        });
         id << CTX_SHIFT | fl as u32
     }
 
@@ -829,7 +793,7 @@ impl<M> Cache<M> {
         e.memo = Some((ctx, generation, pa));
         if let Some((_, w)) = e.hot.filter(|h| h.0 == pa) {
             e.used = true;
-            return Look::Hot(w, pa);
+            return Look::Hot(w);
         }
         if let Some(v) = e.variants.iter().find(|v| v.pa == pa) {
             return match &v.block {
@@ -837,7 +801,7 @@ impl<M> Cache<M> {
                     let w = jc_word(c);
                     e.hot = Some((pa, w));
                     e.used = true;
-                    Look::Hot(w, pa)
+                    Look::Hot(w)
                 }
                 // Still compiling (ADR 0038): the interpreter runs it.
                 Some(_) => {
@@ -894,42 +858,21 @@ impl<M> Cache<M> {
 
     /// Jump cache entry: `pc` → block, valid for `ctx`, in the first way; the
     /// entry it replaces, if for another `pc`, moves to the second (2-way,
-    /// ADR 0041). `pa`: the physical address the code of `pc` was read from.
-    fn install_jc(&mut self, mem: &mut [u8], pc: u64, ctx: u32, w: u32, pa: u64) {
+    /// ADR 0041).
+    fn install_jc(&mut self, mem: &mut [u8], pc: u64, ctx: u32, w: u32) {
         let (e, second) = self.jc_ways(pc);
-        let slot = |a: usize| (a - self.at - area::JC as usize) / 16;
-        let (ie, is) = (slot(e), slot(second));
         if state::read_u64(mem, e, 0) != pc {
             // Context 0 is never handed out: a zeroed entry is free.
             if state::read_u32(mem, second, 8) != 0 && state::read_u64(mem, second, 0) != pc {
                 self.stats.jc_evicts += 1;
             }
             mem.copy_within(e..e + 16, second);
-            self.jc_pages[is] = self.jc_pages[ie];
         } else if state::read_u32(mem, e, 8) != ctx {
             self.stats.jc_ctx += 1;
         }
         mem[e..e + 8].copy_from_slice(&pc.to_le_bytes());
         mem[e + 8..e + 12].copy_from_slice(&ctx.to_le_bytes());
         mem[e + 12..e + 16].copy_from_slice(&w.to_le_bytes());
-        self.jc_pages[ie] = pa >> 12;
-    }
-
-    /// Empties the jump cache entries installed for code in `pages`
-    /// (physical page numbers, sorted, ADR 0061).
-    fn clear_jc_pages(&mut self, mem: &mut [u8], pages: &[u64]) {
-        let base = self.at + area::JC as usize;
-        for (i, p) in self.jc_pages.iter_mut().enumerate() {
-            if *p != JC_NO_PAGE && pages.binary_search(p).is_ok() {
-                *p = JC_NO_PAGE;
-                let e = base + i * 16;
-                if state::read_u32(mem, e, 8) != 0 {
-                    self.stats.jc_cleared += 1;
-                }
-                // Context 0 is never handed out: a zeroed entry matches nothing.
-                mem[e..e + 16].fill(0);
-            }
-        }
     }
 
     /// Records the entries of a region of `key` at the physical page of
@@ -1244,9 +1187,9 @@ impl<M> Host for SysHost<'_, M> {
         // Counted like the lookup of `SysJit::run` that follows a miss: the
         // dispatcher returns at once and the run takes this outcome.
         match self.cache.lookup(pc, self.fl, ctx, &self.regs, self.el, self.mmu, self.phys) {
-            Look::Hot(w, pa) => {
+            Look::Hot(w) => {
                 self.cache.stats.resolve_hits += 1;
-                self.cache.install_jc(mem, pc, ctx, w, pa);
+                self.cache.install_jc(mem, pc, ctx, w);
                 true
             }
             look => {
@@ -1493,7 +1436,7 @@ impl<E: Engine> SysJit<E> {
 
     /// After TLBIs by VA: forgets the software TLB entries and the jump cache
     /// entries whose page is in one of `ranges` (VA[55:0] & [`RANGE`]).
-    fn invalidate_ranges(&mut self, ranges: &[u64], pages: &[u64]) {
+    fn invalidate_ranges(&mut self, ranges: &[u64]) {
         // The fetch translations remembered by the lookups may be among them.
         self.cache.inval_gen = self.cache.inval_gen.wrapping_add(1);
         let at = self.cache.at;
@@ -1543,11 +1486,6 @@ impl<E: Engine> SysJit<E> {
             let e = at + area::JC as usize + i * 16;
             // Context 0 is never handed out: a zeroed entry matches nothing.
             if state::read_u32(m, e, 8) != 0 && hit(state::read_u64(m, e, 0)) {
-                self.cache.stats.jc_tlbi += 1;
-                let pc = state::read_u64(m, e, 0);
-                if pages.contains(&(pc & PAGE56)) {
-                    self.cache.stats.jc_tlbi_page += 1;
-                }
                 m[e..e + 16].fill(0);
             }
         }
@@ -1556,7 +1494,6 @@ impl<E: Engine> SysJit<E> {
     /// New epoch: the jump cache entries are no longer valid.
     fn new_epoch(&mut self) {
         self.cache.ids.clear();
-        self.cache.last_id = None;
         self.cache.stats.epochs += 1;
         if self.cache.next_id >= (1 << (32 - CTX_SHIFT)) - 1024 {
             let at = self.cache.at + area::JC as usize;
@@ -1573,8 +1510,6 @@ impl<E: Engine> SysJit<E> {
         }
         let mut any = false;
         let c = &mut self.cache;
-        self.dirty.sort_unstable();
-        self.dirty.dedup();
         for &page in &self.dirty {
             c.pending.retain(|p| p.pa >> 12 != page);
             if let Some(keys) = c.pages.remove(&page) {
@@ -1588,16 +1523,11 @@ impl<E: Engine> SysJit<E> {
                 any = true;
             }
         }
-        if any {
-            // Only the jump cache entries of the written pages go (ADR 0061):
-            // the regions of the other pages stay where they were, and the
-            // contexts, the translations remembered by the lookups and the
-            // software TLB do not depend on the code.
-            self.cache.stats.epochs_code += 1;
-            let m = self.engine.memory();
-            self.cache.clear_jc_pages(m, &self.dirty);
-        }
         self.dirty.clear();
+        if any {
+            self.cache.stats.epochs_code += 1;
+            self.new_epoch();
+        }
     }
 
     /// The translation regime of this run (ADR 0036). SCTLR, TCR or MAIR
@@ -1627,17 +1557,7 @@ impl<E: Engine> SysJit<E> {
             if let Some(mut ranges) = ranges {
                 ranges.sort_unstable();
                 ranges.dedup();
-                let pages: Vec<u64> = mmu
-                    .tlb()
-                    .invalidations_since(self.flushes)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|i| match i {
-                        Inval::Va(va) => Some(va & PAGE56),
-                        Inval::All => None,
-                    })
-                    .collect();
-                self.invalidate_ranges(&ranges, &pages);
+                self.invalidate_ranges(&ranges);
                 self.cache.stats.tlbi_partial += 1;
                 self.flushes = f;
             }
@@ -1688,45 +1608,6 @@ impl<E: Engine> SysJit<E> {
             self.ram_key = Some(key);
             self.ram = self.engine.host_address(ptr, len).map(|a| (base, a, len as u64));
         }
-    }
-
-    /// An entry into cold code that [`run`](Self::run) would only count
-    /// (ADR 0061): `pc`'s key is in the cold front ([`Cache::front`]) and
-    /// stays below the hot threshold. Then this counts it exactly as `run`
-    /// would (the same counters too) and returns true: the caller interprets
-    /// the block as after a run that returned [`Next::Cold`] with no steps.
-    /// Without the rest of a run: a key in the front has no variant, so no
-    /// jump cache entry can name it either, and nothing a run would bring
-    /// up to date first (written code pages, table bases, the clock, RAM)
-    /// changes what it does with it; the next run does it. TLBIs and changes
-    /// of SCTLR/TCR/MAIR since the last run, and cores in parallel (an abort
-    /// flag), take the whole run: what it remembers of them stays exact.
-    /// False: nothing done, call `run`.
-    pub fn enter_cold(&mut self, cpu: &Cpu, mmu: &Mmu) -> bool {
-        let threshold = self.cache.hot_threshold;
-        let s = &cpu.sys;
-        if threshold <= 1
-            || !cpu.pc.is_multiple_of(4)
-            || self.abort.is_some()
-            || mmu.tlb().flushes() != self.flushes
-            || self.common != Some((s.sctlr_el1, s.tcr_el1, s.mair_el1))
-        {
-            return false;
-        }
-        let key = (cpu.pc, flags(target(cpu, self.yields, self.parallel)));
-        let f = &mut self.cache.front[front_index(key)];
-        if f.key != key || f.seen + 1 >= threshold {
-            return false;
-        }
-        f.seen += 1;
-        let st = &mut self.cache.stats;
-        st.calls += 1;
-        st.lookups += 1;
-        st.look_cold += 1;
-        st.front_hits += 1;
-        st.run_cold += 1;
-        st.cold_entries += 1;
-        true
     }
 
     /// Executes translated blocks for at most `budget` steps (see the module
@@ -1800,8 +1681,8 @@ impl<E: Engine> SysJit<E> {
                 Some(l) => l,
                 None => self.cache.lookup(pc, fl, ctx, &regs, el, mmu, phys),
             };
-            let (w, pa) = match look {
-                Look::Hot(w, pa) => (w, pa),
+            let w = match look {
+                Look::Hot(w) => w,
                 Look::One => break Next::One,
                 Look::Cold => break Next::Cold,
                 Look::Translate(pa) => {
@@ -1818,7 +1699,7 @@ impl<E: Engine> SysJit<E> {
                             self.cache.stats.look_wait += 1;
                             break Next::Cold;
                         }
-                        Ok(c) => (jc_word(&c), pa),
+                        Ok(c) => jc_word(&c),
                         Err(n) => {
                             if n == Next::Cold {
                                 self.cache.stats.look_wait += 1;
@@ -1841,7 +1722,7 @@ impl<E: Engine> SysJit<E> {
             // The epoch may have changed (compilation, reset).
             let ctx = self.cache.ctx(fl);
             let m = self.engine.memory();
-            self.cache.install_jc(m, pc, ctx, w, pa);
+            self.cache.install_jc(m, pc, ctx, w);
             if !in_jit {
                 let mut s = JitState::from_cpu_sys(cpu);
                 s.ctx = ctx;
@@ -2322,11 +2203,6 @@ impl<E: Engine> SysJit<E> {
 /// does not know the engine).
 pub trait SysJitDyn {
     fn run(&mut self, cpu: &mut Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys, budget: u64) -> SysRun;
-    /// An entry into cold code counted without a run ([`SysJit::enter_cold`]):
-    /// true means what a run returning [`Next::Cold`] with no steps means.
-    fn enter_cold(&mut self, _cpu: &Cpu, _mmu: &Mmu) -> bool {
-        false
-    }
     fn stats(&self) -> SysJitStats;
     /// True if it counts the interpreter's instructions ([`SysJit::profile_step`]).
     fn profiling(&self) -> bool {
@@ -2357,9 +2233,6 @@ pub trait SysJitDyn {
 impl<E: Engine> SysJitDyn for SysJit<E> {
     fn run(&mut self, cpu: &mut Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys, budget: u64) -> SysRun {
         SysJit::run(self, cpu, mmu, phys, budget)
-    }
-    fn enter_cold(&mut self, cpu: &Cpu, mmu: &Mmu) -> bool {
-        SysJit::enter_cold(self, cpu, mmu)
     }
     fn stats(&self) -> SysJitStats {
         SysJit::stats(self)

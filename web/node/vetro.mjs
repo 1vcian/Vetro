@@ -1236,7 +1236,7 @@ export class Machine {
       'chains', 'chainCalls', 'exitInPage', 'exitCallOut', 'exitOut', 'exitRet', 'exitBr', 'exitBlr', 'exitLimit',
       'resolveHits', 'lookups', 'lookNew', 'lookCold', 'lookWait', 'lookOne', 'runCold', 'runOne', 'jcEvicts', 'jcCtx', 'mapEntries', 'frontHits',
       'ldEl0', 'stEl0', 'flushedEntries', 'flushedBase', 'tlbScanned',
-      ...['ld', 'st'].flatMap((k) => WHY.map((w) => `${k}${w}`)), 'jcCleared', 'jcTlbi', 'jcTlbiPage', 'coldEntries'];
+      ...['ld', 'st'].flatMap((k) => WHY.map((w) => `${k}${w}`))];
     const p = x.vetro_alloc(8 * names.length) >>> 0;
     const n = x.vetro_jit_stats(this.#vm, p, names.length);
     const v = new BigUint64Array(x.memory.buffer, p, names.length);

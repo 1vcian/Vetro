@@ -302,9 +302,6 @@ std::thread_local! {
     static CFG: core::cell::Cell<Option<(u32, usize, bool)>> = const { core::cell::Cell::new(None) };
     /// The engine's `shared_table` for the next runs instead of one by seed.
     static SHARED: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
-    /// Cold entries through `SysJit::enter_cold` before every run, as the
-    /// machine does (ADR 0061), instead of one choice by seed.
-    static COLD: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
 }
 
 impl CpuEnv for NoEnv {
@@ -566,7 +563,6 @@ fn run_jit_on<E: Engine>(
     let mut n = 0;
     let mut hits = 0;
     let mut interp = Next::Jit;
-    let cold = COLD.get().unwrap_or(seed % 5 != 4);
     loop {
         if n >= STEP_LIMIT {
             break;
@@ -575,20 +571,14 @@ fn run_jit_on<E: Engine>(
         if interp == Next::Jit && !cpu.sys.il && cpu.pc & 3 == 0 {
             let budget = (STEP_LIMIT - n).min(1 + rng.below(300));
             // The clock (sometimes not: an MRS of the counter exits to the interpreter).
-            let clock = rng.below(8) != 0;
-            // Like the machine (ADR 0061): cold code a run would only count.
-            if cold && jit.enter_cold(&cpu, &mmu) {
-                interp = Next::Cold;
-            } else {
-                if clock {
-                    jit.set_time(vetro_jit::Clock { div: DIV.get(), ..vetro_jit::Clock::new(n, CNTVOFF) });
-                }
-                let r = jit.run(&mut cpu, &mut mmu, &mut phys, budget);
-                n += r.steps;
-                interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
-                if r.steps > 0 {
-                    continue;
-                }
+            if rng.below(8) != 0 {
+                jit.set_time(vetro_jit::Clock { div: DIV.get(), ..vetro_jit::Clock::new(n, CNTVOFF) });
+            }
+            let r = jit.run(&mut cpu, &mut mmu, &mut phys, budget);
+            n += r.steps;
+            interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
+            if r.steps > 0 {
+                continue;
             }
         }
         let old = cpu.pc;
@@ -1604,108 +1594,6 @@ fn self_modifying_code_drops_the_hot_variant() {
         let (got, s) = run_jit(cpu.clone(), &ram, seed);
         assert_eq!(got, want, "seed {seed}: interpreter and JIT differ ({s:?})");
         assert!(s.jit_steps > 300 && s.invalidated_pages > 20, "seed {seed}: test too weak: {s:?}");
-    }
-}
-
-/// Cold entries without a run (ADR 0061): `SysJit::enter_cold` before every
-/// run, as the machine does, against runs alone, on the random programs.
-/// Same trace, and the same counts of everything a cold entry touches
-/// (lookups, cold front, compiled blocks and steps), so the same blocks
-/// become hot at the same entries. Fails if the fast path counts an entry
-/// the run would not (tried: without the threshold check), and the fast
-/// path is really taken.
-#[test]
-fn cold_entries_without_a_run_count_like_runs() {
-    let mut taken = 0;
-    for seed in 0..60 {
-        let (cpu, ram) = setup(seed);
-        let threshold = 2 + seed as u32 % 4;
-        let run = |cold: bool| {
-            CFG.set(Some((threshold, 1 + seed as usize % 3, false)));
-            COLD.set(Some(cold));
-            let r = run_jit(cpu.clone(), &ram, seed);
-            CFG.set(None);
-            COLD.set(None);
-            r
-        };
-        let (want, a) = run(false);
-        let (got, b) = run(true);
-        assert_eq!(got, want, "seed {seed}: traces differ");
-        let key = |s: &vetro_jit::SysJitStats| {
-            (s.jit_steps, s.blocks, s.lookups, s.look_new, s.look_cold, s.look_wait, s.look_one, s.front_hits)
-        };
-        assert_eq!(key(&b), key(&a), "seed {seed}: counts differ: {b:?} against {a:?}");
-        assert_eq!((b.calls, b.run_cold), (a.calls, a.run_cold), "seed {seed}");
-        taken += b.cold_entries;
-    }
-    assert!(taken > 500, "the fast path was hardly taken: {taken}");
-}
-
-/// A write to code empties only the jump cache entries of its page (ADR
-/// 0061). A loop calls `f1` and `f2`, whose PCs share a jump cache index
-/// (32 KiB apart), so `f2`'s entry pushes `f1`'s into the second way; then it
-/// rewrites `f1`'s first instruction (`add x0, x0, #1` and `#2` in turn).
-/// Every round must run the instruction just written: the entry of `f1` must
-/// go although it moved to the second way (red if the entry's page does not
-/// move with it, tried). The caller and `f2` keep their entries: far fewer
-/// resolves than with a new epoch at every write (red with `new_epoch` in
-/// `drain`, tried).
-#[test]
-fn code_writes_empty_only_their_jump_cache_entries() {
-    let seed = (0..100).find(|&s| setup(s).0.sys.el == 1).expect("a case at EL1");
-    let (mut cpu, mut ram) = setup(seed);
-    let f1 = START + 0x1200;
-    let mut put = |at: u64, ws: &[u32]| {
-        let o = (at - RAM_BASE) as usize;
-        for (k, w) in ws.iter().enumerate() {
-            ram[o + 4 * k..o + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
-        }
-    };
-    put(
-        START,
-        &[
-            0x94000480, // bl 0x1200 (f1)
-            0x9400247f, // bl 0x9200 (f2)
-            0xb90002b4, // str w20, [x21]
-            0x4a160294, // eor w20, w20, w22
-            0xd1000673, // sub x19, x19, #0x1
-            0xb5ffff73, // cbnz x19, 0x0
-            0x14000000, // b .
-        ],
-    );
-    put(
-        f1,
-        &[
-            0x91000400, // add x0, x0, #0x1 (rewritten)
-            0xd65f03c0, // ret
-        ],
-    );
-    put(
-        f1 + 0x8000,
-        &[
-            0x91000421, // add x1, x1, #0x1
-            0xd65f03c0, // ret
-        ],
-    );
-    cpu.sys.sctlr_el1 &= !(sctlr::A | sctlr::SA);
-    cpu.pc = START;
-    cpu.x[0] = 0;
-    cpu.x[1] = 0;
-    cpu.x[19] = 200;
-    cpu.x[20] = 0x91000800; // add x0, x0, #0x2
-    cpu.x[21] = f1;
-    cpu.x[22] = 0x91000400 ^ 0x91000800;
-    let want = run_interp(cpu.clone(), ram.clone());
-    assert_eq!(want.cpu.x[19], 0, "the loop must finish");
-    assert_eq!((want.cpu.x[0], want.cpu.x[1]), (100 + 2 * 100, 200), "the rewritten instruction runs");
-    for seed in 0..24 {
-        CFG.set(Some((1, 1 + seed as usize % 3, true)));
-        let (got, s) = run_jit(cpu.clone(), &ram, seed);
-        CFG.set(None);
-        assert_eq!(got, want, "seed {seed}: interpreter and JIT differ ({s:?})");
-        assert!(s.jit_steps > 1000 && s.jc_cleared > 150, "seed {seed}: test too weak: {s:?}");
-        // About 1.5 resolve hits a round; 3 with a new epoch at every write.
-        assert!(s.resolve_hits < 2 * 200, "seed {seed}: entries of unwritten pages lost: {s:?}");
     }
 }
 
