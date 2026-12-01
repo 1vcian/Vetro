@@ -74,6 +74,21 @@ pub fn parse_version(text: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
+/// `bin --version`, retried while Linux says the file is busy: a script just
+/// written (the tests' stand-ins) can't be executed while another thread's
+/// fork still holds its write descriptor (ETXTBSY, seen in CI).
+fn version_output(bin: &Path) -> Option<std::process::Output> {
+    for _ in 0..100 {
+        match Command::new(bin).arg("--version").stdin(Stdio::null()).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            r => return r.ok(),
+        }
+    }
+    None
+}
+
 /// Why `bin` can't be the oracle: `Some(reason)` if it reports a version
 /// older than [`MIN_VERSION`]. A binary whose version can't be read (the Docker
 /// wrappers, which aren't probed so as not to start a container) is accepted:
@@ -82,7 +97,7 @@ pub fn too_old(bin: &Path) -> Option<String> {
     if bin.file_name().is_some_and(|n| n.to_string_lossy().contains("docker")) {
         return None;
     }
-    let out = Command::new(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let out = version_output(bin)?;
     let (major, minor) = parse_version(&String::from_utf8_lossy(&out.stdout))?;
     ((major, minor) < MIN_VERSION).then(|| {
         format!(

@@ -90,6 +90,21 @@ pub fn parse_qemu_version(text: &str) -> Option<(u32, u32)> {
     Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
+/// `bin --version`, retried while Linux says the file is busy: a script just
+/// written (the tests' stand-ins) can't be executed while another thread's
+/// fork still holds its write descriptor (ETXTBSY, seen in CI).
+fn version_output(bin: &Path) -> Option<std::process::Output> {
+    for _ in 0..100 {
+        match Command::new(bin).arg("--version").stdin(Stdio::null()).output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            r => return r.ok(),
+        }
+    }
+    None
+}
+
 /// `Some(reason)` if `bin --version` reports a release older than
 /// [`QEMU_MIN_VERSION`]. Unreadable versions are accepted, and the Docker
 /// wrappers (pinned image, Debian trixie's QEMU 10.0) aren't probed, so as not
@@ -98,7 +113,7 @@ pub fn qemu_too_old(bin: &Path) -> Option<String> {
     if bin.file_name().is_some_and(|n| n.to_string_lossy().contains("docker")) {
         return None;
     }
-    let out = Command::new(bin).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let out = version_output(bin)?;
     let (major, minor) = parse_qemu_version(&String::from_utf8_lossy(&out.stdout))?;
     ((major, minor) < QEMU_MIN_VERSION).then(|| {
         format!(
@@ -423,6 +438,28 @@ mod tests {
         assert_eq!(qemu_too_old(&fake("qemu-ci", "QEMU emulator version 8.2.2")), None);
         assert_eq!(qemu_too_old(&fake("qemu-vm", "QEMU emulator version 10.0.0")), None);
         assert_eq!(qemu_too_old(&fake("qemu-odd", "no version here")), None);
+    }
+
+    #[test]
+    fn reads_the_version_of_a_script_still_open_for_writing() {
+        // Linux refuses to exec a file someone holds open for writing
+        // (ETXTBSY): what a parallel test's fork does for a moment. The probe
+        // waits for it instead of taking the version as unreadable.
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("vetro-busy-qemu-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("qemu-busy");
+        let mut f = std::fs::File::create(&p).unwrap();
+        f.write_all(b"#!/bin/sh\nprintf 'QEMU emulator version 6.2.0\\n'\n").unwrap();
+        f.flush().unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let held = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(f);
+        });
+        assert!(qemu_too_old(&p).is_some_and(|why| why.contains("QEMU 6.2")));
+        held.join().unwrap();
     }
 
     #[test]
