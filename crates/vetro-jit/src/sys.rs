@@ -1454,8 +1454,13 @@ impl<E: Engine> SysJit<E> {
             }
         };
         let mut scanned = [false; 2];
+        // A group holds pages of its half only (bit 55, inside RANGE).
+        let halves = [ranges.iter().any(|&r| half(r) == 0), ranges.iter().any(|&r| half(r) == 1)];
         for (g, group) in self.cache.groups.iter().enumerate() {
             let el = g / 2;
+            if !halves[g % 2] {
+                continue;
+            }
             if group.overflow {
                 if !scanned[el] {
                     scanned[el] = true;
