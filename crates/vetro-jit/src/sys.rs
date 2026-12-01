@@ -277,6 +277,8 @@ pub struct SysJitStats {
     /// those, by a change of table base (another process).
     pub flushed_entries: u64,
     pub flushed_base: u64,
+    /// Software TLB entries looked at by flushes and range TLBIs.
+    pub tlb_scanned: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -394,27 +396,39 @@ fn half(va: u64) -> u8 {
 
 /// Software TLB entries filled for one (EL, half of the address space),
 /// with the table base they were filled under.
-#[derive(Default)]
 struct TlbGroup {
     key: Option<u64>,
-    /// Offsets in the engine's memory of the entries filled.
+    /// Offsets in the engine's memory of the entries filled, each once.
     filled: Vec<u32>,
+    /// Which slots (all the tables, [`area::TLB_TABLES`]) are in `filled`.
+    listed: Vec<u64>,
     /// Too many to track: flush by scanning.
     overflow: bool,
+}
+
+impl Default for TlbGroup {
+    fn default() -> Self {
+        let bits = (area::TLB_TABLES * area::TLB_ENTRIES) as usize;
+        TlbGroup { key: None, filled: Vec::new(), listed: vec![0; bits.div_ceil(64)], overflow: false }
+    }
 }
 
 impl TlbGroup {
     /// Entries tracked at most before flushing by scanning.
     const MAX: usize = 4096;
 
-    fn note(&mut self, e: u32) {
-        if self.overflow {
+    /// Lists the entry at offset `e`, slot `i` of all the tables (ADR 0060:
+    /// once, so that the list is bounded by the slots, not by the fills).
+    fn note(&mut self, e: u32, i: usize) {
+        if self.overflow || self.listed[i / 64] >> (i % 64) & 1 != 0 {
             return;
         }
         if self.filled.len() >= Self::MAX {
             self.overflow = true;
             self.filled = Vec::new();
+            self.listed.fill(0);
         } else {
+            self.listed[i / 64] |= 1 << (i % 64);
             self.filled.push(e);
         }
     }
@@ -1055,12 +1069,14 @@ impl<M> SysHost<'_, M> {
                 if t == area::tlb(el, write) {
                     let e2 = at + area::tlb2(el, write) as usize + idx;
                     mem.copy_within(e..e + 16, e2);
-                    self.cache.groups[(el * 2 + half(old)) as usize].note(e2 as u32);
+                    self.cache.groups[(el * 2 + half(old)) as usize]
+                        .note(e2 as u32, (e2 - at - area::TLB as usize) / 16);
                 }
             }
             mem[e..e + 8].copy_from_slice(&vpage.to_le_bytes());
             mem[e + 8..e + 16].copy_from_slice(&host.wrapping_sub(vpage).to_le_bytes());
-            self.cache.groups[(el * 2 + half(va)) as usize].note(e as u32);
+            self.cache.groups[(el * 2 + half(va)) as usize]
+                .note(e as u32, (e - at - area::TLB as usize) / 16);
         }
         self.cache.stats.tlb_fills += 1;
     }
@@ -1367,6 +1383,7 @@ impl<E: Engine> SysJit<E> {
         let group = &mut self.cache.groups[g];
         let victims = &mut self.cache.victims;
         let mut n = 0u64;
+        let mut scanned = 0u64;
         let m = self.engine.memory();
         let is_write = |e: usize| ((e - at - area::TLB as usize) / area::TLB_SIZE as usize) & 1 == 1;
         let invalid = area::TLB_INVALID.to_le_bytes();
@@ -1377,6 +1394,7 @@ impl<E: Engine> SysJit<E> {
                     continue;
                 }
                 for t in [area::tlb(el, write), area::tlb_u(el, write), area::tlb2(el, write)] {
+                    scanned += area::TLB_ENTRIES as u64;
                     for i in 0..area::TLB_ENTRIES as usize {
                         let e = at + t as usize + i * 16;
                         let tag = state::read_u64(m, e, 0);
@@ -1392,22 +1410,27 @@ impl<E: Engine> SysJit<E> {
             group.overflow = writes_only;
             group.filled.clear();
         } else {
-            group.filled.retain(|&e| {
+            let TlbGroup { filled, listed, .. } = group;
+            scanned += filled.len() as u64;
+            filled.retain(|&e| {
                 let e = e as usize;
                 if writes_only && !is_write(e) {
                     true
                 } else {
+                    let i = (e - at - area::TLB as usize) / 16;
                     let tag = state::read_u64(m, e, 0);
                     if tag != area::TLB_INVALID {
-                        victims[(e - at - area::TLB as usize) / 16] = tag;
+                        victims[i] = tag;
                         n += 1;
                     }
                     m[e..e + 8].copy_from_slice(&invalid);
+                    listed[i / 64] &= !(1 << (i % 64));
                     false
                 }
             });
         }
         self.cache.stats.flushed_entries += n;
+        self.cache.stats.tlb_scanned += scanned;
         n
     }
 
@@ -1422,6 +1445,7 @@ impl<E: Engine> SysJit<E> {
         // Every valid entry is in the list of the group that filled it, unless
         // that group lost count: then the tables of its EL are scanned.
         let mut check = |m: &mut [u8], e: usize| {
+            self.cache.stats.tlb_scanned += 1;
             let tag = state::read_u64(m, e, 0);
             if tag != area::TLB_INVALID && hit(tag) {
                 m[e..e + 8].copy_from_slice(&area::TLB_INVALID.to_le_bytes());

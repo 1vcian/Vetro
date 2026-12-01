@@ -247,7 +247,7 @@ async function main() {
         `yields ${j.yields}, resets ${j.resets}` + (j.evictions !== undefined ? `, evictions ${j.evictions} (${j.evictedModules} modules), regime switches ${j.regimeSwitches}, memo ${j.memoHits}` : '') +
         (j.dispatches ? `, region calls ${j.dispatches} (${(j.jitSteps / j.dispatches).toFixed(1)} instructions each)` : '') +
         (j.ldCold !== undefined ? `\n   host ld why: ${why(j, 'ld')}; el0 ${j.ldEl0}\n   host st why: ${why(j, 'st')}; el0 ${j.stEl0}; ` +
-          `TLB fills ${j.tlbFills}, flushes ${j.tlbFlushes}, entries flushed ${j.flushedEntries} (base switch ${j.flushedBase}), base switches ${j.baseSwitches}` : '') : ''));
+          `TLB fills ${j.tlbFills}, flushes ${j.tlbFlushes}, entries flushed ${j.flushedEntries} (base switch ${j.flushedBase}), looked at ${j.tlbScanned}, base switches ${j.baseSwitches}` : '') : ''));
     mark = now;
     return p;
   };
