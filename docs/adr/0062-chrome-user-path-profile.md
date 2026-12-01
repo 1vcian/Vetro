@@ -96,7 +96,13 @@ The prebuilt snapshots the owner republished on 2026-12-01 at 14:37 UTC
 (same keys, made by `tools/aosp/prebuilt-chrome.mjs`, whose page runs the
 setup and sets the mark before the final save) carry the mark: in the A/B
 below adb is ready 8.5–9.5 s after the machine (15 s in one outlier),
-against 35–42 s before. Nothing more is needed in the page. The Node tool
+against 35–42 s before. `tests/web/android-chrome.mjs` (prebuilt run) with
+the republished snapshot, main and this branch, both exit 0: ready 18.0 /
+18.1 s after the page opened, adb 27.0 / 27.0 s (setup skipped; 61.6 s with
+the old snapshot), the test APK installed and opened in 51.4 / 51.7 s
+(58.8 s before), taps after the second start 603 / 589 ms, the WebView page
+drawn 111.5 / 117.7 s after its install started. Nothing more is needed in
+the page. The Node tool
 (`tools/aosp/prebuilt-snapshot.mjs`, SwiftShader path) ran the same
 commands but never set the mark; it now takes the list from
 `adbSetupCommands` (web/node/android.mjs), shared with the page's Worker,
