@@ -827,15 +827,21 @@ fn tlb_fast_paths(f: &mut Func, el: u8, write: bool, bytes: u32, va: u32, e: u32
     // e = state + area::tlb_slot(va) * 16; hit if tag == va & (!0xfff | (n - 1))
     tlb_offset(f, va);
     f.local_get(0).op(op::I32_ADD).local_tee(e).i64_load(tlb);
-    f.local_get(va).i64_const((!0xfffu64 | (bytes as u64 - 1)) as i64).op(op::I64_AND);
-    f.op(op::I64_EQ).if_(BLOCK_EMPTY);
-    f.local_get(e).i64_load(tlb + 8).local_get(va).op(op::I64_ADD).op(op::I32_WRAP_I64);
-    if write {
-        f.local_get(2).i64_store_n(bytes, 0).i32_const(0);
-    } else {
-        f.i64_load_n(bytes, 0).i32_const(0);
+    // The aligned table, then its second way (ADR 0060).
+    for (k, t) in [tlb, area::tlb2(el, write)].into_iter().enumerate() {
+        if k > 0 {
+            f.local_get(e).i64_load(t);
+        }
+        f.local_get(va).i64_const((!0xfffu64 | (bytes as u64 - 1)) as i64).op(op::I64_AND);
+        f.op(op::I64_EQ).if_(BLOCK_EMPTY);
+        f.local_get(e).i64_load(t + 8).local_get(va).op(op::I64_ADD).op(op::I32_WRAP_I64);
+        if write {
+            f.local_get(2).i64_store_n(bytes, 0).i32_const(0);
+        } else {
+            f.i64_load_n(bytes, 0).i32_const(0);
+        }
+        f.op(op::RETURN).end();
     }
-    f.op(op::RETURN).end();
     if bytes > 1 {
         // Unaligned: TLB of the unaligned accesses, if it does not
         // cross into the next page.

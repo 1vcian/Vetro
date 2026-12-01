@@ -651,7 +651,8 @@ impl<M> Cache<M> {
             missed: None,
             at,
             stats: SysJitStats::default(),
-            victims: vec![area::TLB_INVALID; 8 * area::TLB_ENTRIES as usize].into_boxed_slice(),
+            victims: vec![area::TLB_INVALID; area::TLB_TABLES as usize * area::TLB_ENTRIES as usize]
+                .into_boxed_slice(),
         }
     }
 
@@ -1013,7 +1014,8 @@ impl<M> SysHost<'_, M> {
         let e = self.cache.at + area::tlb(el, write) as usize + idx;
         let tag = state::read_u64(mem, e, 0);
         let victim = self.cache.victims[(e - self.cache.at - area::TLB as usize) / 16];
-        if tag == vpage {
+        let e2 = self.cache.at + area::tlb2(el, write) as usize + idx;
+        if tag == vpage || state::read_u64(mem, e2, 0) == vpage {
             Why::Present
         } else if tag == area::TLB_INVALID {
             if victim == vpage { Why::Flushed } else { Why::Cold }
@@ -1042,16 +1044,23 @@ impl<M> SysHost<'_, M> {
         let vpage = va & !0xfff;
         let idx = area::tlb_slot(va) * 16;
         let tables = [Some(area::tlb(el, write)), (!aligned).then(|| area::tlb_u(el, write))];
-        let g = &mut self.cache.groups[(el * 2 + half(va)) as usize];
+        let at = self.cache.at;
         for t in tables.into_iter().flatten() {
-            let e = self.cache.at + t as usize + idx;
+            let e = at + t as usize + idx;
             let old = state::read_u64(mem, e, 0);
             if old != area::TLB_INVALID && old != vpage {
-                self.cache.victims[(e - self.cache.at - area::TLB as usize) / 16] = old;
+                self.cache.victims[(e - at - area::TLB as usize) / 16] = old;
+                // The aligned tables' second way keeps the entry pushed out
+                // (ADR 0060), listed in the group of its own half.
+                if t == area::tlb(el, write) {
+                    let e2 = at + area::tlb2(el, write) as usize + idx;
+                    mem.copy_within(e..e + 16, e2);
+                    self.cache.groups[(el * 2 + half(old)) as usize].note(e2 as u32);
+                }
             }
             mem[e..e + 8].copy_from_slice(&vpage.to_le_bytes());
             mem[e + 8..e + 16].copy_from_slice(&host.wrapping_sub(vpage).to_le_bytes());
-            g.note(e as u32);
+            self.cache.groups[(el * 2 + half(va)) as usize].note(e as u32);
         }
         self.cache.stats.tlb_fills += 1;
     }
@@ -1329,7 +1338,7 @@ impl<E: Engine> SysJit<E> {
         let at = self.cache.at;
         let m = self.engine.memory();
         m[at..at + area::SIZE as usize].fill(0);
-        for i in 0..8 * area::TLB_ENTRIES as usize {
+        for i in 0..(area::TLB_TABLES * area::TLB_ENTRIES) as usize {
             let e = at + area::TLB as usize + i * 16;
             m[e..e + 8].copy_from_slice(&area::TLB_INVALID.to_le_bytes());
         }
@@ -1367,7 +1376,7 @@ impl<E: Engine> SysJit<E> {
                 if writes_only && !write {
                     continue;
                 }
-                for t in [area::tlb(el, write), area::tlb_u(el, write)] {
+                for t in [area::tlb(el, write), area::tlb_u(el, write), area::tlb2(el, write)] {
                     for i in 0..area::TLB_ENTRIES as usize {
                         let e = at + t as usize + i * 16;
                         let tag = state::read_u64(m, e, 0);
@@ -1427,7 +1436,11 @@ impl<E: Engine> SysJit<E> {
                 if !scanned[el] {
                     scanned[el] = true;
                     for write in [false, true] {
-                        for t in [area::tlb(el as u8, write), area::tlb_u(el as u8, write)] {
+                        for t in [
+                            area::tlb(el as u8, write),
+                            area::tlb_u(el as u8, write),
+                            area::tlb2(el as u8, write),
+                        ] {
                             for i in 0..area::TLB_ENTRIES as usize {
                                 check(m, at + t as usize + i * 16);
                             }

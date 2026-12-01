@@ -38,7 +38,7 @@ pub fn memory_import() -> vetro_jit::wasm::MemoryImport {
 /// True in the threads build (atomics and a shared memory).
 pub const THREADS: bool = cfg!(target_feature = "atomics");
 
-pub const SHARED_LEN: usize = 512 * 1024;
+pub const SHARED_LEN: usize = 1024 * 1024;
 
 #[repr(C, align(16))]
 struct Shared([u8; SHARED_LEN]);

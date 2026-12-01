@@ -165,12 +165,15 @@ pub mod area {
     pub const TLB: u32 = JC + JC_ENTRIES * 16;
     pub const TLB_ENTRIES: u32 = 2048;
     pub const TLB_SIZE: u32 = TLB_ENTRIES * 16;
+    /// Tables: aligned ([`tlb`]), unaligned ([`tlb_u`]), second way of the
+    /// aligned ones ([`tlb2`]), 4 each.
+    pub const TLB_TABLES: u32 = 12;
     /// Tag that matches no access (bit 11 set).
     pub const TLB_INVALID: u64 = 0x800;
     /// The clock of several cores (ADR 0042): u64 divisor (the counter is
     /// that of `instructions / div`; written by the host before every
     /// dispatcher run with `time_ok` 1 or 2) ...
-    pub const TIME_DIV: u32 = TLB + 8 * TLB_SIZE;
+    pub const TIME_DIV: u32 = TLB + TLB_TABLES * TLB_SIZE;
     /// ... and, with `time_ok` 2 (cores in parallel, `time_base` = the address
     /// of the shared clock), the steps of this dispatcher run the regions
     /// already added to the shared clock (u64, zeroed by the host).
@@ -184,9 +187,8 @@ pub mod area {
     /// `NEXT` exits of the regions by kind (`translate::Exit`, u64 each, ADR
     /// 0049), with `SysJitConfig::names`.
     pub const EXITS: u32 = CHAIN_CALLS + 8;
-    /// Total bytes of the area: 4 tables for aligned accesses and 4 for
-    /// unaligned ones ([`tlb_u`]), the clock of several cores, the chain and
-    /// exit counters.
+    /// Total bytes of the area: the software TLB tables, the clock of several
+    /// cores, the chain and exit counters.
     pub const SIZE: u32 = EXITS + 8 * 8;
 
     /// The page number folded onto itself (ADR 0060): pages `TLB_ENTRIES`
@@ -202,6 +204,13 @@ pub mod area {
     /// Offset of the table for level `el` and the access kind.
     pub const fn tlb(el: u8, write: bool) -> u32 {
         TLB + (el as u32 * 2 + write as u32) * TLB_SIZE
+    }
+
+    /// The second way of [`tlb`] (ADR 0060): the entry a fill pushed out of
+    /// the slot, looked at by the runtime's paths (`rt.ld<el>_<n>`, ...)
+    /// after a miss in [`tlb`]; same index and format.
+    pub const fn tlb2(el: u8, write: bool) -> u32 {
+        TLB + (8 + el as u32 * 2 + write as u32) * TLB_SIZE
     }
 
     /// Like [`tlb`], for unaligned accesses within a page (ADR

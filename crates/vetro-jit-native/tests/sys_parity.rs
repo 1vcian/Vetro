@@ -899,6 +899,145 @@ fn dc_zva_inline_only_on_normal_pages() {
     assert!(checked[0] > 0 && checked[1] > 0, "no suitable case: {checked:?}");
 }
 
+/// The second way of the aligned software TLB (ADR 0060): two virtual
+/// pages that share a slot (here the same page with and without a TBI tag,
+/// as Android's tagged heap pointers and their untagged uses) alternate in a
+/// loop that gets compiled; after the first fills neither reaches the host.
+/// Same trace as the interpreter. Without the second way every iteration
+/// fills the slot again for the other page (red, tried).
+#[test]
+fn second_tlb_way_keeps_both_pages_of_a_slot() {
+    let l3 = TABLES + 0x2000;
+    let pte = |ram: &[u8], i: u64| {
+        let o = (l3 + 8 * i - RAM_BASE) as usize;
+        u64::from_le_bytes(ram[o..o + 8].try_into().unwrap())
+    };
+    let prog = [
+        0xf9400024u32, // top: ldr x4, [x1]
+        0xf9400045,    // ldr x5, [x2]
+        0xf9000124,    // str x4, [x9]
+        0xf9000145,    // str x5, [x10]
+        0x8b0400e7,    // add x7, x7, x4
+        0xd1000673,    // sub x19, x19, #0x1
+        0xb5ffff53,    // cbnz x19, top
+        0x14000000,    // b .
+    ];
+    const ROUNDS: u64 = 200;
+    const TAG: u64 = 0xb4 << 56;
+    let mut checked = 0;
+    for seed in 0..400 {
+        let (mut cpu, mut ram) = setup(seed);
+        if cpu.sys.el != 1 {
+            continue;
+        }
+        let normal = |d: u64| d & 3 == VALID_PAGE && d & (1 << 2) == ATTR_NORMAL && d & (0b10 << 6) == 0;
+        let Some(i) = (1..511).find(|&i| normal(pte(&ram, i))) else { continue };
+        let page = DATA + i * 0x1000;
+        let o = (START - RAM_BASE) as usize;
+        for (k, w) in prog.iter().enumerate() {
+            ram[o + 4 * k..o + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        cpu.pc = START;
+        cpu.x[19] = ROUNDS;
+        // TCR_EL1.TBI0: the top byte of TTBR0 addresses is ignored.
+        cpu.sys.tcr_el1 |= 1 << 37;
+        (cpu.x[1], cpu.x[2]) = (page + 0x10, TAG | (page + 0x18));
+        (cpu.x[9], cpu.x[10]) = (TAG | (page + 0x20), page + 0x28);
+        let want = run_interp(cpu.clone(), ram.clone());
+        assert_eq!(want.cpu.x[19], 0, "seed {seed}: the loop must finish");
+        assert!(want.events.is_empty(), "seed {seed}: no faults expected: {:?}", want.events);
+        let (got, s) = run_jit(cpu, &ram, seed);
+        assert_eq!(got, want, "seed {seed}");
+        assert!(s.jit_steps > 500, "seed {seed}: not run in regions: {s:?}");
+        assert!(
+            s.host_lds + s.host_sts < 32,
+            "seed {seed}: a page of the slot through the host: {} + {} (why {:?} {:?})",
+            s.host_lds,
+            s.host_sts,
+            s.ld_why,
+            s.st_why
+        );
+        checked += 1;
+        if checked == 8 {
+            break;
+        }
+    }
+    assert!(checked > 0, "no suitable case");
+}
+
+/// A TLBI by VA forgets the second way too (ADR 0060): the loop leaves one
+/// alias of a page in the slot and the other in its second way, then the
+/// kernel maps the page elsewhere and invalidates it; both aliases must
+/// read the new page. Red if a fill does not list the entry it moves into
+/// the second way (tried): the range TLBI goes through those lists.
+#[test]
+fn tlbi_forgets_the_second_tlb_way() {
+    let l3 = TABLES + 0x2000;
+    let pte = |ram: &[u8], i: u64| {
+        let o = (l3 + 8 * i - RAM_BASE) as usize;
+        u64::from_le_bytes(ram[o..o + 8].try_into().unwrap())
+    };
+    let prog = [
+        0xf9400024u32, // top: ldr x4, [x1]
+        0xf9400045,    // ldr x5, [x2]
+        0xd1000673,    // sub x19, x19, #0x1
+        0xb5ffffb3,    // cbnz x19, top
+        0xf900018b,    // str x11, [x12]
+        0xd5033b9f,    // dsb ish
+        0xd508872d,    // tlbi vae1, x13
+        0xd5033b9f,    // dsb ish
+        0xd5033fdf,    // isb
+        0xf9400026,    // ldr x6, [x1]
+        0xf9400048,    // ldr x8, [x2]
+        0x14000000,    // b .
+    ];
+    const TAG: u64 = 0xb4 << 56;
+    let mut checked = 0;
+    for seed in 0..400 {
+        let (mut cpu, mut ram) = setup(seed);
+        if cpu.sys.el != 1 {
+            continue;
+        }
+        let normal = |d: u64| d & 3 == VALID_PAGE && d & (1 << 2) == ATTR_NORMAL && d & (0b10 << 6) == 0;
+        let Some(i) = (1..511).find(|&i| normal(pte(&ram, i))) else { continue };
+        let Some(j) = (i + 1..511).find(|&j| normal(pte(&ram, j))) else { continue };
+        let (page, other) = (DATA + i * 0x1000, DATA + j * 0x1000);
+        for (pa, v) in [(page + 0x10, 0x1111u64), (other + 0x10, 0x2222)] {
+            let o = (pa - RAM_BASE) as usize;
+            ram[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let o = (START - RAM_BASE) as usize;
+        for (k, w) in prog.iter().enumerate() {
+            ram[o + 4 * k..o + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        // The tables writable at EL1: a 2 MiB block over them (L2[2]).
+        let block = (TABLES & !0x1f_ffff) | VALID_BLOCK | AF | SH_INNER | AP_RW_EL1 | ATTR_NORMAL;
+        let l2 = TABLES + 0x1000;
+        let at = (l2 + 16 - RAM_BASE) as usize;
+        ram[at..at + 8].copy_from_slice(&block.to_le_bytes());
+        cpu.pc = START;
+        cpu.x[19] = 100;
+        cpu.sys.tcr_el1 |= 1 << 37;
+        (cpu.x[1], cpu.x[2]) = (page + 0x10, TAG | (page + 0x10));
+        cpu.x[11] = (pte(&ram, i) & !0xffff_ffff_f000) | other;
+        cpu.x[12] = l3 + 8 * i;
+        cpu.x[13] = page >> 12;
+        let want = run_interp(cpu.clone(), ram.clone());
+        assert!(want.events.is_empty(), "seed {seed}: no faults expected: {:?}", want.events);
+        assert_eq!(want.cpu.x[4], 0x1111, "seed {seed}: the old mapping");
+        assert_eq!(want.cpu.x[6], 0x2222, "seed {seed}: the new mapping");
+        assert_eq!(want.cpu.x[8], want.cpu.x[6], "seed {seed}");
+        let (got, s) = run_jit(cpu, &ram, seed);
+        assert_eq!(got, want, "seed {seed}");
+        assert!(s.jit_steps > 200, "seed {seed}: not run in regions: {s:?}");
+        checked += 1;
+        if checked == 8 {
+            break;
+        }
+    }
+    assert!(checked > 0, "no suitable case");
+}
+
 /// Inline pairs and Qs (ADR 0049): LDP/STP of W and X registers, LDR/STR Q
 /// and LDP/STP Q at the end of a Normal page followed by an unmapped one (the
 /// pair or Q inside the page, or straddling it: the second half faults), and
