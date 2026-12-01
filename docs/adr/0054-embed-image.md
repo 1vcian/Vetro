@@ -134,8 +134,22 @@ The home draws the wallpaper (194 colours on the 16-pixel grid, the page
 needs 40) and `isHome` matches it. An APK installed with adb, opened and
 pinned (`am task lock`): `mLockTaskModeState=PINNED`, Home ignored while
 pinned. The idle difference is within run-to-run noise (the embed run's
-window had the sampler at 3.8%). Still to measure: the `phone-light`
-app-only snapshot in Chrome with `manifest=` (the `android-snapshot` job).
+window had the sampler at 3.8%).
+
+Build `debaed5` (patch 0002, `ro.vetro.image=embed`; incremental on the VM:
+17 min; super.img 1483.9 MB, the same size), same machine and procedure:
+SystemUI draws `NavigationBar0` (navigationBars inset 72 px at the bottom,
+`navigation_mode` 0, Back/Home/Recents on the screenshot). An APK opened,
+then the bar's Back tapped (`input tap`): the home is resumed again; Home
+likewise. Pinned with `am task lock`: `mLockTaskModeState=PINNED`, Back and
+Home tapped on the bar leave the app in front. `boot_completed` 408 s, home
+focused 479 s, idle 90.2%. RAM used 887 MiB (PSS 965 MiB): the difference
+from the first embed build is microG's main process (94 MiB PSS against 39
+in both earlier runs; it was working in this window), the rest is the same
+within a few MiB (systemui 152 MiB, its navigation bar included). One run
+per image: RAM gains need repeated runs before they are quoted more
+precisely than "~70 MiB". Still to measure: the `phone-light` app-only
+snapshot in Chrome with `manifest=` (the `android-snapshot` job).
 
 ## Consequences
 - A third image line to build and publish per AOSP change, used only by
