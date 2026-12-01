@@ -50,8 +50,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           architecture: ${{ matrix.arch }}
@@ -125,7 +125,7 @@ jobs:
           test "$(session https://1vcian.me)" = 200
           test "$(session https://evil.example)" = 403
           kill $! || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.file }}
           path: ${{ matrix.file }}
@@ -138,12 +138,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: The tag is the program's version
         run: |
           version=$(python3 -c "import sys; sys.path.insert(0, 'relay/py'); import vetro_connect; print(vetro_connect.__version__)")
           test "$GITHUB_REF_NAME" = "connect-v$version" || { echo "tag $GITHUB_REF_NAME, but the program is version $version" >&2; exit 1; }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           path: out
           merge-multiple: true

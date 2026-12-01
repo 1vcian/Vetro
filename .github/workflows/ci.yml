@@ -30,7 +30,7 @@ jobs:
       site: ${{ steps.f.outputs.site }}
       relay: ${{ steps.f.outputs.relay }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - id: f
@@ -46,7 +46,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: QEMU oracle
@@ -61,7 +61,7 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -76,7 +76,7 @@ jobs:
     env:
       VETRO_REQUIRE_GUEST_BINS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - name: QEMU oracle
@@ -119,21 +119,21 @@ jobs:
       # (tests/boot/tests/analysis.rs, tools/analysis/check.sh, ADR 0016).
       VETRO_REQUIRE_ANALYSIS_TOOLS: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       # qemu-user: syscall oracle in the introspection test (ADR 0027).
       - name: QEMU oracle (system and user)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-user
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: target/guest-kernel
           key: guest-kernel-${{ hashFiles('guest/kernel/config/**', 'guest/kernel/initramfs/**', 'guest/kernel/kselftest/**', 'tools/guest-kernel/**', 'tools/guest-bins/**') }}
       # Guest binaries (static BusyBox, test programs): built by the kernel
       # build, but the introspection test also reads them when the kernel
       # comes from the cache, so they get their own cache entry.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: target/guest-bins
           key: guest-bins-${{ hashFiles('tools/guest-bins/**', 'tests/linux/c/**') }}
@@ -168,7 +168,7 @@ jobs:
       # the interpreter and with the JIT. Same instructions and same log
       # as the native interpreter; the step fails if the JIT in V8 is slower
       # than the native interpreter measured here (M4 threshold, ADR 0012).
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Boot in WebAssembly (Node), with the JIT, and timings
@@ -198,7 +198,7 @@ jobs:
     if: needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build and start
         working-directory: relay
         run: |
@@ -225,16 +225,16 @@ jobs:
     if: always() && !failure() && !cancelled() && needs.changes.outputs.site == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@v5
         with:
           path: target/guest-kernel
           key: guest-kernel-${{ hashFiles('guest/kernel/config/**', 'guest/kernel/initramfs/**', 'guest/kernel/kselftest/**', 'tools/guest-kernel/**', 'tools/guest-bins/**') }}
           fail-on-cache-miss: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - name: Site
@@ -256,7 +256,7 @@ jobs:
             echo "::error title=$f::$(grep -vE '^\s*$' "$f" | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           done
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: target/pages
 
@@ -274,8 +274,8 @@ jobs:
       group: pages
       cancel-in-progress: false
     steps:
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
         with:
           enablement: true
       - id: deploy
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

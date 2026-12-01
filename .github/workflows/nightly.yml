@@ -25,7 +25,7 @@ jobs:
     if: github.event_name != 'push' && github.event.schedule != '0 4 * * 0'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-user
       - uses: Swatinem/rust-cache@v2
@@ -52,10 +52,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
@@ -89,7 +89,7 @@ jobs:
         run: |
           [ -s android.log ] && echo "::error title=android.log::$(grep -vE '^\s*$' android.log | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: android-screens
           path: |
@@ -117,10 +117,10 @@ jobs:
     # they were cancelled (which step: the notices below, also when cancelled).
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
@@ -145,7 +145,7 @@ jobs:
         run: |
           [ -s android-online.log ] && echo "::error title=android-online.log (${{ matrix.gateway }})::$(grep -vE '^\s*$' android-online.log | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: android-online-${{ matrix.gateway }}
           path: |
@@ -175,10 +175,10 @@ jobs:
           - name: default
             query: ""
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
@@ -202,7 +202,7 @@ jobs:
           node tools/aosp/live-summary.mjs "$f" actions | notice "live path (${{ matrix.name }})"
           node tools/aosp/live-summary.mjs "$f" profiles | notice "live path profiles (${{ matrix.name }})"
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: live-path-${{ matrix.name }}
           path: |
@@ -220,10 +220,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
@@ -250,7 +250,7 @@ jobs:
             grep -E '^(boot finished|home screen drawn|snapshot|second start|APK installed|touch received)' android-cold.log | sed 's/^/::notice title=Android cold boot::/' || true
           fi
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: android-cold
           path: |
@@ -275,10 +275,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
@@ -307,7 +307,7 @@ jobs:
         run: |
           [ -s snapshot.log ] && echo "::notice title=snapshot.log::$(grep -vE '^\s*$' snapshot.log | tail -n 40 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: android-snapshot
           path: target/aosp/prebuilt-chrome/*.png
