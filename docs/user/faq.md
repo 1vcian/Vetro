@@ -81,9 +81,8 @@ confirm), then reload the page. See
 
 ## Can I use Vetro for commercial work?
 
-Yes. Vetro is open source under the GNU AGPL-3.0 (it is also offered under
-PolyForm Noncommercial 1.0.0, if you prefer those terms). Under the AGPL any
-use is free, commercial included; if you distribute Vetro or let people use a
+Yes. Vetro is open source under the GNU AGPL-3.0: any use is free,
+commercial included; if you distribute Vetro or let people use a
 modified version over a network, you must offer them its source under the
 same licence. For a closed product, ask the author for a commercial licence. The system image contains open-source
 components under their own licences (the Linux kernel's sources are

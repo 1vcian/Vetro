@@ -5,7 +5,7 @@ members = ["crates/*", "tests/boot", "tests/diff", "tests/isa", "tests/linux"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-license = "AGPL-3.0-only OR PolyForm-Noncommercial-1.0.0"
+license = "AGPL-3.0-only"
 publish = false
 
 [workspace.lints.rust]

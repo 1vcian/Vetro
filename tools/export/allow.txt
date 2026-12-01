@@ -21,7 +21,7 @@
 + .gitignore
 + README.md
 # Replaced by the export with the chosen licence and a new NOTICE.
-- LICENSE.md
+- LICENSE
 - NOTICE
 # Agent instructions and configuration of the private repository.
 - CLAUDE.md

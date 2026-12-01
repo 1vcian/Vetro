@@ -12,8 +12,7 @@ license {
     license_kinds: ["SPDX-license-identifier-Apache-2.0"],
 }
 
-// The XML configuration files belong to Vetro (PolyForm Noncommercial 1.0.0,
-// ADR 0004).
+// The XML configuration files belong to Vetro (AGPL-3.0-only, ADR 0055).
 license {
     name: "vendor_vetro_microg_config_license",
     visibility: [":__subpackages__"],

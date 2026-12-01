@@ -1,9 +1,10 @@
 Required Notice: Copyright (c) 2026 Lucian Medrihan (https://github.com/1vcian/Vetro)
 
-Vetro is dual-licensed: AGPL-3.0-only (LICENSE-AGPL-3.0.txt) or PolyForm
-Noncommercial 1.0.0, at the recipient's choice (see LICENSE.md). Other terms,
-for example a commercial licence for closed products, by separate written
-agreement with the maintainer.
+Vetro is licensed under the GNU Affero General Public License, version 3 only
+(AGPL-3.0-only, see LICENSE). Other terms, for example a commercial licence
+for closed products, by separate written agreement with the maintainer.
+Versions published before 2026-12-01 were licensed under the PolyForm
+Noncommercial License 1.0.0 (docs/legal/PolyForm-Noncommercial-1.0.0.md).
 
 Third-party components keep their own licenses. In particular, the Linux kernel
 shipped in guest images is GPL-2.0, and its exact sources are published with

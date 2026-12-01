@@ -3,9 +3,8 @@
 soong_namespace {
 }
 
-// Vetro's code and configuration: PolyForm Noncommercial 1.0.0 (the
-// repository's LICENSE.md, ADR 0004). Soong has no SPDX kind for this
-// licence: legacy_notice with the text next to it.
+// Vetro's code and configuration: AGPL-3.0-only (the repository's LICENSE,
+// ADR 0055): legacy_notice with the notice next to it.
 package {
     default_applicable_licenses: ["device_vetro_license"],
 }

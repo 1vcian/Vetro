@@ -52,7 +52,7 @@ filed.
 
 For every Contribution We accept into the public repository, We will keep it
 available under the open source licence of that repository (today
-AGPL-3.0-only, offered together with PolyForm Noncommercial 1.0.0: ADR 0055),
+AGPL-3.0-only: ADR 0055),
 or under another licence approved by the Open Source Initiative. The licence in section 3 lets Us also
 use it in commercial editions; it never lets Us withdraw the open source
 version.

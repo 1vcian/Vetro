@@ -48,7 +48,7 @@ Embedding becomes a feature of the app, driven by the URL.
    them on R2 with `upload-snapshot.sh` (CI has no R2 credentials).
 5. **The link stays.** The badge is not optional: a site gets a free phone
    in its page, and visitors see what runs it. Since ADR 0055 Vetro is
-   AGPL-3.0-only or PolyForm Noncommercial: embedding the published page is
+   AGPL-3.0-only: embedding the published page is
    free for any site; a modified self-hosted copy carries the AGPL's source
    obligations, or needs a commercial licence.
 

@@ -232,13 +232,12 @@ can do it through [GitHub Sponsors](https://github.com/sponsors/1vcian) or
 
 ## License
 
-Vetro is **open source** and dual-licensed: you may use, modify and share it
-under the [GNU AGPL-3.0](LICENSE-AGPL-3.0.txt) (any purpose, commercial ones
-included; if you distribute it or offer a modified version over a network,
-you offer its source under the same licence) **or**, if you prefer, under the
-[PolyForm Noncommercial License 1.0.0](LICENSE.md) (noncommercial purposes,
-no source obligations). For a closed commercial product, ask for a
-commercial licence. See [`LICENSE.md`](LICENSE.md) and [`NOTICE`](NOTICE).
+Vetro is **open source** under the [GNU Affero General Public License
+v3.0](LICENSE) (AGPL-3.0-only): you may use, modify and share it for any
+purpose, commercial ones included; if you distribute it, or let people use a
+modified version over a network, you offer them its source under the same
+licence. For a closed commercial product, ask for a commercial licence. See
+[`NOTICE`](NOTICE).
 
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest

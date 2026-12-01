@@ -3,7 +3,7 @@
   "private": true,
   "description": "Vetro's network gateway (ADR 0048): the guest's TCP connections and DNS over WebSocket, on Cloudflare Workers or Node.",
   "type": "module",
-  "license": "SEE LICENSE IN ../LICENSE.md",
+  "license": "AGPL-3.0-only",
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node test/unit.mjs && node test/node.mjs",

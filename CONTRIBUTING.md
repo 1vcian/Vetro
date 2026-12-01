@@ -26,9 +26,8 @@ that misbehaves, its name and where it comes from (F-Droid, APK site...).
 
 ## Licence of contributions
 
-Vetro is dual-licensed: AGPL-3.0-only or PolyForm Noncommercial 1.0.0, at the
-user's choice (see [`LICENSE.md`](LICENSE.md)). The maintainer also offers
-commercial licences, which fund the project.
+Vetro is licensed under the GNU AGPL-3.0-only (see [`LICENSE`](LICENSE)). The
+maintainer also offers commercial licences, which fund the project.
 
 So that your contribution can be part of all of these, contributions are
 accepted under the **[Vetro Individual Contributor Licence Agreement
