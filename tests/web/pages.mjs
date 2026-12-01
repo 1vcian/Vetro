@@ -96,7 +96,9 @@ run(async () => {
     const { page } = await openPage(cdp, `${srv.url}/Vetro/`);
     const links = await page.waitFor('landing page', () => page.eval(`(() => { const b = [...document.querySelectorAll('a.button')];
       const hrefs = [...document.querySelectorAll('a[href]')].map((a) => a.href);
-      return b.length && { buttons: b.map((a) => [a.textContent, a.href]), demo: document.querySelector('a.demo')?.href ?? '', hrefs,
+      // The whole document parsed: the buttons come before the support
+      // section, and a read in between saw no crypto items (CI run on c1f7cc7).
+      return b.length && document.readyState !== 'loading' && { buttons: b.map((a) => [a.textContent, a.href]), demo: document.querySelector('a.demo')?.href ?? '', hrefs,
         // Nothing from another site: the page says so about itself.
         foreign: [...document.querySelectorAll('script[src], link[href], img[src], iframe[src]')].map((e) => e.src || e.href).filter((u) => !u.startsWith(location.origin)),
         crypto: [...document.querySelectorAll('.crypto-item')].map((e) => [e.querySelector('.c-name')?.textContent, e.querySelector('code')?.textContent, e.querySelector('img')?.getAttribute('src')]),
