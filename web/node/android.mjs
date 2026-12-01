@@ -129,6 +129,10 @@ export const ANDROID_GRAPHICS = {
 export const ANDROID_WARMUP = (width, height) => {
   const x = Math.round(width / 2);
   return [
+    // AOSP ships WebView with verify-only dex artifacts. Compile its shared
+    // Java code once before saving, so every embedding app avoids interpreting
+    // Chromium startup on its first navigation after restoring the snapshot.
+    'cmd package compile -m speed -f com.android.webview',
     `input swipe ${x} ${Math.round(height * 0.85)} ${x} ${Math.round(height * 0.25)} 300; sleep 90`,
     'input keyevent KEYCODE_HOME; sleep 30',
     'am start -W -n com.android.settings/.Settings | tail -n 3; sleep 60',
