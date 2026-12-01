@@ -213,6 +213,9 @@ pub struct Perf {
     /// Calls to `sync_irqs` and virtio services.
     pub syncs: u64,
     pub services: u64,
+    /// Of `interp_steps`, those on cold code (the JIT answered
+    /// `Next::Cold`: below the hot threshold or waiting for compilation).
+    pub interp_cold: u64,
 }
 
 /// Largest guest CPU speed ([`Machine::set_speed`], ADR 0051).
@@ -1037,6 +1040,7 @@ impl Machine {
             let ev = if yielded { SysEvent::Executed } else { ev };
             self.steps += 1;
             self.perf.interp_steps += 1;
+            self.perf.interp_cold += (self.interp == Next::Cold) as u64;
             // Only the steps of interest: a breakpoint at the PC, or an
             // EL change (SVC from EL0, ERET to EL0).
             if hooked && (pre.is_some() || old_el != self.cpu.sys.el) {

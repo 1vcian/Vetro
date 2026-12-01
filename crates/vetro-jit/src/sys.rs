@@ -243,6 +243,29 @@ pub struct SysJitStats {
     pub exits: [u64; translate::N_EXITS],
     /// Bytes of WebAssembly compiled (modules and dispatcher).
     pub wasm_bytes: u64,
+    /// Resolves that found a ready region (the rest send the dispatcher back
+    /// to the host).
+    pub resolve_hits: u64,
+    /// Lookups by [`SysJit::run`] (not the resolves) and their outcome: a new
+    /// cold entry, an entry below the hot threshold, a region waiting for
+    /// compilation (pending or compiling), the interpreter for one
+    /// instruction (misaligned, fetch fault, untranslated).
+    pub lookups: u64,
+    pub look_new: u64,
+    pub look_cold: u64,
+    pub look_wait: u64,
+    pub look_one: u64,
+    /// Runs that ended with [`Next::Cold`] and [`Next::One`].
+    pub run_cold: u64,
+    pub run_one: u64,
+    /// Jump cache installs that pushed a valid entry of another `pc` out of
+    /// the second way, and installs over the same `pc` with another context.
+    pub jc_evicts: u64,
+    pub jc_ctx: u64,
+    /// Entries of the block map now (a gauge, not a counter).
+    pub map_entries: u64,
+    /// Lookups answered by the cold front without the map (ADR 0056).
+    pub front_hits: u64,
 }
 
 /// Outcome of [`SysJit::run`].
@@ -561,7 +584,13 @@ impl<M> Cache<M> {
         phys: &mut dyn SysPhys,
         count: bool,
     ) -> Look {
+        if count {
+            self.stats.lookups += 1;
+        }
         if !pc.is_multiple_of(4) {
+            if count {
+                self.stats.look_one += 1;
+            }
             return Look::One;
         }
         // Cold code (no variant and below the threshold): the fetch
@@ -579,6 +608,7 @@ impl<M> Cache<M> {
                     return Look::Cold;
                 }
                 if threshold > 1 {
+                    stats.look_new += 1;
                     v.insert(Entry { seen: 1, ..Entry::default() });
                     return Look::Cold;
                 }
@@ -590,6 +620,7 @@ impl<M> Cache<M> {
                 return Look::Cold;
             }
             if e.seen.saturating_add(1) < threshold {
+                stats.look_cold += 1;
                 e.seen += 1;
                 return Look::Cold;
             }
@@ -604,7 +635,12 @@ impl<M> Cache<M> {
                 let mut bus = MmuBus::new(mmu, &mut ram);
                 match bus.translate(regs, pc, AccessReq { access: Access::Fetch, el, aligned: true }) {
                     Ok(pa) => pa,
-                    Err(_) => return Look::One,
+                    Err(_) => {
+                        if count {
+                            stats.look_one += 1;
+                        }
+                        return Look::One;
+                    }
                 }
             }
         };
@@ -622,14 +658,31 @@ impl<M> Cache<M> {
                     Look::Hot(w)
                 }
                 // Still compiling (ADR 0038): the interpreter runs it.
-                Some(_) => Look::Cold,
-                None => Look::One,
+                Some(_) => {
+                    if count {
+                        stats.look_wait += 1;
+                    }
+                    Look::Cold
+                }
+                None => {
+                    if count {
+                        stats.look_one += 1;
+                    }
+                    Look::One
+                }
             };
         }
         if count {
             e.seen = e.seen.saturating_add(1);
         }
-        if e.seen < threshold { Look::Cold } else { Look::Translate(pa) }
+        if e.seen < threshold {
+            if count {
+                stats.look_cold += 1;
+            }
+            Look::Cold
+        } else {
+            Look::Translate(pa)
+        }
     }
 
     /// Maximum steps of the jump cache entry of `pc`, if it is valid for `ctx`.
@@ -651,10 +704,16 @@ impl<M> Cache<M> {
     /// Jump cache entry: `pc` → block, valid for `ctx`, in the first way; the
     /// entry it replaces, if for another `pc`, moves to the second (2-way,
     /// ADR 0041).
-    fn install_jc(&self, mem: &mut [u8], pc: u64, ctx: u32, w: u32) {
+    fn install_jc(&mut self, mem: &mut [u8], pc: u64, ctx: u32, w: u32) {
         let (e, second) = self.jc_ways(pc);
         if state::read_u64(mem, e, 0) != pc {
+            // Context 0 is never handed out: a zeroed entry is free.
+            if state::read_u32(mem, second, 8) != 0 && state::read_u64(mem, second, 0) != pc {
+                self.stats.jc_evicts += 1;
+            }
             mem.copy_within(e..e + 16, second);
+        } else if state::read_u32(mem, e, 8) != ctx {
+            self.stats.jc_ctx += 1;
         }
         mem[e..e + 8].copy_from_slice(&pc.to_le_bytes());
         mem[e + 8..e + 12].copy_from_slice(&ctx.to_le_bytes());
@@ -874,6 +933,7 @@ impl<M> Host for SysHost<'_, M> {
         self.cache.stats.resolves += 1;
         match self.cache.lookup(pc, self.fl, ctx, &self.regs, self.el, self.mmu, self.phys, false) {
             Look::Hot(w) => {
+                self.cache.stats.resolve_hits += 1;
                 self.cache.install_jc(mem, pc, ctx, w);
                 true
             }
@@ -1012,7 +1072,7 @@ impl<E: Engine> SysJit<E> {
     }
 
     pub fn stats(&self) -> SysJitStats {
-        self.cache.stats
+        SysJitStats { map_entries: self.cache.blocks.len() as u64, ..self.cache.stats }
     }
 
     /// With `cfg.profile`: counts the class of the instruction that the interpreter
@@ -1336,9 +1396,17 @@ impl<E: Engine> SysJit<E> {
                     match self.install(pc, fl, sys, pa, phys) {
                         // Compiled in the background (ADR 0038): the
                         // interpreter runs it until the module is ready.
-                        Ok(c) if !c.ready.get() => break Next::Cold,
+                        Ok(c) if !c.ready.get() => {
+                            self.cache.stats.look_wait += 1;
+                            break Next::Cold;
+                        }
                         Ok(c) => jc_word(&c),
-                        Err(n) => break n,
+                        Err(n) => {
+                            if n == Next::Cold {
+                                self.cache.stats.look_wait += 1;
+                            }
+                            break n;
+                        }
                     }
                 }
             };
@@ -1382,6 +1450,11 @@ impl<E: Engine> SysJit<E> {
         };
         if in_jit {
             JitState::load(self.engine.memory(), at).to_cpu_sys(cpu);
+        }
+        match next {
+            Next::Cold => self.cache.stats.run_cold += 1,
+            Next::One => self.cache.stats.run_one += 1,
+            Next::Jit => {}
         }
         SysRun { steps: done, next, flushed: core::mem::take(&mut self.flushed) }
     }
@@ -1861,7 +1934,7 @@ impl<E: Engine> SysJitDyn for SysJit<E> {
         SysJit::run(self, cpu, mmu, phys, budget)
     }
     fn stats(&self) -> SysJitStats {
-        self.cache.stats
+        SysJit::stats(self)
     }
     fn profiling(&self) -> bool {
         self.profile.is_some()

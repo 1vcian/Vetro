@@ -1221,7 +1221,7 @@ export class Machine {
 
   /** Machine measurement counters: where the steps go (interpreter, WFI), device services. */
   perf() {
-    return this.#u64s(this.#x.vetro_perf, ['interpSteps', 'wfiSteps', 'wfis', 'syncs', 'services']);
+    return this.#u64s(this.#x.vetro_perf, ['interpSteps', 'wfiSteps', 'wfis', 'syncs', 'services', 'interpCold']);
   }
 
   /** JIT counters (`SysJitStats`), or null without JIT. */
@@ -1230,7 +1230,8 @@ export class Machine {
     const names = ['jitSteps', 'runs', 'resolves', 'calls', 'blocks', 'modules', 'reused', 'invalidatedPages', 'faults',
       'svcs', 'stops', 'epochs', 'tlbFlushes', 'tlbFills', 'resets', 'yields', 'hostLds', 'hostSts', 'epochsRegs', 'epochsTlbi',
       'epochsCode', 'wasmBytes', 'baseSwitches', 'tlbiPartial', 'jcProbes', 'memoHits', 'regimeSwitches', 'evictions', 'evictedModules', 'dispatches',
-      'chains', 'chainCalls', 'exitInPage', 'exitCallOut', 'exitOut', 'exitRet', 'exitBr', 'exitBlr', 'exitLimit'];
+      'chains', 'chainCalls', 'exitInPage', 'exitCallOut', 'exitOut', 'exitRet', 'exitBr', 'exitBlr', 'exitLimit',
+      'resolveHits', 'lookups', 'lookNew', 'lookCold', 'lookWait', 'lookOne', 'runCold', 'runOne', 'jcEvicts', 'jcCtx', 'mapEntries', 'frontHits'];
     const p = x.vetro_alloc(8 * names.length) >>> 0;
     const n = x.vetro_jit_stats(this.#vm, p, names.length);
     const v = new BigUint64Array(x.memory.buffer, p, names.length);
