@@ -126,6 +126,9 @@ export async function launch(chrome, profile, { webgl = false } = {}) {
   const proc = spawn(chrome, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', ...gpu, '--window-size=1400,1000',
+    // VETRO_CHROME_ARGS: extra flags, space-separated (profiling, e.g.
+    // `--no-sandbox --js-flags=--perf-basic-prof` for Linux perf, ADR 0062).
+    ...(process.env.VETRO_CHROME_ARGS ?? '').split(' ').filter(Boolean),
   ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   const url = await new Promise((ok, ko) => {
     let err = '';

@@ -289,6 +289,18 @@ export class BootProgress {
  */
 export const SETUP_PROP = 'debug.vetro.setup';
 
+/**
+ * The adb setup after connecting, in order: the screen kept on
+ * (ANDROID_WAKE), the graphics settings (`light` or `full`, ADR 0039) and the
+ * device profile's commands. The page (web/app/worker.mjs) and the prebuilt
+ * snapshot (tools/aosp/prebuilt-snapshot.mjs) run the same list, and both set
+ * SETUP_PROP to its setupMark: a visitor's first start from the prebuilt then
+ * skips the setup (ADR 0062: about 33 s of a 42 s wait for adb in Chrome).
+ */
+export function adbSetupCommands(graphics = 'light', profileSetup = []) {
+  return [ANDROID_WAKE, ANDROID_GRAPHICS[graphics] ?? ANDROID_GRAPHICS.light, ...profileSetup];
+}
+
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */
 export function setupMark(commands) {
   let h = 0x811c9dc5;

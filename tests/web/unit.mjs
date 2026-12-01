@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -1396,6 +1396,14 @@ test('adb setup mark: a restored guest that had the setup skips it (web/node/and
   check(setupMark(['svc power stayon true; settings put global x 1']) !== a, 'the commands, not only their text, count');
   check(setupMark([ANDROID_GRAPHICS.light]) !== setupMark([ANDROID_GRAPHICS.full]), 'graphics light and full differ');
   check(SETUP_PROP.startsWith('debug.'), 'a property adb\'s shell may set');
+});
+
+test('adb setup: the page and the prebuilt snapshot run the same commands (ADR 0062)', () => {
+  const light = profileAdbCommands(parseProfile(readFileSync(join(root, 'web/app/profiles/light.json'), 'utf8')));
+  eq(adbSetupCommands('light', light), [ANDROID_WAKE, ANDROID_GRAPHICS.light, ...light], 'wake, graphics, the profile\'s commands');
+  eq(adbSetupCommands(undefined, light), adbSetupCommands('light', light), 'light graphics by default (the prebuilt\'s)');
+  eq(adbSetupCommands('nonsense'), [ANDROID_WAKE, ANDROID_GRAPHICS.light], 'an unknown mode is light');
+  check(setupMark(adbSetupCommands('full', light)) !== setupMark(adbSetupCommands('light', light)), 'full graphics: another mark');
 });
 
 test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel.mjs)', () => {

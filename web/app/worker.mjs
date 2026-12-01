@@ -122,7 +122,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, ANDROID_PARAMS, ANDROID_WAKE, ANDROID_GRAPHICS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, SETUP_PROP, setupMark } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, SETUP_PROP, setupMark } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -915,15 +915,14 @@ function androidTick() {
       // the screen on. A restored machine had it done already (40-60 s of
       // guest work after a restore, measured): a property in the guest's RAM,
       // saved in its snapshots, says which setup ran, and a getprop skips it.
-      const graphics = ANDROID_GRAPHICS[cfg.android.graphics] ?? ANDROID_GRAPHICS.light;
-      const profileSetup = cfg.android.setup ?? [];
-      const mark = setupMark([ANDROID_WAKE, graphics, ...profileSetup]);
+      const [wake, graphics, ...profileSetup] = adbSetupCommands(cfg.android.graphics, cfg.android.setup ?? []);
+      const mark = setupMark([wake, graphics, ...profileSetup]);
       let done = false;
       await step('check', async () => { done = (await adb.shell(`getprop ${SETUP_PROP}`)).stdout.trim() === mark; });
       t.skipped = done;
       if (!done) {
         // A virtual machine in the page: the screen stays on.
-        await step('wake', () => adb.shell(ANDROID_WAKE));
+        await step('wake', () => adb.shell(wake));
         // Lighter graphics unless the page asked for Android's own (ADR 0039).
         await step('graphics', () => adb.shell(graphics));
         // The device profile's settings kept in /data (ADR 0035).
