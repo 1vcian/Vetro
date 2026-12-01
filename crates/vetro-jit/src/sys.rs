@@ -264,7 +264,7 @@ pub struct SysJitStats {
     pub jc_ctx: u64,
     /// Entries of the block map now (a gauge, not a counter).
     pub map_entries: u64,
-    /// Lookups answered by the cold front without the map (ADR 0056).
+    /// Lookups answered by the cold front ([`Cache::front`]) without the map.
     pub front_hits: u64,
 }
 
@@ -468,6 +468,26 @@ impl<M> Default for Entry<M> {
     }
 }
 
+/// A slot of [`Cache::front`]: a cold key and its entries so far.
+#[derive(Clone, Copy)]
+struct FrontSlot {
+    key: Key,
+    seen: u32,
+}
+
+impl FrontSlot {
+    /// No key: the flags of a real key are below 0x80 ([`flags`]).
+    const EMPTY: FrontSlot = FrontSlot { key: (0, 0xff), seen: 0 };
+}
+
+/// Slots of [`Cache::front`] (24 bytes each).
+const FRONT_SLOTS: usize = 1 << 14;
+
+fn front_index(key: Key) -> usize {
+    let h = ((key.0 >> 2) ^ (key.1 as u64) << 57).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (h >> (64 - FRONT_SLOTS.trailing_zeros())) as usize
+}
+
 /// The jump cache word of a compiled region entry (`area::JC`):
 /// `entry << 26 | slot << 8 | maximum steps`.
 fn jc_word<M>(c: &Compiled<M>) -> u32 {
@@ -493,6 +513,7 @@ enum Flow {
     End(Next),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
     /// A ready region: its jump cache word.
     Hot(u32),
@@ -505,6 +526,11 @@ enum Look {
 /// (`resolve`) while the engine runs the dispatcher.
 struct Cache<M> {
     blocks: FastMap<Key, Entry<M>>,
+    /// The cold front of `blocks`: the counts of recently entered cold code
+    /// (no variant, below the hot threshold), direct-mapped and small enough
+    /// to stay in the host's caches. A key is in the front or in the map,
+    /// never both; together they count exactly what the map alone would.
+    front: Box<[FrontSlot]>,
     /// Physical page → keys with variants in that page.
     pages: FastMap<u64, Vec<Key>>,
     /// Modules compiled by (key, instructions): the same code at the
@@ -539,12 +565,42 @@ struct Cache<M> {
     /// Software TLB groups, index `el * 2 + half`.
     groups: [TlbGroup; 4],
     hot_threshold: u32,
+    /// The outcome of a resolve that found no ready region: (`pc`, context,
+    /// outcome). The dispatcher returns to [`SysJit::run`] at once, which
+    /// takes it instead of probing the jump cache and looking up again.
+    missed: Option<(u64, u32, Look)>,
     /// Address of `JitState` in the engine's memory.
     at: usize,
     stats: SysJitStats,
 }
 
 impl<M> Cache<M> {
+    fn new(hot_threshold: u32, at: usize) -> Self {
+        Cache {
+            blocks: FastMap::default(),
+            front: vec![FrontSlot::EMPTY; FRONT_SLOTS].into_boxed_slice(),
+            pages: FastMap::default(),
+            compiled: HashMap::new(),
+            pending: Vec::new(),
+            pending_hits: 0,
+            next_chunk: 0,
+            free_chunks: Vec::new(),
+            modules: Vec::new(),
+            retired: Vec::new(),
+            since_sweep: 0,
+            ids: FastMap::default(),
+            next_id: 0,
+            inval_gen: 0,
+            lo: 0,
+            hi: 0,
+            groups: Default::default(),
+            hot_threshold,
+            missed: None,
+            at,
+            stats: SysJitStats::default(),
+        }
+    }
+
     /// The EL0 software TLB groups were filled under the current table bases:
     /// their entries give what an access with EL0 permissions gives now, so
     /// LDTR/STTR at EL1 may use them and fill them (ADR 0041).
@@ -570,8 +626,8 @@ impl<M> Cache<M> {
     }
 
     /// Looks up the block of `pc` for the physical page the CPU would
-    /// read it from now (same translation as the interpreter's fetch) and,
-    /// if `count`, counts the entries of untranslated ones.
+    /// read it from now (same translation as the interpreter's fetch) and
+    /// counts the entries of untranslated ones.
     #[allow(clippy::too_many_arguments)]
     fn lookup(
         &mut self,
@@ -582,48 +638,71 @@ impl<M> Cache<M> {
         el: u8,
         mmu: &mut Mmu,
         phys: &mut dyn SysPhys,
-        count: bool,
     ) -> Look {
-        if count {
-            self.stats.lookups += 1;
-        }
+        self.stats.lookups += 1;
         if !pc.is_multiple_of(4) {
-            if count {
-                self.stats.look_one += 1;
-            }
+            self.stats.look_one += 1;
             return Look::One;
         }
         // Cold code (no variant and below the threshold): the fetch
         // translation is not needed. Count as before (the interpreter will
         // execute the same instructions anyway, even if the fetch fails).
-        // One hash lookup for everything (ADR 0041: the map is large and this
-        // runs at every jump cache miss).
+        // Its count is in the cold front when there (no map lookup: the map
+        // is large, and this runs at every entry into cold code), otherwise
+        // in the map; one hash lookup for everything else (ADR 0041).
         let threshold = self.hot_threshold;
         let generation = self.inval_gen;
-        let stats = &mut self.stats;
-        let e = match self.blocks.entry((pc, fl)) {
-            std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
+        let key = (pc, fl);
+        let mut seen = 0;
+        if threshold > 1 {
+            let f = &mut self.front[front_index(key)];
+            if f.key == key {
+                if f.seen + 1 < threshold {
+                    f.seen += 1;
+                    self.stats.look_cold += 1;
+                    self.stats.front_hits += 1;
+                    return Look::Cold;
+                }
+                // At the threshold: into the map, where it goes on.
+                seen = f.seen;
+                *f = FrontSlot::EMPTY;
+            }
+        }
+        let e = match self.blocks.entry(key) {
+            std::collections::hash_map::Entry::Occupied(o) => {
+                let e = o.get();
+                if threshold > 1
+                    && e.variants.is_empty()
+                    && e.memo.is_none()
+                    && e.hot.is_none()
+                    && e.seen.saturating_add(1) < threshold
+                {
+                    // Cold and nothing else: back to the front.
+                    let seen = e.seen + 1;
+                    o.remove();
+                    self.stats.look_cold += 1;
+                    self.put_front(key, seen);
+                    return Look::Cold;
+                }
+                o.into_mut()
+            }
             std::collections::hash_map::Entry::Vacant(v) => {
-                if !count {
+                if seen > 0 {
+                    v.insert(Entry { seen, ..Entry::default() })
+                } else if threshold > 1 {
+                    self.stats.look_new += 1;
+                    self.put_front(key, 1);
                     return Look::Cold;
+                } else {
+                    v.insert(Entry::default())
                 }
-                if threshold > 1 {
-                    stats.look_new += 1;
-                    v.insert(Entry { seen: 1, ..Entry::default() });
-                    return Look::Cold;
-                }
-                v.insert(Entry::default())
             }
         };
-        if e.variants.is_empty() {
-            if !count {
-                return Look::Cold;
-            }
-            if e.seen.saturating_add(1) < threshold {
-                stats.look_cold += 1;
-                e.seen += 1;
-                return Look::Cold;
-            }
+        let stats = &mut self.stats;
+        if e.variants.is_empty() && e.seen.saturating_add(1) < threshold {
+            stats.look_cold += 1;
+            e.seen += 1;
+            return Look::Cold;
         }
         let pa = match e.memo.filter(|m| m.0 == ctx && m.1 == generation) {
             Some((_, _, pa)) => {
@@ -636,9 +715,7 @@ impl<M> Cache<M> {
                 match bus.translate(regs, pc, AccessReq { access: Access::Fetch, el, aligned: true }) {
                     Ok(pa) => pa,
                     Err(_) => {
-                        if count {
-                            stats.look_one += 1;
-                        }
+                        stats.look_one += 1;
                         return Look::One;
                     }
                 }
@@ -659,30 +736,39 @@ impl<M> Cache<M> {
                 }
                 // Still compiling (ADR 0038): the interpreter runs it.
                 Some(_) => {
-                    if count {
-                        stats.look_wait += 1;
-                    }
+                    stats.look_wait += 1;
                     Look::Cold
                 }
                 None => {
-                    if count {
-                        stats.look_one += 1;
-                    }
+                    stats.look_one += 1;
                     Look::One
                 }
             };
         }
-        if count {
-            e.seen = e.seen.saturating_add(1);
-        }
+        e.seen = e.seen.saturating_add(1);
         if e.seen < threshold {
-            if count {
-                stats.look_cold += 1;
-            }
+            stats.look_cold += 1;
             Look::Cold
         } else {
             Look::Translate(pa)
         }
+    }
+
+    /// Puts the cold `key` (not in the map) in the front with count `seen`;
+    /// the key it replaces goes to the map with its count.
+    fn put_front(&mut self, key: Key, seen: u32) {
+        let f = &mut self.front[front_index(key)];
+        let old = std::mem::replace(f, FrontSlot { key, seen });
+        if old.key != FrontSlot::EMPTY.key {
+            let prev = self.blocks.insert(old.key, Entry { seen: old.seen, ..Entry::default() });
+            debug_assert!(prev.is_none(), "a key in the front is not in the map");
+        }
+    }
+
+    /// The count of `key` in the front, which it leaves (0 if not there).
+    fn take_front(&mut self, key: Key) -> u32 {
+        let f = &mut self.front[front_index(key)];
+        if f.key == key { std::mem::replace(f, FrontSlot::EMPTY).seen } else { 0 }
     }
 
     /// Maximum steps of the jump cache entry of `pc`, if it is valid for `ctx`.
@@ -741,7 +827,8 @@ impl<M> Cache<M> {
     }
 
     fn record(&mut self, key: Key, pa: u64, block: Option<Rc<Compiled<M>>>) {
-        let e = self.blocks.entry(key).or_default();
+        let seen = self.take_front(key);
+        let e = self.blocks.entry(key).or_insert_with(|| Entry { seen, ..Entry::default() });
         e.variants.retain(|v| v.pa != pa);
         e.hot = block.as_ref().filter(|c| c.ready.get()).map(|c| (pa, jc_word(c)));
         e.variants.push(Variant { pa, block });
@@ -931,13 +1018,18 @@ impl<M> Host for SysHost<'_, M> {
         let pc = state::read_u64(mem, at, off::PC);
         let ctx = state::read_u32(mem, at, off::CTX);
         self.cache.stats.resolves += 1;
-        match self.cache.lookup(pc, self.fl, ctx, &self.regs, self.el, self.mmu, self.phys, false) {
+        // Counted like the lookup of `SysJit::run` that follows a miss: the
+        // dispatcher returns at once and the run takes this outcome.
+        match self.cache.lookup(pc, self.fl, ctx, &self.regs, self.el, self.mmu, self.phys) {
             Look::Hot(w) => {
                 self.cache.stats.resolve_hits += 1;
                 self.cache.install_jc(mem, pc, ctx, w);
                 true
             }
-            _ => false,
+            look => {
+                self.cache.missed = Some((pc, ctx, look));
+                false
+            }
         }
     }
 }
@@ -952,27 +1044,7 @@ impl<E: Engine> SysJit<E> {
             engine,
             cfg,
             dispatcher: None,
-            cache: Cache {
-                blocks: FastMap::default(),
-                pages: FastMap::default(),
-                compiled: HashMap::new(),
-                pending: Vec::new(),
-                pending_hits: 0,
-                next_chunk: 0,
-                free_chunks: Vec::new(),
-                modules: Vec::new(),
-                retired: Vec::new(),
-                since_sweep: 0,
-                ids: FastMap::default(),
-                next_id: 0,
-                inval_gen: 0,
-                lo: 0,
-                hi: 0,
-                groups: Default::default(),
-                hot_threshold: cfg.hot_threshold,
-                at: cfg.state_addr as usize,
-                stats: SysJitStats::default(),
-            },
+            cache: Cache::new(cfg.hot_threshold, cfg.state_addr as usize),
             common: None,
             flushes: 0,
             ram: None,
@@ -1060,6 +1132,7 @@ impl<E: Engine> SysJit<E> {
     fn forget_blocks(&mut self) {
         let c = &mut self.cache;
         c.blocks.clear();
+        c.front.fill(FrontSlot::EMPTY);
         c.pages.clear();
         c.compiled.clear();
         c.pending.clear();
@@ -1335,16 +1408,21 @@ impl<E: Engine> SysJit<E> {
         let mut in_jit = false;
         let mut pc = cpu.pc;
         let time = self.time.take();
+        self.cache.missed = None;
         let next = loop {
             if done >= budget
                 || self.abort.as_ref().is_some_and(|a| a.load(std::sync::atomic::Ordering::Relaxed))
             {
                 break Next::Jit;
             }
+            // The dispatcher stopped at a resolve that found no region: its
+            // lookup's outcome (no jump cache entry for `pc`).
+            let ctx = self.cache.ctx(fl);
+            let missed = self.cache.missed.take().filter(|m| m.0 == pc && m.1 == ctx).map(|m| m.2);
             // A valid jump cache entry for `pc` names the region the lookup
             // would find (same guarantee the dispatcher relies on): no
             // lookup, no fetch translation.
-            if self.dispatcher.is_some() {
+            if missed.is_none() && self.dispatcher.is_some() {
                 let ctx = self.cache.ctx(fl);
                 if let Some(max) = self.cache.probe_jc(self.engine.memory(), pc, ctx) {
                     if max as u64 > budget - done {
@@ -1381,8 +1459,11 @@ impl<E: Engine> SysJit<E> {
                     }
                 }
             }
-            let ctx = self.cache.ctx(fl);
-            let w = match self.cache.lookup(pc, fl, ctx, &regs, el, mmu, phys, true) {
+            let look = match missed {
+                Some(l) => l,
+                None => self.cache.lookup(pc, fl, ctx, &regs, el, mmu, phys),
+            };
+            let w = match look {
                 Look::Hot(w) => w,
                 Look::One => break Next::One,
                 Look::Cold => break Next::Cold,
@@ -1846,6 +1927,7 @@ impl<E: Engine> SysJit<E> {
         // the page index is rebuilt from what remains.
         let threshold = c.hot_threshold;
         c.blocks.retain(|_, e| !e.variants.is_empty() || e.seen >= threshold);
+        c.front.fill(FrontSlot::EMPTY);
         c.pages.clear();
         for (k, e) in &c.blocks {
             for v in &e.variants {
@@ -1874,6 +1956,7 @@ impl<E: Engine> SysJit<E> {
     fn reset(&mut self) {
         let c = &mut self.cache;
         c.blocks.clear();
+        c.front.fill(FrontSlot::EMPTY);
         c.pages.clear();
         c.compiled.clear();
         c.next_chunk = 0;
@@ -1965,5 +2048,86 @@ impl<E: Engine> SysJitDyn for SysJit<E> {
     }
     fn profile(&self) -> Option<&Profile> {
         SysJit::profile(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vetro_cpu::sys::SysConfig;
+
+    /// No RAM: with the MMU off the fetch translation reads nothing.
+    struct NoRam;
+
+    impl PhysMemory for NoRam {
+        fn read(&mut self, _pa: u64, _buf: &mut [u8]) -> Result<(), BusError> {
+            Err(BusError::Decode)
+        }
+        fn write(&mut self, _pa: u64, _data: &[u8]) -> Result<(), BusError> {
+            Err(BusError::Decode)
+        }
+    }
+
+    impl SysPhys for NoRam {
+        fn ram_read(&mut self, _pa: u64, _buf: &mut [u8]) -> bool {
+            false
+        }
+        fn ram_write(&mut self, _pa: u64, _data: &[u8]) -> Option<bool> {
+            None
+        }
+        fn watch_code(&mut self, _page: u64) -> bool {
+            false
+        }
+        fn is_watched(&self, _page: u64) -> bool {
+            false
+        }
+        fn take_code_dirty(&mut self, _out: &mut Vec<u64>) {}
+    }
+
+    /// The cold front counts every entry exactly like the map alone: keys
+    /// that share a front slot push each other out (into the map and back)
+    /// and each still becomes hot at exactly the threshold, also when a
+    /// region is recorded for a key while it is in the front. Fails if a key
+    /// pushed out of the front loses its count (tried), or if `record`
+    /// forgets it.
+    #[test]
+    fn the_cold_front_counts_like_the_map() {
+        const THRESHOLD: u32 = 300;
+        let mut cpu = Cpu::new();
+        cpu.reset_system(SysConfig::default());
+        let regs = translation_regs(&cpu);
+        let mut mmu = Mmu::new(Mmu::PA_BITS_CORTEX_A53);
+        let mut c: Cache<()> = Cache::new(THRESHOLD, 16);
+        // Six keys in one front slot, some in another, two flag values.
+        let slot = front_index((0x4000_0000, 1));
+        let mut keys: Vec<Key> = (0x4000_0000u64..)
+            .step_by(4)
+            .map(|pc| (pc, 1))
+            .filter(|&k| front_index(k) == slot)
+            .take(6)
+            .collect();
+        keys.extend((0..6u64).map(|i| (0x4010_0000 + 4 * i, (i % 2) as u8)));
+        let mut count: HashMap<Key, u32> = HashMap::new();
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for n in 0..20_000 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let k = keys[(x % keys.len() as u64) as usize];
+            if n == 200 {
+                // A region is recorded for the key in the shared slot (no
+                // code here: `None`, the interpreter's, at another page)
+                // while it is in the front.
+                let r = c.front[slot].key;
+                assert!(count.get(&r).is_some_and(|&n| n > 1), "test too weak");
+                c.record(r, 0x1000, None);
+            }
+            let look = c.lookup(k.0, k.1, 1 << CTX_SHIFT | k.1 as u32, &regs, 1, &mut mmu, &mut NoRam);
+            let seen = count.entry(k).or_default();
+            *seen += 1;
+            let want = if *seen < THRESHOLD { Look::Cold } else { Look::Translate(k.0) };
+            assert_eq!(look, want, "lookup {n} of {k:x?} (count {seen})");
+        }
+        assert!(c.stats.front_hits > 500 && c.stats.look_new == keys.len() as u64, "{:?}", c.stats);
     }
 }
