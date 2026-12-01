@@ -810,15 +810,22 @@ fn rt_sig(id: u32) -> (String, Vec<ValType>, Vec<ValType>) {
     }
 }
 
+/// Pushes (i32) the byte offset of the software TLB entry for the address in
+/// local `va` within a table: [`area::tlb_slot`] times 16.
+fn tlb_offset(f: &mut Func, va: u32) {
+    f.local_get(va).i64_const(8).op(op::I64_SHR_U);
+    f.local_get(va).i64_const(8 + area::TLB_FOLD as i64).op(op::I64_SHR_U).op(op::I64_XOR);
+    f.op(op::I32_WRAP_I64).i32_const(((area::TLB_ENTRIES - 1) << 4) as i32).op(op::I32_AND);
+}
+
 /// The software TLB paths of `rt.ld<el>_<n>`/`rt.st<el>_<n>` (params: state
 /// 0, `va`, the value 2 for a store; `e` an i32 scratch local): returns from
 /// the function on a hit in the aligned TLB of the EL, or in its unaligned
 /// TLB for an access that stays within the page.
 fn tlb_fast_paths(f: &mut Func, el: u8, write: bool, bytes: u32, va: u32, e: u32) {
     let tlb = area::tlb(el, write);
-    // e = state + ((va >> 12) & 511) * 16; hit if tag == va & (!0xfff | (n - 1))
-    f.local_get(va).i64_const(8).op(op::I64_SHR_U).op(op::I32_WRAP_I64);
-    f.i32_const(((area::TLB_ENTRIES - 1) << 4) as i32).op(op::I32_AND);
+    // e = state + area::tlb_slot(va) * 16; hit if tag == va & (!0xfff | (n - 1))
+    tlb_offset(f, va);
     f.local_get(0).op(op::I32_ADD).local_tee(e).i64_load(tlb);
     f.local_get(va).i64_const((!0xfffu64 | (bytes as u64 - 1)) as i64).op(op::I64_AND);
     f.op(op::I64_EQ).if_(BLOCK_EMPTY);
@@ -1196,8 +1203,7 @@ pub fn runtime(memory: MemoryImport) -> Vec<u8> {
             let tu = area::tlb_u(el, write);
             let (va, e) = (1, if write { 6 } else { 5 });
             let mut f = Func { locals: vec![(1, I32)], ..Func::default() };
-            f.local_get(va).i64_const(8).op(op::I64_SHR_U).op(op::I32_WRAP_I64);
-            f.i32_const(((area::TLB_ENTRIES - 1) << 4) as i32).op(op::I32_AND);
+            tlb_offset(&mut f, va);
             f.local_get(0).op(op::I32_ADD).local_tee(e).i64_load(tu);
             f.local_get(va).i64_const(!0xfff).op(op::I64_AND).op(op::I64_EQ).if_(BLOCK_EMPTY);
             f.local_get(e).i64_load(tu + 8).local_get(va).op(op::I64_ADD).op(op::I32_WRAP_I64);
@@ -2249,7 +2255,7 @@ impl Tx {
     }
 
     /// Store of `bytes` bytes of the value in `val` at the address in `addr`
-    /// (DC ZVA with `bytes` = [`ZVA_BYTES`], always through the host); if it is a
+    /// (DC ZVA with `bytes` = [`ZVA_BYTES`]: the unaligned write TLB, then the host); if it is a
     /// fault it exits with FAULT. A write to watched code (STOP): with
     /// `stop` = `None` it exits right after the instruction (single store, with
     /// nothing else to do afterwards), otherwise it records it in `t32(stop)` (0 if not)
@@ -2263,6 +2269,29 @@ impl Tx {
     /// consistent, like LDAR/STLR) and a store between fences through the host.
     fn st_ord(&mut self, addr: u32, bytes: u32, val: u32, stop: Option<u32>, ord: Ord) {
         let atomic = ord != Ord::Plain && self.sys.is_some_and(|s| s.parallel);
+        if let Some(sys) = self.sys
+            && self.inline_tlb
+            && bytes == ZVA_BYTES
+        {
+            // DC ZVA (ADR 0060): a page in the EL's unaligned write TLB is
+            // Normal memory (no alignment fault) and writable directly; the
+            // host fills it after a DC ZVA there. Otherwise the host.
+            let tu = area::tlb_u(sys.el, true);
+            self.tlb_hit(addr, bytes, tu);
+            self.f.if_(BLOCK_EMPTY);
+            self.f.local_get(t32(2)).i64_load(tu + 8).local_get(addr).op(op::I64_ADD);
+            self.f.op(op::I32_WRAP_I64).i32_const(0).i32_const(ZVA_BYTES as i32).memory_fill();
+            if let Some(s) = stop {
+                self.f.i32_const(0).local_set(t32(s));
+            }
+            self.f.else_();
+            self.f.local_get(L_STATE).local_get(addr).i32_const(bytes as i32).local_get(val);
+            self.slow_args();
+            self.call_rt(F_ST_SLOW);
+            self.st_result(stop);
+            self.f.end();
+            return;
+        }
         if let Some(sys) = self.sys
             && self.inline_tlb
             && bytes != ZVA_BYTES
@@ -2316,8 +2345,7 @@ impl Tx {
     /// zero. The entry's address stays in `t32(2)`.
     fn tlb_hit(&mut self, addr: u32, bytes: u32, tlb: u32) {
         let f = &mut self.f;
-        f.local_get(addr).i64_const(8).op(op::I64_SHR_U).op(op::I32_WRAP_I64);
-        f.i32_const(((area::TLB_ENTRIES - 1) << 4) as i32).op(op::I32_AND);
+        tlb_offset(f, addr);
         f.local_get(L_STATE).op(op::I32_ADD).local_tee(t32(2)).i64_load(tlb);
         f.local_get(addr).i64_const((!0xfffu64 | (bytes as u64 - 1)) as i64).op(op::I64_AND);
         f.op(op::I64_EQ);
@@ -3447,8 +3475,8 @@ impl Tx {
                 self.get_x(rt);
                 self.f.i64_const(!63).op(op::I64_AND).local_set(t64(4));
                 self.f.i64_const(0).local_set(t64(7));
-                // Always through the host: 64 bytes, and alignment fault on
-                // Device memory like `zero_block`.
+                // 64 bytes, and alignment fault on Device memory like
+                // `zero_block`: inline only on pages known to be Normal.
                 self.st(t64(4), ZVA_BYTES, t64(7), None);
             }
             Insn::LdSt { size, op: mop, addr, rt, rn, unpriv } => {

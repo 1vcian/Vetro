@@ -159,11 +159,11 @@ pub mod area {
     pub const JC_ENTRIES: u32 = 8192;
     /// Software TLB: 4 tables (EL0 read, EL0 write, EL1 read,
     /// EL1 write) of `TLB_ENTRIES` 16-byte entries `{tag: u64, addend:
-    /// u64}`, index `(va >> 12) & (TLB_ENTRIES - 1)`. `tag` is the virtual
+    /// u64}`, index [`tlb_slot`]. `tag` is the virtual
     /// page (VA with the low 12 bits cleared); the address in the engine's
     /// memory is `va + addend` (truncated to 32 bits).
     pub const TLB: u32 = JC + JC_ENTRIES * 16;
-    pub const TLB_ENTRIES: u32 = 512;
+    pub const TLB_ENTRIES: u32 = 2048;
     pub const TLB_SIZE: u32 = TLB_ENTRIES * 16;
     /// Tag that matches no access (bit 11 set).
     pub const TLB_INVALID: u64 = 0x800;
@@ -188,6 +188,16 @@ pub mod area {
     /// unaligned ones ([`tlb_u`]), the clock of several cores, the chain and
     /// exit counters.
     pub const SIZE: u32 = EXITS + 8 * 8;
+
+    /// The page number folded onto itself (ADR 0060): pages `TLB_ENTRIES`
+    /// pages apart take different slots.
+    pub const TLB_FOLD: u32 = TLB_ENTRIES.trailing_zeros();
+
+    /// Slot of `va` in every software TLB table: `((va >> 12) ^ (va >> (12 +
+    /// TLB_FOLD))) & (TLB_ENTRIES - 1)`.
+    pub const fn tlb_slot(va: u64) -> usize {
+        (((va >> 12) ^ (va >> (12 + TLB_FOLD))) & (TLB_ENTRIES as u64 - 1)) as usize
+    }
 
     /// Offset of the table for level `el` and the access kind.
     pub const fn tlb(el: u8, write: bool) -> u32 {

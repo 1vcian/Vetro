@@ -485,6 +485,11 @@ impl Func {
         uleb(&mut self.code, offset as u64);
         self
     }
+    /// `memory.fill` of memory 0 (bulk memory): `dst, value, len` on the stack.
+    pub fn memory_fill(&mut self) -> &mut Self {
+        self.code.extend_from_slice(&[0xfc, 0x0b, 0x00]);
+        self
+    }
     /// `atomic.fence` (sequentially consistent).
     pub fn atomic_fence(&mut self) -> &mut Self {
         self.code.extend_from_slice(&[0xfe, 0x03, 0x00]);

@@ -292,7 +292,7 @@ pub enum Why {
     Mmio,
     /// LDTR/STTR at EL1 while the EL0 tables belong to other table bases.
     Unpriv,
-    /// RAM the engine cannot reach, or DC ZVA: never in the TLB.
+    /// RAM the engine cannot reach: never in the TLB.
     NoFill,
     /// Unaligned access without an entry in the unaligned TLB.
     Unaligned,
@@ -312,9 +312,11 @@ pub enum Why {
     Watched,
     /// A store to a page a deferred snapshot still has to copy (ADR 0046).
     Trapped,
+    /// DC ZVA on a page not (yet) in the unaligned write TLB.
+    Zva,
 }
 
-pub const N_WHY: usize = Why::Trapped as usize + 1;
+pub const N_WHY: usize = Why::Zva as usize + 1;
 
 /// Outcome of [`SysJit::run`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,7 +405,7 @@ struct TlbGroup {
 
 impl TlbGroup {
     /// Entries tracked at most before flushing by scanning.
-    const MAX: usize = 1024;
+    const MAX: usize = 4096;
 
     fn note(&mut self, e: u32) {
         if self.overflow {
@@ -1007,7 +1009,7 @@ impl<M> SysHost<'_, M> {
             return Why::Unaligned;
         }
         let vpage = va & !0xfff;
-        let idx = ((va >> 12) & (area::TLB_ENTRIES as u64 - 1)) as usize * 16;
+        let idx = area::tlb_slot(va) * 16;
         let e = self.cache.at + area::tlb(el, write) as usize + idx;
         let tag = state::read_u64(mem, e, 0);
         let victim = self.cache.victims[(e - self.cache.at - area::TLB as usize) / 16];
@@ -1038,7 +1040,7 @@ impl<M> SysHost<'_, M> {
         }
         let host = addr as u64 + (page - base);
         let vpage = va & !0xfff;
-        let idx = ((va >> 12) & (area::TLB_ENTRIES as u64 - 1)) as usize * 16;
+        let idx = area::tlb_slot(va) * 16;
         let tables = [Some(area::tlb(el, write)), (!aligned).then(|| area::tlb_u(el, write))];
         let g = &mut self.cache.groups[(el * 2 + half(va)) as usize];
         for t in tables.into_iter().flatten() {
@@ -1108,8 +1110,14 @@ impl<M> Host for SysHost<'_, M> {
         let size = size & !(translate::SIZE_PART_OF_MISALIGNED | translate::SIZE_UNPRIV);
         if size == ZVA_BYTES {
             let r = self.phys.ram_write(pa, &[0u8; ZVA_BYTES as usize]).ok_or(());
-            let w = if r.is_err() { Why::Mmio } else { Why::NoFill };
+            let w = if r.is_err() { Why::Mmio } else { Why::Zva };
             self.cache.stats.st_why[w as usize] += 1;
+            // The DC ZVA succeeded: the page is Normal memory (Device faults),
+            // so with SCTLR_EL1.A at 0 it is valid for unaligned stores too,
+            // and the regions' DC ZVA may zero it directly (ADR 0060).
+            if r == Ok(false) && self.regs.sctlr & sctlr::A == 0 {
+                self.fill(mem, va, pa, true, false, self.el);
+            }
             return r;
         }
         let el = if unpriv { 0 } else { self.el };
@@ -1402,13 +1410,34 @@ impl<E: Engine> SysJit<E> {
         let at = self.cache.at;
         let m = self.engine.memory();
         let hit = |va: u64| ranges.contains(&(va & RANGE));
-        for i in 0..8 * area::TLB_ENTRIES as usize {
-            let e = at + area::TLB as usize + i * 16;
+        // Every valid entry is in the list of the group that filled it, unless
+        // that group lost count: then the tables of its EL are scanned.
+        let mut check = |m: &mut [u8], e: usize| {
             let tag = state::read_u64(m, e, 0);
             if tag != area::TLB_INVALID && hit(tag) {
                 m[e..e + 8].copy_from_slice(&area::TLB_INVALID.to_le_bytes());
-                self.cache.victims[i] = tag;
+                self.cache.victims[(e - at - area::TLB as usize) / 16] = tag;
                 self.cache.stats.flushed_entries += 1;
+            }
+        };
+        let mut scanned = [false; 2];
+        for (g, group) in self.cache.groups.iter().enumerate() {
+            let el = g / 2;
+            if group.overflow {
+                if !scanned[el] {
+                    scanned[el] = true;
+                    for write in [false, true] {
+                        for t in [area::tlb(el as u8, write), area::tlb_u(el as u8, write)] {
+                            for i in 0..area::TLB_ENTRIES as usize {
+                                check(m, at + t as usize + i * 16);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for &e in &group.filled {
+                    check(m, e as usize);
+                }
             }
         }
         for i in 0..area::JC_ENTRIES as usize {

@@ -823,6 +823,82 @@ fn unaligned_tlb_serves_even_misalignments() {
     assert!(checked > 0, "no suitable case");
 }
 
+/// DC ZVA in the regions (ADR 0060) zeroes directly only pages of the
+/// unaligned write TLB, which the host fills after a DC ZVA that succeeded
+/// (Normal memory) with SCTLR_EL1.A at 0. Kind 0: a Device page that aligned
+/// stores put in the aligned write TLB; its DC ZVA must still take the
+/// alignment fault (red if the inline path looks in the aligned TLB, tried).
+/// Kind 1: SCTLR_EL1.A at 1; an unaligned store to a page zeroed by DC ZVA
+/// must still fault (red without the host's SCTLR_EL1.A check, tried). In
+/// both, DC ZVA on a Normal page reaches the host only once.
+#[test]
+fn dc_zva_inline_only_on_normal_pages() {
+    let l3 = TABLES + 0x2000;
+    let pte = |ram: &[u8], i: u64| {
+        let o = (l3 + 8 * i - RAM_BASE) as usize;
+        u64::from_le_bytes(ram[o..o + 8].try_into().unwrap())
+    };
+    let prog = [
+        0xf9000023u32, // top: str x3, [x1]
+        0xd50b7421,    // dc zva, x1
+        0xf9400044,    // ldr x4, [x2]
+        0xd50b7429,    // dc zva, x9
+        0xf9000145,    // str x5, [x10]
+        0x91000463,    // add x3, x3, #0x1
+        0xd1000673,    // sub x19, x19, #0x1
+        0xb5ffff33,    // cbnz x19, top
+        0x14000000,    // b .
+    ];
+    const ROUNDS: u64 = 100;
+    let mut checked = [0; 2];
+    for seed in 0..400 {
+        let (mut cpu, mut ram) = setup(seed);
+        if cpu.sys.el != 1 {
+            continue;
+        }
+        let rw = |d: u64| d & 3 == VALID_PAGE && d & (0b10 << 6) == 0;
+        let normal = |d: u64| rw(d) && d & (1 << 2) == ATTR_NORMAL;
+        let device = |d: u64| rw(d) && d & (1 << 2) == ATTR_DEVICE;
+        let Some(n) = (1..511).find(|&i| normal(pte(&ram, i))) else { continue };
+        let Some(m) = (n + 1..511).find(|&i| normal(pte(&ram, i))) else { continue };
+        let kind = if checked[0] <= checked[1] { 0 } else { 1 };
+        let o = (START - RAM_BASE) as usize;
+        for (k, w) in prog.iter().enumerate() {
+            ram[o + 4 * k..o + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        cpu.pc = START;
+        cpu.x[19] = ROUNDS;
+        let (pn, pm) = (DATA + n * 0x1000, DATA + m * 0x1000);
+        (cpu.x[2], cpu.x[9]) = (pm + 0x80, pn + 0x40);
+        if kind == 0 {
+            let Some(d) = (1..511).find(|&i| device(pte(&ram, i))) else { continue };
+            cpu.sys.sctlr_el1 &= !sctlr::A;
+            (cpu.x[1], cpu.x[10]) = (DATA + d * 0x1000 + 0x40, pn + 0x84);
+        } else {
+            cpu.sys.sctlr_el1 |= sctlr::A;
+            (cpu.x[1], cpu.x[10]) = (pm + 0x200, pn + 0x83);
+        }
+        let want = run_interp(cpu.clone(), ram.clone());
+        assert_eq!(want.cpu.x[19], 0, "seed {seed}: the loop must finish");
+        assert!(
+            want.events.len() as u64 >= ROUNDS,
+            "seed {seed}, kind {kind}: the DC ZVA or the store must fault"
+        );
+        let (got, s) = run_jit(cpu, &ram, seed);
+        assert_eq!(got, want, "seed {seed}, kind {kind}");
+        assert!(s.jit_steps > 200, "seed {seed}: not run in regions: {s:?}");
+        let zva = s.st_why[vetro_jit::Why::Zva as usize];
+        if kind == 0 {
+            assert!(zva < 8, "seed {seed}: DC ZVA on a Normal page through the host {zva} times");
+        }
+        checked[kind] += 1;
+        if checked == [6, 6] {
+            break;
+        }
+    }
+    assert!(checked[0] > 0 && checked[1] > 0, "no suitable case: {checked:?}");
+}
+
 /// Inline pairs and Qs (ADR 0049): LDP/STP of W and X registers, LDR/STR Q
 /// and LDP/STP Q at the end of a Normal page followed by an unmapped one (the
 /// pair or Q inside the page, or straddling it: the second half faults), and
