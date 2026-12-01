@@ -12,6 +12,9 @@
 # target/guest-bins, target/aosp/out), then the command runs there with the
 # oracle variables set for native QEMU. Output streams back; the exit code is
 # the command's.
+# Always go through this script: the VM's /usr/bin also has Ubuntu 22.04's
+# QEMU 6.2, which a bare `ssh` would find first and which the harnesses refuse
+# as the oracle (older than CI's 8.2, ADR 0058); ours is 10.0 in ~/qemu/bin.
 #
 # The VM address is in target/aosp/vm-host of the main repository (vetro@IP).
 # The VM is started and stopped by the owner: if it's off, this script says so
