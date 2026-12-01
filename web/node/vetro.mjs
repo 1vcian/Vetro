@@ -1221,7 +1221,7 @@ export class Machine {
 
   /** Machine measurement counters: where the steps go (interpreter, WFI), device services. */
   perf() {
-    return this.#u64s(this.#x.vetro_perf, ['interpSteps', 'wfiSteps', 'wfis', 'syncs', 'services', 'interpCold']);
+    return this.#u64s(this.#x.vetro_perf, ['interpSteps', 'wfiSteps', 'wfis', 'syncs', 'services', 'interpCold', 'interpPlain']);
   }
 
   /** JIT counters (`SysJitStats`), or null without JIT. */

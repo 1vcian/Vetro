@@ -216,6 +216,19 @@ pub struct Perf {
     /// Of `interp_steps`, those on cold code (the JIT answered
     /// `Next::Cold`: below the hot threshold or waiting for compilation).
     pub interp_cold: u64,
+    /// Of `interp_cold`, those run as plain steps (ADR 0057).
+    pub interp_plain: u64,
+}
+
+/// The page a cold run's plain steps fetch from ([`Machine::step_plain`]).
+#[derive(Clone, Copy)]
+struct CodePage {
+    /// Virtual page (`pc >> 12`).
+    vpage: u64,
+    /// Offset of its physical page in RAM.
+    offset: usize,
+    /// [`Mmu::stamp`] after its translation.
+    stamp: u64,
 }
 
 /// Largest guest CPU speed ([`Machine::set_speed`], ADR 0051).
@@ -384,7 +397,12 @@ impl Machine {
     /// The clock the guest's time is counted from: the instruction count
     /// plus the bias of the speed changes (ADR 0051).
     pub(crate) fn clock(&self) -> u64 {
-        (i128::from(self.steps) + i128::from(self.bias)).max(0) as u64
+        self.clock_at(self.steps)
+    }
+
+    /// The clock at instruction count `steps`.
+    fn clock_at(&self, steps: u64) -> u64 {
+        (i128::from(steps) + i128::from(self.bias)).max(0) as u64
     }
 
     /// Clock steps per nominal step (10 ns of guest time): one per core and
@@ -982,7 +1000,33 @@ impl Machine {
         }
         let smp = self.smp.is_some();
         let core = self.current_cpu();
+        // The cold run goes on with plain steps (`step_plain`) up to this
+        // instruction count (exclusive; 0: whole steps).
+        let mut plain_until = 0;
+        // The last step was a plain one (CNTPCT not written for it).
+        let mut plain_last = false;
+        // The page plain steps fetch from (`step_plain`).
+        let mut code = None;
         while self.steps < end {
+            if self.steps < plain_until {
+                if let Some((ev, more)) = self.step_plain(core, &mut code) {
+                    plain_last = true;
+                    if !more {
+                        plain_until = 0;
+                    }
+                    if let SysEvent::Unimplemented { raw, what } = ev {
+                        self.steps -= 1;
+                        self.set_clock_at(self.steps);
+                        return Exit::Stop(Stop::Unimplemented { pc: self.cpu.pc, raw, what });
+                    }
+                    // Executed, or an exception taken: nothing else to do.
+                    continue;
+                }
+                // Not a plain instruction: a whole step, as before.
+                plain_until = 0;
+            }
+            plain_last = false;
+            code = None;
             let now = self.now();
             {
                 let mut b = self.board.borrow_mut();
@@ -1028,11 +1072,16 @@ impl Machine {
                     &mut Phys::single(&self.board, core, &mut self.waits),
                 );
             }
-            let ev = {
+            let daif = self.cpu.sys.daif;
+            let (ev, quiet) = {
                 let mut phys = Phys::single(&self.board, core, &mut self.waits);
                 let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
                 let mut env = Env::new(&self.board, core);
-                self.cpu.step_system(&mut bus, &mut env)
+                let ev = self.cpu.step_system(&mut bus, &mut env);
+                // Nothing the checks of the next step look at has changed:
+                // no device, timer or GIC register touched, the same
+                // interrupt masks.
+                (ev, !phys.mmio && !env.touched && self.cpu.sys.daif == daif)
             };
             // WFE and YIELD are executed instructions; with several cores
             // they also end the turn (below).
@@ -1052,6 +1101,11 @@ impl Machine {
                 let next = old_pc.wrapping_add(4);
                 if !(ev == SysEvent::Executed && self.cpu.pc == next && next >> 12 == old_pc >> 12) {
                     self.interp = Next::Jit;
+                } else if quiet && !hooked && !self.jit.as_ref().is_some_and(|j| j.profiling()) {
+                    // The cold run goes on with plain steps (`step_plain`):
+                    // nothing a whole step checks can change before the next
+                    // timer deadline, unless an instruction is not plain.
+                    plain_until = self.plain_limit(end);
                 }
             } else {
                 self.interp = Next::Jit;
@@ -1096,7 +1150,83 @@ impl Machine {
                 }
             }
         }
+        if plain_last {
+            // As a whole step would have left it.
+            self.set_clock_at(self.steps - 1);
+        }
         Exit::Stop(Stop::Budget)
+    }
+
+    /// One plain step of a cold run (ADR 0057): the next instruction if it
+    /// is plain ([`Cpu::step_plain`]), with none of the checks of a whole
+    /// step in `run_cpu`. Exact because the whole step before it (or a
+    /// plain one) left nothing for them to find, and a plain step changes
+    /// none of it: no interrupt line, device or timer (an access to a
+    /// device ends the run), no PSTATE mask, no system register, and the
+    /// run ends before the next timer deadline ([`Machine::plain_limit`]).
+    /// CNTPCT on the board is not brought up to date: only devices and
+    /// system registers read it, and the next whole step (or the end of
+    /// `run_cpu`) writes it. `None`: not plain, nothing done.
+    /// `Some((event, more))` once executed: `more` if the cold run goes on
+    /// with plain steps (no device accessed, and the next instruction is the
+    /// following one in the same page).
+    ///
+    /// The fetch goes through `code`, the page of the run's code: virtual
+    /// page, offset of its physical page in RAM and the MMU's stamp for it
+    /// ([`Mmu::stamp`]). While the stamp stays the same the translation
+    /// would give the same page (the translation registers and the EL do
+    /// not change in plain steps, and `code` is dropped at every whole
+    /// step), so the word is read straight from RAM; the bytes are read
+    /// every time, so code written meanwhile is what runs.
+    #[inline]
+    fn step_plain(&mut self, core: usize, code: &mut Option<CodePage>) -> Option<(SysEvent, bool)> {
+        let old_pc = self.cpu.pc;
+        let mut phys = Phys::single(&self.board, core, &mut self.waits);
+        let ram = self.board.ram();
+        let raw = match *code {
+            Some(c) if c.vpage == old_pc >> 12 && self.mmu.stamp(old_pc) == c.stamp => {
+                ram.word(c.offset + (old_pc & 0xffc) as usize)
+            }
+            _ => {
+                let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
+                let pa = self.cpu.plain_fetch_pa(&mut bus)?;
+                let offset = ram.page_offset(pa)?;
+                *code = Some(CodePage { vpage: old_pc >> 12, offset, stamp: self.mmu.stamp(old_pc) });
+                ram.word(offset + (pa & 0xffc) as usize)
+            }
+        };
+        let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
+        let ev = self.cpu.exec_plain(&mut bus, raw)?;
+        let mmio = phys.mmio;
+        self.steps += 1;
+        self.perf.interp_steps += 1;
+        self.perf.interp_cold += 1;
+        self.perf.interp_plain += 1;
+        let next = old_pc.wrapping_add(4);
+        let cold = ev == SysEvent::Executed && self.cpu.pc == next && next >> 12 == old_pc >> 12;
+        if !cold {
+            self.interp = Next::Jit;
+        }
+        // After a device access the next step is a whole one: its checks
+        // look at the lines and the devices again.
+        Some((ev, cold && !mmio))
+    }
+
+    /// CNTPCT on the board as a whole step at instruction count `steps`
+    /// writes it.
+    fn set_clock_at(&mut self, steps: u64) {
+        let now = counter(self.clock_at(steps) / self.rate());
+        self.board.borrow_mut().cntpct = now;
+    }
+
+    /// Instruction count up to which (exclusive) a cold run may go on with
+    /// plain steps: `end`, or the first count at which a whole step would
+    /// find the timer deadline crossed.
+    fn plain_limit(&self, end: u64) -> u64 {
+        match self.timer_deadline {
+            Some(d) => end.min(self.steps_at(d)),
+            None => end,
+        }
     }
 
     /// WFI: if no interrupt is ready, time jumps to the next deadline
@@ -1236,6 +1366,230 @@ mod tests {
         assert_eq!(small.steps, large.steps);
         assert_eq!(small.cpu.x[2], 1, "woken at the deadline");
         assert_eq!((small.cpu.pc, small.cpu.x), (large.cpu.pc, large.cpu.x));
+    }
+
+    /// A JIT that never has code: every block is cold, so `run_cpu` runs it
+    /// with a whole step and then plain steps (ADR 0057).
+    struct ColdJit;
+
+    impl SysJitDyn for ColdJit {
+        fn run(
+            &mut self,
+            _cpu: &mut Cpu,
+            _mmu: &mut Mmu,
+            _phys: &mut dyn vetro_jit::SysPhys,
+            _budget: u64,
+        ) -> vetro_jit::SysRun {
+            vetro_jit::SysRun { steps: 0, next: Next::Cold, flushed: 0 }
+        }
+        fn stats(&self) -> SysJitStats {
+            SysJitStats::default()
+        }
+        fn set_stops(&mut self, _stops: &[u64]) {}
+        fn set_yields(&mut self, _on: bool) {}
+    }
+
+    /// Plain steps on cold code (ADR 0057) give exactly what whole steps
+    /// give: same instructions, registers, counter and interrupts at the
+    /// same instructions, quantum after quantum. The guest takes a timer
+    /// interrupt that is already pending when it unmasks IRQs (taken right
+    /// after the MSR DAIFClr), raises an SGI with an MMIO write to
+    /// GICR_ISPENDR0 in the middle of a straight-line run (taken right after
+    /// the store), rewrites an instruction ahead of it in the same run (the
+    /// new one executes), and rearms the timer from its handler so that its
+    /// interrupts land inside straight-line runs. Red if plain steps go
+    /// past a timer deadline, past a device access, past an unmasking, or
+    /// fetch a stale instruction.
+    #[test]
+    fn plain_steps_on_cold_code_are_whole_steps() {
+        // printf '...' | tools/a64asm.sh
+        let code = [
+            0x10004000u32, // adr x0, 0x800 <vectors>
+            0xd518c000,    // msr VBAR_EL1, x0
+            0xd2a10001,    // mov x1, #0x8000000 (GICD)
+            0x52800242,    // mov w2, #0x12
+            0xb9000022,    // str w2, [x1]  (GICD_CTLR: ARE, EnableGrp1)
+            0xd2a10161,    // mov x1, #0x80b0000 (GICR SGI frame)
+            0x52a10002,    // mov w2, #0x8000000 (PPI 27, virtual timer)
+            0x321f0042,    // orr w2, w2, #0x2 (SGI 1)
+            0xb9008022,    // str w2, [x1, #0x80]  (IGROUPR0)
+            0xb9010022,    // str w2, [x1, #0x100]  (ISENABLER0)
+            0xd2801fe2,    // mov x2, #0xff
+            0xd5184602,    // msr ICC_PMR_EL1, x2
+            0xd2800022,    // mov x2, #0x1
+            0xd518cce2,    // msr ICC_IGRPEN1_EL1, x2
+            0xd2a80035,    // mov x21, #0x40010000 (IRQ log)
+            0xd2a80048,    // mov x8, #0x40020000 (data)
+            0x10000452,    // adr x18, 0xc8 <patch>
+            0x1800042f,    // ldr w15, 0xc8 <patch>
+            0x111001f0,    // add w16, w15, #0x400 (add x13, x13, #2)
+            0xd53be044,    // mrs x4, CNTVCT_EL0
+            0x91000c84,    // add x4, x4, #0x3
+            0xd51be344,    // msr CNTV_CVAL_EL0, x4
+            0xd2800022,    // mov x2, #0x1
+            0xd51be322,    // msr CNTV_CTL_EL0, x2
+            0xd503201f,    // nop
+            0xd503201f,    // nop
+            0xd503201f,    // nop
+            0xd503201f,    // nop
+            0xd503201f,    // nop
+            0xd503201f,    // nop
+            0xd503201f,    // nop
+            0xd503201f,    // nop
+            0xd50342ff,    // msr DAIFClr, #0x2
+            0x91000463,    // add x3, x3, #0x1 (0x84: the timer interrupt is taken here)
+            0x910004a5,    // loop: add x5, x5, #0x1
+            0x8b0500c6,    // add x6, x6, x5
+            0xca0600e7,    // eor x7, x7, x6
+            0xf9000107,    // str x7, [x8]
+            0xf9400109,    // ldr x9, [x8]
+            0x8b0900c6,    // add x6, x6, x9
+            0xf24000bf,    // tst x5, #0x1
+            0x1a9001f1,    // csel w17, w15, w16, eq
+            0xb9000251,    // str w17, [x18]  (rewrites `patch`)
+            0xf24014bf,    // tst x5, #0x3f
+            0x54000081,    // b.ne 0xc0 <skip>
+            0x52800042,    // mov w2, #0x2
+            0xb9020022,    // str w2, [x1, #0x200]  (GICR_ISPENDR0: SGI 1)
+            0x91000718,    // add x24, x24, #0x1 (0xbc: the SGI is taken here)
+            0xca0500e7,    // skip: eor x7, x7, x5
+            0x91000cc6,    // add x6, x6, #0x3
+            0x910005ad,    // patch: add x13, x13, #0x1
+            0xaa070129,    // orr x9, x9, x7
+            0xcb060129,    // sub x9, x9, x6
+            0xf9000509,    // str x9, [x8, #0x8]
+            0xf940050a,    // ldr x10, [x8, #0x8]
+            0x8b0a0339,    // add x25, x25, x10
+            0xca19035a,    // eor x26, x26, x25
+            0x9100077b,    // add x27, x27, #0x1
+            0x17ffffe8,    // b 0x88 <loop>
+        ];
+        // IRQ from the current EL with SP_ELx (VBAR + 0x280).
+        let handler = [
+            0xd538cc0au32, // mrs x10, ICC_IAR1_EL1
+            0xd538402b,    // mrs x11, ELR_EL1
+            0x92402e97,    // and x23, x20, #0xfff
+            0xf8377aab,    // str x11, [x21, x23, lsl #3]
+            0x91000694,    // add x20, x20, #0x1
+            0xf1006d5f,    // cmp x10, #0x1b
+            0x54000081,    // b.ne 0xaa8 <vectors+0x2a8>
+            0xd53be04c,    // mrs x12, CNTVCT_EL0
+            0x9101858c,    // add x12, x12, #0x61
+            0xd51be34c,    // msr CNTV_CVAL_EL0, x12
+            0xd518cc2a,    // msr ICC_EOIR1_EL1, x10
+            0xd69f03e0,    // eret
+        ];
+        let machine = |cold: bool| {
+            let mut m = Machine::new(&MachineConfig { ram_size: 1 << 20, ..MachineConfig::default() });
+            {
+                let b = m.board.borrow_mut();
+                for (i, w) in code.iter().enumerate() {
+                    assert!(b.ram.write(map::RAM_BASE + 4 * i as u64, &w.to_le_bytes()));
+                }
+                for (i, w) in handler.iter().enumerate() {
+                    assert!(b.ram.write(map::RAM_BASE + 0xa80 + 4 * i as u64, &w.to_le_bytes()));
+                }
+            }
+            m.cpu.pc = map::RAM_BASE;
+            if cold {
+                m.set_jit(Some(Box::new(ColdJit)));
+            }
+            m
+        };
+        let (mut whole, mut plain) = (machine(false), machine(true));
+        let state = |m: &Machine| {
+            let b = m.board.borrow();
+            (m.steps, m.cpu.pc, m.cpu.x, m.cpu.sys.daif, m.cpu.sys.el, b.cntpct)
+        };
+        while whole.steps < 200_000 {
+            assert_eq!(whole.run(997), Stop::Budget);
+            assert_eq!(plain.run(997), Stop::Budget);
+            assert_eq!(state(&whole), state(&plain), "at {} instructions", whole.steps);
+        }
+        let log = |m: &Machine| {
+            let mut v = vec![0u8; 8 * 4096];
+            assert!(m.board.borrow().ram.read(map::RAM_BASE + 0x1_0000, &mut v));
+            v.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>()
+        };
+        let (lw, lp) = (log(&whole), log(&plain));
+        assert_eq!(lw, lp);
+        let irqs = plain.cpu.x[20];
+        assert!(irqs > 1000, "{irqs} interrupts");
+        assert!(plain.cpu.x[24] > 20, "{} SGIs", plain.cpu.x[24]);
+        assert_eq!(lp[0], map::RAM_BASE + 0x84, "the pending timer interrupt right after the unmasking");
+        assert!(lp.contains(&(map::RAM_BASE + 0xbc)), "the SGI right after the MMIO store");
+        // The rewritten instruction ran: add #1 and add #2 in turn.
+        let x5 = plain.cpu.x[5];
+        assert!(plain.cpu.x[13] > x5 && plain.cpu.x[13] < 2 * x5, "x13 {} x5 {x5}", plain.cpu.x[13]);
+        // Timer interrupts inside straight-line runs, not only at their ends.
+        let inside = lp.iter().filter(|&&a| a > map::RAM_BASE + 0xc0 && a < map::RAM_BASE + 0xe8).count();
+        assert!(inside > 100, "{inside} interrupts inside the run after `skip`");
+        let p = plain.perf();
+        assert!(p.interp_plain > p.interp_steps / 2, "{} plain of {}", p.interp_plain, p.interp_steps);
+        assert_eq!(whole.perf().interp_plain, 0);
+    }
+
+    /// The page cache of plain steps (ADR 0057) follows the TLB: in one
+    /// straight-line run the guest maps its code page elsewhere without a
+    /// TLBI, then a load whose TLB entry takes the code page's slot pushes
+    /// the old translation out. The next fetch walks the tables again and
+    /// runs the instruction of the new page, with whole steps and with plain
+    /// steps alike. Red if plain steps keep fetching from the page they
+    /// started on.
+    #[test]
+    fn plain_steps_fetch_through_the_tlb() {
+        // printf '...' | tools/a64asm.sh
+        let code = [
+            0xd503201fu32, // nop
+            0xd2a80101,    // mov x1, #0x40080000
+            0xf2840001,    // movk x1, #0x2000 (the L3 table of the code)
+            0xd2a80002,    // mov x2, #0x40000000
+            0xf2828062,    // movk x2, #0x1403 (page at PA 0x40001000)
+            0xf9000022,    // str x2, [x1]  (VA 0x40000000 -> PA 0x40001000, no TLBI)
+            0xd2a80403,    // mov x3, #0x40200000 (same TLB slot as the code)
+            0xf9400064,    // ldr x4, [x3]
+            0x910004a5,    // add x5, x5, #0x1 (old page)
+            0x14000000,    // b .
+        ];
+        let base = map::RAM_BASE;
+        let machine = |cold: bool| {
+            let mut m = Machine::new(&MachineConfig { ram_size: 1 << 20, ..MachineConfig::default() });
+            {
+                let b = m.board.borrow_mut();
+                let w32 = |a: u64, w: u32| assert!(b.ram.write(a, &w.to_le_bytes()));
+                let w64 = |a: u64, w: u64| assert!(b.ram.write(a, &w.to_le_bytes()));
+                for (i, w) in code.iter().enumerate() {
+                    w32(base + 4 * i as u64, *w);
+                    // The new page: the same code but `add x5, x5, #0x64`.
+                    w32(base + 0x1000 + 4 * i as u64, if i == 8 { 0x910190a5 } else { *w });
+                }
+                // 4 KiB granule, 39-bit VA: L1, L2, two L3 tables.
+                let (l1, l2, l3a, l3b) = (base + 0x8_0000, base + 0x8_1000, base + 0x8_2000, base + 0x8_3000);
+                w64(l1 + 8, l2 | 3);
+                w64(l2, l3a | 3);
+                w64(l2 + 8, l3b | 3);
+                for i in 0..256 {
+                    w64(l3a + 8 * i, (base + 0x1000 * i) | 0x403);
+                }
+                w64(l3b, (base + 0x7_0000) | 0x403);
+            }
+            let s = &mut m.cpu.sys;
+            s.mair_el1 = 0xff;
+            s.tcr_el1 = 25 | 1 << 23;
+            s.ttbr0_el1 = base + 0x8_0000;
+            s.sctlr_el1 |= 1;
+            m.cpu.pc = base;
+            if cold {
+                m.set_jit(Some(Box::new(ColdJit)));
+            }
+            m
+        };
+        let (mut whole, mut plain) = (machine(false), machine(true));
+        assert_eq!(whole.run(100), Stop::Budget);
+        assert_eq!(plain.run(100), Stop::Budget);
+        assert_eq!(whole.cpu.x[5], 100, "the new page's instruction");
+        assert_eq!((plain.steps, plain.cpu.pc, plain.cpu.x), (whole.steps, whole.cpu.pc, whole.cpu.x));
+        assert!(plain.perf().interp_plain >= 7, "{} plain steps", plain.perf().interp_plain);
     }
 
     /// The guest CPU speed (ADR 0051): at a change the counter goes on from

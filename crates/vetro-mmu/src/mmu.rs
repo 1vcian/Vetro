@@ -265,6 +265,15 @@ impl Mmu {
         Ok(t)
     }
 
+    /// A value that changes whenever the TLB entry that would translate `va`
+    /// may have changed (its slot's generation). With the translation
+    /// registers unchanged, two translations of `va` with the same stamp
+    /// give the same result: what a caller may keep in between (ADR 0057).
+    #[inline]
+    pub fn stamp(&self, va: u64) -> u64 {
+        self.tlb.generation(Tlb::slot(va & VA_MASK))
+    }
+
     pub fn tlb(&self) -> &Tlb {
         &self.tlb
     }

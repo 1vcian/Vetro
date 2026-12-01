@@ -56,6 +56,11 @@ impl<P: PhysMemory + ?Sized> SysBus for MmuBus<'_, P> {
         self.phys.read(pa, buf).map_err(|e| bus_fault(FaultKind::External(e)))
     }
 
+    #[inline]
+    fn read_phys_ram(&mut self, pa: u64, buf: &mut [u8]) -> bool {
+        self.phys.read_ram(pa, buf)
+    }
+
     fn write_phys(&mut self, pa: u64, data: &[u8]) -> Result<(), BusFault> {
         self.phys.write(pa, data).map_err(|e| bus_fault(FaultKind::External(e)))
     }

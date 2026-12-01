@@ -14,9 +14,11 @@ external crates. It compiles for `wasm32-unknown-unknown`.
 ## Public interface
 - `MmuRegs { sctlr, tcr, ttbr0, ttbr1, mair }`: the `_EL1` registers, written
   by the system (MSR). Modules `sctlr` and `tcr` with the bits in use.
-- `trait PhysMemory { read, write, read_u64 }`: little-endian physical memory;
-  errors are `BusError::Decode` (nobody answers) or `BusError::Slave`.
-  `read_u64` reads the descriptors (it has a default implementation).
+- `trait PhysMemory { read, write, read_u64, read_ram }`: little-endian
+  physical memory; errors are `BusError::Decode` (nobody answers) or
+  `BusError::Slave`. `read_u64` reads the descriptors (it has a default
+  implementation); `read_ram` reads only memory without side effects (RAM),
+  false otherwise (default: always false; ADR 0057).
 - `Mmu::new(pa_bits)`: `pa_bits` is PARange (`Mmu::PA_BITS_CORTEX_A53 = 40`).
   - `translate(&mut phys, va, access, el) -> Result<Translation, Fault>`: with
     the TLB. `el` is the privilege of the access (0 for LDTR/STTR at EL1).

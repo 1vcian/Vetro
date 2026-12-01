@@ -278,7 +278,8 @@ impl ParCore {
                     div: self.n,
                     shared: core::ptr::from_ref(&cores.clock).addr(),
                 });
-                let mut phys = Phys { cell, core: self.idx, consumer: self.idx, waits: &mut self.waits };
+                let mut phys =
+                    Phys { cell, core: self.idx, consumer: self.idx, waits: &mut self.waits, mmio: false };
                 let r = jit.run(&mut self.cpu, &mut self.mmu, &mut phys, limit);
                 done += r.steps;
                 // The regions already added `flushed` of them to the clock.
@@ -298,9 +299,10 @@ impl ParCore {
             let now = self.counter(c);
             let old_pc = self.cpu.pc;
             let ev = {
-                let mut phys = Phys { cell, core: self.idx, consumer: self.idx, waits: &mut self.waits };
+                let mut phys =
+                    Phys { cell, core: self.idx, consumer: self.idx, waits: &mut self.waits, mmio: false };
                 let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
-                let mut env = Env { cell, core: self.idx, now: Some(now) };
+                let mut env = Env { cell, core: self.idx, now: Some(now), touched: false };
                 self.cpu.step_system(&mut bus, &mut env)
             };
             // The interpreter's accesses are ordered like the guest's

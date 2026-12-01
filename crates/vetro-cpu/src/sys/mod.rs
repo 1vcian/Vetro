@@ -87,6 +87,13 @@ pub trait SysBus {
     fn translate(&mut self, regs: &TranslationRegs, va: u64, req: AccessReq) -> Result<u64, BusFault>;
     /// Physical read (a piece that does not cross pages).
     fn read_phys(&mut self, pa: u64, buf: &mut [u8]) -> Result<(), BusFault>;
+    /// Like `read_phys`, but only where reading has no side effects (memory,
+    /// not a device): true if it read, false (nothing done) otherwise. Used
+    /// by [`Cpu::step_plain`](crate::Cpu::step_plain) for its fetch; the
+    /// default never reads (ADR 0057).
+    fn read_phys_ram(&mut self, _pa: u64, _buf: &mut [u8]) -> bool {
+        false
+    }
     /// Physical write (a piece that does not cross pages).
     fn write_phys(&mut self, pa: u64, data: &[u8]) -> Result<(), BusFault>;
     /// AT S1E{0,1}{R,W}: walk without the TLB.

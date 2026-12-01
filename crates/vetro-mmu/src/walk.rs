@@ -24,6 +24,14 @@ pub trait PhysMemory {
     fn read(&mut self, pa: u64, buf: &mut [u8]) -> Result<(), BusError>;
     fn write(&mut self, pa: u64, data: &[u8]) -> Result<(), BusError>;
 
+    /// Like [`read`](Self::read), but only where reading has no side effects
+    /// (memory, not a device): true if it read, false (nothing done)
+    /// otherwise. The default never reads; a platform with RAM answers
+    /// for it (ADR 0057).
+    fn read_ram(&mut self, _pa: u64, _buf: &mut [u8]) -> bool {
+        false
+    }
+
     /// Read of a descriptor (8 aligned bytes).
     fn read_u64(&mut self, pa: u64) -> Result<u64, BusError> {
         let mut b = [0u8; 8];

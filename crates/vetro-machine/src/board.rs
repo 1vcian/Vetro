@@ -531,6 +531,23 @@ impl Ram {
         (off.checked_add(len as u64)? <= self.bytes.len as u64).then_some(off as usize)
     }
 
+    /// Offset of the 4 KiB page of `pa` if it is all RAM (for
+    /// [`Ram::word`]).
+    #[inline]
+    pub(crate) fn page_offset(&self, pa: u64) -> Option<usize> {
+        self.range(pa & !0xfff, 4096)
+    }
+
+    /// The aligned 32-bit word at offset `o` (inside a page from
+    /// [`Ram::page_offset`]), as [`Ram::read`] reads it.
+    #[inline]
+    pub(crate) fn word(&self, o: usize) -> u32 {
+        let p = self.bytes.ptr.wrapping_add(o);
+        assert!(p.addr().is_multiple_of(4) && o + 4 <= self.bytes.len);
+        // SAFETY: inside the bytes, aligned (checked above).
+        unsafe { AtomicU32::from_ptr(p.cast()).load(Ordering::Relaxed) }
+    }
+
     pub fn read(&self, pa: u64, buf: &mut [u8]) -> bool {
         match self.range(pa, buf.len()) {
             Some(o) => {
@@ -1116,12 +1133,15 @@ pub(crate) struct Phys<'a> {
     /// Broadcast requests posted by this core whose acknowledgement it
     /// still has to wait for (parallel cores, `machine::parallel`).
     pub waits: &'a mut Vec<(usize, u64)>,
+    /// A device was accessed (read or written) through this value: the
+    /// interrupt lines or the virtio devices may want attention.
+    pub mmio: bool,
 }
 
 impl<'a> Phys<'a> {
     /// Core `core` with consumer 0 and no broadcasts (one JIT, cores in turns).
     pub fn single(cell: &'a BoardCell, core: usize, waits: &'a mut Vec<(usize, u64)>) -> Self {
-        Phys { cell, core, consumer: 0, waits }
+        Phys { cell, core, consumer: 0, waits, mmio: false }
     }
 
     fn parallel(&self) -> bool {
@@ -1130,6 +1150,11 @@ impl<'a> Phys<'a> {
 }
 
 impl PhysMemory for Phys<'_> {
+    #[inline]
+    fn read_ram(&mut self, pa: u64, buf: &mut [u8]) -> bool {
+        self.cell.ram.read(pa, buf)
+    }
+
     fn read(&mut self, pa: u64, buf: &mut [u8]) -> Result<(), BusError> {
         if self.cell.ram.read(pa, buf) {
             return Ok(());
@@ -1137,6 +1162,7 @@ impl PhysMemory for Phys<'_> {
         let size = mmio_size(buf.len()).ok_or(BusError::Slave)?;
         let mut b = self.cell.borrow_mut();
         b.virt.set_current_cpu(self.core);
+        self.mmio = true;
         let v = b.virt.bus.read(pa, size).ok_or(BusError::Decode)?;
         buf.copy_from_slice(&v.to_le_bytes()[..buf.len()]);
         b.mmio_touched(pa);
@@ -1152,6 +1178,7 @@ impl PhysMemory for Phys<'_> {
         v[..data.len()].copy_from_slice(data);
         let mut b = self.cell.borrow_mut();
         b.virt.set_current_cpu(self.core);
+        self.mmio = true;
         if !b.virt.bus.write(pa, size, u64::from_le_bytes(v)) {
             return Err(BusError::Decode);
         }
@@ -1247,11 +1274,13 @@ pub(crate) struct Env<'a> {
     /// CNTPCT for the counter reads, if the caller computes it (the parallel
     /// cores' shared clock); otherwise the board's.
     pub now: Option<u64>,
+    /// A timer or GIC register was read or written through this value.
+    pub touched: bool,
 }
 
 impl<'a> Env<'a> {
     pub fn new(cell: &'a BoardCell, core: usize) -> Self {
-        Env { cell, core, now: None }
+        Env { cell, core, now: None, touched: false }
     }
 }
 
@@ -1274,6 +1303,7 @@ impl CpuEnv for Env<'_> {
 
     fn read_sysreg(&mut self, reg: EnvReg) -> u64 {
         use EnvReg::*;
+        self.touched = true;
         let mut b = self.cell.borrow_mut();
         if let Some(n) = self.now {
             b.cntpct = b.cntpct.max(n);
@@ -1314,6 +1344,7 @@ impl CpuEnv for Env<'_> {
 
     fn write_sysreg(&mut self, reg: EnvReg, value: u64) {
         use EnvReg::*;
+        self.touched = true;
         let mut b = self.cell.borrow_mut();
         if let Some(n) = self.now {
             b.cntpct = b.cntpct.max(n);

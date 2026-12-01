@@ -43,6 +43,12 @@ modes (ADR 0009):
     the instruction, arguments in x0-x7, result to be written to x0 (for an
     unknown function QEMU answers NOT_SUPPORTED = -1);
   - `Unimplemented { raw, what }`: a Vetro limitation, state unchanged.
+- `Cpu::step_plain(&mut impl SysBus) -> Option<SysEvent>` (ADR 0057): the
+  next instruction as `step_system` would execute it, without looking for
+  interrupts, if it is plain (not a system instruction, no FP trap, PSTATE.IL
+  clear, aligned PC, fetched from RAM with `read_phys_ram`); `None`, with
+  nothing observable changed, otherwise. For a caller that knows no
+  interrupt can be taken before it.
 - `Cpu::take_exception(kind, esr, far, preferred)`: entry into an
   exception at EL1, also for the platform (e.g. delivering an
   Undefined after an HVC it does not want to handle).
@@ -50,7 +56,8 @@ modes (ADR 0009):
 - `trait SysBus` (implemented by `vetro_mmu::MmuBus`):
   `translate(&TranslationRegs, va, AccessReq { access, el, aligned })`
   → PA or `BusFault::{Abort { fsc, ea }, Unimplemented}`; `read_phys`,
-  `write_phys` (one piece within a page); `at(...) -> AtResult`;
+  `write_phys` (one piece within a page); `read_phys_ram` (a read only where
+  it has no side effects, default: none; ADR 0057); `at(...) -> AtResult`;
   `tlbi(TlbiOp, xt)`; `tlb_flush_all()`.
 - `trait CpuEnv` (implemented by the platform): `irq_line()`, `fiq_line()`
   (default false), `read_sysreg(EnvReg)`, `write_sysreg(EnvReg, v)`.

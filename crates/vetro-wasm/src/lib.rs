@@ -890,7 +890,7 @@ pub unsafe extern "C" fn vetro_jit_profile(vm: *mut Vm, n: u32) -> usize {
 pub unsafe extern "C" fn vetro_perf(vm: *const Vm, out: *mut u64, cap: usize) -> usize {
     // SAFETY: `vm` comes from `vetro_machine_new`, `out` is valid for `cap` values.
     let p = unsafe { &*vm }.m.perf();
-    let v = [p.interp_steps, p.wfi_steps, p.wfis, p.syncs, p.services, p.interp_cold];
+    let v = [p.interp_steps, p.wfi_steps, p.wfis, p.syncs, p.services, p.interp_cold, p.interp_plain];
     let n = v.len().min(cap);
     if n > 0 {
         unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);

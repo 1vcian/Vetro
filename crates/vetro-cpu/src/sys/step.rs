@@ -11,7 +11,7 @@ use super::except::{ExceptionKind, ec, esr};
 use super::mem::{Pending, SysMem};
 use super::regs::Deny;
 use super::state::{Mode, PsciConduit, daif, sctlr};
-use super::{AtResult, BusFault, CpuEnv, SysBus, SysEvent};
+use super::{AccessReq, AtResult, BusFault, CpuEnv, SysBus, SysEvent};
 
 /// ISS of a WFI trap from EL0 (EC 0x01): CV = 1, COND = 0b1110, TI = 0.
 const ISS_WFI: u64 = 1 << 24 | 0xe << 20;
@@ -38,6 +38,26 @@ fn is_fp(insn: &Insn) -> bool {
         Insn::Simd(_)
             | Insn::Mrs { reg: SysReg::Fpcr | SysReg::Fpsr, .. }
             | Insn::Msr { reg: SysReg::Fpcr | SysReg::Fpsr, .. }
+    )
+}
+
+/// The instructions `exec_system` handles (whatever it then does with
+/// them): everything [`Cpu::step_plain`] leaves to [`Cpu::step_system`].
+fn is_system(insn: &Insn) -> bool {
+    matches!(
+        insn,
+        Insn::Wfi
+            | Insn::Wfe
+            | Insn::Yield
+            | Insn::Hvc { .. }
+            | Insn::Smc { .. }
+            | Insn::Eret
+            | Insn::MsrImm { .. }
+            | Insn::Sys { .. }
+            | Insn::CacheMaint
+            | Insn::DcZva { .. }
+            | Insn::Mrs { .. }
+            | Insn::Msr { .. }
     )
 }
 
@@ -77,7 +97,74 @@ impl Cpu {
         if let Some(ev) = self.exec_system(insn, raw, &mut mem, env) {
             return ev;
         }
-        match self.execute(insn, raw, &mut mem) {
+        self.exec_common(insn, raw, pc, &mut mem)
+    }
+
+    /// The next instruction as [`Cpu::step_system`] would execute it, if it
+    /// is a plain one: no system instruction (those of `exec_system`: system
+    /// registers, PSTATE, TLBI/AT, WFI/WFE, HVC/SMC, ERET...), no FP trap,
+    /// PSTATE.IL clear, an aligned PC whose fetch succeeds. `None` otherwise,
+    /// and then nothing observable has changed (a fetch that faults leaves
+    /// what [`Cpu::step_system`] leaves when it faults the same way: it
+    /// faults again there).
+    ///
+    /// It does not look for interrupts: the caller knows none can be taken
+    /// before this instruction (`step_system` found none before the previous
+    /// one, and a plain instruction changes neither PSTATE.{A,I,F} nor, unless
+    /// it accesses a device, the interrupt lines). A plain instruction never
+    /// uses the environment (timer, GIC): only memory.
+    pub fn step_plain<B: SysBus + ?Sized>(&mut self, bus: &mut B) -> Option<SysEvent> {
+        let pa = self.plain_fetch_pa(bus)?;
+        let mut w = [0u8; 4];
+        if !bus.read_phys_ram(pa, &mut w) {
+            return None;
+        }
+        self.exec_plain(bus, u32::from_le_bytes(w))
+    }
+
+    /// The physical address [`Cpu::step_plain`] fetches from: `None` if the
+    /// PC is misaligned, PSTATE.IL is set or the translation faults (then
+    /// `step_system` takes the fault).
+    #[inline]
+    pub fn plain_fetch_pa<B: SysBus + ?Sized>(&self, bus: &mut B) -> Option<u64> {
+        debug_assert_eq!(self.sys.mode, Mode::System, "step_plain in user mode");
+        let pc = self.pc;
+        if pc & 3 != 0 || self.sys.il {
+            return None;
+        }
+        let req = AccessReq { access: Access::Fetch, el: self.sys.el, aligned: true };
+        bus.translate(&self.translation_regs(), pc, req).ok()
+    }
+
+    /// The second half of [`Cpu::step_plain`]: executes `raw`, which must be
+    /// the word at the physical address [`Cpu::plain_fetch_pa`] gives (or
+    /// one the caller knows it would give), if it is plain; `None`, nothing
+    /// done, otherwise.
+    #[inline]
+    pub fn exec_plain<B: SysBus + ?Sized>(&mut self, bus: &mut B, raw: u32) -> Option<SysEvent> {
+        let pc = self.pc;
+        if pc & 3 != 0 || self.sys.il {
+            return None;
+        }
+        let insn = decode(raw);
+        if is_system(&insn) || self.fp_trapped() && is_fp(&insn) {
+            return None;
+        }
+        let mut mem = SysMem::new(bus, self.translation_regs(), self.sys.el);
+        Some(self.exec_common(insn, raw, pc, &mut mem))
+    }
+
+    /// The common interpreter for `insn` (fetched at `pc`) and what follows
+    /// it in system mode: the next PC, SVC, and exceptions delivered.
+    #[inline]
+    fn exec_common<B: SysBus + ?Sized>(
+        &mut self,
+        insn: Insn,
+        raw: u32,
+        pc: u64,
+        mem: &mut SysMem<'_, B>,
+    ) -> SysEvent {
+        match self.execute(insn, raw, mem) {
             Ok(target) => {
                 self.pc = match target {
                     Some(t) => self.branch_addr(t),
@@ -307,8 +394,12 @@ impl Cpu {
                 self.pc = next;
                 SysEvent::Executed
             }
-            _ => return None,
+            _ => {
+                debug_assert!(!is_system(&insn), "is_system out of step with exec_system");
+                return None;
+            }
         };
+        debug_assert!(is_system(&insn), "is_system out of step with exec_system");
         Some(ev)
     }
 }
