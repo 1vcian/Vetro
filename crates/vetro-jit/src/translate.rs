@@ -814,7 +814,6 @@ fn rt_sig(id: u32) -> (String, Vec<ValType>, Vec<ValType>) {
 /// local `va` within a table: [`area::tlb_slot`] times 16.
 fn tlb_offset(f: &mut Func, va: u32) {
     f.local_get(va).i64_const(8).op(op::I64_SHR_U);
-    f.local_get(va).i64_const(8 + area::TLB_FOLD as i64).op(op::I64_SHR_U).op(op::I64_XOR);
     f.op(op::I32_WRAP_I64).i32_const(((area::TLB_ENTRIES - 1) << 4) as i32).op(op::I32_AND);
 }
 

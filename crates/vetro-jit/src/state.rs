@@ -191,14 +191,12 @@ pub mod area {
     /// cores, the chain and exit counters.
     pub const SIZE: u32 = EXITS + 8 * 8;
 
-    /// The page number folded onto itself (ADR 0060): pages `TLB_ENTRIES`
-    /// pages apart take different slots.
-    pub const TLB_FOLD: u32 = TLB_ENTRIES.trailing_zeros();
-
-    /// Slot of `va` in every software TLB table: `((va >> 12) ^ (va >> (12 +
-    /// TLB_FOLD))) & (TLB_ENTRIES - 1)`.
+    /// Slot of `va` in every software TLB table: `(va >> 12) & (TLB_ENTRIES -
+    /// 1)`. (Folding higher bits in took fewer conflicts but grew every
+    /// inline access by two instructions; the second way, [`tlb2`], does
+    /// better, ADR 0060.)
     pub const fn tlb_slot(va: u64) -> usize {
-        (((va >> 12) ^ (va >> (12 + TLB_FOLD))) & (TLB_ENTRIES as u64 - 1)) as usize
+        ((va >> 12) & (TLB_ENTRIES as u64 - 1)) as usize
     }
 
     /// Offset of the table for level `el` and the access kind.
