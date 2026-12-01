@@ -384,6 +384,7 @@ function slotFor(id) {
 }
 
 screen.addEventListener('pointerdown', (e) => {
+  endWheelTouch();
   screen.focus({ preventScroll: true });
   screen.setPointerCapture(e.pointerId);
   e.preventDefault();
@@ -422,9 +423,55 @@ const release = (e) => {
 screen.addEventListener('pointerup', release);
 screen.addEventListener('pointercancel', release);
 screen.addEventListener('contextmenu', (e) => e.preventDefault());
+// A direct touchscreen has no REL_WHEEL axis. Translate browser wheel and
+// trackpad motion into a short contact on that same device, so Android scrolls
+// the view under the pointer without adding a mouse or changing guest drivers.
+let wheelTouch = null;
+function endWheelTouch() {
+  if (!wheelTouch) return;
+  cancelAnimationFrame(wheelTouch.frame);
+  send({ type: 'touch', slot: wheelTouch.slot, x: 0, y: 0, down: false });
+  slots.delete('wheel');
+  wheelTouch = null;
+}
+function moveWheelTouch(now) {
+  const touch = wheelTouch;
+  if (!touch) return;
+  // Bound movement per frame: a page-sized wheel tick must be a drag, not
+  // a single jump from down to up that Android can batch into a tap.
+  const step = delta => Math.max(-0.04, Math.min(0.04, delta));
+  touch.x += step(touch.targetX - touch.x);
+  touch.y += step(touch.targetY - touch.y);
+  send({ type: 'touch', slot: touch.slot, x: absAxis(touch.x), y: absAxis(touch.y), down: true });
+  if (now - touch.last > 150 && touch.x === touch.targetX && touch.y === touch.targetY) endWheelTouch();
+  else touch.frame = requestAnimationFrame(moveWheelTouch);
+}
+screen.addEventListener('blur', endWheelTouch);
 screen.addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (pointerKind !== 'multitouch' && e.deltaY) send({ type: 'wheel', delta: e.deltaY < 0 ? 1 : -1 });
+  if (pointerKind !== 'multitouch') {
+    if (e.deltaY) send({ type: 'wheel', delta: e.deltaY < 0 ? 1 : -1 });
+    return;
+  }
+  if ((!e.deltaX && !e.deltaY) || (slots.size && !wheelTouch)) return;
+  const r = screen.getBoundingClientRect();
+  const clamp = n => Math.max(0.08, Math.min(0.92, n));
+  const scaleX = e.deltaMode === 2 ? r.width : e.deltaMode === 1 ? 16 : 1;
+  const scaleY = e.deltaMode === 2 ? r.height : e.deltaMode === 1 ? 16 : 1;
+  // Lift at the edge before continuing a long trackpad scroll. A real pointer
+  // press or blur also releases the contact, preventing stuck fingers.
+  if (wheelTouch && ((e.deltaY > 0 && wheelTouch.y < 0.09) || (e.deltaY < 0 && wheelTouch.y > 0.91))) endWheelTouch();
+  if (!wheelTouch) {
+    const slot = slotFor('wheel');
+    const x = clamp((e.clientX - r.left) / r.width);
+    const y = clamp((e.clientY - r.top) / r.height);
+    wheelTouch = {slot, x, y, targetX: x, targetY: y, last: performance.now(), frame: 0};
+    send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
+    wheelTouch.frame = requestAnimationFrame(moveWheelTouch);
+  }
+  wheelTouch.targetX = clamp(wheelTouch.targetX - e.deltaX * scaleX / r.width);
+  wheelTouch.targetY = clamp(wheelTouch.targetY - e.deltaY * scaleY / r.height);
+  wheelTouch.last = performance.now();
 }, { passive: false });
 
 const power = $('power');
