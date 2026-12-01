@@ -302,6 +302,8 @@ std::thread_local! {
     static CFG: core::cell::Cell<Option<(u32, usize, bool)>> = const { core::cell::Cell::new(None) };
     /// The engine's `shared_table` for the next runs instead of one by seed.
     static SHARED: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
+    /// The step limit of the next runs (longer programs than the random ones).
+    static LIMIT: core::cell::Cell<u64> = const { core::cell::Cell::new(STEP_LIMIT) };
 }
 
 impl CpuEnv for NoEnv {
@@ -505,7 +507,7 @@ fn run_interp_stops(mut cpu: Cpu, mut ram: Vec<u8>, stops: &[u64]) -> (Trace, u6
     let mut events = Vec::new();
     let mut n = 0;
     let mut hits = 0;
-    while n < STEP_LIMIT {
+    while n < LIMIT.get() {
         n += 1;
         hits += u64::from(stops.contains(&cpu.pc));
         if !step(&mut cpu, &mut mmu, &mut phys, &mut events, n) {
@@ -564,12 +566,12 @@ fn run_jit_on<E: Engine>(
     let mut hits = 0;
     let mut interp = Next::Jit;
     loop {
-        if n >= STEP_LIMIT {
+        if n >= LIMIT.get() {
             break;
         }
         // Like `Machine::jit_budget`: no interrupts in this test.
         if interp == Next::Jit && !cpu.sys.il && cpu.pc & 3 == 0 {
-            let budget = (STEP_LIMIT - n).min(1 + rng.below(300));
+            let budget = (LIMIT.get() - n).min(1 + rng.below(300));
             // The clock (sometimes not: an MRS of the counter exits to the interpreter).
             if rng.below(8) != 0 {
                 jit.set_time(vetro_jit::Clock { div: DIV.get(), ..vetro_jit::Clock::new(n, CNTVOFF) });
@@ -1407,6 +1409,233 @@ fn tlbi_by_va_forgets_the_whole_block() {
         assert_eq!(got, want, "seed {seed}: interpreter and JIT differ ({s:?})");
         assert!(s.jit_steps > 500 && s.tlbi_partial > 50, "seed {seed}: test too weak: {s:?}");
     }
+}
+
+/// A program for the software TLB's group lists (ADR 0060): phases read
+/// from a table at `x28` (12 u64 each: x1, x2, x3, x6, x19, x12, x11, x14,
+/// x15, x9, x10, unused). Each phase loads and stores `x19` times at `x1`
+/// and `x3` (strides `x2` and `x6`), sums the loads in x7 (stored at `x27`),
+/// writes `x11` at `x12` and `x15` at `x14` if the address is not zero,
+/// then a TLBI by `x10` (1 VAE1 x9, 2 ASIDE1 x9, 3 VMALLE1) and, with
+/// `x10` = 4, stops.
+const GROUP_PROGRAM: [u32; 37] = [
+    0xa8c10b81, // ldp x1, x2, [x28], #0x10
+    0xa8c11b83, // ldp x3, x6, [x28], #0x10
+    0xa8c13393, // ldp x19, x12, [x28], #0x10
+    0xa8c13b8b, // ldp x11, x14, [x28], #0x10
+    0xa8c1278f, // ldp x15, x9, [x28], #0x10
+    0xa8c1438a, // ldp x10, x16, [x28], #0x10
+    0xd2800007, // mov x7, #0x0
+    0xf9400024, // loop: ldr x4, [x1]
+    0x8b0400e7, // add x7, x7, x4
+    0xf9000424, // str x4, [x1, #0x8]
+    0xf9400065, // ldr x5, [x3]
+    0x8b0500e7, // add x7, x7, x5
+    0xf9000465, // str x5, [x3, #0x8]
+    0x8b020021, // add x1, x1, x2
+    0x8b060063, // add x3, x3, x6
+    0xd1000673, // sub x19, x19, #0x1
+    0xb5fffef3, // cbnz x19, loop
+    0xf8008767, // str x7, [x27], #0x8
+    0xb400004c, // cbz x12, 1f
+    0xf900018b, // str x11, [x12]
+    0xb400004e, // 1: cbz x14, 2f
+    0xf90001cf, // str x15, [x14]
+    0xd5033b9f, // 2: dsb ish
+    0xf100055f, // cmp x10, #0x1
+    0x54000041, // b.ne 3f
+    0xd5088729, // tlbi vae1, x9
+    0xf100095f, // 3: cmp x10, #0x2
+    0x54000041, // b.ne 4f
+    0xd5088749, // tlbi aside1, x9
+    0xf1000d5f, // 4: cmp x10, #0x3
+    0x54000041, // b.ne 5f
+    0xd508871f, // tlbi vmalle1
+    0xd5033b9f, // 5: dsb ish
+    0xd5033fdf, // isb
+    0xf100115f, // cmp x10, #0x4
+    0x54fffba1, // b.ne main
+    0x14000000, // b .
+];
+
+/// TTBR1 half of the address space in the group tests.
+const GK: u64 = 0xffff_ff80_0000_0000;
+/// Aliases of the DATA block: 2 MiB blocks 0..8 from this offset in each
+/// half (TTBR0 from 0, TTBR1 from [`GK`]), all mapping DATA.
+const GALIAS: u64 = 0x8000_0000;
+/// Pages walked to overflow a TLB group: read and write entries, the first
+/// way (2048 slots) and the second, well over `TlbGroup::MAX` (4096) slots.
+const GOVERFLOW: u64 = 3000;
+
+fn galias(half: u64, page: u64) -> u64 {
+    (if half == 0 { GALIAS } else { GK + GALIAS }) + page * 0x1000
+}
+
+/// Value at page offset 0 of alias page `page`: DATA before a remap, the
+/// RAM_BASE block after.
+fn gvalue(page: u64, remapped: bool) -> u64 {
+    (if remapped { 0x10_0000 } else { 0x1000 }) + page % 512
+}
+
+/// Physical address of the descriptor of block `block` of the alias of `half`.
+fn gdesc(half: u64, block: u64) -> u64 {
+    TABLES + if half == 0 { 0x2000 } else { 0x4000 } + 8 * block
+}
+
+/// RAM, CPU and the phases' table for [`GROUP_PROGRAM`] at EL1, both halves
+/// mapped (ASID 0, not global).
+fn group_setup(phases: &[[u64; 12]]) -> (Cpu, Vec<u8>) {
+    const NG: u64 = 1 << 11;
+    let (l1, l2, l2a, l1k, l2k) =
+        (TABLES, TABLES + 0x1000, TABLES + 0x2000, TABLES + 0x3000, TABLES + 0x4000);
+    let (table, results) = (CODE + 0x2_0000, CODE + 0x3_0000);
+    let mut ram = vec![0u8; RAM_LEN];
+    let put = |ram: &mut [u8], pa: u64, bytes: &[u8]| {
+        let o = (pa - RAM_BASE) as usize;
+        ram[o..o + bytes.len()].copy_from_slice(bytes);
+    };
+    let words = |ws: &[u32]| ws.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    for off in (0..0x800).step_by(0x80) {
+        put(&mut ram, VBAR + off, &words(&HANDLER));
+    }
+    put(&mut ram, START, &words(&GROUP_PROGRAM));
+    let flat: Vec<u8> = phases.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    put(&mut ram, table, &flat);
+    for j in 1..512 {
+        put(&mut ram, DATA + j * 0x1000, &gvalue(j, false).to_le_bytes());
+        put(&mut ram, RAM_BASE + j * 0x1000, &gvalue(j, true).to_le_bytes());
+    }
+    let block = |pa: u64, ap: u64| pa | VALID_BLOCK | AF | SH_INNER | ap | ATTR_NORMAL;
+    // Identity: vectors, the tables (writable), the program and its table.
+    put(&mut ram, l1 + 8, &(l2 | VALID_TABLE).to_le_bytes());
+    put(&mut ram, l2, &block(RAM_BASE, AP_RW_EL1).to_le_bytes());
+    put(&mut ram, l2 + 8 * 2, &block(RAM_BASE + 0x40_0000, AP_RW_EL1).to_le_bytes());
+    put(&mut ram, l2 + 8 * 3, &block(CODE, AP_RW_EL1).to_le_bytes());
+    put(&mut ram, l1 + 8 * 2, &(l2a | VALID_TABLE).to_le_bytes());
+    put(&mut ram, l1k + 8 * 2, &(l2k | VALID_TABLE).to_le_bytes());
+    for b in 0..8 {
+        for half in 0..2 {
+            put(&mut ram, gdesc(half, b), &(block(DATA, AP_RW_EL1) | NG).to_le_bytes());
+        }
+    }
+    let mut cpu = Cpu::new();
+    cpu.reset_system(SysConfig::default());
+    let s = &mut cpu.sys;
+    s.vbar_el1 = VBAR;
+    s.mair_el1 = 0x00ff;
+    s.tcr_el1 = 25
+        | 0b01 << 8
+        | 0b01 << 10
+        | 0b11 << 12
+        | 25 << 16
+        | 0b01 << 24
+        | 0b01 << 26
+        | 0b11 << 28
+        | 0b10 << 30
+        | 0b010 << 32;
+    s.ttbr0_el1 = l1;
+    s.ttbr1_el1 = l1k;
+    s.sctlr_el1 |= sctlr::M;
+    s.daif = 0;
+    cpu.sys.el = 1;
+    cpu.sys.spsel = true;
+    cpu.sp = DATA + 0x10_0000;
+    cpu.pc = START;
+    cpu.x[27] = results;
+    cpu.x[28] = table;
+    (cpu, ram)
+}
+
+/// The remapped descriptor: the RAM_BASE block, read-only at EL1.
+fn gremap() -> u64 {
+    RAM_BASE | VALID_BLOCK | AF | SH_INNER | 0b10 << 6 | ATTR_NORMAL | 1 << 11
+}
+
+/// Last phase: loads at `a`, `p`, `b`, `p` (and stores 8 bytes further),
+/// then stop.
+fn gread(a: u64, b: u64, p: u64) -> [u64; 12] {
+    [a, b.wrapping_sub(a), p, 0, 2, 0, 0, 0, 0, 0, 4, 0]
+}
+
+/// Runs `phases` with the interpreter and the JIT: same trace, and the last
+/// phase's loads (x7) give `want_x7`.
+fn group_check(name: &str, phases: &[[u64; 12]], want_x7: u64) {
+    LIMIT.set(GOVERFLOW * 12 + 2000);
+    let (cpu, ram) = group_setup(phases);
+    let want = run_interp(cpu.clone(), ram.clone());
+    assert_eq!(want.cpu.pc, START + 4 * (GROUP_PROGRAM.len() as u64 - 1), "{name}: did not finish");
+    assert_eq!(want.cpu.x[7], want_x7, "{name}: the interpreter's last loads");
+    for seed in 0..4 {
+        let (got, s) = run_jit(cpu.clone(), &ram, seed);
+        assert_eq!(got.cpu.x[7], want_x7, "{name}, seed {seed}: a stale software TLB entry ({s:?})");
+        assert_eq!(got, want, "{name}, seed {seed}: interpreter and JIT differ ({s:?})");
+        assert!(s.jit_steps > GOVERFLOW * 8, "{name}, seed {seed}: not run in regions: {s:?}");
+    }
+    LIMIT.set(STEP_LIMIT);
+}
+
+/// TLBIs after a TLB group lost count (ADR 0060: more than
+/// `TlbGroup::MAX` slots filled in one half at one EL). A loop over
+/// [`GOVERFLOW`] pages of one half fills the read and write tables and
+/// their second ways (page 500 is pushed into the second way by page 2548),
+/// while the other half keeps a few listed entries (page 7). Then one block
+/// is remapped (another page, read-only) and invalidated: by VA in the
+/// overflowed half or in the other, by ASID, or all; the last loads must
+/// see the new mapping and the stores to it fault. The ranges of a TLBI by
+/// VA also pick the halves whose groups are looked at: a TTBR1 VA leaves
+/// the TTBR0 groups alone and the reverse.
+///
+/// Red (tried) without the full scan of an overflowed group in
+/// `invalidate_ranges` (the VAE1 cases in the overflowed half) or in
+/// `flush_group` (ASIDE1, VMALLE1), with the half filter inverted (VAE1 in
+/// the overflowed TTBR0 half), and with `half` taken from bit 63 instead
+/// of 55 (the ranges have no bit 63: VAE1 in the overflowed TTBR1 half).
+#[test]
+fn tlbi_after_a_tlb_group_overflow() {
+    // (case, overflowed half, (half, block) remapped, TLBI kind, TLBI by the VA of)
+    let (a, b, p) = (500, GOVERFLOW - 1, 7);
+    for (name, o, remaps, kind, by_a) in [
+        ("VAE1 in the overflowed TTBR0 half", 0, &[(0, 0)][..], 1, true),
+        ("VAE1 in the overflowed TTBR1 half", 1, &[(1, 0)][..], 1, true),
+        ("VAE1 in TTBR1, the TTBR0 half overflowed", 0, &[(1, 0)][..], 1, false),
+        ("VAE1 in TTBR0, the TTBR1 half overflowed", 1, &[(0, 0)][..], 1, false),
+        ("ASIDE1, the TTBR0 half overflowed", 0, &[(0, 0), (1, 0)][..], 2, true),
+        ("VMALLE1, the TTBR1 half overflowed", 1, &[(0, 0), (1, 0)][..], 3, true),
+    ] {
+        let q = 1 - o;
+        let mut warm = [galias(o, 0), 0x1000, galias(q, p), 0, GOVERFLOW, 0, 0, 0, 0, 0, kind, 0];
+        for (k, &(h, blk)) in remaps.iter().enumerate() {
+            warm[5 + 2 * k] = gdesc(h, blk);
+            warm[6 + 2 * k] = gremap();
+        }
+        warm[9] = match kind {
+            1 => (if by_a { galias(o, a) } else { galias(q, p) } >> 12) & ((1 << 44) - 1),
+            _ => 0, // ASID 0
+        };
+        let remapped = |h: u64, page: u64| remaps.contains(&(h, page / 512));
+        let want = gvalue(a, remapped(o, a)) + gvalue(b, remapped(o, b)) + 2 * gvalue(p, remapped(q, p));
+        group_check(name, &[warm, gread(galias(o, a), galias(o, b), galias(q, p))], want);
+    }
+}
+
+/// After an overflowed TLB group is flushed it lists again from empty: the
+/// slots it had listed before losing count are not taken as listed (ADR
+/// 0060's bitmap). The TTBR0 half overflows, VMALLE1, 600 pages are filled
+/// again, page 500 is remapped and invalidated by VA: the last loads see the
+/// new page. Red (tried) if `TlbGroup::note` keeps the bitmap when it
+/// overflows: the refilled slot is not listed, the range TLBI skips it.
+#[test]
+fn tlb_group_lists_again_after_an_overflow_flush() {
+    let (a, b, p) = (500, 300, 7);
+    let overflow = [galias(0, 0), 0x1000, galias(1, p), 0, GOVERFLOW, 0, 0, 0, 0, 0, 3, 0];
+    let va = (galias(0, a) >> 12) & ((1 << 44) - 1);
+    let refill = [galias(0, 0), 0x1000, galias(1, p), 0, 600, gdesc(0, 0), gremap(), 0, 0, va, 1, 0];
+    let want = gvalue(a, true) + gvalue(b, true) + 2 * gvalue(p, false);
+    group_check(
+        "overflow, VMALLE1, refill, VAE1",
+        &[overflow, refill, gread(galias(0, a), galias(0, b), galias(1, p))],
+        want,
+    );
 }
 
 /// LDTR/STTR at EL1 in regions (M4): through the host with the permissions

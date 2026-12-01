@@ -2274,6 +2274,53 @@ mod tests {
     use super::*;
     use vetro_cpu::sys::SysConfig;
 
+    /// ADR 0060: a TLB group lists each slot once, its bitmap is exactly
+    /// the slots in its list, and when it loses count (more than
+    /// `TlbGroup::MAX` slots) both are emptied, so that after the flush that
+    /// clears `overflow` it lists again from nothing. Red (tried) without the
+    /// bitmap check (duplicates) and without clearing the bitmap.
+    #[test]
+    fn tlb_group_lists_each_slot_once() {
+        let slots = (area::TLB_TABLES * area::TLB_ENTRIES) as usize;
+        let check = |g: &TlbGroup| {
+            let mut seen = vec![false; slots];
+            for &e in &g.filled {
+                let i = e as usize / 16;
+                assert!(!seen[i], "slot {i} listed twice");
+                seen[i] = true;
+            }
+            for (i, &s) in seen.iter().enumerate() {
+                assert_eq!(g.listed[i / 64] >> (i % 64) & 1 != 0, s, "bitmap of slot {i}");
+            }
+        };
+        let mut g = TlbGroup::default();
+        // Every slot noted three times, in a scattered order, up to MAX.
+        let order = |k: usize| k * 7919 % slots;
+        for k in 0..3 * TlbGroup::MAX {
+            let i = order(k % TlbGroup::MAX);
+            g.note((i * 16) as u32, i);
+        }
+        assert!(!g.overflow);
+        assert_eq!(g.filled.len(), TlbGroup::MAX);
+        check(&g);
+        // One more slot: the count is lost, list and bitmap emptied.
+        let i = order(TlbGroup::MAX);
+        g.note((i * 16) as u32, i);
+        assert!(g.overflow && g.filled.is_empty());
+        check(&g);
+        g.note(0, 0);
+        assert!(g.filled.is_empty());
+        // The flush of an overflowed group clears `overflow` (flush_group).
+        g.overflow = false;
+        for k in 0..10 {
+            let i = order(k);
+            g.note((i * 16) as u32, i);
+            g.note((i * 16) as u32, i);
+        }
+        assert_eq!(g.filled.len(), 10);
+        check(&g);
+    }
+
     /// No RAM: with the MMU off the fetch translation reads nothing.
     struct NoRam;
 
