@@ -1,8 +1,8 @@
 # Vetro Individual Contributor Licence Agreement
 
-> **Draft** (product track B1, ADR 0034). Not in force. To be reviewed by a
-> lawyer before the public repository accepts its first contribution. Points
-> marked [to check] need a decision.
+> Version 1.0, in force from 2026-12-01 for every Contribution submitted
+> from that date (ADR 0055). Not yet reviewed by a lawyer: a later version may
+> clarify it; Contributions keep the version they were accepted under.
 
 Thank you for contributing to Vetro. This agreement explains the rights you
 give us when you send a contribution, so that the project can keep offering
@@ -10,8 +10,8 @@ the community edition as open source and, at the same time, a commercial
 edition and commercial licences that fund its development.
 
 It is an agreement between you ("You") and Lucian Medrihan, the maintainer of
-Vetro [to check: or the company that will own the project], and his
-successors and assigns ("We", "Us").
+Vetro, and his successors and assigns (including a company he may transfer
+the project to) ("We", "Us").
 
 ## 1. Definitions
 
@@ -51,9 +51,9 @@ filed.
 ## 5. Our promise to the community
 
 For every Contribution We accept into the public repository, We will keep it
-available under the open source licence of that repository (at the time of
-this draft, proposed: AGPL-3.0-only, ADR 0034), or under another licence
-approved by the Open Source Initiative. The licence in section 3 lets Us also
+available under the open source licence of that repository (today
+AGPL-3.0-only, offered together with PolyForm Noncommercial 1.0.0: ADR 0055),
+or under another licence approved by the Open Source Initiative. The licence in section 3 lets Us also
 use it in commercial editions; it never lets Us withdraw the open source
 version.
 
@@ -78,7 +78,7 @@ To the extent the law allows, You agree not to assert moral rights in Your
 Contributions against Us or the recipients of Vetro in a way that would
 prevent the uses permitted by this agreement. Where moral rights cannot be
 waived (for example the right to be named as the author under Italian law),
-this section does not affect them. [to check]
+this section does not affect them.
 
 ## 8. No obligation, no warranty
 
@@ -88,16 +88,16 @@ expected to provide support for them, unless You choose to.
 
 ## 9. Law
 
-This agreement is governed by Italian law [to check: or the law of the
-future company's seat]. It is the entire agreement about Contributions and
+This agreement is governed by Italian law. It is the entire agreement about Contributions and
 applies to every Contribution You submit after accepting it.
 
 ## How to accept
 
-Open a pull request and, when asked by the CLA check, write in a comment:
+Open a pull request and write in its description or in a comment:
 
-> I have read the Vetro Individual Contributor Licence Agreement and I accept it.
+> I have read the Vetro Individual Contributor Licence Agreement 1.0 and I accept it.
 
-The check records Your GitHub account, the date and the version of this text.
-Contributions on behalf of a company need a corporate agreement: write to the
-maintainer first. [to check: contact address once `vetro.lol` mail exists]
+The pull request records Your GitHub account, the date and the version of
+this text; a pull request without it is not merged. Contributions on behalf
+of a company need a corporate agreement: open an issue to ask the maintainer
+first.

@@ -1,3 +1,24 @@
+# Vetro's licences
+
+Vetro is **dual-licensed**. You may use, modify and share it under **either**
+of these licences, at your choice:
+
+1. the **GNU Affero General Public License, version 3 only** (AGPL-3.0-only),
+   full text in [`LICENSE-AGPL-3.0.txt`](LICENSE-AGPL-3.0.txt): free for any
+   purpose, commercial ones included, provided that whoever distributes Vetro,
+   or lets people use a modified version over a network, offers them the
+   corresponding source under the same licence;
+2. the **PolyForm Noncommercial License 1.0.0**, full text below: free for
+   noncommercial purposes, with no source obligations.
+
+SPDX: `AGPL-3.0-only OR PolyForm-Noncommercial-1.0.0`. For use under other
+terms (for example inside a closed commercial product), ask the maintainer
+for a commercial licence. See [`NOTICE`](NOTICE) for the copyright notice
+and third-party components, [ADR 0055](docs/adr/0055-dual-licence-agpl.md)
+for the reasons, and [`CONTRIBUTING.md`](CONTRIBUTING.md) for contributions.
+
+---
+
 # PolyForm Noncommercial License 1.0.0
 
 <https://polyformproject.org/licenses/noncommercial/1.0.0>

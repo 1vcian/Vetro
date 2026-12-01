@@ -1,7 +1,9 @@
 # ADR 0034 — Licence of the public repository and the open/closed boundary
 
-- Status: **Proposed — decision by the owner** (product track B1,
-  2026-09-27). Nothing is published by this ADR; the export script
+- Status: **licence decided by ADR 0055** (AGPL-3.0-only, offered with
+  PolyForm Noncommercial, CLA in force); the private/public split below is
+  not done. Proposed by product track B1,
+  2026-09-27. Nothing is published by this ADR; the export script
   (`tools/export/public.sh`) takes the licence as a parameter, so B1 does
   not wait for the decision.
 - Number: on rebase onto main, renumber if 0034 is already taken (and

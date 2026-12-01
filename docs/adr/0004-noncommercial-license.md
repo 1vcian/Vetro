@@ -1,6 +1,8 @@
 # ADR 0004 — PolyForm Noncommercial 1.0.0 license
 
 - Status: accepted (2026-09-24). Replaces the plan's Apache-2.0 choice.
+  Changed by ADR 0055 (2026-12-01): PolyForm Noncommercial is now one of
+  two licences, with AGPL-3.0-only.
 
 ## Context
 Vetro's code must not be usable commercially by third parties.

@@ -115,6 +115,9 @@ scheduled CI job keeps it current.
 
 ## Licence
 
-Vetro is free for non-commercial use (PolyForm Noncommercial 1.0.0). To
-embed it in a commercial product or site, ask the owner for a licence
-through the repository.
+Vetro is open source under the AGPL-3.0 (also offered under PolyForm
+Noncommercial 1.0.0). Embedding the published site with the snippet above is
+free for any site, commercial ones included. If you host your own modified
+copy of Vetro (the self-hosting section), the AGPL asks you to offer its
+source to your visitors; for a closed modified version, ask the owner for a
+commercial licence through the repository.

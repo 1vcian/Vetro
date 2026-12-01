@@ -132,7 +132,7 @@ Sources on this site:
       (aports, commit $APORTS_COMMIT)
   vetro.config, defconfig, build.sh, Dockerfile, init, ...
       kernel configuration and initramfs build scripts.
-Vetro's code is under PolyForm Noncommercial 1.0.0:
+Vetro's code is under AGPL-3.0-only or PolyForm Noncommercial 1.0.0:
 https://github.com/1vcian/Vetro
 EOF
 

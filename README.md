@@ -209,11 +209,13 @@ should come with the test that proves it (a bug fix with a test that fails
 without the fix), keep the existing tests green, and be written in English.
 The rules every change follows are in [`CLAUDE.md`](CLAUDE.md) (principles,
 commands, boundaries); larger decisions are recorded as ADRs in
-[`docs/adr/`](docs/adr/).
+[`docs/adr/`](docs/adr/). See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how
+to report bugs and send pull requests, and the contributor licence agreement
+they are accepted under.
 
 ## Support
 
-Vetro is free for noncommercial use, with no ads and no telemetry. Bug
+Vetro is free and open source, with no ads and no telemetry. Bug
 reports and test results help. If you want to support its development, you
 can do it through [GitHub Sponsors](https://github.com/sponsors/1vcian) or
 [buy me a coffee](https://buymeacoffee.com/1vcian). It is entirely optional.
@@ -230,10 +232,13 @@ can do it through [GitHub Sponsors](https://github.com/sponsors/1vcian) or
 
 ## License
 
-Vetro is **source-available**, not open source: it is licensed under the
-[PolyForm Noncommercial License 1.0.0](LICENSE.md). You may use, modify and
-share it for noncommercial purposes; **commercial use is not permitted**
-without a separate written agreement. See [`NOTICE`](NOTICE).
+Vetro is **open source** and dual-licensed: you may use, modify and share it
+under the [GNU AGPL-3.0](LICENSE-AGPL-3.0.txt) (any purpose, commercial ones
+included; if you distribute it or offer a modified version over a network,
+you offer its source under the same licence) **or**, if you prefer, under the
+[PolyForm Noncommercial License 1.0.0](LICENSE.md) (noncommercial purposes,
+no source obligations). For a closed commercial product, ask for a
+commercial licence. See [`LICENSE.md`](LICENSE.md) and [`NOTICE`](NOTICE).
 
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest
