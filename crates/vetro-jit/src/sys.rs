@@ -292,8 +292,7 @@ pub enum Why {
     Mmio,
     /// LDTR/STTR at EL1 while the EL0 tables belong to other table bases.
     Unpriv,
-    /// RAM the engine cannot reach, a page written through the host only
-    /// (watched code, deferred snapshot), DC ZVA: never in the TLB.
+    /// RAM the engine cannot reach, or DC ZVA: never in the TLB.
     NoFill,
     /// Unaligned access without an entry in the unaligned TLB.
     Unaligned,
@@ -307,12 +306,15 @@ pub enum Why {
     PingPong,
     /// The same page with another top byte (TBI) in the slot.
     Tbi,
-    /// The page is in the slot: the path did not look (or a store to
-    /// watched code that stopped the block).
+    /// The page is in the slot: the path did not look.
     Present,
+    /// A store to a page with blocks (watched code): never in the write TLB.
+    Watched,
+    /// A store to a page a deferred snapshot still has to copy (ADR 0046).
+    Trapped,
 }
 
-pub const N_WHY: usize = Why::Present as usize + 1;
+pub const N_WHY: usize = Why::Trapped as usize + 1;
 
 /// Outcome of [`SysJit::run`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -992,11 +994,14 @@ impl<M> SysHost<'_, M> {
     fn why(&self, mem: &[u8], va: u64, pa: u64, write: bool, aligned: bool, el: u8) -> Why {
         let Some((base, _, len)) = self.ram else { return Why::NoFill };
         let page = pa & !0xfff;
-        if page < base
-            || page + 0x1000 > base + len
-            || (write && (self.phys.is_watched(pa >> 12) || self.phys.write_trapped(pa >> 12)))
-        {
+        if page < base || page + 0x1000 > base + len {
             return Why::NoFill;
+        }
+        if write && self.phys.is_watched(pa >> 12) {
+            return Why::Watched;
+        }
+        if write && self.phys.write_trapped(pa >> 12) {
+            return Why::Trapped;
         }
         if !aligned {
             return Why::Unaligned;
@@ -1119,7 +1124,7 @@ impl<M> Host for SysHost<'_, M> {
                 Err(())
             }
             Some(true) => {
-                self.cache.stats.st_why[Why::NoFill as usize] += 1;
+                self.cache.stats.st_why[Why::Watched as usize] += 1;
                 Ok(true)
             }
             Some(false) => {

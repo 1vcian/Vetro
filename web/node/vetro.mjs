@@ -43,7 +43,7 @@ export const INOTIFY = {
 const utf8 = new TextDecoder();
 
 /** Why a JIT access reached the host, in the order of `vetro_jit::sys::Why` (ADR 0060). */
-const WHY = ['Cross', 'Fault', 'Mmio', 'Unpriv', 'NoFill', 'Unaligned', 'Cold', 'Flushed', 'Conflict', 'PingPong', 'Tbi', 'Present'];
+const WHY = ['Cross', 'Fault', 'Mmio', 'Unpriv', 'NoFill', 'Unaligned', 'Cold', 'Flushed', 'Conflict', 'PingPong', 'Tbi', 'Present', 'Watched', 'Trapped'];
 /**
  * Initial memory pages of the threads build (`--initial-memory` in
  * tools/wasm-threads.sh: 32 MiB).
