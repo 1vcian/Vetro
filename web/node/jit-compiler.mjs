@@ -15,6 +15,12 @@
 // { id, gen, error }. No state besides the scratch memory.
 
 let scratch = new WebAssembly.Memory({ initial: 8 });
+/**
+ * One scratch block table for every module that imports it (ADR 0049): a
+ * new 2^18-entry table per module cost more than compiling a small module.
+ * The regions never reach it (limit 0), so what it holds does not matter.
+ */
+let scratchTable = null;
 
 /** Compiles `bytes` and runs Liftoff on every exported region. */
 function compile(bytes) {
@@ -35,7 +41,7 @@ function warm(module) {
   for (const imp of WebAssembly.Module.imports(module)) {
     let v;
     if (imp.kind === 'memory') v = scratch;
-    else if (imp.kind === 'table') v = new WebAssembly.Table({ element: 'anyfunc', initial: 1 << 18 });
+    else if (imp.kind === 'table') v = scratchTable ??= new WebAssembly.Table({ element: 'anyfunc', initial: 1 << 18 });
     else if (imp.kind === 'function') v = () => 0;
     else continue;
     (imports[imp.module] ??= {})[imp.name] = v;
