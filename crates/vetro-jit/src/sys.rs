@@ -159,6 +159,9 @@ pub struct SysJitConfig {
     /// section, so that a V8 CPU profile attributes time to guest code (ADR
     /// 0041). Measurement only: the code is the same.
     pub names: bool,
+    /// The jump cache index is salted by the context (ADR 0061). Off only in
+    /// tests that need the same `pc` of two contexts in one pair of entries.
+    pub salted_jc: bool,
 }
 
 impl Default for SysJitConfig {
@@ -170,6 +173,7 @@ impl Default for SysJitConfig {
             state_addr: 16,
             profile: false,
             names: false,
+            salted_jc: true,
         }
     }
 }
@@ -625,6 +629,10 @@ struct Cache<M> {
     ids: FastMap<(u8, u64, u64), u32>,
     /// Last context number handed out.
     next_id: u32,
+    /// The last key of `ids` looked up and its number: the same at nearly
+    /// every call ([`Cache::ctx`] runs at every entry from the host). Cleared
+    /// with `ids`.
+    last_id: Option<((u8, u64, u64), u32)>,
     /// Generation of the partial TLBIs (by VA): a remembered fetch
     /// translation ([`Entry::memo`]) is valid only in its own.
     inval_gen: u32,
@@ -650,6 +658,8 @@ struct Cache<M> {
     /// to a code page empties the entries of that page instead of starting a
     /// new epoch (ADR 0061).
     jc_pages: Box<[u64]>,
+    /// [`SysJitConfig::salted_jc`].
+    salted: bool,
 }
 
 /// [`Cache::jc_pages`] of an entry installed for no page.
@@ -671,6 +681,7 @@ impl<M> Cache<M> {
             since_sweep: 0,
             ids: FastMap::default(),
             next_id: 0,
+            last_id: None,
             inval_gen: 0,
             lo: 0,
             hi: 0,
@@ -682,6 +693,7 @@ impl<M> Cache<M> {
             victims: vec![area::TLB_INVALID; area::TLB_TABLES as usize * area::TLB_ENTRIES as usize]
                 .into_boxed_slice(),
             jc_pages: vec![JC_NO_PAGE; area::JC_ENTRIES as usize].into_boxed_slice(),
+            salted: true,
         }
     }
 
@@ -701,11 +713,18 @@ impl<M> Cache<M> {
     /// the kernel runs with the reserved TTBR0, user code with its own).
     fn ctx(&mut self, fl: u8) -> u32 {
         let key = (fl & 1, self.lo, self.hi);
-        let next = &mut self.next_id;
-        let id = *self.ids.entry(key).or_insert_with(|| {
-            *next += 1;
-            *next
-        });
+        let id = match self.last_id {
+            Some((k, id)) if k == key => id,
+            _ => {
+                let next = &mut self.next_id;
+                let id = *self.ids.entry(key).or_insert_with(|| {
+                    *next += 1;
+                    *next
+                });
+                self.last_id = Some((key, id));
+                id
+            }
+        };
         id << CTX_SHIFT | fl as u32
     }
 
@@ -856,15 +875,22 @@ impl<M> Cache<M> {
     }
 
     /// Maximum steps of the jump cache entry of `pc`, if it is valid for `ctx`.
-    /// The two entries (ways) where `pc` can be: `i` and `i ^ 1` (ADR 0041).
-    fn jc_ways(&self, pc: u64) -> (usize, usize) {
-        let i = ((pc >> 2) & (area::JC_ENTRIES as u64 - 1)) as usize;
+    /// The two entries (ways) where `pc` can be in context `ctx`: `i` and
+    /// `i ^ 1` (ADR 0041), `i` salted by the context (ADR 0061).
+    fn jc_ways(&self, pc: u64, ctx: u32) -> (usize, usize) {
+        let i = (((pc >> 2) as u32 ^ self.salt(ctx)) & (area::JC_ENTRIES - 1)) as usize;
         let base = self.at + area::JC as usize;
         (base + i * 16, base + (i ^ 1) * 16)
     }
 
+    /// The jump cache salt of `ctx` ([`area::jc_salt`]; 0 unless
+    /// [`SysJitConfig::salted_jc`]).
+    fn salt(&self, ctx: u32) -> u32 {
+        if self.salted { area::jc_salt(ctx) } else { 0 }
+    }
+
     fn probe_jc(&self, mem: &[u8], pc: u64, ctx: u32) -> Option<u8> {
-        let (a, b) = self.jc_ways(pc);
+        let (a, b) = self.jc_ways(pc, ctx);
         [a, b].into_iter().find_map(|e| {
             let hit = state::read_u64(mem, e, 0) == pc && state::read_u32(mem, e, 8) == ctx;
             hit.then(|| state::read_u32(mem, e, 12) as u8)
@@ -875,7 +901,7 @@ impl<M> Cache<M> {
     /// entry it replaces, if for another `pc`, moves to the second (2-way,
     /// ADR 0041). `pa`: the physical address the code of `pc` was read from.
     fn install_jc(&mut self, mem: &mut [u8], pc: u64, ctx: u32, w: u32, pa: u64) {
-        let (e, second) = self.jc_ways(pc);
+        let (e, second) = self.jc_ways(pc, ctx);
         let slot = |a: usize| (a - self.at - area::JC as usize) / 16;
         let (ie, is) = (slot(e), slot(second));
         if state::read_u64(mem, e, 0) != pc {
@@ -1246,7 +1272,7 @@ impl<E: Engine> SysJit<E> {
             engine,
             cfg,
             dispatcher: None,
-            cache: Cache::new(cfg.hot_threshold, cfg.state_addr as usize),
+            cache: Cache { salted: cfg.salted_jc, ..Cache::new(cfg.hot_threshold, cfg.state_addr as usize) },
             common: None,
             flushes: 0,
             ram: None,
@@ -1530,6 +1556,7 @@ impl<E: Engine> SysJit<E> {
     /// New epoch: the jump cache entries are no longer valid.
     fn new_epoch(&mut self) {
         self.cache.ids.clear();
+        self.cache.last_id = None;
         self.cache.stats.epochs += 1;
         if self.cache.next_id >= (1 << (32 - CTX_SHIFT)) - 1024 {
             let at = self.cache.at + area::JC as usize;
@@ -1695,11 +1722,13 @@ impl<E: Engine> SysJit<E> {
                         s.ctx = ctx;
                         s.limit = budget - done;
                         s.store(m, at);
+                        state::write_u32(m, at, area::JC_SALT, self.cache.salt(ctx));
                         in_jit = true;
                     } else {
                         state::write_u64(m, at, off::STEPS, 0);
                         state::write_u64(m, at, off::LIMIT, budget - done);
                         state::write_u32(m, at, off::CTX, ctx);
+                        state::write_u32(m, at, area::JC_SALT, self.cache.salt(ctx));
                         state::write_u32(m, at, off::EXIT_DETAIL, 0);
                     }
                     self.cache.stats.jc_probes += 1;
@@ -1771,11 +1800,13 @@ impl<E: Engine> SysJit<E> {
                 s.ctx = ctx;
                 s.limit = budget - done;
                 s.store(m, at);
+                state::write_u32(m, at, area::JC_SALT, self.cache.salt(ctx));
                 in_jit = true;
             } else {
                 state::write_u64(m, at, off::STEPS, 0);
                 state::write_u64(m, at, off::LIMIT, budget - done);
                 state::write_u32(m, at, off::CTX, ctx);
+                state::write_u32(m, at, area::JC_SALT, self.cache.salt(ctx));
                 state::write_u32(m, at, off::EXIT_DETAIL, 0);
             }
             match self.dispatch(cpu, mmu, phys, &regs, el, fl, time, done, &mut pc) {

@@ -302,6 +302,8 @@ std::thread_local! {
     static CFG: core::cell::Cell<Option<(u32, usize, bool)>> = const { core::cell::Cell::new(None) };
     /// The engine's `shared_table` for the next runs instead of one by seed.
     static SHARED: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
+    /// `SysJitConfig::salted_jc` for the next runs (default on).
+    static SALTED: core::cell::Cell<bool> = const { core::cell::Cell::new(true) };
 }
 
 impl CpuEnv for NoEnv {
@@ -547,7 +549,7 @@ fn run_jit_on<E: Engine>(
     vetro_jit::Engine::reserve(&mut engine, RAM_IN_ENGINE + RAM_LEN);
     let (hot_threshold, batch, names) =
         CFG.get().unwrap_or((rng.below(3) as u32, 1 + rng.below(4) as usize, rng.below(2) == 1));
-    let cfg = SysJitConfig { hot_threshold, batch, names, ..Default::default() };
+    let cfg = SysJitConfig { hot_threshold, batch, names, salted_jc: SALTED.get(), ..Default::default() };
     let mut jit = SysJit::new(engine, cfg);
     jit.set_stops(stops);
     // Odd seeds: WFE and YIELD stay with the interpreter (several cores).
@@ -1666,7 +1668,8 @@ fn code_writes_empty_only_their_jump_cache_entries() {
 }
 
 /// The jump cache's second way (ADR 0041): two regions whose PCs share an
-/// index (32 KiB apart), both in TTBR0 and different under the two tables,
+/// index (32 KiB apart, without the salt of ADR 0061), both in TTBR0 and
+/// different under the two tables,
 /// called from kernel code that switches TTBR0 at every round. Under table A
 /// the second region's entry pushes the first one's into the second way;
 /// under table B the first PC must not match it (other context). Fails if
@@ -1751,10 +1754,20 @@ fn jump_cache_second_way_checks_the_context() {
     let want = run_interp(cpu.clone(), ram.clone());
     assert!(want.events.is_empty() && want.cpu.x[19] == 0, "the loop must finish: {}", want.cpu.x[19]);
     assert_eq!((want.cpu.x[7], want.cpu.x[8]), (150 + 2 * 150, 150 + 3 * 150), "A and B alternate");
+    // Without the salt (ADR 0061) the two contexts share the pair of entries.
+    for seed in 0..24 {
+        SALTED.set(false);
+        let (got, s) = run_jit(cpu.clone(), &ram, seed);
+        SALTED.set(true);
+        assert_eq!(got, want, "seed {seed}: interpreter and JIT differ ({s:?})");
+        assert!(s.jit_steps > 1000 && s.resolves > 100, "seed {seed}: not run in regions: {s:?}");
+    }
+    // With it, each context keeps its own entries: a few resolves in all
+    // (red with the salt left out of the index, tried).
     for seed in 0..24 {
         let (got, s) = run_jit(cpu.clone(), &ram, seed);
         assert_eq!(got, want, "seed {seed}: interpreter and JIT differ ({s:?})");
-        assert!(s.jit_steps > 1000 && s.resolves > 100, "seed {seed}: not run in regions: {s:?}");
+        assert!(s.jit_steps > 1000 && s.resolves < 50, "seed {seed}: contexts evict each other: {s:?}");
     }
 }
 
