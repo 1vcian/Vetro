@@ -68,8 +68,10 @@ against a reference (QEMU).
 
 **Out of scope for 1.0:** Play Store, original Google Play Services and Play
 Integrity; heavy 3D games at playable frame rates; iPhone and mobile Safari;
-any mandatory cloud component. The only optional external piece is a network
-relay for users who want real server responses.
+any mandatory cloud component. The only optional piece outside the browser is
+Vetro Connect, a small Python program on the user's own computer (real
+internet, and optionally the same image run natively with the computer's
+hardware virtualization).
 
 ## How it works
 
@@ -81,11 +83,17 @@ flowchart TD
   H["Host services<br/>screen, input, disk, network"]
   A["Analysis engine<br/>hooks, decoders, traces"]
   U["UI<br/>timeline and inspectors"]
+  V["Vetro Connect (optional, Python)<br/>on your computer: real internet,<br/>or QEMU with HVF/KVM/WHPX at native speed"]
   G --> C --> D --> H --> U
   C --> A
   D --> A
   A --> U
+  H -.->|"network, over a local WebSocket"| V
+  V -.->|"native run: screen, input, adb"| U
 ```
+
+Everything above runs in the browser tab. The dashed part is optional and
+runs on the user's own computer, never on a server of ours.
 
 - **CPU:** AArch64 only (EL0/EL1), a reference interpreter plus a block JIT
   that emits WebAssembly modules; one Web Worker per virtual core.
@@ -102,6 +110,12 @@ flowchart TD
   computer, ADR 0050), adb over a virtio channel.
 - **Analysis:** guest-address hooks inserted by the JIT (invisible to apps);
   decoders for syscalls, Binder, TLS (BoringSSL/Conscrypt) and ART.
+- **Vetro Connect (optional):** a small Python program (`relay/py`,
+  standard library only; packaged for Windows, macOS and Linux) that the page
+  finds on `localhost`. It gives the phone real internet in place of the
+  sinkhole, and it can run the same Android image natively (QEMU with the
+  computer's hardware virtualization: HVF, KVM or WHPX) while the page stays the screen, the
+  app catalog and the tools. Without it everything still works, offline.
 
 First target browsers are desktop Chrome and Edge (SharedArrayBuffer with
 COOP/COEP, WebGPU), then Firefox.
