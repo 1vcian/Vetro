@@ -992,8 +992,9 @@ async function start() {
     jit: el.jit.checked,
     // ADR 0038 (experimental): JIT modules compiled in a nested Worker.
     jitBackground: q.get('jitbg') === '1',
-    // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at restore.
-    jitHot: q.get('jithot') === '1',
+    // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
+    // restore (on by default; ?jithot=0 turns it off for measurements).
+    jitHot: q.get('jithot') !== '0',
     // Measurements (tools/aosp/live-path.mjs --jit-profile): the JIT's
     // instruction classes and FP states in the stats (`stats.jitProfile`).
     jitProfile: q.get('jitprofile') === '1',

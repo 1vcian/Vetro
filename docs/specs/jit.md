@@ -275,6 +275,12 @@ impl<E: Engine> SysJit<E> {
     pub fn run(&mut self, cpu: &mut Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys, budget: u64) -> SysRun;
     /// The clock of the next `run` (MRS CNTPCT/CNTVCT in the regions).
     pub fn set_time(&mut self, c: Clock);
+    /// ADR 0063: the lookup keys (`pc`, region parameters) of the regions
+    /// compiled and still alive, sorted; their inner entries are not included.
+    pub fn hot_starts(&self) -> Vec<(u64, u8)>;
+    /// ADR 0063: these keys are translated at their next lookup instead of
+    /// after the hot threshold. Only *when* code is compiled changes.
+    pub fn seed_hot(&mut self, keys: &[(u64, u8)]);
 }
 pub struct Clock { pub steps: u64, pub cntvoff: u64 }
 pub struct SysRun { pub steps: u64, pub next: Next }
@@ -288,8 +294,8 @@ would take an interrupt, with PSTATE.IL or with an unaligned PC, and does not
 grant more steps than those up to the next platform event. After
 `YIELD`, `run` returns with `Next::Jit`: the caller rechecks interrupts.
 `SysJitDyn` is the same as a trait object (for `Machine::set_jit`), with
-`set_time` and the per-class profile (`profiling`, `profile_step`,
-`profile`).
+`set_time`, the per-class profile (`profiling`, `profile_step`,
+`profile`) and `hot_starts`/`seed_hot`.
 
 Several cores (ADR 0042), settings of the whole JIT (a change forgets every
 block): `set_yields(true)` (cores in turns) leaves WFE and YIELD to the

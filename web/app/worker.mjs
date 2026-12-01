@@ -429,7 +429,7 @@ async function saveSnapshot(why) {
   await pauseCores();
   try {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
-    // the next restore (`?jithot=1`).
+    // the next restore (`?jithot=0` turns it off).
     if (cfg.jit && cfg.jitHot) {
       const t = performance.now();
       const hot = m.jitHot();

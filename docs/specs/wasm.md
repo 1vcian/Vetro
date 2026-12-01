@@ -87,6 +87,8 @@ incompatible change to the signatures or codes below; the JS loader
   counters `chains`, `chainCalls` and the `NEXT` exits by kind at the end of
   `vetro_jit_stats`.
 - 19 (M4): the guest CPU speed (ADR 0051): `vetro_speed`, `vetro_speed_set`.
+- 20 (M10): the JIT's hot region starts (ADR 0063): `vetro_jit_hot`,
+  `vetro_jit_seed`.
 
 ### Memory
 
@@ -117,6 +119,8 @@ practice: take the view after every call that may allocate.
 | `vetro_unimplemented_pc` / `vetro_unimplemented_raw` | `(vm) -> u64` / `u32` | PC and encoding of the last unimplemented instruction |
 | `vetro_machine_set_jit` | `(vm, hot_threshold: u32, batch: u32)` | enables the system-mode JIT (ADR 0013) on the JS engine: entries before a block is translated, blocks per module (0 = 1). The result does not change, only the speed |
 | `vetro_jit_stats` | `(vm, out: *mut u64, cap: usize) -> usize` | JIT counters (`SysJitStats`: `jit_steps`, `runs`, `resolves`, `calls`, `blocks`, `modules`, `reused`, `invalidated_pages`, `faults`, `svcs`, `stops`, `epochs`, `tlb_flushes`, `tlb_fills`, `resets`, `yields`, `host_lds`, `host_sts`, `epochs_regs`, `epochs_tlbi`, `epochs_code`, `wasm_bytes` (ADR 0036), `base_switches`, `tlbi_partial`, `jc_probes`, `memo_hits`, `regime_switches`, `evictions`, `evicted_modules` (ADR 0041), `dispatches`, and since ABI 18 `chains`, `chain_calls` and the seven `NEXT` exits by kind (in the page, call out of it, jump out of it, RET, BR, BLR, step limit; ADR 0049, counted only with `SysJitConfig::names`), then (additive, ADR 0056) `resolve_hits`, `lookups`, `look_new`, `look_cold`, `look_wait`, `look_one`, `run_cold`, `run_one`, `jc_evicts`, `jc_ctx`, `map_entries` (a gauge) and `front_hits`) in `out`, in this order; returns how many (0 without JIT) |
+| `vetro_jit_hot` | `(vm) -> usize` | ABI 20 (ADR 0063): the starts of the regions the JIT has compiled and still has, in the result buffer, 9 bytes each: `pc` (u64 LE) and the region parameters (u8, EL, TBI, SPSel, FP); 0 without the JIT. Host knowledge, not machine state |
+| `vetro_jit_seed` | `(vm, ptr, len)` | ABI 20: makes the region starts at `ptr` (`len` bytes as `vetro_jit_hot` writes them) hot at once: each is translated the first time it is entered instead of after the threshold. The execution does not change (same instructions, same interrupts); only which tier runs it. Without the JIT nothing happens |
 | `vetro_machine_set_jit_with` | `(vm, hot_threshold: u32, batch: u32, flags: u32)` | like `vetro_machine_set_jit`; `flags` bit 0: per-class counters of the interpreter's instructions (`vetro_jit_profile`, ADR 0026), bit 1: region functions named `r<el>_<pc>` in the modules' `name` section, for V8 CPU profiles (ADR 0041). Measurements only |
 
 `vetro_load_linux` codes: 0 success; 1 the loader rejected the files
