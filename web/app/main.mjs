@@ -64,6 +64,7 @@
 // mode and the counters.
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
+import { stepToward, wheelBeginsDrag, wheelScale } from './wheel.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
@@ -426,8 +427,12 @@ screen.addEventListener('contextmenu', (e) => e.preventDefault());
 // A direct touchscreen has no REL_WHEEL axis. Translate browser wheel and
 // trackpad motion into a short contact on that same device, so Android scrolls
 // the view under the pointer without adding a mouse or changing guest drivers.
+// The contact goes down only once the motion is a drag (wheel.mjs): small
+// trackpad motion is added up first, so it never becomes a tap.
 let wheelTouch = null;
+let wheelPending = null;
 function endWheelTouch() {
+  wheelPending = null;
   if (!wheelTouch) return;
   cancelAnimationFrame(wheelTouch.frame);
   send({ type: 'touch', slot: wheelTouch.slot, x: 0, y: 0, down: false });
@@ -437,11 +442,10 @@ function endWheelTouch() {
 function moveWheelTouch(now) {
   const touch = wheelTouch;
   if (!touch) return;
-  // Bound movement per frame: a page-sized wheel tick must be a drag, not
-  // a single jump from down to up that Android can batch into a tap.
-  const step = delta => Math.max(-0.04, Math.min(0.04, delta));
-  touch.x += step(touch.targetX - touch.x);
-  touch.y += step(touch.targetY - touch.y);
+  // Bounded steps: a page-sized wheel tick must be a drag, not a single jump
+  // from down to up that Android can batch into a tap.
+  touch.x = stepToward(touch.x, touch.targetX);
+  touch.y = stepToward(touch.y, touch.targetY);
   send({ type: 'touch', slot: touch.slot, x: absAxis(touch.x), y: absAxis(touch.y), down: true });
   if (now - touch.last > 150 && touch.x === touch.targetX && touch.y === touch.targetY) endWheelTouch();
   else touch.frame = requestAnimationFrame(moveWheelTouch);
@@ -455,22 +459,33 @@ screen.addEventListener('wheel', (e) => {
   }
   if ((!e.deltaX && !e.deltaY) || (slots.size && !wheelTouch)) return;
   const r = screen.getBoundingClientRect();
-  const clamp = n => Math.max(0.08, Math.min(0.92, n));
-  const scaleX = e.deltaMode === 2 ? r.width : e.deltaMode === 1 ? 16 : 1;
-  const scaleY = e.deltaMode === 2 ? r.height : e.deltaMode === 1 ? 16 : 1;
+  const clamp = (n) => Math.max(0.08, Math.min(0.92, n));
+  const dx = (-e.deltaX * wheelScale(e.deltaMode, r.width)) / r.width;
+  const dy = (-e.deltaY * wheelScale(e.deltaMode, r.height)) / r.height;
   // Lift at the edge before continuing a long trackpad scroll. A real pointer
   // press or blur also releases the contact, preventing stuck fingers.
-  if (wheelTouch && ((e.deltaY > 0 && wheelTouch.y < 0.09) || (e.deltaY < 0 && wheelTouch.y > 0.91))) endWheelTouch();
+  if (wheelTouch && ((dy < 0 && wheelTouch.y < 0.09) || (dy > 0 && wheelTouch.y > 0.91))) endWheelTouch();
   if (!wheelTouch) {
+    // Add the motion up until it is a drag (a pause starts over).
+    const now = performance.now();
+    if (!wheelPending || now - wheelPending.t > 300) {
+      wheelPending = { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height), dx: 0, dy: 0, t: now };
+    }
+    wheelPending.dx += dx;
+    wheelPending.dy += dy;
+    wheelPending.t = now;
+    if (!wheelBeginsDrag(wheelPending.dx, wheelPending.dy)) return;
+    const { x, y } = wheelPending;
     const slot = slotFor('wheel');
-    const x = clamp((e.clientX - r.left) / r.width);
-    const y = clamp((e.clientY - r.top) / r.height);
-    wheelTouch = {slot, x, y, targetX: x, targetY: y, last: performance.now(), frame: 0};
+    if (slot === null) return;
+    wheelTouch = { slot, x, y, targetX: clamp(x + wheelPending.dx), targetY: clamp(y + wheelPending.dy), last: now, frame: 0 };
+    wheelPending = null;
     send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
     wheelTouch.frame = requestAnimationFrame(moveWheelTouch);
+    return;
   }
-  wheelTouch.targetX = clamp(wheelTouch.targetX - e.deltaX * scaleX / r.width);
-  wheelTouch.targetY = clamp(wheelTouch.targetY - e.deltaY * scaleY / r.height);
+  wheelTouch.targetX = clamp(wheelTouch.targetX + dx);
+  wheelTouch.targetY = clamp(wheelTouch.targetY + dy);
   wheelTouch.last = performance.now();
 }, { passive: false });
 

@@ -199,6 +199,39 @@ async function webPage(page) {
   check(last && drawn(last), `the web page is not fully drawn (text or image missing?): ${JSON.stringify(last)}; see target/aosp/chrome-webpage.png`);
 }
 
+/**
+ * The mouse wheel on the touchscreen guest (main.mjs, wheel.mjs): in
+ * Settings, trackpad-sized motion over a row opens nothing (it would be a
+ * tap if the contact went down at once), and a real wheel tick scrolls the
+ * list (the screen changes, Settings stays in front).
+ */
+async function wheelScroll(page, cdp) {
+  const focus = async () => (await page.eval("window.vetroAndroid.shell('dumpsys window | grep -m1 mCurrentFocus')")).stdout.trim();
+  await page.eval("window.vetroAndroid.shell('am start -W -a android.settings.SETTINGS')");
+  await page.waitFor('Settings in front', async () => /settings/i.test(await focus()), 120_000);
+  await new Promise((ok) => setTimeout(ok, 5000));
+  const before = await focus();
+  const r = await page.eval("(() => { const b = document.getElementById('screen').getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height * 0.45 }; })()");
+  const wheel = (dy) => cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: r.x, y: r.y, deltaX: 0, deltaY: dy }, page.s);
+  const pixels = "(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let h = 0; for (let i = 0; i < d.length; i += 64) h = (h * 31 + d[i]) >>> 0; return h; })()";
+  // A trackpad's small motion over a row: nothing opens.
+  for (let i = 0; i < 3; i++) { await wheel(1); await new Promise((ok) => setTimeout(ok, 40)); }
+  await new Promise((ok) => setTimeout(ok, 6000));
+  const afterSmall = await focus();
+  check(afterSmall === before, `small trackpad motion changed the focused window (a tap?): ${before} -> ${afterSmall}`);
+  // A wheel tick: the list scrolls.
+  const h0 = await page.eval(pixels);
+  for (let i = 0; i < 3; i++) { await wheel(120); await new Promise((ok) => setTimeout(ok, 60)); }
+  let h1 = h0;
+  await page.waitFor('the list scrolled by the wheel', async () => (h1 = await page.eval(pixels)) !== h0, 60_000).catch(() => {});
+  await new Promise((ok) => setTimeout(ok, 3000));
+  const afterWheel = await focus();
+  await screenshot(page, 'chrome-wheel.png');
+  console.log(`wheel: small trackpad motion left ${afterSmall}; three wheel ticks scrolled (${h0 !== h1 ? 'screen changed' : 'no change'}), focus ${afterWheel}`);
+  check(h1 !== h0, 'the wheel did not scroll Settings (screen unchanged); see target/aosp/chrome-wheel.png');
+  check(afterWheel === before, `the wheel opened something instead of scrolling: ${afterWheel}`);
+}
+
 async function session(chrome, profile, url, kind) {
   const { proc, cdp } = await launch(chrome, profile);
   try {
@@ -320,6 +353,7 @@ async function session(chrome, profile, url, kind) {
       check(misure.taps.every((t) => t.ripple), 'the page did not draw its touch feedback');
       await navigationKeys(page);
       await webPage(page);
+      await wheelScroll(page, cdp);
       return;
     }
     const apk = join(root, 'target/apps/tocco.apk');

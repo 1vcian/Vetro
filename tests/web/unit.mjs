@@ -44,6 +44,7 @@ import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../..
 import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -1395,6 +1396,31 @@ test('adb setup mark: a restored guest that had the setup skips it (web/node/and
   check(setupMark(['svc power stayon true; settings put global x 1']) !== a, 'the commands, not only their text, count');
   check(setupMark([ANDROID_GRAPHICS.light]) !== setupMark([ANDROID_GRAPHICS.full]), 'graphics light and full differ');
   check(SETUP_PROP.startsWith('debug.'), 'a property adb\'s shell may set');
+});
+
+test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel.mjs)', () => {
+  // A trackpad's first events (a pixel or two on a 680-pixel screen) do not
+  // put the contact down: down and up within Android's touch slop is a tap
+  // on whatever is under the pointer.
+  check(!wheelBeginsDrag(0, 2 / 680), 'a 2-pixel trackpad motion is not a drag');
+  check(!wheelBeginsDrag(0, 8 / 680), 'nor are 8 pixels');
+  check(wheelBeginsDrag(0, 100 / 680), 'a 100-pixel wheel tick is');
+  check(wheelBeginsDrag(WHEEL_START * 0.8, WHEEL_START * 0.8), 'diagonal motion adds up');
+  // Above the slop: 1.3 % of the screen is 8 dp at 240 dpi on 960 pixels.
+  check(WHEEL_START > 0.013, `start threshold ${WHEEL_START}`);
+  eq([wheelScale(0, 680), wheelScale(1, 680), wheelScale(2, 680)], [1, 16, 680], 'pixels, lines, pages');
+  // The contact reaches its target exactly, in bounded steps, so the drag ends.
+  for (const [from, to] of [[0.1, 0.3], [0.7, 0.1], [0.3333, 0.3334], [0.9, 0.9]]) {
+    let x = from;
+    let n = 0;
+    while (x !== to && n < 1000) {
+      const next = stepToward(x, to);
+      check(Math.abs(next - x) <= WHEEL_STEP + 1e-12, 'a bounded step');
+      x = next;
+      n++;
+    }
+    check(x === to && n <= Math.ceil(Math.abs(to - from) / WHEEL_STEP) + 1, `from ${from} to ${to}: ${n} steps, at ${x}`);
+  }
 });
 
 test('snapshot cache: metadata and reading into a given buffer', async () => {
