@@ -1597,6 +1597,74 @@ fn self_modifying_code_drops_the_hot_variant() {
     }
 }
 
+/// A write to code empties only the jump cache entries of its page (ADR
+/// 0061). A loop calls `f1` and `f2`, whose PCs share a jump cache index
+/// (32 KiB apart), so `f2`'s entry pushes `f1`'s into the second way; then it
+/// rewrites `f1`'s first instruction (`add x0, x0, #1` and `#2` in turn).
+/// Every round must run the instruction just written: the entry of `f1` must
+/// go although it moved to the second way (red if the entry's page does not
+/// move with it, tried). The caller and `f2` keep their entries: far fewer
+/// resolves than with a new epoch at every write (red with `new_epoch` in
+/// `drain`, tried).
+#[test]
+fn code_writes_empty_only_their_jump_cache_entries() {
+    let seed = (0..100).find(|&s| setup(s).0.sys.el == 1).expect("a case at EL1");
+    let (mut cpu, mut ram) = setup(seed);
+    let f1 = START + 0x1200;
+    let mut put = |at: u64, ws: &[u32]| {
+        let o = (at - RAM_BASE) as usize;
+        for (k, w) in ws.iter().enumerate() {
+            ram[o + 4 * k..o + 4 * k + 4].copy_from_slice(&w.to_le_bytes());
+        }
+    };
+    put(
+        START,
+        &[
+            0x94000480, // bl 0x1200 (f1)
+            0x9400247f, // bl 0x9200 (f2)
+            0xb90002b4, // str w20, [x21]
+            0x4a160294, // eor w20, w20, w22
+            0xd1000673, // sub x19, x19, #0x1
+            0xb5ffff73, // cbnz x19, 0x0
+            0x14000000, // b .
+        ],
+    );
+    put(
+        f1,
+        &[
+            0x91000400, // add x0, x0, #0x1 (rewritten)
+            0xd65f03c0, // ret
+        ],
+    );
+    put(
+        f1 + 0x8000,
+        &[
+            0x91000421, // add x1, x1, #0x1
+            0xd65f03c0, // ret
+        ],
+    );
+    cpu.sys.sctlr_el1 &= !(sctlr::A | sctlr::SA);
+    cpu.pc = START;
+    cpu.x[0] = 0;
+    cpu.x[1] = 0;
+    cpu.x[19] = 200;
+    cpu.x[20] = 0x91000800; // add x0, x0, #0x2
+    cpu.x[21] = f1;
+    cpu.x[22] = 0x91000400 ^ 0x91000800;
+    let want = run_interp(cpu.clone(), ram.clone());
+    assert_eq!(want.cpu.x[19], 0, "the loop must finish");
+    assert_eq!((want.cpu.x[0], want.cpu.x[1]), (100 + 2 * 100, 200), "the rewritten instruction runs");
+    for seed in 0..24 {
+        CFG.set(Some((1, 1 + seed as usize % 3, true)));
+        let (got, s) = run_jit(cpu.clone(), &ram, seed);
+        CFG.set(None);
+        assert_eq!(got, want, "seed {seed}: interpreter and JIT differ ({s:?})");
+        assert!(s.jit_steps > 1000 && s.jc_cleared > 150, "seed {seed}: test too weak: {s:?}");
+        // About 1.5 resolve hits a round; 3 with a new epoch at every write.
+        assert!(s.resolve_hits < 2 * 200, "seed {seed}: entries of unwritten pages lost: {s:?}");
+    }
+}
+
 /// The jump cache's second way (ADR 0041): two regions whose PCs share an
 /// index (32 KiB apart), both in TTBR0 and different under the two tables,
 /// called from kernel code that switches TTBR0 at every round. Under table A

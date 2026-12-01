@@ -211,8 +211,9 @@ pub struct SysJitStats {
     /// fault, MMIO).
     pub host_lds: u64,
     pub host_sts: u64,
-    /// Why the epoch changed: translation registers, TLBI, code
-    /// invalidation.
+    /// Why the epoch changed: translation registers, TLBI; and the code
+    /// invalidations (runs that dropped the blocks of written pages: since
+    /// ADR 0061 they empty only those pages' jump cache entries, no epoch).
     pub epochs_regs: u64,
     pub epochs_tlbi: u64,
     pub epochs_code: u64,
@@ -279,6 +280,9 @@ pub struct SysJitStats {
     pub flushed_base: u64,
     /// Software TLB entries looked at by flushes and range TLBIs.
     pub tlb_scanned: u64,
+    /// Jump cache entries emptied because their code page was written
+    /// (ADR 0061): before, every such write started a new epoch.
+    pub jc_cleared: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -579,8 +583,9 @@ enum Flow {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Look {
-    /// A ready region: its jump cache word.
-    Hot(u32),
+    /// A ready region: its jump cache word and the physical address of
+    /// `pc` (the page its jump cache entry depends on, ADR 0061).
+    Hot(u32, u64),
     Translate(u64),
     One,
     Cold,
@@ -639,7 +644,16 @@ struct Cache<M> {
     /// For every software TLB slot (all 8 tables): the last valid tag that
     /// left it (overwritten or flushed). Measurements only ([`Why`]).
     victims: Box<[u64]>,
+    /// For every jump cache entry: the physical page of the code it was
+    /// installed for ([`JC_NO_PAGE`] if none). Only the host writes the jump
+    /// cache ([`Cache::install_jc`]), so this covers every valid entry: a write
+    /// to a code page empties the entries of that page instead of starting a
+    /// new epoch (ADR 0061).
+    jc_pages: Box<[u64]>,
 }
+
+/// [`Cache::jc_pages`] of an entry installed for no page.
+const JC_NO_PAGE: u64 = u64::MAX;
 
 impl<M> Cache<M> {
     fn new(hot_threshold: u32, at: usize) -> Self {
@@ -667,6 +681,7 @@ impl<M> Cache<M> {
             stats: SysJitStats::default(),
             victims: vec![area::TLB_INVALID; area::TLB_TABLES as usize * area::TLB_ENTRIES as usize]
                 .into_boxed_slice(),
+            jc_pages: vec![JC_NO_PAGE; area::JC_ENTRIES as usize].into_boxed_slice(),
         }
     }
 
@@ -793,7 +808,7 @@ impl<M> Cache<M> {
         e.memo = Some((ctx, generation, pa));
         if let Some((_, w)) = e.hot.filter(|h| h.0 == pa) {
             e.used = true;
-            return Look::Hot(w);
+            return Look::Hot(w, pa);
         }
         if let Some(v) = e.variants.iter().find(|v| v.pa == pa) {
             return match &v.block {
@@ -801,7 +816,7 @@ impl<M> Cache<M> {
                     let w = jc_word(c);
                     e.hot = Some((pa, w));
                     e.used = true;
-                    Look::Hot(w)
+                    Look::Hot(w, pa)
                 }
                 // Still compiling (ADR 0038): the interpreter runs it.
                 Some(_) => {
@@ -858,21 +873,42 @@ impl<M> Cache<M> {
 
     /// Jump cache entry: `pc` → block, valid for `ctx`, in the first way; the
     /// entry it replaces, if for another `pc`, moves to the second (2-way,
-    /// ADR 0041).
-    fn install_jc(&mut self, mem: &mut [u8], pc: u64, ctx: u32, w: u32) {
+    /// ADR 0041). `pa`: the physical address the code of `pc` was read from.
+    fn install_jc(&mut self, mem: &mut [u8], pc: u64, ctx: u32, w: u32, pa: u64) {
         let (e, second) = self.jc_ways(pc);
+        let slot = |a: usize| (a - self.at - area::JC as usize) / 16;
+        let (ie, is) = (slot(e), slot(second));
         if state::read_u64(mem, e, 0) != pc {
             // Context 0 is never handed out: a zeroed entry is free.
             if state::read_u32(mem, second, 8) != 0 && state::read_u64(mem, second, 0) != pc {
                 self.stats.jc_evicts += 1;
             }
             mem.copy_within(e..e + 16, second);
+            self.jc_pages[is] = self.jc_pages[ie];
         } else if state::read_u32(mem, e, 8) != ctx {
             self.stats.jc_ctx += 1;
         }
         mem[e..e + 8].copy_from_slice(&pc.to_le_bytes());
         mem[e + 8..e + 12].copy_from_slice(&ctx.to_le_bytes());
         mem[e + 12..e + 16].copy_from_slice(&w.to_le_bytes());
+        self.jc_pages[ie] = pa >> 12;
+    }
+
+    /// Empties the jump cache entries installed for code in `pages`
+    /// (physical page numbers, sorted, ADR 0061).
+    fn clear_jc_pages(&mut self, mem: &mut [u8], pages: &[u64]) {
+        let base = self.at + area::JC as usize;
+        for (i, p) in self.jc_pages.iter_mut().enumerate() {
+            if *p != JC_NO_PAGE && pages.binary_search(p).is_ok() {
+                *p = JC_NO_PAGE;
+                let e = base + i * 16;
+                if state::read_u32(mem, e, 8) != 0 {
+                    self.stats.jc_cleared += 1;
+                }
+                // Context 0 is never handed out: a zeroed entry matches nothing.
+                mem[e..e + 16].fill(0);
+            }
+        }
     }
 
     /// Records the entries of a region of `key` at the physical page of
@@ -1187,9 +1223,9 @@ impl<M> Host for SysHost<'_, M> {
         // Counted like the lookup of `SysJit::run` that follows a miss: the
         // dispatcher returns at once and the run takes this outcome.
         match self.cache.lookup(pc, self.fl, ctx, &self.regs, self.el, self.mmu, self.phys) {
-            Look::Hot(w) => {
+            Look::Hot(w, pa) => {
                 self.cache.stats.resolve_hits += 1;
-                self.cache.install_jc(mem, pc, ctx, w);
+                self.cache.install_jc(mem, pc, ctx, w, pa);
                 true
             }
             look => {
@@ -1510,6 +1546,8 @@ impl<E: Engine> SysJit<E> {
         }
         let mut any = false;
         let c = &mut self.cache;
+        self.dirty.sort_unstable();
+        self.dirty.dedup();
         for &page in &self.dirty {
             c.pending.retain(|p| p.pa >> 12 != page);
             if let Some(keys) = c.pages.remove(&page) {
@@ -1523,11 +1561,16 @@ impl<E: Engine> SysJit<E> {
                 any = true;
             }
         }
-        self.dirty.clear();
         if any {
+            // Only the jump cache entries of the written pages go (ADR 0061):
+            // the regions of the other pages stay where they were, and the
+            // contexts, the translations remembered by the lookups and the
+            // software TLB do not depend on the code.
             self.cache.stats.epochs_code += 1;
-            self.new_epoch();
+            let m = self.engine.memory();
+            self.cache.clear_jc_pages(m, &self.dirty);
         }
+        self.dirty.clear();
     }
 
     /// The translation regime of this run (ADR 0036). SCTLR, TCR or MAIR
@@ -1681,8 +1724,8 @@ impl<E: Engine> SysJit<E> {
                 Some(l) => l,
                 None => self.cache.lookup(pc, fl, ctx, &regs, el, mmu, phys),
             };
-            let w = match look {
-                Look::Hot(w) => w,
+            let (w, pa) = match look {
+                Look::Hot(w, pa) => (w, pa),
                 Look::One => break Next::One,
                 Look::Cold => break Next::Cold,
                 Look::Translate(pa) => {
@@ -1699,7 +1742,7 @@ impl<E: Engine> SysJit<E> {
                             self.cache.stats.look_wait += 1;
                             break Next::Cold;
                         }
-                        Ok(c) => jc_word(&c),
+                        Ok(c) => (jc_word(&c), pa),
                         Err(n) => {
                             if n == Next::Cold {
                                 self.cache.stats.look_wait += 1;
@@ -1722,7 +1765,7 @@ impl<E: Engine> SysJit<E> {
             // The epoch may have changed (compilation, reset).
             let ctx = self.cache.ctx(fl);
             let m = self.engine.memory();
-            self.cache.install_jc(m, pc, ctx, w);
+            self.cache.install_jc(m, pc, ctx, w, pa);
             if !in_jit {
                 let mut s = JitState::from_cpu_sys(cpu);
                 s.ctx = ctx;
