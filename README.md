@@ -36,24 +36,24 @@ emulator written in Rust and compiled to WebAssembly. Because all
 observation happens in the emulator, apps have nothing injected into them to
 detect.
 
-🚀 **Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
+<img src="docs/assets/icons/rocket.svg" width="20" height="20" alt="">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
 your browser (Chrome or Edge on a desktop): the project's own AOSP 15 image
 with microG, from a prebuilt snapshot. A small Linux guest with a BusyBox
 shell is there too, as a [quick demo](https://1vcian.me/Vetro/app/?os=linux).
 
-🔍 **See what apps do:** a network inspector (HTTP, DNS, TLS), a timeline
+<img src="docs/assets/icons/scan-search.svg" width="20" height="20" alt="">&nbsp;**See what apps do:** a network inspector (HTTP, DNS, TLS), a timeline
 that ties every touch to the files, connections and log lines it caused, a
 file manager that edits the guest's files live, and record and replay down
 to a single instruction. → [Network and timeline](docs/user/network-and-timeline.md)
 
-🖼️ **Put a live phone on your site:** one `<iframe>` shows an Android app in a
+<img src="docs/assets/icons/app-window.svg" width="20" height="20" alt="">&nbsp;**Put a live phone on your site:** one `<iframe>` shows an Android app in a
 real phone that runs in your visitors' browsers, at the screen's own
 proportions, with nothing running on your server. See the
 [live demo](https://1vcian.me/Vetro/live/), which also writes the snippet,
 and the [embedding guide](docs/user/embedding.md) (catalog apps by id, or
 your own app on your own site).
 
-⚡ **Faster, with Vetro Connect:** a small optional program for your own
+<img src="docs/assets/icons/zap.svg" width="20" height="20" alt="">&nbsp;**Faster, with Vetro Connect:** a small optional program for your own
 computer (Windows, macOS, Linux; or `python3 relay/py/connect.py`). It gives
 the phone in the browser real internet, and it can also run the same
 Android image on your computer itself, with its hardware accelerator
@@ -62,7 +62,7 @@ screen, the app catalog and the tools: much faster than the in-browser
 emulator. Nothing of ours sits in between. See
 [Internet for the phone](docs/user/internet.md).
 
-📖 **User guide:** [docs/user](docs/user/README.md) (also on the site, under
+<img src="docs/assets/icons/book-open.svg" width="20" height="20" alt="">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, using the phone,
 internet with Vetro Connect, the network inspector and timeline, the file
 manager, record and replay, snapshots, device profiles, every
@@ -158,17 +158,17 @@ done only when that command passes in CI.
 
 | | Milestone | Exit criterion | Status |
 |---|---|---|---|
-| M0 | Scaffolding and oracle | `cargo test` green; a test runs QEMU and reads its output in CI | ✅ done |
-| M1 | AArch64 CPU interpreter | per-instruction suite; ≥200 random programs match `qemu-aarch64` | ✅ done |
-| M2 | Linux user-mode syscalls | LTP subset, static BusyBox runs | ✅ done |
-| M3 | System mode, kernel boot | kernel + initramfs reaches a shell; kselftest subset | ✅ done |
-| M4 | JIT to WebAssembly | M1/M2 tests pass with JIT; interpreter/JIT parity | ✅ done |
-| M5 | Android boots | home screen in Chrome; `adb install` of an APK works | ✅ done |
-| M6 | Snapshots and install | home in < 15 s from snapshot; drag-and-drop APK | ✅ done |
-| M7 | Network analysis and timeline | HTTPS in clear text, linked to user actions; HAR export | 🚧 in progress |
-| M8 | Binder and privacy | every sensitive access reported; decoy data tracked to the network | 🚧 in progress |
+| M0 | Scaffolding and oracle | `cargo test` green; a test runs QEMU and reads its output in CI | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
+| M1 | AArch64 CPU interpreter | per-instruction suite; ≥200 random programs match `qemu-aarch64` | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
+| M2 | Linux user-mode syscalls | LTP subset, static BusyBox runs | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
+| M3 | System mode, kernel boot | kernel + initramfs reaches a shell; kselftest subset | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
+| M4 | JIT to WebAssembly | M1/M2 tests pass with JIT; interpreter/JIT parity | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
+| M5 | Android boots | home screen in Chrome; `adb install` of an APK works | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
+| M6 | Snapshots and install | home in < 15 s from snapshot; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
+| M7 | Network analysis and timeline | HTTPS in clear text, linked to user actions; HAR export | <img src="docs/assets/icons/construction.svg" width="16" height="16" alt=""> in progress |
+| M8 | Binder and privacy | every sensitive access reported; decoy data tracked to the network | <img src="docs/assets/icons/construction.svg" width="16" height="16" alt=""> in progress |
 | M9 | Code tracing and scripting | ART method hooks, dynamic dex capture, Frida-like API | — |
-| M10 | Record & replay, 1.0 | deterministic replay; all 30 reference apps; 1.0 goals met | 🚧 in progress |
+| M10 | Record & replay, 1.0 | deterministic replay; all 30 reference apps; 1.0 goals met | <img src="docs/assets/icons/construction.svg" width="16" height="16" alt=""> in progress |
 
 **Where we are.** Vetro runs unmodified Linux arm64 programs in user mode.
 It has the complete ARMv8.0 integer, SIMD/FP and crypto instruction set of a
