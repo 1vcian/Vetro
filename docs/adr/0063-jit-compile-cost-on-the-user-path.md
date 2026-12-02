@@ -1,7 +1,8 @@
 # ADR 0063 — The JIT's compilation cost on the user's path in Chrome
 
 - Status: accepted (M10, 2026-12-01). Background compilation (ADR 0038)
-  re-measured in Chrome: no gain beyond the spread, stays behind `?jitbg=1`.
+  re-measured in Chrome: no gain beyond the spread; removed on 2026-12-02
+  (`?jitbg=1` and its code).
   The JIT's hot region starts kept next to a saved snapshot and seeded at
   restore: taken, on by default (`?jithot=0` turns it off). Wasm code
   caching for the JIT's modules: not available in Chrome for modules a page

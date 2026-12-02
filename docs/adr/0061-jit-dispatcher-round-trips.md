@@ -1,8 +1,9 @@
 # ADR 0061 — The dispatcher's round trips: measured, changes not taken
 
-- Status: accepted as a record (M10, 2026-12-01): the changes were measured
-  and are not taken. Their code is in the history of `jit/dispatcher`
-  (commits 1c235bb..27c83a0, reverted by 3bfda3c). Follows ADR 0041, 0049,
+- Status: record (M10, 2026-12-01): the changes were measured and are not
+  taken. Their code is kept under the tag `archive/jit-dispatcher` (commits
+  1c235bb..27c83a0, reverted by 3bfda3c; the branch was deleted on
+  2026-12-02). Follows ADR 0041, 0049,
   0056 and 0060.
 
 ## Context

@@ -1,6 +1,6 @@
 # ADR 0048 — Network gateway: real internet for the guest, with safeguards
 
-- Status: accepted (M7, 2026-10-02). Builds on ADR 0007 (network stack),
+- Status: accepted (M7, 2026-10-02); superseded in part by ADR 0065. Builds on ADR 0007 (network stack),
   ADR 0016 (network analysis), ADR 0019 (record & replay: every host input
   goes through `Machine::input`) and ADR 0029 (TLS hooks).
 - Number: drafted as 0046 on its branch; 0048 since the merge into main
