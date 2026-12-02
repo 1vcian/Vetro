@@ -2,13 +2,18 @@
 // A compact text summary of a tools/aosp/live-path.mjs run, for CI notices
 // (a notice is the only part of a run that can be read without signing in).
 //
-//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles]
+//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|brief]
 //
 // actions: one line per action (press to first frame, to the screen changed,
 // to the awaited outcome, to settled; guest MIPS; guest seconds in wall
 // seconds), the install time, the median MIPS of the 5 s timeline and the
 // error, if the run ended with one, and the snapshots saved (in the
 // background or in the foreground, with the time the machine's thread spent).
+// brief: one line for comparing runs: ready, adb, the JIT hint seeded (ADR
+// 0063, 0064), the five actions of the path (drawer, Settings, Home, the app
+// open, Home 2: press to settled) and their sum, the install, the busy MIPS
+// (guest instructions per wall second over the 5 s samples where the JIT ran
+// more than half of them, ADR 0063) and the JIT modules compiled.
 // profiles: for each Worker CPU profile the self time by kind of code and
 // the 22 functions with the most.
 
@@ -19,7 +24,28 @@ const what = process.argv[3] ?? 'actions';
 const ms = (v) => (v === null || v === undefined ? '-' : `${(v / 1000).toFixed(1)}s`);
 const num = (v, d = 1) => (v === null || v === undefined ? '-' : v.toFixed(d));
 
-if (what === 'actions') {
+if (what === 'brief') {
+  const acts = r.actions ?? [];
+  const pick = (re) => acts.filter((a) => re.test(a.name)).at(-1);
+  const five = [/drawer/, /Settings/, /^home \((key|swipe up)\)$/, /^open (?!app)/, /^home .* 2$/].map(pick);
+  const sum = five.every((a) => a?.settledMs != null) ? five.reduce((n, a) => n + a.settledMs, 0) : null;
+  let steps = 0;
+  let wall = 0;
+  const tl = r.timeline ?? [];
+  for (let i = 1; i < tl.length; i++) {
+    const ds = tl[i].steps - tl[i - 1].steps;
+    const dj = (tl[i].jit?.jitSteps ?? 0) - (tl[i - 1].jit?.jitSteps ?? 0);
+    if (ds > 0 && dj > ds / 2) {
+      steps += ds;
+      wall += tl[i].wall - tl[i - 1].wall;
+    }
+  }
+  const h = r.stats?.jitHint ?? null;
+  const modules = tl.length ? tl.at(-1).jitModules : null;
+  console.log(`${r.visit}${r.error ? ' ERROR' : ''}: ready ${ms(r.ready?.ms)}${r.ready?.prebuilt?.ms ? ` (download ${ms(r.ready.prebuilt.ms)})` : ''}, adb ${ms(r.adbMs)}, ` +
+    `hint ${h ? `${h.seeded ?? '-'}${h.from ? ` ${h.from}` : ''}` : '-'}; ${five.map((a) => ms(a?.settledMs)).join(' + ')} = ${ms(sum)}; install ${ms(r.install?.ms)}; ` +
+    `busy MIPS ${wall ? num(steps / wall / 1e6) : '-'}; ${modules ?? '-'} modules`);
+} else if (what === 'actions') {
   console.log(`url ${r.url}, ${r.visit} visit${r.error ? `, ERROR: ${String(r.error).split('\n')[0]}` : ''}`);
   for (const a of r.actions ?? []) {
     console.log(`${a.name}: frame ${ms(a.frameMs)}, changed ${ms(a.changedMs)}, done ${ms(a.doneMs)}, settled ${ms(a.settledMs)}, ${num(a.mips)} MIPS, guest ${num(a.guestS)}s in ${num(a.wallS)}s${a.speed > 1 ? `, speed ×${a.speed}` : ''}`);
