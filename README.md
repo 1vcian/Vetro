@@ -1,9 +1,34 @@
-<p align="center"><img src="docs/assets/vetro-icon.png" alt="Vetro" width="160"></p>
+<div align="center">
 
-# Vetro
+<img src="docs/assets/banner.svg" alt="Vetro: a complete arm64 phone system in a browser tab" width="820">
 
-**A complete arm64 Android system, emulated inside a browser tab — with an
-analysis layer that sees everything apps do, from the outside.**
+### Real apps in a browser tab, watched from the outside, where they can't tell.
+
+[![Try it in your browser](https://img.shields.io/badge/Try_it-in_your_browser-2f9e8f?style=for-the-badge&logo=googlechrome&logoColor=white)](https://1vcian.me/Vetro/)
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/1vcian)
+[![Buy me a coffee](https://img.shields.io/badge/Buy_me_a-coffee-ffdd00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/1vcian)
+
+[![CI](https://github.com/1vcian/Vetro/actions/workflows/ci.yml/badge.svg)](https://github.com/1vcian/Vetro/actions/workflows/ci.yml)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-nightly-orange.svg?logo=rust)](rust-toolchain.toml)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-threads_%2B_SIMD-654ff0.svg?logo=webassembly&logoColor=white)](docs/specs/wasm.md)
+[![Guest](https://img.shields.io/badge/Guest-AOSP_15_%2B_microG-3ddc84.svg)](docs/specs/guest-image.md)
+[![Browser](https://img.shields.io/badge/Browser-Chrome_%7C_Edge_desktop-4285f4.svg)](docs/user/getting-started.md)
+[![Privacy](https://img.shields.io/badge/Telemetry-none-brightgreen.svg)](docs/user/privacy.md)
+
+**[Try it](https://1vcian.me/Vetro/)** · [User guide](docs/user/README.md) · [Embed a phone](docs/user/embedding.md) · [Vetro Connect](docs/user/internet.md) · [How it works](#how-it-works) · [Roadmap](#roadmap-and-status) · [Support](#support)
+
+</div>
+
+<!-- Screenshots from docs/user/images (made by tests/web/android-chrome.mjs). -->
+<p align="center">
+  <img src="docs/user/images/home.jpg" alt="The Vetro page: the phone's home screen, the app catalog and the APK drop zone" width="820">
+</p>
+<p align="center">
+  <img src="docs/user/images/tab-timeline.jpg" alt="Timeline: each touch and adb command with the files, network and log lines it caused" width="820">
+</p>
+
+---
 
 No installation, no root, no server. Vetro runs an unmodified Android Open
 Source Project build (with microG instead of Google services) on an ARM64 CPU
@@ -11,19 +36,24 @@ emulator written in Rust and compiled to WebAssembly. Because all
 observation happens in the emulator, apps have nothing injected into them to
 detect.
 
-**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
+🚀 **Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
 your browser (Chrome or Edge on a desktop): the project's own AOSP 15 image
 with microG, from a prebuilt snapshot. A small Linux guest with a BusyBox
 shell is there too, as a [quick demo](https://1vcian.me/Vetro/app/?os=linux).
 
-**Put a live phone on your site:** one `<iframe>` shows an Android app in a
+🔍 **See what apps do:** a network inspector (HTTP, DNS, TLS), a timeline
+that ties every touch to the files, connections and log lines it caused, a
+file manager that edits the guest's files live, and record and replay down
+to a single instruction. → [Network and timeline](docs/user/network-and-timeline.md)
+
+🖼️ **Put a live phone on your site:** one `<iframe>` shows an Android app in a
 real phone that runs in your visitors' browsers, at the screen's own
 proportions, with nothing running on your server. See the
 [live demo](https://1vcian.me/Vetro/live/), which also writes the snippet,
 and the [embedding guide](docs/user/embedding.md) (catalog apps by id, or
 your own app on your own site).
 
-**Faster, with Vetro Connect:** a small optional program for your own
+⚡ **Faster, with Vetro Connect:** a small optional program for your own
 computer (Windows, macOS, Linux; or `python3 relay/py/connect.py`). It gives
 the phone in the browser real internet, and it can also run the same
 Android image on your computer itself, with its hardware accelerator
@@ -32,15 +62,12 @@ screen, the app catalog and the tools: much faster than the in-browser
 emulator. Nothing of ours sits in between. See
 [Internet for the phone](docs/user/internet.md).
 
-**User guide:** [docs/user](docs/user/README.md) (also on the site, under
+📖 **User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, using the phone,
 internet with Vetro Connect, the network inspector and timeline, the file
-manager, record and replay, snapshots, device profiles, troubleshooting,
-privacy and FAQ.
-
-**Support:** Vetro has no ads and no telemetry. If it is useful to you, you
-can [sponsor it on GitHub](https://github.com/sponsors/1vcian) or
-[buy me a coffee](https://buymeacoffee.com/1vcian).
+manager, record and replay, snapshots, device profiles, every
+[address option](docs/user/url-parameters.md), troubleshooting, privacy and
+FAQ.
 
 > Vetro is an independent project. It is not affiliated with or endorsed by
 > Google. Android is a trademark of Google LLC.
@@ -266,3 +293,13 @@ licence. For a closed commercial product, ask for a commercial licence. See
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest
 image.
+
+---
+
+<div align="center">
+
+*Vetro: glass, in Italian. You see through it; the app on the other side doesn't see you.*
+
+**[Try it](https://1vcian.me/Vetro/)** · [User guide](docs/user/README.md) · [Sponsor](https://github.com/sponsors/1vcian) · [Buy me a coffee](https://buymeacoffee.com/1vcian)
+
+</div>
