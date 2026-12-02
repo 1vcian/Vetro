@@ -164,5 +164,9 @@ jobs:
             echo "The files are not signed, so Windows and macOS warn before opening them:"
             echo "see docs/user/internet.md in the repository. Their SHA-256 are in \`SHA256SUMS.txt\`."
           } > notes.md
+          # A version with a suffix (0.1.1-rc.1) is a test build: a pre-release,
+          # never the latest release.
+          pre=""
+          case "${GITHUB_REF_NAME#connect-v}" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" vetro-connect-* SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
-            --title "Vetro Connect ${GITHUB_REF_NAME#connect-v}" --notes-file notes.md
+            --title "Vetro Connect ${GITHUB_REF_NAME#connect-v}" --notes-file notes.md $pre
