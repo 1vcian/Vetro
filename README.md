@@ -20,12 +20,9 @@
 
 </div>
 
-<!-- Screenshots from docs/user/images (made by tests/web/android-chrome.mjs). -->
+<!-- Screenshots of the live site (1vcian.me/Vetro, 2026-12-02): the phone page with Tools open, and the live embed demo. -->
 <p align="center">
-  <img src="docs/user/images/home.jpg" alt="The Vetro page: the phone's home screen, the app catalog and the APK drop zone" width="820">
-</p>
-<p align="center">
-  <img src="docs/user/images/tab-timeline.jpg" alt="Timeline: each touch and adb command with the files, network and log lines it caused" width="820">
+  <img src="docs/assets/readme-app.jpg" alt="The Vetro page: the phone's home screen, the app catalog, and the timeline of an app install with the files, DNS, HTTP and TLS it caused" width="820">
 </p>
 
 ---
@@ -52,6 +49,10 @@ proportions, with nothing running on your server. See the
 [live demo](https://1vcian.me/Vetro/live/), which also writes the snippet,
 and the [embedding guide](docs/user/embedding.md) (catalog apps by id, or
 your own app on your own site).
+
+<p align="center">
+  <img src="docs/assets/readme-live.jpg" alt="The live embed demo: Minesweeper running in a phone inside the page, with the iframe snippet to copy" width="680">
+</p>
 
 <img src="docs/assets/icons/zap.svg" width="20" height="20" alt="">&nbsp;**Faster, with Vetro Connect:** a small optional program for your own
 computer (Windows, macOS, Linux; or `python3 relay/py/connect.py`). It gives
