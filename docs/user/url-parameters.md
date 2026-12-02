@@ -48,4 +48,3 @@ and the ADRs named). They are not meant for normal use and may be removed.
 | `jitthreshold=<n>`, `jitbatch=<n>`, `jitbudget=<MiB>` | When a block is compiled, blocks per module, memory for compiled code (ADR 0041). |
 | `jitprofile=1`, `jitcount=1` | Extra counters in the page's statistics (ADR 0049). |
 | `jithot=0` | Turns off the saved hot-code hint (ADR 0063). |
-| `jitbg=1` | Compiles in a separate Worker (ADR 0038; measured without a gain, ADR 0063). |
