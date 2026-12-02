@@ -1,19 +1,15 @@
 {
   "name": "vetro-gateway",
   "private": true,
-  "description": "Vetro's network gateway (ADR 0048): the guest's TCP connections and DNS over WebSocket, on Cloudflare Workers or Node.",
+  "description": "Vetro's network gateway (ADR 0048): the guest's TCP connections and DNS over WebSocket, in Node (also as a Docker container).",
   "type": "module",
   "license": "AGPL-3.0-only",
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node test/unit.mjs && node test/node.mjs",
-    "test:workerd": "node test/workerd.mjs",
     "start": "node src/node.mjs"
   },
   "dependencies": {
     "ws": "8.22.0"
-  },
-  "devDependencies": {
-    "wrangler": "4.146.0"
   }
 }

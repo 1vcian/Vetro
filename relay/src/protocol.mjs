@@ -4,8 +4,8 @@
 // against the same vectors (relay/test/vectors.json). Text messages carry
 // JSON control messages (hello, bye, ping, pong).
 //
-// Platform-free: used by the Cloudflare Worker, the Node gateway and the
-// page's Worker (web/node/relay.mjs).
+// Platform-free: used by the Node gateway and the page's Worker
+// (web/node/relay.mjs).
 
 export const VERSION = 1;
 /** Per-connection, per-direction flow control window (bytes). */

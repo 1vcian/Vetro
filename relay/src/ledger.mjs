@@ -1,7 +1,6 @@
 // The session ledger (ADR 0048): the per-session limits, shared by all the
-// session's lanes. Pure state with an injected clock, so it can live in a
-// Cloudflare Durable Object (relay/src/worker.mjs, persisted after every
-// change) or in memory (relay/src/node.mjs), and be unit-tested.
+// session's lanes. Pure state with an injected clock: it lives in memory in
+// the Node gateway (relay/src/node.mjs), and is unit-tested.
 
 export const DEFAULT_LIMITS = Object.freeze({
   /** Concurrent TCP connections in the session. */
@@ -18,7 +17,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   dnsBurst: 100,
 });
 
-/** Limits from string variables (Cloudflare `env`, Node options), defaults otherwise. */
+/** Limits from string variables (the environment, or node.mjs's `vars`), defaults otherwise. */
 export function limitsFrom(vars = {}) {
   const out = { ...DEFAULT_LIMITS };
   for (const k of Object.keys(DEFAULT_LIMITS)) {
@@ -31,7 +30,7 @@ export function limitsFrom(vars = {}) {
 export class Ledger {
   /**
    * `now()` in ms; `enabled()` is the kill switch, read on every request;
-   * `state` a previous `state` to resume from (Durable Object storage).
+   * `state` a previous `state` to resume from (plain data, structured-cloneable).
    */
   constructor(limits = DEFAULT_LIMITS, { now = Date.now, enabled = () => true, state = null } = {}) {
     this.limits = { ...DEFAULT_LIMITS, ...limits };

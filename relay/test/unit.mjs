@@ -165,7 +165,7 @@ test('ledger: connections, lanes, bandwidth, total, DNS, kill switch', () => {
   assert.equal(limitsFrom({ LIMIT_CONNS: '4', LIMIT_DNS_RATE: '3', LIMIT_BYTES: 'x' }).conns, 4);
   assert.equal(limitsFrom({ LIMIT_DNS_RATE: '3' }).dnsRate, 3);
   assert.equal(limitsFrom({ LIMIT_BYTES: 'x' }).bytes, DEFAULT_LIMITS.bytes);
-  // State survives a round trip (Durable Object storage).
+  // State survives a round trip (plain data).
   const r = new Ledger(DEFAULT_LIMITS, { now: () => t, state: structuredClone(l.state) });
   assert.equal(r.counters().bytes, 3500);
 });
@@ -315,7 +315,7 @@ function lane({ sockets = {}, resolver = async () => { throw new Error('no dns')
 }
 
 test('hello, refusals by policy and limits', async () => {
-  const t = lane({ laneConns: 2, sockets: { '93.184.215.15:443': () => fakeSocket({ fail: new Error('proxy request failed, cannot connect to the specified address') }), '93.184.215.16:443': () => fakeSocket({ fail: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) }) } });
+  const t = lane({ laneConns: 2, sockets: { '93.184.215.15:443': () => fakeSocket({ fail: Object.assign(new Error('refused by the host'), { code: 'PLATFORM' }) }), '93.184.215.16:443': () => fakeSocket({ fail: Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }) }) } });
   assert.equal(t.texts()[0].type, 'hello');
   assert.equal(t.texts()[0].window, WINDOW);
   await t.msg(encode.connect(1, '10.0.0.1', 443));

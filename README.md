@@ -83,7 +83,7 @@ flowchart TD
   H["Host services<br/>screen, input, disk, network"]
   A["Analysis engine<br/>hooks, decoders, traces"]
   U["UI<br/>timeline and inspectors"]
-  V["Gateway (optional)<br/>Vetro Connect (Python) on your computer,<br/>or Node / Cloudflare Worker on a server:<br/>real internet; native QEMU run (Connect)"]
+  V["Gateway (optional)<br/>Vetro Connect (Python) on your computer,<br/>or Node / Docker on a server:<br/>real internet; native QEMU run (Connect)"]
   G --> C --> D --> H --> U
   C --> A
   D --> A
@@ -117,8 +117,8 @@ user's own computer, or on a server they choose.
   also run the same Android image natively (QEMU with the computer's hardware
   virtualization: HVF, KVM or WHPX) while the page stays the screen, the app
   catalog and the tools; or the same gateway protocol on a server
-  (`relay/src`: Node, also as a Docker container with `relay/compose.yaml`,
-  or a Cloudflare Worker), chosen with `?gateway=URL`.
+  (`relay/src`: Node, also as a Docker container with `relay/compose.yaml`),
+  chosen with `?gateway=URL`.
   Without either, everything still works, offline.
 
 First target browsers are desktop Chrome and Edge (SharedArrayBuffer with
@@ -220,7 +220,7 @@ web/      browser app (workers, host services, UI); web/node runs the same
           engine in Node for tests and headless analysis
 guest/    kernel config, AOSP device target, image packaging
 relay/    network gateway: py/ is Vetro Connect (Python, on your computer),
-          src/ the same protocol for a server (Node, Docker, Cloudflare)
+          src/ the same protocol for a server (Node, also in Docker)
 tests/    per-instruction, differential (vs QEMU), boot, apps, e2e
 tools/    CI script, QEMU oracle wrapper, benchmarks
 docs/     plan, ADRs, component specs, progress log
