@@ -92,3 +92,4 @@ interface in `docs/specs/`.
 | [0063](0063-jit-compile-cost-on-the-user-path.md) | The JIT's compilation cost on the user's path in Chrome | accepted | M10, 2026-12-01 |
 | 0064 | The JIT hint for first visits, published with the prebuilt snapshot | measured, on branch `jit/prebuilt-hint` (not on main) | M10, 2026-12-02 |
 | [0065](0065-gateway-without-cloudflare.md) | The network gateway without Cloudflare Workers | accepted | M7, 2026-12-02 |
+| [0066](0066-image-native-code-armv8.0.md) | The image's native code for plain ARMv8.0-A (amends 0005 for the image) | proposed, image built and not uploaded | M7, 2026-12-02 |
