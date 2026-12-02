@@ -821,13 +821,14 @@ R2; `tools/web-serve.mjs` also serves `target/aosp/out` at `/aosp/`) and
 - JIT hint (ADR 0063, 0064), optional, next to the snapshot:
   `snapshots/<key>.jit`, the bytes of `Machine.jitHot()` when the snapshot
   was taken (9 per region start; not part of the snapshot nor of its key).
-  After restoring a prebuilt snapshot (`meta.prebuilt`) with no
-  `<key>.jit` of its own in OPFS, the Worker seeds the published one
-  (`jitHintForRestore`; fetched with `fetchJitHint` while the snapshot
-  downloads, `prebuiltJitUrl`) and keeps it in OPFS. Any error, a 404, an
-  empty file, more than `JIT_HINT_MAX` (8 MiB) or a length that is not a
-  multiple of 9: no hint, silently. `?jithot=0`: none fetched or seeded;
-  `?jithint=URL` (measurements): fetched from there instead.
+  Off by default (no gain measured on first visits, ADR 0064): with
+  `?jithint=1` (or `?jithint=URL`, measurements: that file instead), after
+  restoring a prebuilt snapshot (`meta.prebuilt`) with no `<key>.jit` of
+  its own in OPFS, the Worker seeds the published one (`jitHintForRestore`;
+  fetched with `fetchJitHint` while the snapshot downloads,
+  `prebuiltJitUrl`) and keeps it in OPFS. Any error, a 404, an empty file,
+  more than `JIT_HINT_MAX` (8 MiB) or a length that is not a multiple of 9:
+  no hint, silently. `?jithot=0`: none fetched, seeded or saved.
   `vetroState.stats.jitHint`: `{ seeded, from: 'local' | 'prebuilt', saved }`.
 - Prefetch list (ADR 0044), optional, next to the snapshot:
   `snapshots/<key>.blocks.json`, `{ format: 'vetro-prefetch', version: 1,

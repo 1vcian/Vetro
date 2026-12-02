@@ -18,7 +18,8 @@
 // written as <out>/<key>.snap + <out>/<key>.json, the same files as
 // prebuilt-snapshot.mjs (key, parts, size, sha256, chunk hashes, the app's
 // metadata, measurements), with <out>/<key>.jit: the JIT's hot region starts
-// the page saved next to it (ADR 0063, 0064), the hint first visits seed;
+// the page saved next to it (ADR 0063, 0064; seeded by first visits with
+// `?jithint=1`);
 // tools/aosp/upload-snapshot.sh publishes them.
 //
 // Options:

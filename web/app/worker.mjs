@@ -703,9 +703,9 @@ async function start(c) {
   // ADR 0063: the region starts that were hot when the snapshot was saved
   // are compiled the first time they are entered.
   if (c.jit && c.jitHot && restored && store) {
-    // ADR 0064: a prebuilt snapshot without a hint of its own here gets the
-    // one published next to it, kept in OPFS for the next restores.
-    const { hot, from } = await jitHintForRestore({ store, key: snapKey, prebuilt: !!(android && restored.meta.prebuilt), url: prebuiltHintUrl(), pending: prebuiltHint });
+    // ADR 0064 (`?jithint=1` or `=URL`): a prebuilt snapshot without a hint
+    // of its own here gets the one published next to it, kept in OPFS.
+    const { hot, from } = await jitHintForRestore({ store, key: snapKey, prebuilt: !!(android && restored.meta.prebuilt && c.jitPrebuiltHint), url: prebuiltHintUrl(), pending: prebuiltHint });
     if (hot) m.jitSeed(hot);
     jitHint.seeded = hot ? hot.length / JIT_HINT_ENTRY : 0;
     jitHint.from = from;
@@ -835,8 +835,8 @@ async function fetchPrebuilt(times) {
     return null;
   }
   const { info } = found;
-  // ADR 0064: its JIT hint, fetched while the snapshot downloads.
-  if (cfg.jit && cfg.jitHot) prebuiltHint = fetchJitHint(prebuiltHintUrl());
+  // ADR 0064 (`?jithint=`): its JIT hint, fetched while the snapshot downloads.
+  if (cfg.jit && cfg.jitHot && cfg.jitPrebuiltHint) prebuiltHint = fetchJitHint(prebuiltHintUrl());
   const target = await store.downloadTarget(snapKey);
   const resumed = target.resume?.sha256 === info.sha256 ? target.resume.verified * PREBUILT_CHUNK : 0;
   post({ type: 'prebuilt', state: 'downloading', size: info.size, resumedFrom: resumed, key: snapKey });
@@ -865,10 +865,11 @@ async function fetchPrebuilt(times) {
   }
 }
 
-/** Where the prebuilt snapshot's JIT hint is (`?jithint=URL` for measurements). */
+/** Where the prebuilt snapshot's JIT hint is: next to it, or `?jithint=URL` (measurements). */
 function prebuiltHintUrl() {
   if (!android) return null;
-  return cfg.jitHintUrl ?? prebuiltJitUrl(prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl, snapKey);
+  if (typeof cfg.jitPrebuiltHint === 'string') return cfg.jitPrebuiltHint;
+  return prebuiltJitUrl(prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl, snapKey);
 }
 
 /** The three boot images: from OPFS if there, otherwise downloaded and checked. */
