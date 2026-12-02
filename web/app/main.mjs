@@ -995,6 +995,9 @@ async function start() {
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
+    // ADR 0064 (measurements): where a restored prebuilt snapshot's JIT hint
+    // is fetched from instead of next to it (`?jithint=URL`).
+    jitHintUrl: q.get('jithint') ? new URL(q.get('jithint'), location.href).href : null,
     // Measurements (tools/aosp/live-path.mjs --jit-profile): the JIT's
     // instruction classes and FP states in the stats (`stats.jitProfile`).
     jitProfile: q.get('jitprofile') === '1',

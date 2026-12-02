@@ -45,7 +45,10 @@ import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
-import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
+import {
+  downloadPrebuilt, fetchJitHint, findPrebuilt, findPrebuiltIn, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  prebuiltProblem, prebuiltSnapUrl,
+} from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
 let count = 0;
@@ -1543,6 +1546,61 @@ test('prebuilt snapshot: lookup, verified download, retries, resume, damage (ADR
     await downloadPrebuilt(info, `${srv.url}/img/snapshots/bad.snap`, t.file, { resume: t.resume, saveResume: t.saveResume }).catch((e) => (err = e));
     check(/chunk 1: sha256/.test(err?.message), `damaged chunk: ${err?.message}`);
     eq(t.file.getSize(), PREBUILT_CHUNK, 'only the good chunk written');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('prebuilt snapshot: its JIT hint fetched, checked, kept, never in the way (ADR 0064)', async () => {
+  const dir = join(root, 'target/web-test/prebuilt-hint/snapshots');
+  mkdirSync(dir, { recursive: true });
+  const key = 'h'.repeat(32);
+  const hint = new Uint8Array(9 * 4).map((_, i) => i);
+  writeFileSync(join(dir, `${key}.jit`), hint);
+  writeFileSync(join(dir, 'odd.jit'), hint.subarray(0, 10));
+  writeFileSync(join(dir, 'empty.jit'), new Uint8Array(0));
+  const requests = [];
+  const srv = await serve({ mounts: [['/img/', join(root, 'target/web-test/prebuilt-hint')]], onRequest: (r) => requests.push(r.path) });
+  const manifest = `${srv.url}/img/manifest.json`;
+  const url = prebuiltJitUrl(manifest, key);
+  try {
+    eq(url, `${srv.url}/img/snapshots/${key}.jit`, 'hint URL next to the snapshot');
+    eq([...(await fetchJitHint(url))], [...hint], 'hint fetched');
+    eq(await fetchJitHint(prebuiltJitUrl(manifest, 'x'.repeat(32))), null, '404: no hint');
+    eq(await fetchJitHint(`${srv.url}/img/snapshots/odd.jit`), null, 'not a whole number of entries');
+    eq(await fetchJitHint(`${srv.url}/img/snapshots/empty.jit`), null, 'empty');
+    eq(await fetchJitHint(url, { max: 27 }), null, 'larger than the limit (declared length)');
+    const undeclared = async (u, o) => {
+      const res = await fetch(u, o);
+      return new Response(res.body, { status: res.status });
+    };
+    eq(await fetchJitHint(url, { max: 27, fetch: undeclared }), null, 'larger than the limit (no declared length)');
+    eq(await fetchJitHint(url, { fetch: async () => new Response('denied', { status: 403 }) }), null, '403: no hint');
+    eq(await fetchJitHint(url, { fetch: async () => { throw new TypeError('Failed to fetch'); } }), null, 'network or CORS error: no hint');
+    check(JIT_HINT_MAX >= 1 << 20, 'the limit leaves room for a real hint (~0.4 MiB)');
+
+    // A prebuilt restore with no hint of its own: fetched, seeded, kept.
+    const store = SnapshotStore.memory();
+    await store.save(key, { prebuilt: true }, new Uint8Array([1]));
+    let r = await jitHintForRestore({ store, key, prebuilt: true, url });
+    eq([r.from, [...r.hot]], ['prebuilt', [...hint]], 'the published hint');
+    eq([...(await store.loadJitHot(key))], [...hint], 'kept next to the snapshot');
+    // The next restore takes the kept one and asks the network nothing.
+    requests.length = 0;
+    r = await jitHintForRestore({ store, key, prebuilt: true, url });
+    eq([r.from, requests.length], ['local', 0], 'the kept hint, no request');
+    // A hint already under way (fetched during the download) is used as is.
+    const other = SnapshotStore.memory();
+    r = await jitHintForRestore({ store: other, key, prebuilt: true, url: 'http://127.0.0.1:1/never', pending: Promise.resolve(hint.subarray(0, 9)) });
+    eq([r.from, r.hot.length], ['prebuilt', 9], 'the pending fetch');
+    // A visitor's own snapshot without a hint: nothing fetched.
+    requests.length = 0;
+    r = await jitHintForRestore({ store: SnapshotStore.memory(), key, prebuilt: false, url });
+    eq([r.hot, r.from, requests.length], [null, null, 0], 'not a prebuilt snapshot: no fetch');
+    // None published (an older snapshot): no hint, nothing kept, no error.
+    const bare = SnapshotStore.memory();
+    r = await jitHintForRestore({ store: bare, key: 'x'.repeat(32), prebuilt: true, url: prebuiltJitUrl(manifest, 'x'.repeat(32)) });
+    eq([r.hot, r.from, await bare.loadJitHot('x'.repeat(32))], [null, null, null], 'no published hint');
   } finally {
     await srv.close();
   }

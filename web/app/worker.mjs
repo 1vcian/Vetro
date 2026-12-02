@@ -126,7 +126,7 @@ import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, BootPr
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { androidSnapshotKey, downloadPrebuilt, findPrebuiltIn, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltSnapUrl } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, findPrebuiltIn, JIT_HINT_ENTRY, jitHintForRestore, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -232,8 +232,14 @@ let wasmModule = null;
 let saver = null;
 /** The deferred save in progress (BackgroundSave), or null. */
 let bgSave = null;
-/** The JIT hint of ADR 0063: region starts seeded at restore, the last one saved. */
-const jitHint = { seeded: null, saved: null };
+/**
+ * The JIT hint of ADR 0063: region starts seeded at restore (and where they
+ * came from: `local`, or `prebuilt` for the one published next to the
+ * prebuilt snapshot, ADR 0064), the last one saved.
+ */
+const jitHint = { seeded: null, from: null, saved: null };
+/** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
+let prebuiltHint = null;
 /** Metadata of the last snapshot saved or restored in this session. */
 let lastSnapshot = null;
 let saveRequested = false;
@@ -697,10 +703,14 @@ async function start(c) {
   // ADR 0063: the region starts that were hot when the snapshot was saved
   // are compiled the first time they are entered.
   if (c.jit && c.jitHot && restored && store) {
-    const hot = await store.loadJitHot(snapKey).catch(() => null);
+    // ADR 0064: a prebuilt snapshot without a hint of its own here gets the
+    // one published next to it, kept in OPFS for the next restores.
+    const { hot, from } = await jitHintForRestore({ store, key: snapKey, prebuilt: !!(android && restored.meta.prebuilt), url: prebuiltHintUrl(), pending: prebuiltHint });
     if (hot) m.jitSeed(hot);
-    jitHint.seeded = hot ? hot.length / 9 : 0;
+    jitHint.seeded = hot ? hot.length / JIT_HINT_ENTRY : 0;
+    jitHint.from = from;
   }
+  prebuiltHint = null;
   jitProfileOn = !!(c.jit && c.jitProfile);
   // The uplink's mode before the cores go parallel: its inputs enter the
   // machine while the cores are still in turns, and the cores' status line
@@ -825,6 +835,8 @@ async function fetchPrebuilt(times) {
     return null;
   }
   const { info } = found;
+  // ADR 0064: its JIT hint, fetched while the snapshot downloads.
+  if (cfg.jit && cfg.jitHot) prebuiltHint = fetchJitHint(prebuiltHintUrl());
   const target = await store.downloadTarget(snapKey);
   const resumed = target.resume?.sha256 === info.sha256 ? target.resume.verified * PREBUILT_CHUNK : 0;
   post({ type: 'prebuilt', state: 'downloading', size: info.size, resumedFrom: resumed, key: snapKey });
@@ -851,6 +863,12 @@ async function fetchPrebuilt(times) {
     post({ type: 'prebuilt', state: 'failed', error: String(e.message ?? e) });
     throw Object.assign(new Error(`downloading the prebuilt snapshot failed (${e.message ?? e}): reload the page to resume the download, or choose a cold boot`), { prebuilt: true });
   }
+}
+
+/** Where the prebuilt snapshot's JIT hint is (`?jithint=URL` for measurements). */
+function prebuiltHintUrl() {
+  if (!android) return null;
+  return cfg.jitHintUrl ?? prebuiltJitUrl(prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl, snapKey);
 }
 
 /** The three boot images: from OPFS if there, otherwise downloaded and checked. */

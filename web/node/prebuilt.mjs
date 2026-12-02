@@ -11,6 +11,9 @@
 //   <image>/snapshots/<key>.snap   the snapshot file, as the app stores it
 //   <image>/snapshots/<key>.blocks.json  optional: the disk blocks a restored
 //                                  guest reads first (prefetch list)
+//   <image>/snapshots/<key>.jit    optional: the JIT's hot region starts when
+//                                  the snapshot was taken (ADR 0063, 0064),
+//                                  seeded at restore; not part of the key
 //
 // `key` is `snapshotKey(androidKeyParts(...))`, the same key as the app's own
 // snapshots in OPFS: the app computes it from the vetro-wasm it runs and looks
@@ -36,6 +39,54 @@ export const prebuiltInfoUrl = (manifestUrl, key) => new URL(`snapshots/${key}.j
 export const prebuiltSnapUrl = (manifestUrl, key) => new URL(`snapshots/${key}.snap`, manifestUrl).href;
 /** URL of the snapshot's prefetch list (web/node/disk.mjs, `prefetchBlocks`). */
 export const prebuiltBlocksUrl = (manifestUrl, key) => new URL(`snapshots/${key}.blocks.json`, manifestUrl).href;
+
+/** URL of the snapshot's JIT hint (ADR 0063, 0064: `Machine.jitHot` bytes). */
+export const prebuiltJitUrl = (manifestUrl, key) => new URL(`snapshots/${key}.jit`, manifestUrl).href;
+
+/** Bytes per region start in a JIT hint (`pc` u64 LE, region parameters u8). */
+export const JIT_HINT_ENTRY = 9;
+/** The largest JIT hint taken (8 MiB, ~930 thousand starts; a real one is ~0.4 MiB). */
+export const JIT_HINT_MAX = 8 << 20;
+
+/**
+ * The JIT hint published next to a prebuilt snapshot (ADR 0064): its bytes,
+ * or null when there is none or it is unusable (any HTTP error, a network
+ * error, empty, larger than JIT_HINT_MAX, not a whole number of entries).
+ * Never throws: a hint only changes when code is compiled.
+ */
+export async function fetchJitHint(url, { fetch: f = (...a) => globalThis.fetch(...a), max = JIT_HINT_MAX } = {}) {
+  try {
+    const res = await f(url, { cache: 'no-cache' });
+    if (!res.ok) return null;
+    const declared = Number(res.headers?.get?.('content-length') ?? NaN);
+    if (declared > max) {
+      await res.body?.cancel?.().catch(() => {});
+      return null;
+    }
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!bytes.length || bytes.length > max || bytes.length % JIT_HINT_ENTRY) return null;
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The hint to seed after restoring snapshot `key` (ADR 0063, 0064): the one
+ * kept next to it in `store` (SnapshotStore), else, for a prebuilt snapshot
+ * (`prebuilt`), the one published next to it (`pending`, a fetchJitHint
+ * already under way, or fetched from `url`), then kept in `store` for the
+ * next restores. Returns { hot: bytes or null, from: 'local', 'prebuilt' or null }.
+ */
+export async function jitHintForRestore({ store, key, prebuilt, url, pending = null, fetch: f }) {
+  const local = await store.loadJitHot(key).catch(() => null);
+  if (local) return { hot: local, from: 'local' };
+  if (!prebuilt) return { hot: null, from: null };
+  const hot = await (pending ?? fetchJitHint(url, f ? { fetch: f } : {}));
+  if (!hot) return { hot: null, from: null };
+  await store.saveJitHot(key, hot).catch(() => {});
+  return { hot, from: 'prebuilt' };
+}
 
 /**
  * Key of the Android snapshots of machine `m` (built, disks added): see
