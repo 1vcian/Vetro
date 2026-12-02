@@ -577,7 +577,7 @@ function addProfile(p, selected = false) {
   if (selected) profileSelect.value = p.id;
 }
 
-/** Loads the starter profiles; `wanted` is the id to select (URL `profile=`). */
+/** Loads the starter profiles; `wanted` is an id or profile URL (`profile=`). */
 async function loadProfiles(wanted) {
   for (const id of STARTER_PROFILES) {
     try {
@@ -586,6 +586,19 @@ async function loadProfiles(wanted) {
       addProfile(parseProfile(await r.text()), id === (wanted ?? DEFAULT_PROFILE));
     } catch (e) {
       setStatus(`device profile ${id}: ${e.message ?? e}`);
+    }
+  }
+  // A hosted app can supply the same validated profile as the file picker,
+  // without changing Vetro's starter profiles or resizing an already-booted guest.
+  if (wanted && !profiles.has(wanted) && /[/.]/.test(wanted)) {
+    try {
+      const r = await fetch(new URL(wanted, location.href));
+      if (!r.ok) throw new Error(`status ${r.status}`);
+      const p = parseProfile(await r.text());
+      addProfile(p, true);
+      wanted = p.id;
+    } catch (e) {
+      setStatus(`device profile ${wanted}: ${e.message ?? e}`);
     }
   }
   if (wanted && !profiles.has(wanted)) setStatus(`unknown device profile ${wanted}: using ${DEFAULT_PROFILE}`);
