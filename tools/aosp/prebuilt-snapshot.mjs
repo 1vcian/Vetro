@@ -54,7 +54,8 @@
 // Writes <out>/<key>.snap (the snapshot, as the app stores it in OPFS) and
 // <out>/<key>.json: the key and its parts (androidKeyParts), size, sha256,
 // SHA-256 of each chunk (the app verifies while downloading), the metadata the
-// app keeps with a snapshot (console tail, boot phases), and measurements.
+// app keeps with a snapshot (console tail, boot phases), and measurements;
+// and <out>/<key>.jit, the JIT's hot region starts at the snapshot (ADR 0064).
 // tools/aosp/upload-snapshot.sh publishes them next to the image on R2.
 
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
@@ -69,7 +70,7 @@ import {
   gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, SETUP_PROP, setupMark,
 } from '../../web/node/android.mjs';
 import { toBase64 } from '../../web/node/persist.mjs';
-import { androidSnapshotKey, PREBUILT_CHUNK, PREBUILT_FORMAT } from '../../web/node/prebuilt.mjs';
+import { androidSnapshotKey, JIT_HINT_ENTRY, PREBUILT_CHUNK, PREBUILT_FORMAT } from '../../web/node/prebuilt.mjs';
 import {
   parseProfile, parseProfileReport, PROFILE_REPORT, profileAdbCommands, profileBootParams, profileMachine, profileMismatches, STARTER_PROFILES,
 } from '../../web/node/profiles.mjs';
@@ -393,6 +394,11 @@ async function main() {
     progress: progress.events,
     prebuilt: true,
   };
+  // The JIT's hot region starts now (ADR 0063, 0064): the hint a first
+  // visit seeds after restoring this snapshot; not part of it nor of its key.
+  const hint = m.jitHot();
+  if (hint.length) writeFileSync(join(outDir, `${key}.jit`), hint);
+  measures.jitHint = { starts: hint.length / JIT_HINT_ENTRY, bytes: hint.length };
   const info = { format: PREBUILT_FORMAT, version: 1, key, parts, size, sha256: hash.digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };
   writeFileSync(join(outDir, `${key}.json`), `${JSON.stringify(info, null, 1)}\n`);
   log(`snapshot ${mib(size)} MiB (${size} bytes) in ${(measures.saveMs / 1000).toFixed(1)} s: ${snapPath}`);

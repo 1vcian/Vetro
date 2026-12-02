@@ -264,8 +264,8 @@ jobs:
   # published with VETRO_SNAPSHOT_APP=<app>; a branch-only commit may add
   # .github/android-snapshot.args, e.g. "--app-only" or "--apk=URL") cold
   # boots that starter profile in headless Chrome (tools/aosp/prebuilt-chrome.mjs:
-  # settle, warm-up, compaction) and attaches <key>.snap and <key>.json to a
-  # prerelease `snapshot-<profile>-<key>`. The owner downloads them and
+  # settle, warm-up, compaction) and attaches <key>.snap, <key>.json and
+  # <key>.jit (the JIT hint, ADR 0064) to a prerelease `snapshot-<profile>-<key>`. The owner downloads them and
   # publishes them on R2 with tools/aosp/upload-snapshot.sh (no R2 credentials
   # in CI). Delete the branch afterwards.
   android-snapshot:
@@ -301,7 +301,7 @@ jobs:
           gh release create "snapshot-$name-$key-$GITHUB_RUN_ID" --prerelease --target "$GITHUB_SHA" \
             --title "Prebuilt snapshot: $name ($key)" \
             --notes "Made by the android-snapshot job for upload to R2 (tools/aosp/upload-snapshot.sh). Not a Vetro release." \
-            "$info" "${info%.json}.snap"
+            "$info" "${info%.json}.snap" $(ls "${info%.json}.jit" 2>/dev/null)
           echo "::notice title=Prebuilt snapshot::$name $key $(wc -c < "${info%.json}.snap") bytes"
       - if: always()
         run: |

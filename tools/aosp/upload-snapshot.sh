@@ -2,6 +2,8 @@
 # Publishes a prebuilt Android snapshot (ADR 0031), made by
 # tools/aosp/prebuilt-snapshot.mjs, next to its image version on R2:
 #   aosp/<version>/snapshots/<key>.snap   the snapshot
+#   aosp/<version>/snapshots/<key>.jit    optional, if the file is there: the
+#                                         JIT hint seeded at restore (ADR 0064)
 #   aosp/<version>/snapshots/<key>.json   its info (key, parts, size, sha256,
 #                                         chunk hashes, metadata), uploaded
 #                                         last: the app looks for this file
@@ -14,6 +16,9 @@
 # info file.
 # A catalog app's own snapshot (prebuilt-chrome.mjs --app, ADR 0052) goes
 # under aosp/<version>/apps/<id>/snapshots/ with VETRO_SNAPSHOT_APP=<id>.
+# VETRO_HINT_ONLY=1: only the .jit, next to a snapshot already published
+# (prebuilt-chrome.mjs --hint-only writes it with the published .json, whose
+# sha256 must be R2's); no .snap needed.
 # Usage: tools/aosp/upload-snapshot.sh [DIR/<key>.json]
 #   (default: the only *.json in target/aosp/prebuilt)
 # Credentials in ~/.config/vetro/r2.env, never printed.
@@ -28,15 +33,26 @@ if [ -z "$info" ]; then
   info="$1"
 fi
 snap="${info%.json}.snap"
-[ -f "$snap" ] || { echo "missing $snap" >&2; exit 1; }
+jit="${info%.json}.jit"
+hint_only="${VETRO_HINT_ONLY:-0}"
+[ "$hint_only" = 1 ] || [ -f "$snap" ] || { echo "missing $snap" >&2; exit 1; }
+if [ -f "$jit" ]; then
+  # Region starts of 9 bytes, at most 8 MiB (the app's JIT_HINT_MAX).
+  jsize="$(wc -c < "$jit" | tr -d ' ')"
+  { [ "$jsize" -gt 0 ] && [ "$jsize" -le 8388608 ] && [ $((jsize % 9)) = 0 ]; } || { echo "$jit: not a JIT hint ($jsize bytes)" >&2; exit 1; }
+elif [ "$hint_only" = 1 ]; then
+  echo "missing $jit" >&2; exit 1
+fi
 field() { node -e "const i = JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')); console.log($1)" "$info"; }
 key="$(field i.key)"
 version="$(field i.parts.android)"
 size="$(field i.size)"
 sha="$(field i.sha256)"
 [ "$(basename "$info" .json)" = "$key" ] || { echo "the file name is not the key $key" >&2; exit 1; }
-[ "$(wc -c < "$snap" | tr -d ' ')" = "$size" ] || { echo "$snap: size differs from the info file" >&2; exit 1; }
-[ "$(shasum -a 256 "$snap" | cut -d' ' -f1)" = "$sha" ] || { echo "$snap: sha256 differs from the info file" >&2; exit 1; }
+if [ "$hint_only" != 1 ]; then
+  [ "$(wc -c < "$snap" | tr -d ' ')" = "$size" ] || { echo "$snap: size differs from the info file" >&2; exit 1; }
+  [ "$(shasum -a 256 "$snap" | cut -d' ' -f1)" = "$sha" ] || { echo "$snap: sha256 differs from the info file" >&2; exit 1; }
+fi
 # shellcheck disable=SC1090
 . "$env_file"
 export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" AWS_DEFAULT_REGION=auto
@@ -71,6 +87,16 @@ else
   [ -z "$(field "i.meta.app ?? ''")" ] || { echo "$info is an app's snapshot: set VETRO_SNAPSHOT_APP" >&2; exit 1; }
   dir="$prefix/snapshots"
 fi
+if [ "$hint_only" = 1 ]; then
+  # Only next to the very snapshot it was made from.
+  have="$(s3 s3api head-object --bucket "$R2_BUCKET" --key "$dir/$key.json" --query 'Metadata.sha256' --output text 2>/dev/null || true)"
+  [ "$have" = "$(shasum -a 256 "$info" | cut -d' ' -f1)" ] || { echo "ERROR: $dir/$key.json on R2 is not $info (sha256 $have)" >&2; exit 1; }
+  put "$jit" "$dir/$key.jit" application/octet-stream "no-cache"
+  echo "$R2_PUBLIC_URL/$dir/$key.jit"
+  exit 0
+fi
 put "$snap" "$dir/$key.snap" application/octet-stream "public, max-age=3600"
+# The hint before the info file: a visitor who finds the snapshot finds it too.
+[ -f "$jit" ] && put "$jit" "$dir/$key.jit" application/octet-stream "no-cache"
 put "$info" "$dir/$key.json" application/json "no-cache"
 echo "$R2_PUBLIC_URL/$dir/$key.json"
