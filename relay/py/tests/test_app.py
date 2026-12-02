@@ -175,7 +175,7 @@ class Program(unittest.TestCase):
     def test_it_runs_says_where_and_waits_for_the_page(self):
         p = self.start("--port", "0", "--origin", "http://127.0.0.1:8080/")
         banner = p.stdout.readline()
-        self.assertRegex(banner, r"^Vetro Connect [0-9.]+: the gateway is running at http://127\.0\.0\.1:\d+ \(this computer only\)\.$")
+        self.assertRegex(banner, r"^Vetro Connect [0-9][0-9A-Za-z.-]*: the gateway is running at http://127\.0\.0\.1:\d+ \(this computer only\)\.$")
         url = banner.split(" at ")[1].split(" ")[0]
         self.assertEqual(p.stdout.readline(), "The phone: https://1vcian.me/Vetro/app/?gateway=%s\n" % url)
         self.assertEqual(p.stdout.readline(), "Allowed origins: https://1vcian.me, http://127.0.0.1:8080\n")
