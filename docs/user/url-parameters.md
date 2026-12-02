@@ -1,0 +1,51 @@
+# Address options
+
+The phone page (`app/`) needs no options: opened as it is, it starts the
+phone with the defaults. Everything below is optional and goes after `?` in
+the address, joined with `&`, for example
+`app/?profile=tablet&gpu=swiftshader`. Every option also works with
+`advanced=1` (the full setup form), where it fills the form's fields.
+
+## For everyone
+
+| Option | What it does |
+|---|---|
+| `profile=<id>` | The device profile: `light` (default), `default`, `phone`, `phone-light`, `small-phone`, `tablet` ([Device profiles](device-profiles.md)); an embedded phone uses `phone-light` unless one is named. |
+| `profile=<url>` | A device profile from a JSON file at that address (relative or absolute; another site must allow it with CORS). It is checked exactly like a file chosen in the form. |
+| `app=<id>` | Installs that catalog app if needed and opens it once the phone is ready. |
+| `embed=1` | Shows only the phone's screen, filling the page: for an iframe on another site ([Put a live phone on your site](embedding.md)). |
+| `gateway=<url>` | Real internet through that network gateway instead of looking for Vetro Connect on this computer ([Internet for the phone](internet.md)). |
+| `net=offline` | No internet: the phone's traffic stays inside the browser (useful for analysis). |
+| `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default). |
+| `graphics=full` | Android's own animations and blurs (slower to draw); light graphics are the default. |
+| `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 45 minutes). |
+| `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
+| `persist=0` | The phone's writes are not kept for the next visit. |
+| `cpus=<n>` | The number of virtual cores (default: picked from this computer's cores). |
+| `ram=<MiB>` | The phone's memory, overriding the profile's. |
+
+## For developers
+
+| Option | What it does |
+|---|---|
+| `advanced=1` | The full setup form, every option visible; the machine starts only with `autostart=1` too. |
+| `os=linux` | The small Linux test system instead of the phone. With it: `kernel=`, `initrd=`, `disk=` (addresses), `cmdline=` (kernel command line), `pointer=tablet` or `multitouch`. |
+| `manifest=<url>` | Another system image (its `manifest.json`). |
+| `prebuilt=<url>` | Another folder of ready-made snapshots. |
+| `catalog=<url>` | Another app catalog. |
+| `files=<a,b>` | The folders the file manager shows first; `nofiles=1` turns the file manager off. |
+| `threads=1` | The shared-memory engine even with one core (needs a cross-origin isolated page). |
+| `webgpu=1` | Draws the screen with WebGPU instead of a 2D canvas, if the browser has it. |
+
+## For measurements only
+
+These change how the engine runs, to measure it (`tools/aosp/live-path.mjs`
+and the ADRs named). They are not meant for normal use and may be removed.
+
+| Option | What it does |
+|---|---|
+| `speed=<n>` | A fixed guest CPU speed (1 = the reference 100 MHz) instead of the automatic one (ADR 0051). |
+| `jitthreshold=<n>`, `jitbatch=<n>`, `jitbudget=<MiB>` | When a block is compiled, blocks per module, memory for compiled code (ADR 0041). |
+| `jitprofile=1`, `jitcount=1` | Extra counters in the page's statistics (ADR 0049). |
+| `jithot=0` | Turns off the saved hot-code hint (ADR 0063). |
+| `jitbg=1` | Compiles in a separate Worker (ADR 0038; measured without a gain, ADR 0063). |

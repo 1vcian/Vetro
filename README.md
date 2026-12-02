@@ -210,11 +210,17 @@ and checked in Chrome with `node tests/web/pages.mjs`; CI publishes it from
 ## Repository layout
 
 ```
-crates/   vetro-cpu, vetro-mmu, vetro-jit, vetro-platform, vetro-net,
-          vetro-analysis, vetro-snapshot, vetro-wasm, vetro-cli
-web/      browser app (workers, host services, UI)
+crates/   vetro-cpu, vetro-mmu, vetro-jit, vetro-platform, vetro-machine,
+          vetro-net, vetro-gfxstream, vetro-analysis, vetro-snapshot,
+          vetro-wasm (the browser engine); vetro-cli and vetro-jit-native
+          (native runner for tests and CI only); vetro-connect-host
+          (Vetro Connect's helper for its native QEMU run: boot
+          image and network)
+web/      browser app (workers, host services, UI); web/node runs the same
+          engine in Node for tests and headless analysis
 guest/    kernel config, AOSP device target, image packaging
-relay/    network gateway for real internet (Vetro Connect, Python)
+relay/    network gateway: py/ is Vetro Connect (Python, on your computer),
+          src/ the same protocol for a server (Node, Docker, Cloudflare)
 tests/    per-instruction, differential (vs QEMU), boot, apps, e2e
 tools/    CI script, QEMU oracle wrapper, benchmarks
 docs/     plan, ADRs, component specs, progress log

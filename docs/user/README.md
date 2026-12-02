@@ -41,6 +41,8 @@ program on your computer ([Internet for the phone](internet.md)).
   screen size, density, memory and device name.
 - [Put a live phone on your site](embedding.md): an iframe that shows one
   app in a real phone, for your visitors.
+- [Address options](url-parameters.md): every option you can add to the
+  page's address (profile, app, internet, graphics, ...).
 - [Privacy](privacy.md): what stays in your browser (everything) and the
   few things that are downloaded.
 
