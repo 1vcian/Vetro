@@ -1,5 +1,9 @@
 # ADR 0038 — More than one host core: the design, and JIT compilation in a Worker
 
+- **Removed 2026-12-02:** background JIT compilation measured without gain
+  (ADR 0063); code deleted (`?jitbg=1`, `web/node/jit-compiler.mjs`,
+  `Engine::ready`, the import `vetro_jit.ready`, ABI 21). The multicore
+  design below stays (ADR 0042).
 - Status: accepted (M4, 2026-09-27). Design for M5–M10; the prototype
   (background JIT compilation) is in, off by default. Extends ADR 0002
   (threads), 0013/0024/0036 (JIT), 0019 (record & replay), 0028 (Android in

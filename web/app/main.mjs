@@ -1003,8 +1003,6 @@ async function start() {
     net: el.net.checked,
     files: el.files.checked,
     jit: el.jit.checked,
-    // ADR 0038 (experimental): JIT modules compiled in a nested Worker.
-    jitBackground: q.get('jitbg') === '1',
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',

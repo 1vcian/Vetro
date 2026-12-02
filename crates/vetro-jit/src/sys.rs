@@ -248,7 +248,7 @@ pub struct SysJitStats {
     pub resolve_hits: u64,
     /// Lookups by [`SysJit::run`] (not the resolves) and their outcome: a new
     /// cold entry, an entry below the hot threshold, a region waiting for
-    /// compilation (pending or compiling), the interpreter for one
+    /// compilation (pending), the interpreter for one
     /// instruction (misaligned, fetch fault, untranslated).
     pub lookups: u64,
     pub look_new: u64,
@@ -470,7 +470,8 @@ pub fn target(cpu: &Cpu, yields: bool, parallel: bool) -> SysTarget {
 
 /// A compiled module and what eviction needs to know (ADR 0041).
 struct Mod<M> {
-    m: M,
+    /// Only held: dropping it frees the engine's module (ADR 0041).
+    _m: M,
     /// Looked up (entered through the host) since the last eviction.
     used: Cell<bool>,
 }
@@ -483,9 +484,6 @@ const SWEEP_MODULES: u32 = 1024;
 /// An entry of a compiled region.
 struct Compiled<M> {
     module: Rc<Mod<M>>,
-    /// False while the engine is still compiling the module
-    /// ([`Engine::ready`], ADR 0038): the region runs in the interpreter.
-    ready: Rc<Cell<bool>>,
     /// Table entry.
     slot: u32,
     /// Maximum steps of the base entry block.
@@ -497,9 +495,6 @@ struct Compiled<M> {
 /// The entries of a compiled region: (address, entry); the first
 /// is the start of the region.
 type Entries<M> = Rc<[(u64, Rc<Compiled<M>>)]>;
-
-/// A module the engine is still compiling and its readiness flag.
-type Compiling<M> = (Rc<Mod<M>>, Rc<Cell<bool>>);
 
 /// A block for a physical page: compiled, or `None` if the first
 /// instruction is not translated.
@@ -797,16 +792,11 @@ impl<M> Cache<M> {
         }
         if let Some(v) = e.variants.iter().find(|v| v.pa == pa) {
             return match &v.block {
-                Some(c) if c.ready.get() => {
+                Some(c) => {
                     let w = jc_word(c);
                     e.hot = Some((pa, w));
                     e.used = true;
                     Look::Hot(w)
-                }
-                // Still compiling (ADR 0038): the interpreter runs it.
-                Some(_) => {
-                    stats.look_wait += 1;
-                    Look::Cold
                 }
                 None => {
                     stats.look_one += 1;
@@ -915,7 +905,7 @@ impl<M> Cache<M> {
         let seen = self.take_front(key);
         let e = self.blocks.entry(key).or_insert_with(|| Entry { seen, ..Entry::default() });
         e.variants.retain(|v| v.pa != pa);
-        e.hot = block.as_ref().filter(|c| c.ready.get()).map(|c| (pa, jc_word(c)));
+        e.hot = block.as_ref().map(|c| (pa, jc_word(c)));
         e.variants.push(Variant { pa, block });
         self.pages.entry(pa >> 12).or_default().push(key);
     }
@@ -934,8 +924,6 @@ pub struct SysJit<E: Engine> {
     ram: Option<(u64, u32, u64)>,
     ram_key: Option<(u64, usize, usize)>,
     dirty: Vec<u64>,
-    /// Modules the engine is still compiling, with their flag (ADR 0038).
-    compiling: Vec<Compiling<E::Module>>,
     profile: Option<Profile>,
     /// Clock of the next run ([`SysJit::set_time`]).
     time: Option<Clock>,
@@ -1232,7 +1220,6 @@ impl<E: Engine> SysJit<E> {
             ram: None,
             ram_key: None,
             dirty: Vec::new(),
-            compiling: Vec::new(),
             time: None,
             stops: std::collections::BTreeSet::new(),
             yields: false,
@@ -1650,7 +1637,6 @@ impl<E: Engine> SysJit<E> {
     /// contract).
     pub fn run(&mut self, cpu: &mut Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys, budget: u64) -> SysRun {
         self.cache.stats.calls += 1;
-        self.poll_compiling();
         self.drain(phys);
         self.sync_regime(cpu, mmu);
         self.sync_ram(phys);
@@ -1729,12 +1715,6 @@ impl<E: Engine> SysJit<E> {
                         in_jit = false;
                     }
                     match self.install(pc, fl, sys, pa, phys) {
-                        // Compiled in the background (ADR 0038): the
-                        // interpreter runs it until the module is ready.
-                        Ok(c) if !c.ready.get() => {
-                            self.cache.stats.look_wait += 1;
-                            break Next::Cold;
-                        }
                         Ok(c) => jc_word(&c),
                         Err(n) => {
                             if n == Next::Cold {
@@ -2026,17 +2006,13 @@ impl<E: Engine> SysJit<E> {
         let base = chunk * per;
         self.engine.place(&module, n, base);
         self.cache.stats.modules += 1;
-        let ready = Rc::new(Cell::new(self.engine.ready(&module)));
         // Marked when one of its regions is looked up (not the first entry,
         // which follows the compilation).
-        let module = Rc::new(Mod { m: module, used: Cell::new(false) });
+        let module = Rc::new(Mod { _m: module, used: Cell::new(false) });
         self.cache.modules.push((Rc::downgrade(&module), chunk));
         self.cache.since_sweep += 1;
         if self.cache.since_sweep >= SWEEP_MODULES {
             self.refresh_marks();
-        }
-        if !ready.get() {
-            self.compiling.push((module.clone(), ready.clone()));
         }
         let pending = std::mem::take(&mut self.cache.pending);
         for (i, p) in pending.into_iter().enumerate() {
@@ -2047,13 +2023,7 @@ impl<E: Engine> SysJit<E> {
                 .entries()
                 .into_iter()
                 .map(|(epc, bb, max)| {
-                    let c = Compiled {
-                        module: module.clone(),
-                        ready: ready.clone(),
-                        slot,
-                        max_steps: max as u8,
-                        bb: bb as u8,
-                    };
+                    let c = Compiled { module: module.clone(), slot, max_steps: max as u8, bb: bb as u8 };
                     (epc, Rc::new(c))
                 })
                 .collect();
@@ -2064,24 +2034,6 @@ impl<E: Engine> SysJit<E> {
             self.cache.compiled.insert((p.key, p.words), es.clone());
             self.cache.record_entries(p.key, p.pa, &es);
         }
-    }
-
-    /// Marks the modules the engine finished compiling (ADR 0038). Readiness
-    /// only changes between runs, so no jump cache entry of the run can
-    /// name a module that is not ready.
-    fn poll_compiling(&mut self) {
-        if self.compiling.is_empty() {
-            return;
-        }
-        let engine = &mut self.engine;
-        self.compiling.retain(|(m, r)| {
-            if engine.ready(&m.m) {
-                r.set(true);
-                false
-            } else {
-                true
-            }
-        });
     }
 
     fn compile_dispatcher(&mut self) {
@@ -2192,7 +2144,6 @@ impl<E: Engine> SysJit<E> {
             c.pages.entry(p.pa >> 12).or_default().push(p.key);
         }
         c.compiled.retain(|_, es| !is_dead(&es[0].1.module));
-        self.compiling.retain(|(m, _)| !is_dead(m));
         c.stats.evictions += 1;
         c.stats.evicted_modules += dead.len() as u64;
         for (w, _) in &c.modules {
@@ -2219,7 +2170,6 @@ impl<E: Engine> SysJit<E> {
         c.retired.clear();
         c.since_sweep = 0;
         c.stats.resets += 1;
-        self.compiling.clear();
         self.dispatcher = None;
         self.engine.reset();
         self.engine.reserve(self.cfg.state_addr as usize + area::SIZE as usize);

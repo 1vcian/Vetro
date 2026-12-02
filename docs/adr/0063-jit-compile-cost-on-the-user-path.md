@@ -143,7 +143,10 @@ already cover with thresholds of 0, 1 and 2 (translated at the first entry).
 - vetro-wasm ABI 20 (`vetro_jit_hot`, `vetro_jit_seed`), `docs/specs/wasm.md`;
   `SysJit::hot_starts`/`seed_hot` and `SysJitDyn`, `docs/specs/jit.md`.
 - OPFS: `vetro-snapshots/<key>.jit` next to each saved snapshot.
-- `?jithot=0` turns the hint off (measurements); `?jitbg=1` unchanged.
+- `?jithot=0` turns the hint off (measurements). `?jitbg=1` was kept at
+  first; on 2026-12-02 background compilation was deleted (its Worker,
+  `Engine::ready` and the import `vetro_jit.ready`, vetro-wasm ABI 21): two
+  Chrome measurements without gain did not pay for its code.
 
 ## What remains
 - The first visit: a hint published with the prebuilt snapshot (made by

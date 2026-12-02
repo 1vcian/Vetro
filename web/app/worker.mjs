@@ -690,7 +690,6 @@ async function start(c) {
     times.total = performance.now() - t0;
     post({ type: 'cold', times });
   }
-  if (c.jit && c.jitBackground) await jitEngine.startBackground();
   // ?jitprofile=1 and ?jitcount=1 name the regions and count their calls,
   // chains and exits (ADR 0041, 0049); only ?jitprofile=1 counts the classes.
   if (c.jit) m.setJit(c.jitThreshold ?? JIT_THRESHOLD, c.jitBatch ?? JIT_BATCH, { profile: !!c.jitProfile, names: !!(c.jitProfile || c.jitCount) });

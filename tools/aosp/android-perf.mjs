@@ -22,7 +22,6 @@
 //   --names          region functions named r<el>_<pc> for V8 CPU profiles
 //                    (tools/aosp/perf-report.mjs; no other cost)
 //   --no-jit         interpreter only
-//   --bg-compile     JIT modules compiled in a Worker (ADR 0038)
 //   --threshold=N    JIT hot threshold (default 64, the app's)
 //   --jit-budget=MIB live JIT code budget in V8 (default CODE_BUDGET of jit-engine.mjs)
 //   --cpus=N         guest cores (ADR 0042; default 1): the snapshot (--snap)
@@ -144,7 +143,6 @@ async function main() {
   });
   const budget = arg('jit-budget', null);
   const { exports, jit: engine } = await instantiate(readFileSync(wasmPath), budget ? { jitBudget: Number(budget) << 20 } : {});
-  if (flag('bg-compile')) await engine.startBackground();
   // ADR 0042: --cpus=N cores (deterministic turns); the snapshot must be one
   // made with the same number (tools/aosp/prebuilt-snapshot.mjs --cpus=N).
   const profileArg = arg('profile', null);
@@ -159,7 +157,7 @@ async function main() {
   const cache = new FileCache(cacheDir, layout.key, ANDROID_DISK.blockSize, Math.ceil(layout.size / ANDROID_DISK.blockSize));
   feeder.add(layout, { cache, ...ANDROID_DISK });
   const { key } = await androidSnapshotKey(m, { machine: M, devices, manifest, images, params, layout });
-  const res = { wasm: wasmPath, key, jit, profile, bgCompile: flag('bg-compile'), phases: [] };
+  const res = { wasm: wasmPath, key, jit, profile, phases: [] };
   // The app is fetched before the machine runs: the host's actions must not
   // wait on the network while the guest advances.
   const cat = await loadCatalog(CATALOG_URL);

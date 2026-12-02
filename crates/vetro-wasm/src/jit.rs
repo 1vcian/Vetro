@@ -96,13 +96,6 @@ impl Engine for JsEngine {
         if id < 0 { Err(format!("the JS engine refused the module ({id})")) } else { Ok(JsModule(id)) }
     }
 
-    /// ADR 0038: with background compilation (`JitEngine` in async mode) a
-    /// module may still be compiling in a Worker.
-    fn ready(&mut self, m: &JsModule) -> bool {
-        // SAFETY: JS import, no memory access.
-        unsafe { js::ready(m.0) != 0 }
-    }
-
     /// ADR 0049: the JS engine knows whether V8 shares the table's dispatch
     /// data among the instances that import it.
     fn shared_table(&mut self) -> bool {
@@ -266,9 +259,6 @@ mod js {
         pub fn place(module: i32, count: u32, base: u32);
         /// Discards all instances and recreates the block table.
         pub fn reset();
-        /// 1 if the module can run, 0 while a Worker still compiles it
-        /// (ADR 0038).
-        pub fn ready(module: i32) -> u32;
         /// 1 if every region module may import the block table at no cost
         /// per instance (ADR 0049).
         pub fn shared() -> u32;
@@ -306,9 +296,6 @@ mod js {
     pub unsafe fn drop_module(_module: i32) {}
     pub unsafe fn place(_module: i32, _count: u32, _base: u32) {}
     pub unsafe fn reset() {}
-    pub unsafe fn ready(_module: i32) -> u32 {
-        1
-    }
     pub unsafe fn shared() -> u32 {
         0
     }
