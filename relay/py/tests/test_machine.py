@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vetro_connect.gateway import Request
-from vetro_connect.machine import LocalMachine, accelerators
+from vetro_connect.machine import LocalMachine, accelerators, guest_memory_mib, machine_option
 from vetro_connect.machine_image import assemble_disk
 
 
@@ -25,6 +25,22 @@ class ImageTests(unittest.TestCase):
     def test_x64_translates_arm64(self):
         with patch("platform.machine", return_value="AMD64"):
             self.assertEqual(accelerators("tcg hvf whpx kvm"), ["tcg"])
+
+
+class HostFitTests(unittest.TestCase):
+    def test_kvm_uses_the_host_interrupt_controller(self):
+        # A Raspberry Pi 4 (GICv2): "KVM does not support GICv3 emulation".
+        self.assertEqual(machine_option("kvm"), "virt,gic-version=host,its=off")
+        for accel in ("hvf", "whpx", "tcg"):
+            self.assertEqual(machine_option(accel), "virt,gic-version=3,its=off")
+
+    def test_guest_memory_fits_the_computer(self):
+        self.assertEqual(guest_memory_mib(None), 3072)
+        self.assertEqual(guest_memory_mib(16384), 3072)
+        self.assertEqual(guest_memory_mib(3584), 3072)
+        # A 2 GB Raspberry Pi 4 reports about 1.8 GiB.
+        self.assertEqual(guest_memory_mib(1848), 1280)
+        self.assertEqual(guest_memory_mib(1024), 1024)
 
 
 class DisplayTests(unittest.IsolatedAsyncioTestCase):
