@@ -261,6 +261,9 @@ def main():
             # and APEX payloads are tried by their installed path.
             part, _, sub = rel.partition('/')
             cands = [os.path.join(symbols, part, sub)]
+            if part == 'system':
+                # The system partition's root holds system/: symbols/system/<path>.
+                cands.append(os.path.join(symbols, sub))
             if part.startswith('init_boot.'):
                 cands.append(os.path.join(symbols, 'ramdisk', sub))
             if part.startswith('vendor_boot.'):
