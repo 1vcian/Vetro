@@ -65,10 +65,12 @@ PRODUCT_PRODUCT_PROPERTIES += \
     ro.lockscreen.disable.default=true
 
 # ART: Vetro's CPU = Cortex-A53, ARMv8.0 + CRC32 + crypto (ADR 0005).
-# TARGET_CPU_VARIANT := cortex-a53 (Cuttlefish's BoardConfig) makes the build
-# write dalvik.vm.isa.arm64.variant=cortex-a53 and features=default in
-# vendor/build.prop; tools/aosp/fetch.sh checks it on the artifacts. With
-# newer variants the JIT would emit LSE and FP16, which the CPU doesn't have.
+# TARGET_CPU_VARIANT := generic (our BoardConfig, ADR 0066) makes the build
+# write dalvik.vm.isa.arm64.variant=generic and features=default in
+# vendor/build.prop: for ART "generic" is the cortex-a53 feature set (CRC32,
+# no LSE, FP16 or dot product); tools/aosp/fetch.sh checks it on the
+# artifacts. With newer variants the JIT would emit LSE and FP16, which the
+# CPU doesn't have.
 
 # First boot on one slow emulated CPU (measured under QEMU, docs/progress/M5.md,
 # 2026-09-27): from boot_completed to the launcher drawn every process competes
