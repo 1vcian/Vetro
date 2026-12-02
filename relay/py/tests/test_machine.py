@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vetro_connect.gateway import Request
-from vetro_connect.machine import LocalMachine, accelerators, guest_memory_mib, machine_option
+from vetro_connect.machine import LocalMachine, accelerators, guest_memory_mib, machine_option, missing_crypto
 from vetro_connect.machine_image import assemble_disk
 
 
@@ -33,6 +33,13 @@ class HostFitTests(unittest.TestCase):
         self.assertEqual(machine_option("kvm"), "virt,gic-version=host,its=off")
         for accel in ("hvf", "whpx", "tcg"):
             self.assertEqual(machine_option(accel), "virt,gic-version=3,its=off")
+
+    def test_crypto_instructions_are_checked(self):
+        # A Raspberry Pi 4 (BCM2711): its Android rebooted in a loop on SIGILL.
+        pi4 = "processor\t: 0\nFeatures\t: fp asimd evtstrm crc32 cpuid\n"
+        self.assertEqual(missing_crypto(pi4), ["aes", "pmull", "sha1", "sha2"])
+        pi5 = "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\n"
+        self.assertEqual(missing_crypto(pi5), [])
 
     def test_guest_memory_fits_the_computer(self):
         self.assertEqual(guest_memory_mib(None), 3072)
