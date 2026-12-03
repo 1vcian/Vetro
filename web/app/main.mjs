@@ -860,7 +860,7 @@ function onAndroidMessage(msg) {
       androidState.phases.push({ phase: msg.phase, label: msg.label, guestSecs: msg.guestSecs, wallMs: msg.wallMs });
       renderPhases();
       if (msg.phase === 'home') {
-        androidState.home = { guestSecs: msg.guestSecs, wallMs: msg.wallMs, activity: msg.detail, colors: msg.colors, focusGuestSecs: msg.focusGuestSecs };
+        androidState.home = { guestSecs: msg.guestSecs, wallMs: msg.wallMs, activity: msg.detail, colors: msg.colors, focusGuestSecs: msg.focusGuestSecs, scanoutReads: msg.scanoutReads };
         $('boot-info').textContent += ` · home screen at ${msg.guestSecs.toFixed(0)} s of guest time, ${(msg.wallMs / 60000).toFixed(1)} min wall`;
         setStatus('home screen up: the state is saved shortly (the next start resumes from here)');
         progress('Ready');

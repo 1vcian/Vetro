@@ -237,6 +237,42 @@ export function gridColors(px, width, height) {
 /** Grid colours above which the home screen counts as drawn. */
 export const HOME_MIN_COLORS = 40;
 
+/** Guest time between two reads of a 3D scanout for the home-screen check. */
+export const HOME_READ_NS = 250_000_000n;
+/** Guest time after which the scanout is read again even without a new frame. */
+export const HOME_REREAD_NS = 5_000_000_000n;
+
+/**
+ * When the home-screen check reads a 3D scanout back (worker.mjs,
+ * `androidTick`). Reading it is a 2.3 MB `ReadTexture` on the WebGL context
+ * plus the copy into the module: done on every slice, a one-core cold boot
+ * read the scanout about 7,600 times (17.5 GB) in the 79 s of guest time
+ * between the launcher's focus and its first drawn frame (smp-webgl run
+ * 47077270991). The scanout's pixels change only with a presented frame:
+ * it is read the first time, then after a new frame (`frames`, the
+ * executor's count) at most every `HOME_READ_NS`, and every `HOME_REREAD_NS`
+ * anyway.
+ */
+export class ScanoutReads {
+  constructor() {
+    this.frames = null;
+    this.atNs = null;
+    this.reads = 0;
+  }
+
+  /** Whether to read at guest time `guestNs` with `frames` presented so far. */
+  due(guestNs, frames) {
+    if (this.atNs !== null) {
+      const since = guestNs - this.atNs;
+      if (since < HOME_READ_NS || (frames === this.frames && since < HOME_REREAD_NS)) return false;
+    }
+    this.frames = frames;
+    this.atNs = guestNs;
+    this.reads++;
+    return true;
+  }
+}
+
 /** Follows the console and tells when a new phase starts. */
 export class BootProgress {
   /** Index of the last phase seen (-1 = none). */
