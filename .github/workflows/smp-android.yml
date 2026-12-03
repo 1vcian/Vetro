@@ -37,14 +37,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ["--cpus=1", "--cpus=4 --parallel"]
-        repeat: [1, 2]
-        # A V8 CPU profile of every thread (one repeat): where the time goes.
+        variant: ["--cpus=1", "--cpus=2 --parallel", "--cpus=4 --parallel"]
+        repeat: ["1", "2"]
+        # One run each with V8's optimizing tier off (`--no-wasm-tier-up`):
+        # how much the background compilation of every core's JIT modules
+        # costs the cores. "prof": a V8 CPU profile of every thread.
         include:
           - variant: "--cpus=1"
-            repeat: prof
+            repeat: "liftoff"
           - variant: "--cpus=4 --parallel"
-            repeat: prof
+            repeat: "liftoff"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -62,6 +64,7 @@ jobs:
           case "$v" in *--parallel*) wasm=target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm ;; esac
           prof=""
           [ "${{ matrix.repeat }}" = prof ] && prof="--cpu-prof --cpu-prof-dir=prof"
+          [ "${{ matrix.repeat }}" = liftoff ] && prof="--no-wasm-tier-up"
           node $prof --max-old-space-size=8192 tools/aosp/prebuilt-snapshot.mjs $v --wasm=$wasm --no-compact --out="$RUNNER_TEMP/prebuilt" 2>&1 \
             | sed "s/^/[$v #${{ matrix.repeat }}] /" | tee boot.log
       - if: always() && matrix.repeat == 'prof'
@@ -91,5 +94,9 @@ jobs:
           pattern: boot-log-*
           path: logs
       - run: |
-          for f in logs/*/boot.log; do grep -E 'phase: |launcher focused|home screen drawn|snapshot [0-9]|Error|error' "$f" | head -n 40; done > all.txt || true
-          echo "::notice title=smp android summary::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' all.txt)"
+          # One notice per job (an annotation holds about 4 KB).
+          for f in logs/*/boot.log; do
+            grep -E 'boot finished|home screen drawn|core [0-9]' "$f" \
+              | sed -E 's/(instructions), JIT .*"compileMs":([0-9]+)[^}]*"refused":([0-9]+).*/\1, compile \2 ms, refused \3/; s/(core 0 JIT) .*"compileMs":([0-9]+).*"jitSteps":([0-9]+).*/\1 compile \2 ms, jitSteps \3/; s/mCurrentFocus=.*//' > one.txt || true
+            echo "::notice title=smp android $(head -c 40 one.txt)::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' one.txt)"
+          done

@@ -1,6 +1,7 @@
 # ADR 0042 — Multi-core guest: deterministic cores in turns, parallel cores in Workers
 
-- Status: accepted (M4, 2026-10-02). Carries out the three steps of ADR 0038
+- Status: accepted (M4, 2026-10-02); amended 2026-12-03 (guest time with
+  the cores in parallel, the clock's cache line: see "Amendment"). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
   0024, 0036 (JIT), 0019 (record & replay), 0028 (Android in the browser).
   Measurements: `docs/progress/M4.md` (2026-10-02).
@@ -115,3 +116,30 @@ cannot reach, so with `gpu=webgl` the cores stay in turns.
 - `prebuilt-snapshot.mjs --cpus N [--parallel]`, `android-perf.mjs --cpus N
   [--parallel]`, `boot.mjs --cpus N [--parallel]`, `vetro-cli --smp=N`.
 - Prebuilt snapshots exist per core count (the core count is part of the key).
+
+## Amendment (2026-12-03): guest time and the clock with the cores in parallel
+
+Measured with `tools/smp-bench.mjs` on hosted runners (the M3 guest kernel,
+`CONFIG_NR_CPUS=2`, so a machine with four cores runs two; workflow
+`smp-bench.yml`, runs 47026900359 before and 47026900407 after). Two causes,
+two changes:
+
+- **The clock's cache line.** Every interpreted instruction did an atomic
+  add on the shared clock, and the stop flags, the horizon and the cores'
+  slots shared cache lines with it: every core wrote the line every core
+  reads on every step. Now an interpreter step adds nothing; its steps go to
+  the clock at a timer or GIC register access (so a counter read is never
+  behind one made before on another core), at the next flush after 256
+  steps, or at the end of a stretch. The clock and each slot are on 128-byte
+  lines of their own. Two jobs on two parallel cores with the interpreter:
+  1.06–1.76x the work of one job in the same time before, 1.96–2.0x after.
+- **Guest time at the pace of the running cores.** CNTPCT is the counter of
+  `clock / cores` and the clock was the sum of the steps of the cores that
+  run: with one busy core of four, guest time ran at a quarter of the
+  one-core pace, and every timer, animation and timeout took four times the
+  wall time. A running core now adds its steps times `cores / running`
+  (cores on and not in WFI, at least one): with every core busy nothing
+  changes; with one busy, time advances as on a one-core machine. Guest
+  seconds per wall second, one shell loop, four cores (two of them on): 0.41
+  and 1.01 before, 3.8 and 3.9 after (one core: 4.2). The cores in turns
+  (deterministic) are unchanged; so are snapshots and replay.
