@@ -68,6 +68,37 @@ started from that same state; here it comes from a restore and the warm-up,
 and the first visit's own path heats its regions within seconds on a
 hosted runner (busy MIPS ~52 against ~34 on the build VM).
 
+## On the build VM (2026-12-03)
+The slower machine ADR 0063 asked about: the build VM (GCP, 8 vCPUs, Chrome
+with WebGL2 on SwiftShader, busy MIPS ~25 against ~52 on the runners), this
+branch merged with main (bf846ca, vetro-wasm ABI 21). The hint of the
+published light snapshot made there with `prebuilt-chrome.mjs --hint-only
+--warm --settle=600` (7.3 min; 32,525 starts, 292,725 bytes, as on the
+runners), served by the local app server; `live-path.mjs --visit first
+--minutes 6 --webgl` from a fresh profile, 3 visits with
+`?jithint=/jit-hint.jit` and 3 without, in the order hint-none, none-hint,
+hint-none. Every hint visit seeded it (`from: prebuilt`).
+
+| Metric (s unless noted) | no hint: runs (median) | hint: runs (median) |
+|---|---|---|
+| the five actions | 71.1/76.9/83.6 (76.9) | 73.1/78.3/73.4 (73.4) |
+| of which Settings | 14.0/16.6/15.9 (15.9) | 12.5/11.4/12.7 (12.5) |
+| install | 64.1/62.3/61.0 (62.3) | 61.2/60.8/57.8 (60.8) |
+| busy MIPS | 21.8/24.5/24.8 (24.5) | 26.0/26.9/26.9 (26.9) |
+| JIT modules | 14,162/13,853/14,051 | 12,419/12,810/12,687 |
+| ready after Start | 36.3/27.3/22.4 | 22.3/22.3/22.3 |
+| adb after Start | 56.3/39.7/34.1 | 34.0/33.4/33.4 |
+
+On the slower machine the hint shows up, a little: every hint visit has
+higher busy MIPS (+10% median), fewer modules (−10%), a faster Settings
+(−3.4 s median, all three pairs) and a slightly faster install (−1.5 s,
+all three pairs). The five actions' sum moves −3.5 s median, inside a
+spread of 12.5 s, and the per-round differences go both ways (+2.0, +1.4,
+−10.2 s): the drawer, Home and the app open do not change. Ready and adb
+are not the hint's doing: the hint is seeded after the restore, and the one
+no-hint visit without a slow start (round 3, 22.4 s) matches the hint
+visits.
+
 ## Decision
 Keep the mechanism and have the makers produce the hint (cheap, and the
 files exist when a later measurement wants them), but do not fetch it by
@@ -76,7 +107,10 @@ default: a first visit asks R2 for nothing new. Turning it on is
 `VETRO_HINT_ONLY=1`.
 
 ## What remains
-- A measurement on a slower machine (the build VM, ~34 busy MIPS, or a
-  laptop), where compilation weighs more on the first minutes.
+- ~~A measurement on a slower machine~~: done on the build VM (above), a
+  small consistent gain in busy MIPS, Settings and install, none beyond
+  the spread in the five actions' sum.
+- Turning it on: `jitPrebuiltHint`'s default and one `VETRO_HINT_ONLY=1`
+  upload per published snapshot (~290 KB each, owner's go-ahead).
 - A hint from the maker's longer session (the full live path after the
   warm-up) instead of the warm-up alone.
