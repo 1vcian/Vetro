@@ -4,4 +4,4 @@ The same protocol as the Node gateway (relay/src/, ADR 0048,
 docs/specs/relay.md), with the Python standard library only.
 """
 
-__version__ = "0.1.1-rc.1"
+__version__ = "0.1.1-rc.2"
