@@ -309,7 +309,6 @@ export class AdbStream {
 
 // ---- Client ------------------------------------------------------------------
 
-/** The client: one device over one transport. */
 /**
  * The compiler filter of ART's dexopt when an APK is installed with adb
  * (ADR 0067): `skip`, no dex2oat at install. The guest's own default
@@ -333,6 +332,7 @@ export function installCommand(path, { args = '-r', dexopt = INSTALL_DEXOPT } = 
   return `${set}pm install ${args} ${path}; e=$?; rm -f ${path}; exit $e`;
 }
 
+/** The client: one device over one transport. */
 export class AdbClient {
   #t;
   #in = new Uint8Array();
