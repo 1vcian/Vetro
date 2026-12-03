@@ -6,12 +6,13 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import secrets
 import socket
 import sys
 import threading
 
-from .gateway import Response
+from .gateway import Request, Response
 from .machine_image import VERSION, executable, prepare, storage
 from .machine_net import MachineNetwork
 
@@ -33,22 +34,6 @@ def accelerators(available):
         if preferred in available.split() and (preferred != "kvm" or os.access("/dev/kvm", os.R_OK | os.W_OK)):
             return [preferred, "tcg"]
     return ["tcg"]
-
-
-CRYPTO = {"aes", "pmull", "sha1", "sha2"}
-"""The ARMv8 crypto instructions Vetro's Android image is built with
-(Cortex-A53 with crypto, ADR 0005): under KVM the guest runs on the host's
-own CPU, so the host must have them."""
-
-
-def missing_crypto(cpuinfo):
-    """The crypto features /proc/cpuinfo's text does not list (a Raspberry Pi
-    4's BCM2711 has none: its Android would reboot in a loop on SIGILL)."""
-    features = set()
-    for line in cpuinfo.splitlines():
-        if line.startswith("Features"):
-            features |= set(line.partition(":")[2].split())
-    return sorted(CRYPTO - features)
 
 
 def machine_option(accel):
@@ -102,11 +87,24 @@ class LocalMachine:
         self.token = self.password = ""
         self.page = ""
         self.status = "Stopped"
+        #: (done, total) bytes while the image downloads, else None.
+        self.progress = None
         self.backend = ""
         self.ws_port = 0
         self.input_lock = asyncio.Lock()
         self.shutdown_task = None
         self.tracking = 0
+
+    @property
+    def status_text(self):
+        """The status with the download's progress, as the page and the
+        console show it."""
+        progress = self.progress
+        if not progress:
+            return self.status
+        done, total = progress
+        return "%s · %s of %s MB (%d%%)" % (self.status, format(done // 10**6, ","), format(total // 10**6, ","),
+                                          done * 100 // max(total, 1))
 
     @property
     def url(self):
@@ -123,6 +121,7 @@ class LocalMachine:
         self.token = secrets.token_urlsafe(32)
         self.password = secrets.token_urlsafe(8)[:8]  # RFB's VNC authentication takes eight bytes.
         self.status = "Preparing local Android"
+        self.progress = None
         self.backend = ""
         self.task = asyncio.create_task(self._run())
         return self.url
@@ -197,14 +196,20 @@ class LocalMachine:
     async def _run(self):
         def status(value):
             self.status = value
+            self.progress = None
+
+        def progress(done, total):
+            self.progress = (done, total)
         try:
             qemu = executable("qemu-system-aarch64")
             img = executable("qemu-img")
             helper = executable("vetro-connect-host")
-            await asyncio.to_thread(prepare, self.directory, helper, self.stop_flag, status)
+            await asyncio.to_thread(prepare, self.directory, helper, self.stop_flag, status, progress)
+            self.progress = None
             if self.stop_flag.is_set():
                 return
             if not (self.directory/"userdata.qcow2").exists():
+                self.status = "Creating Android's writable disk"
                 # qemu-img writes to a private name. A second Connect never replaces an active disk.
                 name = "new-" + secrets.token_hex(8) + ".qcow2"
                 new = self.directory/name
@@ -216,13 +221,9 @@ class LocalMachine:
                         pass
                 finally:
                     new.unlink(missing_ok=True)
+            # Any ARMv8.0 CPU will do, with or without the crypto extensions
+            # (image fc198d7, ADR 0066): a Raspberry Pi 4 runs it under KVM.
             choices = accelerators(await command(qemu, "-accel", "help"))
-            if choices[0] == "kvm":
-                missing = missing_crypto(Path("/proc/cpuinfo").read_text(errors="replace"))
-                if missing:
-                    raise RuntimeError("This computer's CPU lacks the ARMv8 crypto instructions (%s) that Vetro's "
-                                       "Android image needs (a Raspberry Pi 4 has none): it cannot run here."
-                                       % ", ".join(missing))
             for accel in choices:
                 if self.stop_flag.is_set():
                     return
@@ -247,7 +248,8 @@ class LocalMachine:
                 wait.cancel()
                 await asyncio.gather(failed, wait, return_exceptions=True)
         except Exception as e:
-            self.status = str(e) or type(e).__name__
+            self.progress = None
+            self.status = "Failed: " + (str(e) or type(e).__name__)
         finally:
             await self._cleanup()
             if self.stop_flag.is_set():
@@ -266,6 +268,31 @@ class LocalMachine:
         if self.network:
             await self.network.close()
             self.network = None
+
+    def display_target(self, req: Request):
+        """GET /machine/display, a WebSocket upgrade: the display through the
+        gateway's own port, so one forwarded port (`ssh -L`) is enough to see
+        a computer without a screen. The checks of the other endpoints
+        (loopback Host, an allowed Origin, the key) with the key in the query,
+        since a browser's WebSocket cannot send an Authorization header. The
+        port of QEMU's VNC WebSocket to pipe to, or the refusal; the VNC
+        password is still asked by QEMU itself."""
+        h = req.headers
+        origin = h.get("origin")
+        key = req.param("key") or ""
+        if (req.method != "GET" or h.get("host") != f"127.0.0.1:{self.gateway.port}"
+                or origin is None or (origin != self.gateway.url and origin not in self.gateway.cfg.origins)
+                or not self.token or not secrets.compare_digest(key.encode(), self.token.encode())):
+            return Response(403)
+        if (h.get("upgrade", "").lower() != "websocket"
+                or "upgrade" not in [t.strip().lower() for t in h.get("connection", "").split(",")]
+                or h.get("sec-websocket-version") != "13"
+                or not re.fullmatch(r"[A-Za-z0-9+/]{22}==", h.get("sec-websocket-key", ""))
+                or not re.fullmatch(r"[\w.-]+(?: *, *[\w.-]+)*", h.get("sec-websocket-protocol", "binary"), re.ASCII)):
+            return Response(400)
+        if not self.ws_port:
+            return Response(503)
+        return self.ws_port
 
     async def http(self, req):
         headers = {"cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
@@ -346,13 +373,14 @@ class LocalMachine:
             if req.path.endswith("/events"):
                 events = list(self.network.events) if self.network else []
                 return Response(200, {**headers, "content-type": "application/json"}, json.dumps(events).encode())
-            payload = {"status": self.status, "backend": self.backend, "version": VERSION,
+            payload = {"status": self.status_text, "backend": self.backend, "version": VERSION,
                        "internet": self.gateway.cfg.enabled, "port": self.ws_port,
                        "password": self.password if self.ws_port else ""}
             return Response(200, {**headers, "content-type": "application/json"}, json.dumps(payload).encode())
         shared = {
             "app/": "app/index.html", "app/app.css": "app/app.css", "app/analysis.mjs": "app/analysis.mjs", "app/files.mjs": "app/files.mjs", "app/sqlite.mjs": "app/sqlite.mjs",
             "app/isolation.js": "app/isolation.js", "app/start.mjs": "app/start.mjs", "app/coi-serviceworker.js": "app/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
+            "app/wheel.mjs": "app/wheel.mjs",
             "node/apk.mjs": "node/apk.mjs",
             **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
         }
@@ -362,7 +390,7 @@ class LocalMachine:
             path = web / shared[asset]
             mime = {".html": "text/html", ".css": "text/css", ".png": "image/png", ".mjs": "text/javascript", ".js": "text/javascript"}[path.suffix]
             return Response(200, {**headers, "content-type": mime}, path.read_bytes())
-        files = {"/machine/app/local-files.js": ("local-files.js", "text/javascript"), "/machine/app/main.mjs": ("workspace.js", "text/javascript"), "/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/display.js": ("display.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
+        files = {"/machine/app/local-files.js": ("local-files.js", "text/javascript"), "/machine/app/main.mjs": ("workspace.js", "text/javascript"), "/machine/": ("index.html","text/html"), "/machine/viewer.js": ("viewer.js","text/javascript"), "/machine/display.js": ("display.js","text/javascript"), "/machine/display-url.js": ("display-url.js","text/javascript"), "/machine/install.js": ("install.js","text/javascript"),
                  "/machine/rfb.js": ("rfb.js","text/javascript"), "/machine/style.css": ("style.css","text/css")}
         if req.path == "/machine/adb.mjs":
             source = VIEWER/"adb.mjs" if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[3]/"web/node/adb.mjs"

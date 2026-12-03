@@ -121,14 +121,18 @@ The desktop packages include that helper.
 Android gets half of this computer's cores (at least 2, at most 4) and up to
 3 GB of memory, less on a small computer so that the system keeps 512 MB.
 The image's native code runs on any 64-bit ARM processor (ARMv8.0, with or
-without the crypto extensions).
+without the crypto extensions). It runs on a Raspberry Pi 4 (2 GB, Raspberry
+Pi OS 64-bit, QEMU 10) under KVM, with 2 cores and 1.25 GB for Android: it
+works, slowly, because the Pi has no GPU that Android can use (it draws in
+software) and its disk is the microSD card. A Raspberry Pi 5 or a computer
+with more memory is faster.
 
 The first start downloads about 1.7 GB of the official Vetro AOSP 15 image,
 checks its hashes and assembles a sparse 15.1 GiB disk. Allow enough space
 for the full disk on filesystems without sparse allocation and for changes
 made by Android. Later starts reuse the base and the local writable disk.
 With local execution enabled, **Open Vetro** opens the Vetro site, which then drives the Android running on this computer with its hardware accelerator instead of starting the emulator in the browser. Chrome may ask to allow the site to reach this computer: allow it. Its screen, app catalog, APK drop area and ADB shell target the local Android device. The local phone has its own apps and data. Click or drag in the screen to
-interact, drop an APK on the screen or choose it in the Apps panel to install and open it. **Tools → Network** shows recent DNS queries and connections. **Timeline** reads the Android event log. The browser emulator remains the mode for instruction
+interact; the mouse wheel and the trackpad scroll as on the phone in the browser (a short drag of one finger). The screen keeps the phone's shape, with a thin strip under it like the embedded phone: Power at its left, and Back, Home and Recents when the phone is in landscape (in portrait Android shows its own navigation bar). Drop an APK on the screen or choose it in the Apps panel to install and open it. **Tools → Network** shows recent DNS queries and connections. **Timeline** reads the Android event log. The browser emulator remains the mode for instruction
 replay, Binder/TLS hooks and the full Inspector.
 
 **External internet** controls the gateway for either mode. Switching it
@@ -138,6 +142,34 @@ x64 hosts translate the same ARM64 image using QEMU TCG. The local display
 shows the backend actually running. Untick local execution to stop the VM.
 For a terminal launch use `python3 relay/py/connect.py --local-compute`;
 add `--offline` to start with external guest networking disabled.
+
+### A computer without a screen
+
+Connect can run Android on a computer you reach over SSH (a Raspberry Pi,
+a server with KVM) while you look at it from the browser on your own
+computer. On the remote computer:
+
+```sh
+./vetro-connect --no-ui --no-browser --local-compute
+```
+
+The console says what the local Android does: the image download with its
+progress (about 1.7 GB, only the first time), the disk being prepared,
+`Starting Android · KVM`, `Running Android · KVM`, or why it failed. It also
+prints the phone's address, which ends in `#local=` and a key.
+
+On your own computer, forward the gateway's port. One tunnel carries
+everything, the display included:
+
+```sh
+ssh -N -L 8787:127.0.0.1:8787 user@raspberrypi.local
+```
+
+Then open the phone's address printed on the remote console in Chrome on
+your computer. If Connect says it is running on a port other than 8787 (8787
+was taken there), forward that port instead, with the same number on both
+sides. The key in the address is what lets the page drive that Android:
+share it only with whoever should.
 
 ## A gateway on a server
 

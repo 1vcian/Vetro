@@ -58,7 +58,7 @@ your own app on your own site).
 computer (Windows, macOS, Linux; or `python3 relay/py/connect.py`). It gives
 the phone in the browser real internet, and it can also run the same
 Android image on your computer itself, with its hardware accelerator
-(QEMU with HVF or KVM on ARM64 machines), while the Vetro page stays the
+(QEMU with HVF or KVM on ARM64 machines, a Raspberry Pi 4 included), while the Vetro page stays the
 screen, the app catalog and the tools: much faster than the in-browser
 emulator. Nothing of ours sits in between. See
 [Internet for the phone](docs/user/internet.md).
