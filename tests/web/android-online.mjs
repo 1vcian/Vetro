@@ -73,11 +73,19 @@ const dnsSeen = [];
 
 function counted({ hostname, port }) {
   const s = nodeSocket({ hostname, port });
-  const rec = { ip: hostname, port, name: names.get(hostname) ?? null, toRemote: 0, toGuest: 0, at: Date.now() };
+  const rec = { ip: hostname, port, name: names.get(hostname) ?? null, toRemote: 0, toGuest: 0, at: Date.now(), events: [] };
   conns.push(rec);
-  const up = new TransformStream({ transform(c, ctl) { rec.toRemote += c.length; ctl.enqueue(c); } });
-  up.readable.pipeTo(s.writable).catch(() => {});
-  const readable = s.readable.pipeThrough(new TransformStream({ transform(c, ctl) { rec.toGuest += c.length; ctl.enqueue(c); } }));
+  // Timeline (ms after the connect, direction, bytes or how it ended), for a failure's report.
+  const ev = (what) => rec.events.length < 40 && rec.events.push(`${Date.now() - rec.at} ${what}`);
+  const up = new TransformStream({
+    transform(c, ctl) { rec.toRemote += c.length; ev(`>${c.length}`); ctl.enqueue(c); },
+    flush() { ev('guest end'); },
+  });
+  up.readable.pipeTo(s.writable).catch((e) => ev(`guest side: ${e?.message ?? e}`));
+  const readable = s.readable.pipeThrough(new TransformStream({
+    transform(c, ctl) { rec.toGuest += c.length; ev(`<${c.length}`); ctl.enqueue(c); },
+    flush() { ev('remote end'); },
+  }));
   return { ...s, readable, writable: up.writable };
 }
 
@@ -264,10 +272,13 @@ run(async () => {
     }), 20 * 60_000).catch(async (e) => {
       // What the guest shows and logged instead, for the next look.
       await shot(page, 'online-browser.png').catch(() => {});
+      for (const c of conns.filter((x) => x.name === 'example.com').slice(0, 8)) {
+        console.log(`diag example.com: ${c.ip}:${c.port} ${c.at - tb} ms after the intent: ${c.events.join(', ')}`);
+      }
       for (const [what, cmd] of [
         ['screen text', `sed 's/></>\\n</g' /data/local/tmp/ui.xml | grep -oE '(text|content-desc)="[^"]+"' | head -n 30`],
         ['focus', 'dumpsys window | grep -m1 mCurrentFocus; date'],
-        ['logcat', 'logcat -d -t 400 | grep -iE "chromium|cr_|webview|ssl|cert|x509|conscrypt|fatal|crash|sigill|tombstone" | tail -n 40'],
+        ['logcat', 'logcat -d -t 400 | grep -iE "chromium|cr_|webview|ssl|cert|x509|conscrypt|fatal|crash|sigill|tombstone" | grep -vE "nativeloader|ClassLoaderContext" | tail -n 40'],
       ]) {
         const r = await shellWithin(cmd, 60_000).catch((x) => x.message);
         for (const l of r.trim().split('\n')) console.log(`diag ${what}: ${l}`);
