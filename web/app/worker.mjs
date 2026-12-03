@@ -122,7 +122,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, SETUP_PROP, setupMark } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, SETUP_PROP, setupMark } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -1079,7 +1079,7 @@ async function adbOpen(pkg, launcher, msg) {
   if (!component) throw new Error(`${pkg} has no launcher activity`);
   m.timelineInput(TIMELINE_INPUT.OTHER, `open ${pkg}`);
   post({ type: 'adb-progress', id: msg.id, text: `opening ${component}` });
-  const r = await adb.shell(`am start -W -n '${component}'`);
+  const r = await adb.shell(openAppCommand(component));
   return { component, start: `${r.stdout}${r.stderr}`.trim() };
 }
 

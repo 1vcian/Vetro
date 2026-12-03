@@ -1,6 +1,7 @@
 # ADR 0052 — Embedded phones: one app's live demo on another site
 
-- Status: accepted (M10, 2026-11-30). Extends ADR 0031 (prebuilt
+- Status: accepted (M10, 2026-11-30; amended 2026-12-03: one shared demo
+  snapshot instead of one per app). Extends ADR 0031 (prebuilt
   snapshots), 0035 (device profiles), 0039 (the light profile) and the
   zero-choice page (`web/app/launch.mjs`). Interfaces:
   `docs/specs/device-profiles.md` (a new starter), the page's URL
@@ -77,3 +78,53 @@ Embedding becomes a feature of the app, driven by the URL.
   (Web Lock `vetro-machine`, `holdMachineLock`).
 - Only catalog apps open by themselves. An app not in the catalog has to
   be added to it first (the catalog's licence and source rules apply).
+
+## Amendment of 2026-12-03: one shared demo snapshot
+
+The per-app snapshots cost about 750 MB each on R2 and one cold boot each
+in CI, and a visitor who tries the second catalog app on the live demo
+downloads a second phone. The owner chose one snapshot for the catalog's
+apps instead.
+
+- **One snapshot, several apps.** The `phone-light` phone with Minesweeper
+  and Flowit installed from the catalog and opened in turn: the last one
+  opened is in front, the other is running in Recents. Its metadata says
+  so: `meta.app` is the app in front, `meta.apps` all of them.
+  `prebuilt-chrome.mjs --app=minesweeper,flowit` makes it (all installed
+  before the compaction, opened after it in that order, each given
+  `--app-settle`; the generator fails if an app behind is not running or
+  the last one is not in front). `--app-only` keeps a single app.
+- **Found from each app's folder, no extra request.** It is published once
+  under `apps/<folder>/snapshots/` (`VETRO_SNAPSHOT_APP=demo
+  upload-snapshot.sh`; the folder is not one of its apps), and each of its
+  apps gets a copy of the info file at `apps/<id>/snapshots/<key>.json`
+  with `"base": "../../demo/"`. The page's lookup for `?app=<id>` is the
+  one it already made (one small request, then the image's own snapshot if
+  missing); an info file with `base` sends the download and the prefetch
+  list to that folder (relative to the info file, same origin only;
+  `findPrebuilt`, `sharedPrebuiltInfos`). Nothing in the page names the
+  apps or the folder; the catalog is not involved, so the lookup does not
+  wait for it. A copy is checked as any info file (key, size, chunk
+  hashes), so a copy that does not match the shared file fails the
+  verified download instead of restoring something else.
+- **The requested app comes forward.** Restored with `?app=<id>` (with or
+  without `embed=1`): if `<id>` is `meta.app`, nothing more happens (as
+  with a per-app snapshot). Otherwise the existing launcher opens it; it is
+  installed and running, so `am start` only brings its task forward. That
+  holds only for an intent equal to the one that started it, so the page
+  and the generator share the command (`openAppCommand`,
+  `web/node/android.mjs`). The visitor then uses the phone normally, with
+  the other app in Recents.
+- **Apps without it** keep the per-app lookup: their own folder if a
+  snapshot was made, else the image's snapshot, then install and open.
+- **The CI job**: `android-snapshot/<profile>--<a>,<b>` (a comma-separated
+  list after `--`, passed as `--app=`; the prerelease's tag has `_` in
+  place of the commas).
+- Verified by unit tests (`tests/web/unit.mjs`: one request per app, both
+  apps resolve to the same snapshot and prefetch list, the front app left
+  alone and the other only opened, a base elsewhere refused, the open
+  command shared). The two apps' behaviour after a restore (the app behind
+  brought forward without a restart) is checked when the snapshot is made
+  with the next image (ADR 0066) on the live page; the old
+  `apps/minesweeper/` and `apps/flowit/` snapshots belong to the current
+  image's key and go away with it.

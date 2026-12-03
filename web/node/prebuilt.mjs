@@ -65,6 +65,7 @@ export function prebuiltProblem(info, key) {
   if (!Number.isSafeInteger(info.size) || info.size <= 0) return 'bad size';
   if (info.chunk !== PREBUILT_CHUNK || !Array.isArray(info.chunks) || info.chunks.length !== Math.ceil(info.size / PREBUILT_CHUNK)) return 'bad chunk list';
   if (!info.meta || typeof info.meta !== 'object') return 'no metadata';
+  if (info.base !== undefined && (typeof info.base !== 'string' || !info.base.endsWith('/'))) return 'bad base';
   return null;
 }
 
@@ -75,6 +76,41 @@ export function prebuiltProblem(info, key) {
  */
 export const prebuiltAppBase = (manifestUrl, app) => new URL(`apps/${app}/`, manifestUrl).href;
 
+/** A catalog app id (the catalog's own rule). */
+const APP_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+/**
+ * The apps of a snapshot with apps (ADR 0052, amendment of 2026-12-03):
+ * `list` is the generator's `--app=a,b,…`, in the order they are opened; the
+ * last one stays in front, the others are in Recents. Returns
+ * { apps, front }; throws on an id that is not a catalog id or a repeat.
+ */
+export function snapshotApps(list) {
+  const apps = String(list).split(',');
+  for (const a of apps) if (!APP_ID.test(a)) throw new Error(`not a catalog id: ${a}`);
+  if (new Set(apps).size !== apps.length) throw new Error(`an app named twice: ${list}`);
+  return { apps, front: apps.at(-1) };
+}
+
+/**
+ * A shared snapshot (ADR 0052, amendment of 2026-12-03): one snapshot with
+ * several catalog apps installed and open (`meta.apps`, `meta.app` in front)
+ * published once under `apps/<folder>/`, and found from each of its apps'
+ * own folders (`apps/<id>/snapshots/<key>.json`, the lookup the page already
+ * makes for `?app=<id>`) through a copy of its info file whose `base` points
+ * at the shared folder: no request more than for a per-app snapshot. Returns
+ * [{ app, info }] for each app, the info files to publish next to the shared
+ * one. `base` is relative to the info file's URL.
+ */
+export function sharedPrebuiltInfos(info, folder) {
+  if (!APP_ID.test(folder)) throw new Error(`not a folder name: ${folder}`);
+  const apps = info?.meta?.apps;
+  if (!Array.isArray(apps) || apps.length < 2) throw new Error('not a snapshot with several apps (meta.apps)');
+  if (apps.includes(folder)) throw new Error(`the shared folder ${folder} is one of its apps`);
+  if (!apps.includes(info.meta.app)) throw new Error(`the app in front (${info.meta.app}) is not one of meta.apps`);
+  return apps.map((app) => ({ app, info: { ...info, base: `../../${folder}/` } }));
+}
+
 /**
  * The first of `bases` (each a manifest-like URL, see `findPrebuilt`) with a
  * usable snapshot for `key`: { info, url, base }, or { missing } with every
@@ -84,7 +120,7 @@ export async function findPrebuiltIn(bases, key, opts = {}) {
   const reasons = [];
   for (const base of bases) {
     const found = await findPrebuilt(base, key, opts);
-    if (found.info) return { ...found, base };
+    if (found.info) return { base, ...found };
     reasons.push(found.missing);
   }
   return { missing: reasons.join('; ') };
@@ -93,7 +129,9 @@ export async function findPrebuiltIn(bases, key, opts = {}) {
 /**
  * The info file for `key` next to the manifest: { info } if there is a usable
  * one, { missing: reason } otherwise (404 included: no prebuilt snapshot for
- * this vetro-wasm and image).
+ * this vetro-wasm and image). An info file with `base` (a shared snapshot,
+ * `sharedPrebuiltInfos`) says the snapshot's files are in that folder,
+ * relative to the info file and on its origin: { info, url, base }.
  */
 export async function findPrebuilt(manifestUrl, key, { fetch: f = (...a) => globalThis.fetch(...a) } = {}) {
   const url = prebuiltInfoUrl(manifestUrl, key);
@@ -111,7 +149,11 @@ export async function findPrebuilt(manifestUrl, key, { fetch: f = (...a) => glob
     return { missing: `${url}: not JSON` };
   }
   const problem = prebuiltProblem(info, key);
-  return problem ? { missing: `${url}: ${problem}` } : { info, url };
+  if (problem) return { missing: `${url}: ${problem}` };
+  if (info.base === undefined) return { info, url };
+  const base = new URL(info.base, url);
+  if (base.origin !== new URL(url).origin) return { missing: `${url}: base on another origin` };
+  return { info, url, base: base.href };
 }
 
 /**

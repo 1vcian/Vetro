@@ -14,6 +14,11 @@
 # info file.
 # A catalog app's own snapshot (prebuilt-chrome.mjs --app, ADR 0052) goes
 # under aosp/<version>/apps/<id>/snapshots/ with VETRO_SNAPSHOT_APP=<id>.
+# A shared snapshot of several apps (prebuilt-chrome.mjs --app=A,B, meta.apps;
+# ADR 0052, amendment of 2026-12-03) goes under apps/<folder>/snapshots/ with
+# VETRO_SNAPSHOT_APP=<folder> (not one of its apps, e.g. demo), and each app
+# gets a copy of the info file under apps/<app>/snapshots/ that points at the
+# shared folder (web/node/prebuilt.mjs, sharedPrebuiltInfos), uploaded last.
 # Usage: tools/aosp/upload-snapshot.sh [DIR/<key>.json]
 #   (default: the only *.json in target/aosp/prebuilt)
 # Credentials in ~/.config/vetro/r2.env, never printed.
@@ -65,7 +70,19 @@ put() {
 app="${VETRO_SNAPSHOT_APP:-}"
 if [ -n "$app" ]; then
   echo "$app" | grep -Eq '^[a-z0-9][a-z0-9-]{0,39}$' || { echo "VETRO_SNAPSHOT_APP: not a catalog id: $app" >&2; exit 1; }
-  [ "$(field "i.meta.app ?? ''")" = "$app" ] || { echo "$info is not a snapshot of $app (meta.app)" >&2; exit 1; }
+  shared="$(field "Array.isArray(i.meta.apps) ? 1 : ''")"
+  if [ -n "$shared" ]; then
+    aliases="$(mktemp -d)"
+    trap 'rm -rf "$aliases"' EXIT
+    node --input-type=module -e "
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import { sharedPrebuiltInfos } from '$root/web/node/prebuilt.mjs';
+      const [info, folder, out] = process.argv.slice(1);
+      for (const a of sharedPrebuiltInfos(JSON.parse(readFileSync(info, 'utf8')), folder)) writeFileSync(out + '/' + a.app + '.json', JSON.stringify(a.info, null, 1) + '\\n');
+    " "$info" "$app" "$aliases" || { echo "$info cannot be shared under apps/$app/" >&2; exit 1; }
+  else
+    [ "$(field "i.meta.app ?? ''")" = "$app" ] || { echo "$info is not a snapshot of $app (meta.app)" >&2; exit 1; }
+  fi
   dir="$prefix/apps/$app/snapshots"
 else
   [ -z "$(field "i.meta.app ?? ''")" ] || { echo "$info is an app's snapshot: set VETRO_SNAPSHOT_APP" >&2; exit 1; }
@@ -74,3 +91,11 @@ fi
 put "$snap" "$dir/$key.snap" application/octet-stream "public, max-age=3600"
 put "$info" "$dir/$key.json" application/json "no-cache"
 echo "$R2_PUBLIC_URL/$dir/$key.json"
+# A shared snapshot: each app's folder finds it (after the shared files).
+if [ -n "${aliases:-}" ]; then
+  for f in "$aliases"/*.json; do
+    one="$(basename "$f" .json)"
+    put "$f" "$prefix/apps/$one/snapshots/$key.json" application/json "no-cache"
+    echo "$R2_PUBLIC_URL/$prefix/apps/$one/snapshots/$key.json"
+  done
+fi

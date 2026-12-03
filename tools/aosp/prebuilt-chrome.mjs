@@ -33,6 +33,13 @@
 //                   after it, given --app-settle=S seconds (default 60) and
 //                   checked in the foreground; the files are published under
 //                   apps/<ID>/ (VETRO_SNAPSHOT_APP=ID upload-snapshot.sh)
+//   --app=A,B,...   a shared snapshot of several catalog apps (ADR 0052,
+//                   amendment of 2026-12-03): all installed, then opened in
+//                   that order, each given --app-settle; the last one stays in
+//                   front, the others are checked running in Recents
+//                   (meta.app is the front one, meta.apps all of them). It is
+//                   published once under apps/<folder>/ and found from each
+//                   app's folder (VETRO_SNAPSHOT_APP=<folder> upload-snapshot.sh)
 //   --apk=FILE|URL  the same with any APK (a file, or an https URL), for a
 //                   snapshot hosted by its author (prebuilt=, ADR 0052)
 //   --app-only      with --app or --apk: only that app. The other launcher
@@ -62,8 +69,8 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
-import { ANDROID_COMPACT, ANDROID_WARMUP, DEFAULT_MANIFEST } from '../../web/node/android.mjs';
-import { PREBUILT_CHUNK, PREBUILT_FORMAT } from '../../web/node/prebuilt.mjs';
+import { ANDROID_COMPACT, ANDROID_WARMUP, DEFAULT_MANIFEST, openAppCommand } from '../../web/node/android.mjs';
+import { PREBUILT_CHUNK, PREBUILT_FORMAT, snapshotApps } from '../../web/node/prebuilt.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const arg = (name, def) => {
@@ -83,13 +90,22 @@ const warm = flag('warm');
 const compact = !flag('no-compact');
 const cpus = String(Number(arg('cpus', 1)));
 const keepProfile = arg('chrome-profile', null);
-const appId = arg('app', null);
+const appArg = arg('app', null);
 const appSettleMs = Number(arg('app-settle', 60)) * 1000;
-if (appId !== null && !/^[a-z0-9][a-z0-9-]{0,39}$/.test(appId)) throw new Error(`--app: not a catalog id: ${appId}`);
+/** The catalog apps in the order they are opened (the last one in front). */
+const appIds = appArg === null ? [] : (() => {
+  try {
+    return snapshotApps(appArg).apps;
+  } catch (e) {
+    throw new Error(`--app: ${e.message}`);
+  }
+})();
+const appId = appIds.at(-1) ?? null;
 const apkArg = arg('apk', null);
 if (appId && apkArg) throw new Error('--app and --apk: one or the other');
 const appOnly = flag('app-only');
 if (appOnly && !appId && !apkArg) throw new Error('--app-only needs --app or --apk');
+if (appOnly && appIds.length > 1) throw new Error('--app-only pins one app: give one --app');
 const site = arg('site', null);
 /** Launcher apps that stay with --app-only: settings, the file picker, microG (apps may need them). */
 const APP_ONLY_KEEP = ['com.android.settings', 'com.android.documentsui', 'com.google.android.gms'];
@@ -160,17 +176,21 @@ try {
     measures.warmup = { ms: Date.now() - tw };
   }
   let target = null;
+  /** The packages of the apps opened before the front one (a shared snapshot). */
+  const behind = [];
   if (appId || apkArg) {
     const ta = Date.now();
     if (appId) {
-      const id = JSON.stringify(appId);
       const cat = await until('the app catalog', '(() => { const c = window.vetroCatalog?.state(); return c && (c.loaded || c.error) ? c : null; })()', 2000);
       if (!cat.loaded) throw new Error(`the app catalog did not load: ${cat.error}`);
-      const entry = cat.apps.find((a) => a.id === appId);
-      if (!entry) throw new Error(`no app ${appId} in the catalog for this image`);
-      const state = await ev(`window.vetroCatalog.install(${id})`);
-      if (state.phase !== 'installed') throw new Error(`${appId} not installed: ${state.error}`);
-      target = { package: entry.package };
+      for (const one of appIds) {
+        const entry = cat.apps.find((a) => a.id === one);
+        if (!entry) throw new Error(`no app ${one} in the catalog for this image`);
+        const state = await ev(`window.vetroCatalog.install(${JSON.stringify(one)})`);
+        if (state.phase !== 'installed') throw new Error(`${one} not installed: ${state.error}`);
+        if (one === appId) target = { package: entry.package };
+        else behind.push(entry.package);
+      }
     } else {
       const bytes = /^https:\/\//.test(apkArg) ? Buffer.from(await (await fetch(apkArg)).arrayBuffer()) : readFileSync(apkArg);
       // Into the page in pieces (the protocol's messages stay small).
@@ -189,8 +209,8 @@ try {
       if (!r.package) throw new Error(`the APK was not installed: ${r.error}`);
       target = { package: r.package };
     }
-    measures.app = { id: appId, apk: apkArg ? basename(apkArg) : null, package: target.package, installMs: Date.now() - ta, appOnly };
-    log(`app ${target.package} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
+    measures.app = { id: appId, apk: apkArg ? basename(apkArg) : null, package: target.package, installMs: Date.now() - ta, appOnly, ...(behind.length ? { ids: appIds, behind } : {}) };
+    log(`app${behind.length ? 's' : ''} ${[...behind, target.package].join(', ')} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
     await sh('input keyevent KEYCODE_HOME');
   }
   if (appOnly) {
@@ -209,10 +229,14 @@ try {
   if (target) {
     // After the compaction: filling the free memory could stop the app.
     const ta = Date.now();
-    const component = (await sh(`cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${target.package}`)).trim().split('\n').pop();
-    if (!/^[\w.]+\/[\w.$]+$/.test(component)) throw new Error(`no launcher activity for ${target.package}: ${component}`);
-    log(`opening ${component}: ${(await sh(`am start -W -n '${component}' | tail -n 2`)).trim().split('\n').join(' | ')}`);
-    await sleep(appSettleMs);
+    // A shared snapshot opens the others first: they stay in Recents, the
+    // last one opened in front.
+    for (const pkg of [...behind, target.package]) {
+      const component = (await sh(`cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${pkg}`)).trim().split('\n').pop();
+      if (!/^[\w.]+\/[\w.$]+$/.test(component)) throw new Error(`no launcher activity for ${pkg}: ${component}`);
+      log(`opening ${component}: ${(await sh(`${openAppCommand(component)} | tail -n 2`)).trim().split('\n').join(' | ')}`);
+      await sleep(appSettleMs);
+    }
     if (appOnly) {
       const task = /Task\{\w+ #(\d+) type=standard A=\d+:([\w.]+)/.exec(await sh(`dumpsys activity activities | grep -m1 'type=standard A=.*:${target.package}'`));
       if (!task) throw new Error(`no task for ${target.package}`);
@@ -226,6 +250,14 @@ try {
     }
     const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
     if (!focus.includes(target.package)) throw new Error(`${target.package} is not in the foreground: ${focus}`);
+    // The ones behind must still run (in Recents, a process alive): brought
+    // to the front on the page, not started again.
+    for (const pkg of behind) {
+      const task = (await sh(`dumpsys activity activities | grep -m1 'type=standard A=.*:${pkg}'`)).trim();
+      const pid = (await sh(`pidof ${pkg}`)).trim();
+      if (!task || !pid) throw new Error(`${pkg} is not running behind ${target.package} (task: ${task || 'none'}, pid: ${pid || 'none'})`);
+      log(`behind: ${pkg} (pid ${pid})`);
+    }
     Object.assign(measures.app, { openMs: Date.now() - ta, focus });
     log(`app open: ${focus}`);
   }
@@ -269,8 +301,8 @@ try {
   const chunks = [];
   for (let at = 0; at < size; at += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(bytes.subarray(at, Math.min(size, at + PREBUILT_CHUNK))).digest('hex'));
   const { size: _s, ...rest } = appMeta;
-  const meta = { ...rest, why: target ? `prebuilt (${appId ?? target.package} open${appOnly ? ', only app' : ''})` : 'prebuilt (home screen)', prebuilt: true,
-    ...(appId ? { app: appId } : {}), ...(target ? { package: target.package, appOnly } : {}) };
+  const meta = { ...rest, why: target ? `prebuilt (${behind.length ? appIds.join(', ') : appId ?? target.package} open${appOnly ? ', only app' : ''})` : 'prebuilt (home screen)', prebuilt: true,
+    ...(appId ? { app: appId } : {}), ...(behind.length ? { apps: appIds } : {}), ...(target ? { package: target.package, appOnly } : {}) };
   // The key's parts as the page computed them (androidKeyParts, in the Worker).
   const keyParts = await ev('window.vetroState.snapshotKey ?? null');
   const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };

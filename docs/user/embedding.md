@@ -48,7 +48,10 @@ The app is installed first if the phone does not have it yet.
 ## What visitors get
 
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then
-  the app; a progress line on the screen says what is happening. A
+  the app; a progress line on the screen says what is happening. For the
+  catalog's demo apps (Minesweeper and Flowit) the ready-made phone already
+  has both installed and running, so `app=` with either one shows it in
+  seconds after the download, and the other one is in Recents. A
   desktop Chrome or Edge with 8 GB of memory is needed, as for Vetro itself;
   on other browsers the frame explains what is missing.
 - The phone is saved in the visitor's browser, for your site only. The next
@@ -68,8 +71,8 @@ off. There are two ways to get one.
 
 Free and open-source apps whose source is published for the exact version
 can join [Vetro's catalog](using-the-phone.md): ask in the repository's
-issues. The owner then adds the app and its own ready-made phone, and the
-snippet above works with `app=<id>`. Engine updates reach your embed by
+issues. The owner then adds the app (and, if useful, adds it to the shared
+ready-made demo phone), and the snippet above works with `app=<id>`. Engine updates reach your embed by
 themselves.
 
 ### On your own site

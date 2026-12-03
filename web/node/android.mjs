@@ -203,6 +203,17 @@ export function colorSeen(px, rgb, tol = 8) {
  * ... still active", "reply target not found") and a dead process. (The
  * `windows` section alone does not print `mCurrentFocus` on Android 15.)
  */
+/**
+ * The command that opens an app's launcher activity `component`
+ * (`package/class`), for the page (worker.mjs, `adbOpen`) and for the
+ * snapshots made with apps open (tools/aosp/prebuilt-chrome.mjs). They must
+ * be the same intent: Android brings an app's existing task to the front
+ * only for an intent equal to the one that started it, otherwise it starts
+ * the activity again on top, and a shared snapshot's app in Recents (ADR
+ * 0052, amendment of 2026-12-03) would lose what the visitor sees.
+ */
+export const openAppCommand = (component) => `am start -W -n '${component}'`;
+
 export const HOME_QUERY = 'dumpsys window | grep mCurrentFocus';
 export const isHome = (out) => /launcher/i.test(out);
 
