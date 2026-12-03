@@ -133,11 +133,11 @@
 
       <h2>Pick an app</h2>
       <div class="apps" id="apps">
-        <button class="btn" type="button" data-app="minesweeper" aria-pressed="true">Minesweeper</button>
+        <button class="btn" type="button" data-app="" aria-pressed="true">Home screen</button>
+        <button class="btn" type="button" data-app="minesweeper" aria-pressed="false">Minesweeper</button>
         <button class="btn" type="button" data-app="flowit" aria-pressed="false">Flowit</button>
-        <button class="btn" type="button" data-app="" aria-pressed="false">Home screen</button>
       </div>
-      <p class="fine">An app is installed from Vetro's catalog the first time, then opened. The phone is saved in your browser: next time it resumes in seconds.</p>
+      <p class="fine">Minesweeper and Flowit are already installed and running in this phone: the buttons switch between them. The phone is saved in your browser: next time it resumes in seconds.</p>
 
       <h2>Put it on your site</h2>
       <div class="snippet">
@@ -166,11 +166,14 @@
 
   <script>
     // The embed address for the chosen app; the frame loads only on request.
+    // This page always asks for the shared demo phone (`demo=1`: Minesweeper
+    // and Flowit running, at the home screen when no app is chosen, ADR 0052);
+    // the snippet is what other sites use (a plain phone without an app).
     const site = new URL('../', location.href);
-    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : ''), site).href;
+    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : '&demo=1'), site).href;
     const publicUrl = (app) => 'https://1vcian.me/Vetro/app/?embed=1' + (app ? '&app=' + app : '');
     const frame = document.getElementById('live');
-    let app = 'minesweeper';
+    let app = '';
     function show() {
       document.getElementById('snippet').textContent =
         `<iframe src="${publicUrl(app)}"\n        title="Try the app" allow="fullscreen"\n        style="width: 360px; height: 680px; border: 0"></iframe>`;

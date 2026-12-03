@@ -127,6 +127,13 @@ export function prebuiltProblem(info, key) {
  */
 export const prebuiltAppBase = (manifestUrl, app) => new URL(`apps/${app}/`, manifestUrl).href;
 
+/**
+ * The folder of the shared demo phone (ADR 0052, amendments of 2026-12-03
+ * and 2026-12-04): the catalog's demo apps installed and running, under
+ * `apps/demo/` next to the manifest; `?demo=1` asks for it.
+ */
+export const DEMO_PHONE = 'demo';
+
 /** A catalog app id (the catalog's own rule). */
 const APP_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 

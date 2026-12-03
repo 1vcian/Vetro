@@ -13,6 +13,7 @@ the address, joined with `&`, for example
 | `profile=<id>` | The device profile: `light` (default), `default`, `phone`, `phone-light`, `small-phone`, `tablet` ([Device profiles](device-profiles.md)); an embedded phone uses `phone-light` unless one is named. |
 | `profile=<url>` | A device profile from a JSON file at that address (relative or absolute; another site must allow it with CORS). It is checked exactly like a file chosen in the form. |
 | `app=<id>` | Installs that catalog app if needed and opens it once the phone is ready. With a ready-made phone that already has it (the demo apps), it is only brought to the front. |
+| `demo=1` | The shared demo phone (Minesweeper and Flowit installed and running) instead of the plain one; without `app=` it shows the home screen, with both apps behind it. It is saved as the same phone as `app=minesweeper` and `app=flowit`. |
 | `embed=1` | Shows only the phone's screen, filling the page: for an iframe on another site ([Put a live phone on your site](embedding.md)). |
 | `gateway=<url>` | Real internet through that network gateway instead of looking for Vetro Connect on this computer ([Internet for the phone](internet.md)). |
 | `net=offline` | No internet: the phone's traffic stays inside the browser (useful for analysis). |

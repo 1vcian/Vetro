@@ -175,9 +175,24 @@ owner chose to keep them apart rather than merge the two phones.
   key, is the plain start's phone, as before: nothing is lost. If it was a
   demo phone, a plain start still shows it (with Flowit), and the next app
   start downloads the demo phone once into its own key.
+- **The live demo's home screen (`demo=1`).** The owner wants the live
+  page to start at Home with both demo apps already running, so its
+  buttons switch at once. `?demo=1` (`launchPlan`) asks for the demo
+  phone's folder (`apps/demo/`, `DEMO_PHONE`; `prebuiltRequest` in
+  `web/app/embed.mjs`) when no app is named, so its storage key is the
+  same `<key>-demo` as `app=minesweeper` or `app=flowit`: one saved demo
+  phone for all three, in any order across reloads. After a restore the
+  page presses Home once (`homeAfterRestore`: `demo=1`, no app, restored;
+  `vetroState.homeAfterRestore`), so the launcher is shown with the apps
+  in Recents. `web/site/live/` preselects Home screen and loads
+  `?embed=1&demo=1`; its snippet stays the plain `?embed=1` (or
+  `&app=<id>`), and a plain embed never gets the demo phone.
 - Verified by `tests/web/unit.mjs` (the owner's sequence: home screen,
   Flowit, Minesweeper, home screen; the other order; a third-party app;
   an old phone under the bare key; cold boot; a phone kept for the serving
   folder not overwritten; the worker's uses of each key) and
   `tests/web/browser-phones.mjs` (the same starts in Chrome's OPFS through
-  `downloadTarget`, the files left there).
+  `downloadTarget`, the files left there); `demo=1` by `tests/web/unit.mjs`
+  (the lookup, Home after restore, one demo phone for Home, Minesweeper
+  and Flowit in both orders, the live page's markup) and
+  `tests/web/pages.mjs` (the live page's frame and snippet).

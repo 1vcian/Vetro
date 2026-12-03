@@ -24,6 +24,11 @@ also writes the snippet for the app you pick.
 - `app=<id>` installs that app from [Vetro's catalog](using-the-phone.md)
   if the phone does not have it yet, then opens it. Without it the phone
   shows its home screen.
+- `demo=1` starts the shared demo phone (Minesweeper and Flowit installed
+  and running) instead of the plain one, at its home screen when no `app=`
+  is given: the [live demo](https://1vcian.me/Vetro/live/) uses it, so its
+  buttons switch between running apps at once. Leave it out to keep the
+  plain phone, with only your app on it.
 - The phone is the **Light phone** profile: 540 x 960 in portrait, the
   layout of a 5-inch phone (360 x 640 dp). Another
   [device profile](device-profiles.md) can be named with `&profile=`.
@@ -57,10 +62,10 @@ The app is installed first if the phone does not have it yet.
 - The phone is saved in the visitor's browser, for your site only. The next
   visit resumes it in seconds, with the app installed and whatever they did
   in it. Each ready-made phone is kept apart: the plain home-screen phone
-  (no `app=`), the demo phone (shared by Minesweeper and Flowit), and the
-  phone of an app without a ready-made phone of its own (the plain phone
-  with that app installed). So a frame without `app=` never shows the demo
-  apps, and your app's phone never has them.
+  (no `app=`), the demo phone (shared by Minesweeper, Flowit and
+  `demo=1`), and the phone of an app without a ready-made phone of its own
+  (the plain phone with that app installed). So a frame without `app=` or
+  `demo=1` never shows the demo apps, and your app's phone never has them.
 - The phone is offline unless the visitor runs
   [Vetro Connect](internet.md). An app that needs the internet should say
   so next to the frame.

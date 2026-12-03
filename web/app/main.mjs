@@ -74,8 +74,7 @@ import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { browserIssues, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
-import { appLauncher, embedRequest } from './embed.mjs';
-import { prebuiltAppBase } from '../node/prebuilt.mjs';
+import { appLauncher, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -1110,16 +1109,10 @@ async function start() {
     android: android ? { manifest: new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, prebuilt: !el.coldBoot.checked,
       graphics: el.fullGraphics.checked ? 'full' : 'light',
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
-      // with snapshots/<key>.json): next to the image by default.
-      // `prebuilt=` names a snapshot folder; the URL's app (ADR 0052) has its
-      // own, with the app installed and open, if one was made for it, or a
-      // copy of a shared snapshot's info that points at its folder (several
-      // apps open, one in front: the launcher brings this one forward).
-      prebuiltBase: q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href
-        : plan.app ? prebuiltAppBase(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, plan.app) : null,
-      // An embedded phone never cold boots for a missing third-party snapshot
-      // (made for an older engine): the image's own one is better than 45 min.
-      prebuiltFallback: !q.has('prebuilt') || plan.embed,
+      // with snapshots/<key>.json): next to the image by default; the URL's
+      // app (ADR 0052) or `demo=1` has its own folder (prebuiltRequest).
+      ...prebuiltRequest(plan, q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href : null,
+        new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href),
       // The catalog app asked for: its phone saved in this browser is looked
       // for first (ADR 0052, amendment of 2026-12-04).
       app: plan.app ?? null } : null,
@@ -1287,6 +1280,12 @@ async function start() {
       }
       case 'started':
         if (!msg.restored && !android) progress('Ready: the shell is in the console');
+        // `demo=1` with no app (ADR 0052, amendment of 2026-12-04): the demo
+        // phone restored, its apps running behind the launcher.
+        if (homeAfterRestore({ demo: plan.demo, app: plan.app, restored: msg.restored })) {
+          vetroState.homeAfterRestore = true;
+          $('nav-home').click();
+        }
         if (!msg.restored) setStatus(`running (${renderer.name}, ${config.jit ? 'JIT' : 'interpreter'}${crossOriginIsolated ? ', isolated' : ''}${config.wasmUrl.includes('_threads') ? ', threads build' : ''}${config.cpus > 1 ? `, ${config.cpus} cores` : ''})`);
         consoleEl.focus();
         break;

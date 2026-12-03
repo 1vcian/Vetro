@@ -41,7 +41,7 @@ import {
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
-import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
+import { appLauncher, embedRequest, homeAfterRestore, prebuiltRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
@@ -50,7 +50,7 @@ import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  prebuiltProblem, prebuiltSnapUrl, prebuiltSource, savedPhoneKey, sharedPrebuiltInfos, snapshotApps,
+  DEMO_PHONE, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, savedPhoneKey, sharedPrebuiltInfos, snapshotApps,
 } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -785,7 +785,7 @@ test('Android image versions and app colours (ADR 0032)', () => {
 
 test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
   const plan = (s) => launchPlan(new URLSearchParams(s));
-  const none = { embed: false, app: null, profile: null };
+  const none = { embed: false, app: null, demo: false, profile: null };
   eq(plan(''), { advanced: false, os: 'android', autostart: true, cmdline: null, ...none }, 'app/: the phone starts at once, nothing to choose');
   eq(plan('?os=android'), plan(''), 'os=android is the default');
   eq(plan('?os=linux'), { advanced: false, os: 'linux', autostart: true, cmdline: LINUX_DEMO_CMDLINE, ...none }, 'the Linux demo: straight to the shell');
@@ -807,6 +807,7 @@ test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
   eq(plan('?app=minesweeper').app, 'minesweeper', 'app= works without embed= too');
   for (const bad of ['', 'Mine', '../x', 'a b', 'x'.repeat(41), 'com.example.app']) eq(plan(`?app=${encodeURIComponent(bad)}`).app, null, `not a catalog id: ${JSON.stringify(bad)}`);
   eq(plan('?os=linux&app=minesweeper').app, null, 'no catalog on Linux');
+  eq([plan('?embed=1&demo=1').demo, plan('?demo=1').demo, plan('?embed=1').demo, plan('?os=linux&demo=1').demo], [true, true, false, false], 'demo=1: the shared demo phone (Android only)');
 });
 
 test('embedded phone: the URL\'s app installed once and opened (web/app/embed.mjs, ADR 0052)', async () => {
@@ -1085,6 +1086,56 @@ test('saved phones: the plain one and the demo one kept apart, the server asked 
   await kept.save(`${key}-demo`, { why: 'request' }, new Uint8Array(4));
   const k = await findPhone({ store: kept, key, manifestUrl: manifest, base: app('minesweeper'), fallback: true, app: 'minesweeper', fetch: f });
   eq([k.key, !!k.meta, k.found], [`${key}-demo`, true, undefined], 'the demo phone kept here is not downloaded again');
+});
+
+test('the live demo\'s home screen: the demo phone, its apps behind the launcher (web/app/embed.mjs, ADR 0052 2026-12-04)', async () => {
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const plan = (s) => launchPlan(new URLSearchParams(s));
+  const req = (s, prebuilt = null) => prebuiltRequest(plan(s), prebuilt, manifest);
+  const demo = prebuiltAppBase(manifest, DEMO_PHONE);
+  eq(demo, 'https://r2.example/aosp/v1/apps/demo/', 'the demo phone\'s folder');
+  eq(req('?embed=1&demo=1'), { prebuiltBase: demo, prebuiltFallback: true }, 'demo=1: the demo phone\'s folder, the plain one if it is missing');
+  eq(req('?embed=1'), { prebuiltBase: null, prebuiltFallback: true }, 'plain embed (other sites): the plain phone, never the demo');
+  eq(req('?embed=1&app=flowit&demo=1').prebuiltBase, prebuiltAppBase(manifest, 'flowit'), 'an app named: its own lookup');
+  eq(req('?embed=1&app=minesweeper').prebuiltBase, prebuiltAppBase(manifest, 'minesweeper'), 'app= as before');
+  eq(req('?demo=1', 'https://author.example/s/'), { prebuiltBase: 'https://author.example/s/', prebuiltFallback: false }, 'prebuilt= wins, no fallback outside an embed');
+  eq(req('?embed=1', 'https://author.example/s/').prebuiltFallback, true, 'an embed always falls back');
+  // Home pressed once after the restore only for demo=1 without an app.
+  eq(homeAfterRestore({ demo: true, app: null, restored: true }), true, 'demo=1, restored: Home');
+  eq(homeAfterRestore({ demo: true, app: null, restored: false }), false, 'a cold boot ends at the launcher anyway');
+  eq(homeAfterRestore({ demo: true, app: 'flowit', restored: true }), false, 'an app named: brought forward instead');
+  eq(homeAfterRestore({ demo: false, app: null, restored: true }), false, 'a plain phone is resumed as it was left');
+  // One saved demo phone for Home, Minesweeper and Flowit, in any order.
+  const key = 'f'.repeat(32);
+  const demoInfo = { format: PREBUILT_FORMAT, version: 1, key, size: 4, sha256: 'd', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } };
+  const plainInfo = { ...demoInfo, sha256: 'p', meta: {} };
+  const files = new Map([[`https://r2.example/aosp/v1/snapshots/${key}.json`, plainInfo], [`${demo}snapshots/${key}.json`, demoInfo]]);
+  for (const c of sharedPrebuiltInfos(demoInfo, DEMO_PHONE)) files.set(`${prebuiltAppBase(manifest, c.app)}snapshots/${key}.json`, c.info);
+  const f = async (url) => (files.has(url) ? { ok: true, status: 200, json: async () => files.get(url) } : { ok: false, status: 404 });
+  for (const order of [['?embed=1&demo=1', '?embed=1&app=flowit', '?embed=1&app=minesweeper', '?embed=1&demo=1'], ['?embed=1&app=minesweeper', '?embed=1&demo=1', '?embed=1&app=flowit']]) {
+    const store = SnapshotStore.memory();
+    const keys = [];
+    let downloads = 0;
+    for (const s of order) {
+      const r = req(s);
+      const phone = await findPhone({ store, key, manifestUrl: manifest, base: r.prebuiltBase, fallback: r.prebuiltFallback, app: plan(s).app, fetch: f });
+      if (phone.found) {
+        downloads++;
+        check(phone.found.info.sha256 === 'd', `${s}: the demo phone downloaded`);
+        await store.save(phone.key, { ...phone.found.info.meta, from: phone.found.base }, new Uint8Array(4));
+      }
+      keys.push(phone.key);
+    }
+    eq([new Set(keys).size, keys[0], downloads], [1, `${key}-demo`, 1], `${order.join(' → ')}: one saved demo phone, downloaded once`);
+    const plain = await findPhone({ store, key, manifestUrl: manifest, ...{ base: req('?embed=1').prebuiltBase, fallback: true }, app: null, fetch: f });
+    eq([plain.key, plain.found?.info.sha256], [key, 'p'], 'a plain embed afterwards: the plain phone, kept apart');
+  }
+  // The live page: Home preselected, the demo phone asked for, the snippet plain.
+  const live = readFileSync(join(root, 'web/site/live/index.html'), 'utf8');
+  check(/data-app="" aria-pressed="true"/.test(live) && !/data-app="[a-z]+" aria-pressed="true"/.test(live), 'live demo: Home screen preselected');
+  check(/let app = '';/.test(live), 'live demo: the frame starts with Home');
+  check(/'app\/\?embed=1' \+ \(app \? '&app=' \+ app : '&demo=1'\)/.test(live), 'live demo: the frame asks for the demo phone');
+  check(/publicUrl = \(app\) => 'https:\/\/1vcian\.me\/Vetro\/app\/\?embed=1' \+ \(app \? '&app=' \+ app : ''\)/.test(live), 'live demo: the snippet stays plain');
 });
 
 test('saved phones: the worker keeps the machine key for the server and the storage key for OPFS (web/app/worker.mjs, ADR 0052 2026-12-04)', () => {
