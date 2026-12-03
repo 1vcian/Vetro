@@ -1,8 +1,11 @@
 import RFB from './rfb.js';
+import { displayUrl } from './display-url.js';
 
 // The local Android display: QEMU's VNC over WebSocket for the picture and
 // keys, Connect's /machine/touch for multitouch. `base` is Connect's
 // /machine/ URL, so the same code runs on Connect's own page and on the site.
+// The picture comes through Connect's own port too (displayUrl).
+
 export function mountDisplay(screen, {base, key, onStatus = () => {}, onReady = () => {}, onState = () => {}}) {
   const auth = {Authorization: 'Bearer ' + key};
   let rfb, displayPort, stopped = false;
@@ -23,7 +26,7 @@ export function mountDisplay(screen, {base, key, onStatus = () => {}, onReady = 
       if (state.port && state.port !== displayPort) {
         rfb?.disconnect();
         displayPort = state.port;
-        const client = new RFB(screen, 'ws://127.0.0.1:' + state.port, {credentials: {password: state.password}});
+        const client = new RFB(screen, displayUrl(base, key), {credentials: {password: state.password}});
         rfb = client;
         client.scaleViewport = true;
         client.addEventListener('connect', () => onReady(true));

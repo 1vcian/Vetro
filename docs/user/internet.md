@@ -139,6 +139,34 @@ shows the backend actually running. Untick local execution to stop the VM.
 For a terminal launch use `python3 relay/py/connect.py --local-compute`;
 add `--offline` to start with external guest networking disabled.
 
+### A computer without a screen
+
+Connect can run Android on a computer you reach over SSH (a Raspberry Pi,
+a server with KVM) while you look at it from the browser on your own
+computer. On the remote computer:
+
+```sh
+./vetro-connect --no-ui --no-browser --local-compute
+```
+
+The console says what the local Android does: the image download with its
+progress (about 1.7 GB, only the first time), the disk being prepared,
+`Starting Android · KVM`, `Running Android · KVM`, or why it failed. It also
+prints the phone's address, which ends in `#local=` and a key.
+
+On your own computer, forward the gateway's port. One tunnel carries
+everything, the display included:
+
+```sh
+ssh -N -L 8787:127.0.0.1:8787 user@raspberrypi.local
+```
+
+Then open the phone's address printed on the remote console in Chrome on
+your computer. If Connect says it is running on a port other than 8787 (8787
+was taken there), forward that port instead, with the same number on both
+sides. The key in the address is what lets the page drive that Android:
+share it only with whoever should.
+
 ## A gateway on a server
 
 Vetro Connect is meant for your own computer. To give the phone internet

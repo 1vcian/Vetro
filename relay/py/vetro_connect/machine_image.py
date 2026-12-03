@@ -55,7 +55,9 @@ def check_stop(stop: Event) -> None:
         raise InterruptedError("Local machine stopped")
 
 
-def fetch(path: Path, remote: str, digest: str, stop: Event) -> None:
+def fetch(path: Path, remote: str, digest: str, stop: Event, progress=None) -> None:
+    """Downloads `remote` to `path` and checks its digest; `progress(n)` after
+    each chunk of n bytes."""
     h = hashlib.sha256()
     request = urllib.request.Request(BASE + "/" + remote, headers={"User-Agent": "VetroConnect (+https://github.com/1vcian/Vetro)"})
     with urllib.request.urlopen(request, timeout=30, context=tls.context()) as src, path.open("wb") as dest:
@@ -63,6 +65,8 @@ def fetch(path: Path, remote: str, digest: str, stop: Event) -> None:
             check_stop(stop)
             h.update(chunk)
             dest.write(chunk)
+            if progress:
+                progress(len(chunk))
     if h.hexdigest() != digest:
         raise ValueError(f"Image checksum mismatch for {remote}")
 
@@ -94,8 +98,10 @@ def assemble_disk(directory: Path, layout: dict, stop: Event) -> None:
                     size -= len(chunk)
 
 
-def prepare(directory: Path, helper: str, stop: Event, status) -> None:
-    """Expose a complete, verified base atomically. Never overwrite the writable disk."""
+def prepare(directory: Path, helper: str, stop: Event, status, progress=None) -> None:
+    """Expose a complete, verified base atomically. Never overwrite the writable disk.
+    `status(text)` at each step; `progress(done, total)` in bytes while the
+    image downloads (the sizes come from the manifest)."""
     base = directory / "base"
     if base.is_dir():
         return
@@ -109,12 +115,19 @@ def prepare(directory: Path, helper: str, stop: Event, status) -> None:
         manifest = json.loads((stage / "manifest.json").read_bytes())
         layout = json.loads((stage / "disk.json").read_bytes())
         wanted = {"boot.img", "init_boot.img", "vendor_boot.img", "userdata.img", "super.img"}
-        downloads = [(f["path"], f["sha256"]) for f in manifest["files"] if f["path"] in wanted]
+        files = [f for f in manifest["files"] if f["path"] in wanted]
         head = next(f for f in layout["files"] if f["path"] == "disk-head.bin")
-        downloads.append(("web/disk-head.bin", head["sha256"]))
+        downloads = [(f["path"], f["sha256"]) for f in files] + [("web/disk-head.bin", head["sha256"])]
+        total = sum(f.get("size", 0) for f in files) + head.get("size", 0)
+        done = 0
+
+        def advance(n: int) -> None:
+            nonlocal done
+            done += n
+            if progress:
+                progress(done, max(total, done))
         for name, digest in downloads:
-            status("Downloading " + Path(name).name)
-            fetch(stage / Path(name).name, name, digest, stop)
+            fetch(stage / Path(name).name, name, digest, stop, advance)
         status("Preparing Android storage")
         assemble_disk(stage, layout, stop)
         subprocess.run([helper, "boot", str(stage)], check=True, timeout=90)

@@ -8,11 +8,13 @@ import socket
 import subprocess
 import sys
 import unittest
+import io
 import urllib.request
+from types import SimpleNamespace
 from unittest import mock
 
 from vetro_connect import app
-from vetro_connect.app import Runner, browser_command, format_bytes, headline, page_url, parse_args, parse_connect_map, parse_hosts, status_lines
+from vetro_connect.app import MachineLines, Runner, browser_command, format_bytes, headline, page_url, parse_args, parse_connect_map, parse_hosts, status_lines
 from vetro_connect.ledger import limits_from
 from vetro_connect.server import Gateway
 
@@ -110,6 +112,44 @@ class Status(unittest.TestCase):
         self.assertIn("allow the connection in Chrome", app.WAITING)
         self.assertEqual(headline({"sessions": 1}), app.ONLINE)
         self.assertEqual(headline({"sessions": 7}), app.ONLINE)
+
+
+class MachineOnTheConsole(unittest.TestCase):
+    """--no-ui on a computer without a screen: what the local machine does."""
+
+    def test_a_line_per_status_and_the_download_every_few_seconds(self):
+        lines = MachineLines(every=5)
+        self.assertIsNone(lines.update("Stopped", "Stopped", 0), "never started: nothing to say")
+        self.assertEqual(lines.update("Preparing local Android", "Preparing local Android", 1), "Local Android: Preparing local Android")
+        d = "Downloading the Vetro Android image"
+        self.assertEqual(lines.update(d, d, 2), "Local Android: " + d, "a new status at once")
+        self.assertIsNone(lines.update(d, d + " · 10 of 1,688 MB (0%)", 3), "progress waits")
+        self.assertIsNone(lines.update(d, d + " · 50 of 1,688 MB (2%)", 6.9))
+        self.assertEqual(lines.update(d, d + " · 60 of 1,688 MB (3%)", 7), "Local Android: " + d + " · 60 of 1,688 MB (3%)")
+        self.assertIsNone(lines.update(d, d + " · 60 of 1,688 MB (3%)", 20), "no change, no line")
+        self.assertEqual(lines.update("Preparing Android storage", "Preparing Android storage", 20.5), "Local Android: Preparing Android storage")
+        self.assertEqual(lines.update("Starting Android · KVM", "Starting Android · KVM", 21), "Local Android: Starting Android · KVM")
+        self.assertEqual(lines.update("Running Android · KVM", "Running Android · KVM", 22), "Local Android: Running Android · KVM")
+        self.assertEqual(lines.update("Failed: QEMU did not start", "Failed: QEMU did not start", 23), "Local Android: Failed: QEMU did not start")
+
+    def test_the_console_loop_prints_them(self):
+        machine = SimpleNamespace(status="Starting Android · KVM", status_text="Starting Android · KVM")
+        stats = {"sessions": 0, "conns": 0, "conns_total": 0, "bytes_to_remote": 0, "bytes_to_guest": 0, "dns": 0, "refused": 0}
+        gateway = SimpleNamespace(machine=machine, stats=SimpleNamespace(snapshot=lambda: dict(stats)))
+        runner = SimpleNamespace(gateway=gateway, call=lambda fn: fn())
+        ticks = iter([lambda: setattr(machine, "status", "Running Android · KVM") or setattr(machine, "status_text", "Running Android · KVM"),
+                      lambda: None])
+
+        def sleep(_):
+            step = next(ticks, None)
+            if step is None:
+                raise KeyboardInterrupt
+            step()
+        out = io.StringIO()
+        with mock.patch("time.sleep", sleep):
+            app.run_console(runner, False, out)
+        self.assertEqual(out.getvalue().splitlines(), ["Press Ctrl+C to quit.", app.WAITING, "Local Android: Starting Android · KVM",
+                                                        "Local Android: Running Android · KVM"])
 
 
 class Running(unittest.TestCase):

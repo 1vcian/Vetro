@@ -11,7 +11,8 @@
 // (web/node/disk.mjs, android.mjs, apk.mjs, M5/M6), the resource table and
 // icon of an APK, the app catalog's parsing, minimum image version, SHA-256
 // check, download and install states (web/node/catalog.mjs, ADR 0033), the
-// zero-choice launch plan and the browser check (web/app/launch.mjs, M10).
+// zero-choice launch plan and the browser check (web/app/launch.mjs, M10),
+// the address of Connect's local display (relay/py/vetro_connect/viewer).
 //
 //   node tests/web/unit.mjs
 
@@ -45,6 +46,7 @@ import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { displayUrl } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import {
@@ -780,6 +782,12 @@ test('Android image versions and app colours (ADR 0032)', () => {
   check(colorSeen([0x15, 0x65, 0xc0], blue) && colorSeen([0x1a, 0x60, 0xc6], blue), 'blue, also within the tolerance');
   check(!colorSeen([0xc0, 0x65, 0x15], blue), 'red and blue swapped is not the app colour any more');
   check(!colorSeen(null, blue) && !colorSeen([0x15, 0x65, 0xd0], blue), 'no pixel, or too far');
+});
+
+test('Connect\'s local display goes through the gateway\'s own port (viewer/display-url.js)', () => {
+  // One `ssh -L 8787:127.0.0.1:8787` is enough: no second, random port.
+  eq(displayUrl(new URL('http://127.0.0.1:8787/machine/'), 'k3y_-x'), 'ws://127.0.0.1:8787/machine/display?key=k3y_-x', 'site or Connect page');
+  eq(displayUrl('http://127.0.0.1:41234/machine/', 'a b'), 'ws://127.0.0.1:41234/machine/display?key=a+b', 'another port, escaped key');
 });
 
 test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {

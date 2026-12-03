@@ -261,3 +261,18 @@ the key. The display is drawn in the page itself (noVNC over QEMU's
 WebSocket, `viewer/display.js`), with no cross-origin frame. The site reads
 the app catalog from R2 directly, as the browser emulator does; Connect's own
 copy of the page (`/machine/app/#<key>`) still reads it through Connect.
+
+## 2026-12-03 — The display through the gateway's port
+
+QEMU's VNC WebSocket listens on a random loopback port, and the page used to
+connect to it directly: seeing a computer without a screen (a Raspberry Pi
+over SSH) needed two forwarded ports, one of them different at each start.
+The display now goes through the gateway's own port: `GET /machine/display`,
+a WebSocket upgrade, checked like the other local endpoints (Host
+`127.0.0.1:<port>`, an allowed Origin or Connect's own, the key; the key in
+the query, since a browser's WebSocket cannot send an Authorization header).
+Connect then sends QEMU a clean upgrade (`GET /`, only the WebSocket headers:
+no Origin, no key), and from QEMU's answer on pipes the bytes both ways. The
+VNC password is still asked by QEMU. `viewer/display.js` comes from Connect
+itself, so the page and the route always match, whatever version the site
+is. One `ssh -L 8787:127.0.0.1:8787` is now enough.

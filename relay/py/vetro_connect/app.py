@@ -124,6 +124,25 @@ def status_lines(s: Mapping[str, int]) -> List[str]:
     ]
 
 
+class MachineLines:
+    """The local Android machine on the console: a line at each change of its
+    status (downloading, preparing, starting, running, stopped, failed), and
+    while the image downloads its progress at most every `every` seconds."""
+
+    def __init__(self, every: float = 5.0) -> None:
+        self.every = every
+        self.status = self.text = "Stopped"
+        self.printed = 0.0
+
+    def update(self, status: str, text: str, now: float) -> Optional[str]:
+        """The line to print for the machine's `status` and `text`
+        (LocalMachine.status, .status_text), or None."""
+        if status == self.status and (text == self.text or now - self.printed < self.every):
+            return None
+        self.status, self.text, self.printed = status, text, now
+        return "Local Android: " + text
+
+
 def parse_connect_map(text: str) -> Dict[Tuple[str, int], Tuple[str, int]]:
     """`ip:port=ip:port,…` (TEST ONLY, see --test-connect-map)."""
     out = {}
@@ -310,7 +329,7 @@ def run_window(runner: Runner, url: str, note: str = "", signals: Optional["_Sig
         snapshot = gateway.stats.snapshot()
         status.configure(text=headline(snapshot) if internet.get() else "External internet is off.")
         running, stopping, message = runner.call(lambda: (bool(gateway.machine.task and not gateway.machine.task.done()),
-            gateway.machine.stop_flag.is_set(), gateway.machine.status))
+            gateway.machine.stop_flag.is_set(), gateway.machine.status_text))
         if not running:
             local.set(False)
         machine_button.configure(state="disabled" if running and stopping else "normal")
@@ -357,7 +376,11 @@ def run_console(runner: Runner, test_control: bool, out: TextIO) -> None:
         said = headline(last)
         print(said, file=out, flush=True)
         printed = time.monotonic()
+        machine = MachineLines()
         while True:
+            line = machine.update(*runner.call(lambda: (gateway.machine.status, gateway.machine.status_text)), time.monotonic())
+            if line:
+                print(line, file=out, flush=True)
             time.sleep(1)
             now = gateway.stats.snapshot()
             if headline(now) != said:
@@ -445,6 +468,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("Vetro Connect %s: the gateway is running at %s (this computer only)." % (__version__, gateway.url), file=out)
         print("The phone: %s" % initial_url, file=out)
         print("Allowed origins: %s" % ", ".join(origins), file=out, flush=True)
+        if args.local_compute and args.no_browser:
+            # A computer without a screen: the page runs on another one,
+            # which reaches this gateway (display included) through one port.
+            print("From another computer: ssh -N -L %d:127.0.0.1:%d <this computer>, then open the phone's address there."
+                  % (gateway.port, gateway.port), file=out, flush=True)
     if testing:
         print("TEST MODE: destinations or names are replaced by --test-* options.", file=sys.stderr, flush=True)
     signals = _Signals()
