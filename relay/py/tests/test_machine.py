@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vetro_connect.gateway import Request
-from vetro_connect.machine import LocalMachine, accelerators, guest_cpus, guest_memory_mib, machine_option, missing_crypto
+from vetro_connect.machine import LocalMachine, accelerators, guest_cpus, guest_memory_mib, machine_option
 from vetro_connect.machine_image import assemble_disk
 
 
@@ -34,12 +35,41 @@ class HostFitTests(unittest.TestCase):
         for accel in ("hvf", "whpx", "tcg"):
             self.assertEqual(machine_option(accel), "virt,gic-version=3,its=off")
 
-    def test_crypto_instructions_are_checked(self):
-        # A Raspberry Pi 4 (BCM2711): its Android rebooted in a loop on SIGILL.
+    def test_kvm_starts_without_crypto_extensions(self):
+        # A Raspberry Pi 4 (BCM2711: no AES/SHA/PMULL) runs image fc198d7
+        # (ADR 0066) under KVM: Connect must not refuse it (rc.2 still did).
+        launched = []
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1",
+                                               cfg=SimpleNamespace(enabled=True, origins=[])))
+
+        class Net:
+            failed = Event()
+            async def start(self, helper):
+                return 2
+            async def close(self):
+                pass
+
+        async def command(*args, **kw):
+            return "Accelerators supported in QEMU binary:\ntcg\nkvm\n"
+
+        async def launch(qemu, accel, port):
+            launched.append(accel)
+            machine.stop_flag.set()
+            raise RuntimeError("stop here")
+
         pi4 = "processor\t: 0\nFeatures\t: fp asimd evtstrm crc32 cpuid\n"
-        self.assertEqual(missing_crypto(pi4), ["aes", "pmull", "sha1", "sha2"])
-        pi5 = "Features\t: fp asimd evtstrm aes pmull sha1 sha2 crc32 atomics fphp asimdhp cpuid asimdrdm lrcpc dcpop asimddp\n"
-        self.assertEqual(missing_crypto(pi5), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            machine.directory = Path(tmp)
+            (machine.directory/"userdata.qcow2").write_bytes(b"")
+            with patch("vetro_connect.machine.executable", lambda name: name), \
+                 patch("vetro_connect.machine.prepare", lambda *a: None), \
+                 patch("vetro_connect.machine.command", command), \
+                 patch("vetro_connect.machine.accelerators", lambda text: ["kvm", "tcg"]), \
+                 patch("vetro_connect.machine.MachineNetwork", lambda gateway: Net()), \
+                 patch.object(Path, "read_text", lambda self, *a, **k: pi4), \
+                 patch.object(machine, "_launch", launch):
+                asyncio.run(machine._run())
+        self.assertEqual(launched, ["kvm"], machine.status)
 
     def test_guest_memory_fits_the_computer(self):
         self.assertEqual(guest_memory_mib(None), 3072)

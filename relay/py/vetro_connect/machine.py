@@ -35,22 +35,6 @@ def accelerators(available):
     return ["tcg"]
 
 
-CRYPTO = {"aes", "pmull", "sha1", "sha2"}
-"""The ARMv8 crypto instructions Vetro's Android image is built with
-(Cortex-A53 with crypto, ADR 0005): under KVM the guest runs on the host's
-own CPU, so the host must have them."""
-
-
-def missing_crypto(cpuinfo):
-    """The crypto features /proc/cpuinfo's text does not list (a Raspberry Pi
-    4's BCM2711 has none: its Android would reboot in a loop on SIGILL)."""
-    features = set()
-    for line in cpuinfo.splitlines():
-        if line.startswith("Features"):
-            features |= set(line.partition(":")[2].split())
-    return sorted(CRYPTO - features)
-
-
 def machine_option(accel):
     """QEMU's machine for the accelerator. KVM uses the host's own interrupt
     controller: a Raspberry Pi 4 (GIC-400) only has GICv2, and KVM cannot
@@ -216,13 +200,9 @@ class LocalMachine:
                         pass
                 finally:
                     new.unlink(missing_ok=True)
+            # Any ARMv8.0 CPU will do, with or without the crypto extensions
+            # (image fc198d7, ADR 0066): a Raspberry Pi 4 runs it under KVM.
             choices = accelerators(await command(qemu, "-accel", "help"))
-            if choices[0] == "kvm":
-                missing = missing_crypto(Path("/proc/cpuinfo").read_text(errors="replace"))
-                if missing:
-                    raise RuntimeError("This computer's CPU lacks the ARMv8 crypto instructions (%s) that Vetro's "
-                                       "Android image needs (a Raspberry Pi 4 has none): it cannot run here."
-                                       % ", ".join(missing))
             for accel in choices:
                 if self.stop_flag.is_set():
                     return
