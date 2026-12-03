@@ -166,7 +166,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     # One job per variant of the app's address (measurement knobs such as
-    # &jitthreshold=256): an experiment is a branch android-run/<name> whose
+    # &jitthreshold=256) and of live-path's arguments (`args`, e.g. a
+    # `--setup` command run with adb before the path): an experiment is a branch android-run/<name> whose
     # commit lists its variants here; main keeps the default alone.
     strategy:
       fail-fast: false
@@ -174,6 +175,7 @@ jobs:
         include:
           - name: default
             query: ""
+            args: ""
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
@@ -192,7 +194,9 @@ jobs:
           # Region counters without the class profile, where the build has them (ADR 0049).
           extra=""
           grep -q -- "--jit-count" tools/aosp/live-path.mjs && extra="--jit-count"
-          node tools/aosp/live-path.mjs --url "http://127.0.0.1:8080/app/?os=android${{ matrix.query }}" --webgl $extra \
+          # The guest's CPU per process and its log across the install and the opening.
+          grep -q -- "--guest-phases" tools/aosp/live-path.mjs && extra="$extra --guest-phases"
+          node tools/aosp/live-path.mjs --url "http://127.0.0.1:8080/app/?os=android${{ matrix.query }}" --webgl $extra ${{ matrix.args }} \
             --cpu-profile-actions 30 --minutes 12 --profile "$RUNNER_TEMP/live-profile" --out target/aosp/live 2>&1 | tee live-path.log
       - if: always()
         run: |
@@ -201,6 +205,7 @@ jobs:
           notice() { echo "::notice title=$1::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"; }
           node tools/aosp/live-summary.mjs "$f" actions | notice "live path (${{ matrix.name }})"
           node tools/aosp/live-summary.mjs "$f" profiles | notice "live path profiles (${{ matrix.name }})"
+          node tools/aosp/live-summary.mjs "$f" guest | notice "live path guest (${{ matrix.name }})"
       - if: always()
         uses: actions/upload-artifact@v6
         with:

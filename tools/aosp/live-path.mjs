@@ -47,7 +47,7 @@ const JIT_PROFILE = process.argv.includes('--jit-profile');
 // CPU profile is not skewed by it (the class profile alone is ~15%).
 const JIT_COUNT = process.argv.includes('--jit-count');
 // --cpu-profile-actions SECS: a Worker CPU profile of the first SECS seconds of
-// the app drawer, Settings and the catalog app's opening (ADR 0045).
+// the app drawer, Settings, the catalog app's install and its opening (ADR 0045).
 const CPU_ACTIONS = Number(arg('cpu-profile-actions', 0));
 const URL_ = arg('url', 'https://1vcian.me/Vetro/app/?os=android') + (JIT_PROFILE ? '&jitprofile=1' : '') + (JIT_COUNT ? '&jitcount=1' : '');
 const PROFILE = arg('profile', '/tmp/vetro-live-profile');
@@ -57,6 +57,9 @@ const MINUTES = Number(arg('minutes', 8));
 const TRACE = arg('trace', null);
 const CATALOG_APP = arg('app', 'minesweeper');
 const WEBGL = process.argv.includes('--webgl');
+// --guest-phases: the guest's CPU time per process before and after the
+// install and the opening, and the guest's log of both (guestCpu, guestLog).
+const GUEST_PHASES = process.argv.includes('--guest-phases');
 mkdirSync(OUT, { recursive: true });
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -93,6 +96,17 @@ async function stats() {
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
 const jitDelta = (a, b) => (a?.jit && b?.jit ? Object.fromEntries(Object.keys(b.jit).map((k) => [k, b.jit[k] - (a.jit[k] ?? 0)])) : null);
+
+/**
+ * What happened between two stats(): the disk wait and HTTP reads, guest
+ * seconds, MIPS, guest instructions, the JIT's counters and the host time
+ * spent making the JIT's modules.
+ */
+const costs = (s0, s1) => (s0 && s1 ? {
+  diskWaitS: s1.waitS - s0.waitS, httpReads: s1.requests - s0.requests, httpMiB: s1.mib - s0.mib, guestS: s1.guest - s0.guest,
+  mips: (s1.steps - s0.steps) / 1e6 / ((s1.wall - s0.wall) || 1), steps: s1.steps - s0.steps, jit: jitDelta(s0, s1),
+  jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
+} : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
 (async () => {
@@ -191,9 +205,7 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
   if (cpu) await cpu;
   const frame = await ev(`window.vetroState.perf.taps[${n0}]?.frameMs ?? null`);
   const s1 = await stats();
-  const a = { name, frameMs: frame, changedMs: changed, doneMs: done, settledMs: settled, diskWaitS: s1 && s0 ? s1.waitS - s0.waitS : null, httpReads: s1 && s0 ? s1.requests - s0.requests : null,
-    httpMiB: s1 && s0 ? s1.mib - s0.mib : null, guestS: s1 && s0 ? s1.guest - s0.guest : null, wallS: (Date.now() - ts) / 1000,
-    mips: s1 && s0 ? (s1.steps - s0.steps) / 1e6 / ((s1.wall - s0.wall) || 1) : null, steps: s1 && s0 ? s1.steps - s0.steps : null, jit: jitDelta(s0, s1),
+  const a = { name, frameMs: frame, changedMs: changed, doneMs: done, settledMs: settled, ...costs(s0, s1), wallS: (Date.now() - ts) / 1000,
     // The guest CPU speed at the end of the action (ADR 0051).
     speed: s1?.speed ?? null };
   if (JIT_PROFILE) {
@@ -321,6 +333,48 @@ async function profileWorker(label, secs) {
   }
 }
 
+/**
+ * --guest-phases: the guest's CPU time per process (utime + stime, and what
+ * its waited-for children used: dex2oat is artd's child) and per thread of
+ * system_server, with the guest's uptime, read with one `cat` of /proc. The
+ * differences between two calls say which guest processes an action kept
+ * busy. The read itself costs the guest one process start.
+ */
+async function guestCpu(label) {
+  const out = await sh('cat /proc/uptime /proc/[0-9]*/stat 2>/dev/null; echo ---; cat /proc/$(pidof system_server)/task/*/stat 2>/dev/null', 300_000);
+  const lines = out.split('\n');
+  const uptime = Number(lines[0].split(' ')[0]);
+  const procs = {};
+  const threads = {};
+  let inThreads = false;
+  for (const l of lines.slice(1)) {
+    if (l.trim() === '---') inThreads = true;
+    const m = /^(\d+) \((.*)\) \S+ (.*)$/.exec(l.trim());
+    if (!m) continue;
+    const f = m[3].split(' ').map(Number);
+    // Fields after the state: ppid(0) … utime(10) stime(11) cutime(12) cstime(13).
+    const own = f[10] + f[11];
+    const kids = f[12] + f[13];
+    const k = `${m[2]}[${m[1]}]`;
+    if (inThreads) threads[k] = own;
+    else procs[k] = { own, kids };
+  }
+  (result.guestCpu ??= []).push({ label, uptime, procs, threads });
+  save();
+}
+
+/**
+ * --guest-phases: the guest's own log of the install and the opening (the
+ * package manager, ART's dexopt, the activity manager's process starts and
+ * launch times), with monotonic timestamps comparable to guestCpu's uptime.
+ */
+async function guestLog() {
+  const pat = 'dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif';
+  const out = await sh(`logcat -d -v monotonic -b main,system,events,crash | grep -E '${pat}' | tail -n 300`, 300_000);
+  result.guestLog = out.split('\n').filter(Boolean);
+  save();
+}
+
 async function guestLoad(label) {
   const ts = Date.now();
   const load = (await sh('cat /proc/loadavg; top -b -d 10 -n 2 -m 12 -s 9 | tail -n 18')).trim();
@@ -408,12 +462,24 @@ try {
   // 4. A catalog app from the Apps panel: Install, then Open.
   const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
   await page.waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
+  if (GUEST_PHASES) await guestCpu('before install');
+  const si0 = await stats();
+  const installCpu = CPU_ACTIONS ? profileWorker('install', CPU_ACTIONS).catch((e) => log(`no Worker profile: ${e.message}`)) : null;
   const ti = Date.now();
   await ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
   await page.waitFor('catalog app installed', async () => (await ev(`document.querySelector(${JSON.stringify(sel)}).textContent`)) === 'Open', 15 * 60_000);
-  result.install = { app: CATALOG_APP, ms: Date.now() - ti };
-  log(`${CATALOG_APP} installed in ${((Date.now() - ti) / 1000).toFixed(1)} s`);
+  const installMs = Date.now() - ti;
+  await installCpu;
+  const si1 = await stats();
+  // The install's guest and host costs, as for a timed action.
+  result.install = { app: CATALOG_APP, ms: installMs, ...costs(si0, si1) };
+  log(`${CATALOG_APP} installed in ${(installMs / 1000).toFixed(1)} s`);
+  if (GUEST_PHASES) await guestCpu('after install');
   await timed(`open ${CATALOG_APP}`, () => ev(`document.querySelector(${JSON.stringify(sel)}).click()`), { minChange: 0.3, check: focus, limitMs: LONG });
+  if (GUEST_PHASES) {
+    await guestCpu('after open');
+    await guestLog();
+  }
   await timed(`${HOME} 2`, goHome, { until: DARK, limitMs: LONG });
   await guestLoad('after the path');
 
