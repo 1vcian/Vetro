@@ -790,3 +790,68 @@ fn capture_keyframe_rebuilds_then_applies_the_live_state() {
     assert!(next.contains(&Code::Clear), "{next:?}");
     assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
 }
+
+/// Texture swizzle (ADR 0072): Skia sets the identity on a texture's first
+/// bind (`GL_TEXTURE_SWIZZLE_R` = `GL_RED` ...), which WebGL2 rejects with
+/// INVALID_ENUM. The identity never reaches WebGL, live or at a snapshot's
+/// restore, but stays in the texture's record; any other swizzle is logged.
+#[test]
+fn texture_swizzle_is_kept_but_never_set_on_webgl() {
+    let (mut gu, log) = guest();
+    crate::guest::scene(&mut gu);
+    let mut s = call(g::glGenTextures, &[V::S(1), V::O(4)]);
+    s.extend(call(g::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    let tex = u32::from_le_bytes(gu.recv(1, 8)[..4].try_into().unwrap());
+    let before = ops(&log).len();
+    let mut s = call(g::glBindTexture, &[V::S(0x0DE1), V::S(u64::from(tex))]);
+    s.extend(call(g::glTexStorage2D, &[V::S(0x0DE1), V::S(1), V::S(0x8229), V::S(4), V::S(4)]));
+    s.extend(call(g::glTexParameteri, &[V::S(0x0DE1), V::S(0x2801), V::S(0x2600)])); // MIN_FILTER NEAREST
+    for (pname, v) in [(0x8E42, 0x1903), (0x8E43, 0x1904), (0x8E44, 0x1905)] {
+        s.extend(call(g::glTexParameteri, &[V::S(0x0DE1), V::S(pname), V::S(v)]));
+    }
+    s.extend(call(g::glTexParameteriv, &[V::S(0x0DE1), V::S(0x8E45), V::B(&0x1906u32.to_le_bytes())]));
+    s.extend(call(g::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    gu.recv(1, 4);
+    let is_swizzle = |(c, a): &(Code, Vec<u32>)| {
+        matches!(c, Code::TexParameteri | Code::TexParameterf) && (0x8E42..=0x8E46).contains(&a[1])
+    };
+    let o = ops(&log);
+    assert!(o[before..].iter().any(|(c, a)| *c == Code::TexParameteri && a == &[0x0DE1, 0x2801, 0x2600]));
+    assert!(!o.iter().any(is_swizzle), "a swizzle reached WebGL");
+    assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
+    let tex_id = gu.gfx.gl.shares.values().find_map(|s| s.textures.get(tex)).unwrap();
+    let params = |gl: &crate::gl::Gl| {
+        gl.shares.values().find_map(|s| s.tex_info.get(&tex_id)).map(|ti| ti.params.clone()).unwrap()
+    };
+    let kept = params(&gu.gfx.gl);
+    assert_eq!(kept.get(&0x8E42), Some(&(false, 0x1903)));
+    assert_eq!(kept.get(&0x8E45), Some(&(false, 0x1906)));
+
+    // Restored: the record comes back whole, WebGL gets no swizzle.
+    let mut w = vetro_snapshot::Writer::new();
+    gu.gfx.save_state(&mut w);
+    let (mut other, log2) = guest();
+    other.gfx.restore_state(&mut vetro_snapshot::Reader::new(&w.into_bytes())).unwrap();
+    let o = ops(&log2);
+    assert!(o.iter().any(|(c, a)| *c == Code::TexParameteri && a == &[0x0DE1, 0x2801, 0x2600]));
+    assert!(!o.iter().any(is_swizzle), "a swizzle reached WebGL at the restore");
+    assert_eq!(params(&other.gfx.gl), kept);
+
+    // A swizzle that is not the identity (alpha from red, as an R8 texture
+    // read as alpha would need) cannot be applied: logged, not sent.
+    let mut s = call(g::glTexParameteri, &[V::S(0x0DE1), V::S(0x8E45), V::S(0x1903)]);
+    s.extend(call(g::glTexParameterf, &[V::S(0x0DE1), V::S(0x8E42), V::S(u64::from(0.0f32.to_bits()))]));
+    s.extend(call(g::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    gu.recv(1, 4);
+    assert!(!ops(&log).iter().any(is_swizzle));
+    assert_eq!(
+        gu.gfx.gl.log,
+        [
+            "texture swizzle 0x8e45 = 0x1903 not applied (WebGL2 has no texture swizzle)",
+            "texture swizzle 0x8e42 = 0x0 not applied (WebGL2 has no texture swizzle)"
+        ]
+    );
+}

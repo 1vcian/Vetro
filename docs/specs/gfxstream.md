@@ -172,6 +172,13 @@ The text given to WebGL (`glsl::rewrite_for_webgl`): `samplerExternalOES` →
 `sampler2D`, the `GL_OES_EGL_image_external(_essl3)` directives removed; line
 numbers kept. The guest still sees `samplerExternalOES` in introspection.
 
+## Texture parameters
+Recorded on the bound texture and sent to WebGL, except texture swizzle
+(`GL_TEXTURE_SWIZZLE_R/G/B/A`, ADR 0072): WebGL2 has none. The identity
+(all Android 15 sets, from Skia) is what WebGL2 samples with; any other
+swizzle is not applied and is logged once. Kept in the record either way;
+a snapshot's restore does not send it either.
+
 ## The op stream (exec.rs ↔ web/app/gl.mjs)
 u32 words, `code << 16 | words`, floats as bits; bulk data in a blob
 referenced by (offset, length), 8-aligned. Codes: `exec::CODES`, exported to

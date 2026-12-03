@@ -19,7 +19,7 @@ use crate::formats::{self, Tex};
 use crate::gl::es1::{self, Es1, Program as Es1Program};
 use crate::gl::{
     AttribPtr, ColorBuffer, Ctx, Gl, LevelSpec, Names, ProgramObj, ShaderObj, Share, Surface, TexInfo,
-    Thread, UniformLoc,
+    Thread, UniformLoc, texture_swizzle,
 };
 use crate::state::{self, GlState};
 use crate::{Gfxstream, Pipe, Res, ResKind, VCtx, glsl};
@@ -1197,7 +1197,12 @@ fn rebuild(
                 if let Some(ti) = s.tex_info.get(&id) {
                     o.op(Code::BindTexture, &[0x0DE1, id]);
                     for (&p, &(float, v)) in &ti.params {
-                        o.op(if float { Code::TexParameterf } else { Code::TexParameteri }, &[0x0DE1, p, v]);
+                        if texture_swizzle(p, float, v).is_none() {
+                            o.op(
+                                if float { Code::TexParameterf } else { Code::TexParameteri },
+                                &[0x0DE1, p, v],
+                            );
+                        }
                     }
                     o.op(Code::BindTexture, &[0x0DE1, 0]);
                 }
@@ -1242,7 +1247,10 @@ fn rebuild(
                 }
             }
             for (&p, &(float, v)) in &ti.params {
-                o.op(if float { Code::TexParameterf } else { Code::TexParameteri }, &[target, p, v]);
+                // Kept in the record, never set on WebGL2 (ADR 0072).
+                if texture_swizzle(p, float, v).is_none() {
+                    o.op(if float { Code::TexParameterf } else { Code::TexParameteri }, &[target, p, v]);
+                }
             }
             o.op(Code::BindTexture, &[target, 0]);
         }
