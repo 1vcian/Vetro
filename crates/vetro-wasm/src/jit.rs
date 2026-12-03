@@ -113,9 +113,9 @@ impl Engine for JsEngine {
     }
 
     /// ADR 0068: a module another core's Worker posted, if it arrived.
-    fn adopt(&mut self, id: u32) -> Option<JsModule> {
+    fn adopt(&mut self, id: u32, regions: u32) -> Option<JsModule> {
         // SAFETY: JS import, no memory access.
-        let m = unsafe { js::adopt(id) };
+        let m = unsafe { js::adopt(id, regions) };
         (m >= 0).then_some(JsModule(m))
     }
 
@@ -280,8 +280,9 @@ mod js {
         /// 0068): 1 if posted, 0 if this engine shares nothing.
         pub fn share(module: i32, id: u32) -> u32;
         /// Instantiates the module posted under `id` by another core's
-        /// engine (ADR 0068): its index, or < 0 if it has not arrived.
-        pub fn adopt(id: u32) -> i32;
+        /// engine (ADR 0068), counting 1/`regions` of its bytes against the
+        /// code budget: its index, or < 0 if it has not arrived.
+        pub fn adopt(id: u32, regions: u32) -> i32;
     }
 
     /// Calls the function at entry `entry` of the function table
@@ -322,7 +323,7 @@ mod js {
     pub unsafe fn share(_module: i32, _id: u32) -> u32 {
         0
     }
-    pub unsafe fn adopt(_id: u32) -> i32 {
+    pub unsafe fn adopt(_id: u32, _regions: u32) -> i32 {
         -1
     }
 }

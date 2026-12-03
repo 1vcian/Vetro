@@ -1346,7 +1346,7 @@ impl<E: Engine> SysJit<E> {
             Some(x) => x,
             None => {
                 let chunk = self.alloc_chunk()?;
-                let Some(m) = self.engine.adopt(f.id) else {
+                let Some(m) = self.engine.adopt(f.id, f.count) else {
                     self.cache.free_chunks.push(chunk);
                     return None;
                 };

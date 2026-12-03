@@ -526,6 +526,19 @@ test('JIT engines of parallel cores share their modules (ADR 0068)', async () =>
   check(got >= 0, `adopted: ${got}`);
   eq(b.run(got, 0, 41), 42, 'the adopted module runs');
   eq([b.stats.modules, b.stats.received, b.stats.adopted], [0, 1, 1], 'nothing compiled by the second engine');
+  // The budget counts an adopted module's share per region: a module of 16
+  // regions fits where its whole size would not.
+  const d = new JitEngine({ sharedTable: true, budget: bytes.length + 4 });
+  d.attach(vetro);
+  const ch3 = new MessageChannel();
+  a.connect(ch3.port1);
+  d.connect(ch3.port2);
+  d.compile(bytes);
+  eq(a.share(a.compile(bytes), 8), 1, 'posted to both');
+  await turn();
+  eq(d.adopt(8, 1), -1, 'the whole module does not fit');
+  check(d.adopt(8, 16) >= 0, 'one region of sixteen fits');
+  d.disconnect();
   // The publisher drops it: the other engine stops offering it, its instance stays.
   a.drop(id);
   await turn();

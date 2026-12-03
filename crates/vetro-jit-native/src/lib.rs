@@ -235,7 +235,7 @@ impl Engine for NativeEngine {
         true
     }
 
-    fn adopt(&mut self, id: u32) -> Option<NativeModule> {
+    fn adopt(&mut self, id: u32, _regions: u32) -> Option<NativeModule> {
         let module = published().get(&id)?.clone();
         self.instantiate(module).ok()
     }

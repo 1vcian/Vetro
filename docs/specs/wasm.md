@@ -495,7 +495,7 @@ JS provides them at instantiation (`web/node/vetro.mjs`):
 | `vetro_jit.drop` | `(module: i32)` | frees the module (vetro-jit evicted it or reset, ADR 0041): its block table entries are cleared, so nothing keeps it alive, and its bytes no longer count against the code budget |
 | `vetro_jit.shared` | `() -> u32` | ABI 18: 1 if the engine shares a table's dispatch data among the instances that import it, so every region module imports the block table and chains to any region with a tail call (ADR 0049, `JitEngine.sharedTables()`); 0: chaining within the module and through the dispatcher |
 | `vetro_jit.share` | `(module: i32, id: u32) -> u32` | ABI 22: posts the compiled module to the JIT engines of the other cores in parallel under the process-wide `id` (ADR 0068); 1 if posted, 0 if the engine is not connected to others or its regions do not chain through the shared table. When the module is dropped the others stop offering it |
-| `vetro_jit.adopt` | `(id: u32) -> i32` | ABI 22: instantiates (without compiling) the module another core's engine posted under `id`, like `compile`; its index, or < 0 if it has not arrived, was withdrawn or does not fit the code budget (ADR 0068) |
+| `vetro_jit.adopt` | `(id: u32, regions: u32) -> i32` | ABI 22: instantiates (without compiling) the module another core's engine posted under `id`, like `compile`, counting 1/`regions` of its bytes against the code budget; its index, or < 0 if it has not arrived, was withdrawn or does not fit the code budget (ADR 0068) |
 
 ## The JIT engine in JavaScript
 

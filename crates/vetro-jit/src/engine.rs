@@ -73,8 +73,11 @@ pub trait Engine {
     }
     /// The module another core's engine published under `id`, instantiated
     /// in this engine like a compiled one (ADR 0068), if it reached this
-    /// engine and is still offered.
-    fn adopt(&mut self, _id: u32) -> Option<Self::Module> {
+    /// engine and is still offered. `regions`: how many regions the module
+    /// holds; this core takes them one by one, so an engine with a code
+    /// budget counts the module's bytes divided by it (the code itself is
+    /// shared with the publisher).
+    fn adopt(&mut self, _id: u32, _regions: u32) -> Option<Self::Module> {
         None
     }
 }

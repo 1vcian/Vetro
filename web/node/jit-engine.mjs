@@ -210,13 +210,19 @@ export class JitEngine {
    * ADR 0068: instantiates the module another engine posted under `gid`
    * (no compilation: V8 shares the module's code between Workers); its
    * index, or -1 if it has not arrived, was withdrawn or does not fit the
-   * code budget (the caller then compiles the region itself).
+   * code budget (the caller then compiles the region itself). The code is
+   * the publisher's and this engine takes the module for one of its
+   * `regions` regions: it counts that share of the bytes. Counted whole,
+   * the adopted modules filled the budget sixteen times faster than the
+   * regions they brought, and the evictions that followed threw away more
+   * than the sharing saved (Android, four cores).
    */
-  adopt(gid) {
+  adopt(gid, regions = 1) {
     const r = this.#received.get(gid);
     if (!r) return -1;
-    if (this.#since > 0 && this.#since + r.bytes > this.#budget) return -1;
-    const id = this.#instantiate(r.module, r.bytes);
+    const size = Math.ceil(r.bytes / Math.max(1, regions));
+    if (this.#since > 0 && this.#since + size > this.#budget) return -1;
+    const id = this.#instantiate(r.module, size);
     this.stats.adopted++;
     return id;
   }
@@ -329,9 +335,9 @@ export class JitEngine {
       reset: () => this.reset(),
       shared: () => this.shared(),
       share: (id, gid) => this.share(id, gid >>> 0),
-      adopt: (gid) => {
+      adopt: (gid, regions) => {
         try {
-          return this.adopt(gid >>> 0);
+          return this.adopt(gid >>> 0, regions >>> 0);
         } catch (e) {
           console.error(`vetro_jit.adopt: ${e}`);
           return -1;

@@ -241,7 +241,9 @@ pub trait Engine {
     fn share(&mut self, m: &Self::Module, id: u32) -> bool { false }
     /// ADR 0068: instantiates the module another core published under
     /// `id`, if it reached this engine. Default `None`.
-    fn adopt(&mut self, id: u32) -> Option<Self::Module> { None }
+    /// `regions`: the module's region count (an engine with a code budget
+    /// counts 1/`regions` of its bytes).
+    fn adopt(&mut self, id: u32, regions: u32) -> Option<Self::Module> { None }
 }
 
 pub trait Host {
