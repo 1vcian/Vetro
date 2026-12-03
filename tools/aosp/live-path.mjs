@@ -174,7 +174,7 @@ const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { t
  * until it has changed (> `minChange` of the grid) and stayed still for
  * `stillMs`, or `limitMs`. Also the disk wait and reads during it.
  */
-async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90_000, check = null, until = null } = {}) {
+async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90_000, check = null, until = null, settledHook = null } = {}) {
   const before = await ev(SIG);
   const s0 = await stats();
   const n0 = await ev('window.vetroState.perf.taps.length');
@@ -202,6 +202,8 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
     }
     if (now - ts > limitMs) break;
   }
+  // Runs before the Worker profile's window ends (a guest read right after the action).
+  if (settledHook) await settledHook();
   if (cpu) await cpu;
   const frame = await ev(`window.vetroState.perf.taps[${n0}]?.frameMs ?? null`);
   const s1 = await stats();
@@ -335,31 +337,56 @@ async function profileWorker(label, secs) {
 
 /**
  * --guest-phases: the guest's CPU time per process (utime + stime, and what
- * its waited-for children used: dex2oat is artd's child) and per thread of
- * system_server, with the guest's uptime, read with one `cat` of /proc. The
- * differences between two calls say which guest processes an action kept
- * busy. The read itself costs the guest one process start.
+ * its waited-for children used: dex2oat is artd's child), per thread of
+ * system_server, the catalog app, SurfaceFlinger and System UI, the whole
+ * guest's CPU time by kind (/proc/stat: it also counts processes that exited
+ * between two reads), and the kernel's swap and reclaim counters
+ * (/proc/vmstat: zram swap, compaction of cached apps), with the guest's
+ * uptime, read with one shell command. The differences between two calls say
+ * which guest processes an action kept busy. The read itself costs the guest
+ * one process start.
  */
+let appPackage = null;
+const THREAD_GROUPS = () => ['system_server', 'surfaceflinger', 'com.android.systemui', ...(appPackage ? [appPackage] : [])];
 async function guestCpu(label) {
-  const out = await sh('cat /proc/uptime /proc/[0-9]*/stat 2>/dev/null; echo ---; cat /proc/$(pidof system_server)/task/*/stat 2>/dev/null', 300_000);
+  const groups = THREAD_GROUPS().filter((g) => /^[A-Za-z0-9_.]+$/.test(g));
+  const out = await sh(`cat /proc/uptime /proc/stat /proc/[0-9]*/stat 2>/dev/null; for g in ${groups.join(' ')}; do for q in $(pidof $g); do echo "--- $g"; cat /proc/$q/task/*/stat 2>/dev/null; done; done; echo '--- vmstat'; grep -E '^(pswpin|pswpout|pgmajfault|pgfault|pgsteal_|pgscan_|compact_stall|compact_migrate_scanned|workingset_refault)' /proc/vmstat`, 300_000);
   const lines = out.split('\n');
   const uptime = Number(lines[0].split(' ')[0]);
   const procs = {};
   const threads = {};
-  let inThreads = false;
+  const vmstat = {};
+  let cpu = null;
+  let group = null;
   for (const l of lines.slice(1)) {
-    if (l.trim() === '---') inThreads = true;
-    const m = /^(\d+) \((.*)\) \S+ (.*)$/.exec(l.trim());
+    const t = l.trim();
+    if (t.startsWith('--- ')) {
+      group = t.slice(4);
+      if (group !== 'vmstat') threads[group] ??= {};
+      continue;
+    }
+    if (group === 'vmstat') {
+      const [k, v] = t.split(' ');
+      if (k) vmstat[k] = Number(v);
+      continue;
+    }
+    // /proc/stat: user nice system idle iowait irq softirq steal (USER_HZ).
+    if (/^cpu /.test(t)) {
+      const [user, nice, system, idle, iowait, irq, softirq] = t.split(/\s+/).slice(1).map(Number);
+      cpu = { user, nice, system, idle, iowait, irq, softirq };
+      continue;
+    }
+    const m = /^(\d+) \((.*)\) \S+ (.*)$/.exec(t);
     if (!m) continue;
     const f = m[3].split(' ').map(Number);
     // Fields after the state: ppid(0) … utime(10) stime(11) cutime(12) cstime(13).
     const own = f[10] + f[11];
     const kids = f[12] + f[13];
     const k = `${m[2]}[${m[1]}]`;
-    if (inThreads) threads[k] = own;
+    if (group) threads[group][k] = own;
     else procs[k] = { own, kids };
   }
-  (result.guestCpu ??= []).push({ label, uptime, procs, threads });
+  (result.guestCpu ??= []).push({ label, uptime, cpu, procs, threads, vmstat });
   save();
 }
 
@@ -369,9 +396,11 @@ async function guestCpu(label) {
  * launch times), with monotonic timestamps comparable to guestCpu's uptime.
  */
 async function guestLog() {
-  const pat = 'dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif';
-  const out = await sh(`logcat -d -v monotonic -b main,system,events,crash | grep -E '${pat}' | tail -n 300`, 300_000);
-  result.guestLog = out.split('\n').filter(Boolean);
+  const pat = 'dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey';
+  const out = await sh(`logcat -d -v monotonic -b main,system,events,crash | grep -E '${pat}' | tail -n 600`, 300_000);
+  // Called after the first opening and at the end: the lines of both, once.
+  const seen = new Set(result.guestLog ?? []);
+  result.guestLog = [...(result.guestLog ?? []), ...out.split('\n').filter((l) => l && !seen.has(l))];
   save();
 }
 
@@ -416,7 +445,10 @@ try {
   result.screen = { W, H };
   await guestLoad('after ready');
   // --setup CMD: an adb shell command before the path (an A/B of a guest setting).
-  if (arg('setup', null)) log(`setup: ${arg('setup')}: ${(await sh(arg('setup'))).trim()}`);
+  if (arg('setup', null)) {
+    result.setup = { cmd: arg('setup'), out: (await sh(arg('setup'))).trim() };
+    log(`setup: ${result.setup.cmd}: ${result.setup.out}`);
+  }
   if (arg('cpu-profile', null)) await profileWorker('idle-home', Number(arg('cpu-profile')));
   // --probe FILE: adb shell commands (one per line) run now, outputs in <out>/<visit>-probe.txt.
   if (arg('probe', null)) {
@@ -474,8 +506,11 @@ try {
   // The install's guest and host costs, as for a timed action.
   result.install = { app: CATALOG_APP, ms: installMs, ...costs(si0, si1) };
   log(`${CATALOG_APP} installed in ${(installMs / 1000).toFixed(1)} s`);
+  appPackage = (await ev(`window.vetroCatalog?.state().apps.find((a) => a.id === ${JSON.stringify(CATALOG_APP)})?.package ?? null`)) ?? null;
   if (GUEST_PHASES) await guestCpu('after install');
-  await timed(`open ${CATALOG_APP}`, () => ev(`document.querySelector(${JSON.stringify(sel)}).click()`), { minChange: 0.3, check: focus, limitMs: LONG });
+  const openApp = () => ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
+  const settledRead = (label) => (GUEST_PHASES ? () => guestCpu(label) : null);
+  await timed(`open ${CATALOG_APP}`, openApp, { minChange: 0.3, check: focus, limitMs: LONG, settledHook: settledRead('open settled') });
   if (GUEST_PHASES) {
     await guestCpu('after open');
     await guestLog();
@@ -489,6 +524,21 @@ try {
     await sleep(30_000);
     await timed(`idle tap ${++k}`, () => tap(W * 0.5, H * 0.45), { minChange: 0, stillMs: 1000, limitMs: 15_000 });
   }
+  // 6. Later openings of the catalog app: from the background, where it has
+  // been since its first opening (a warm start: the process is still there,
+  // cached and possibly frozen or compacted), then after `am force-stop` (a
+  // cold start, as after the guest killed it).
+  if (GUEST_PHASES) await guestCpu('before warm start');
+  await timed(`warm start ${CATALOG_APP}`, openApp, { minChange: 0.3, check: focus, limitMs: LONG, settledHook: settledRead('warm start settled') });
+  await timed(`${HOME} 3`, goHome, { until: DARK, limitMs: LONG });
+  if (appPackage) {
+    await sh(`am force-stop ${appPackage}`);
+    await sleep(3000);
+    if (GUEST_PHASES) await guestCpu('before cold start');
+    await timed(`cold start ${CATALOG_APP}`, openApp, { minChange: 0.3, check: focus, limitMs: LONG, settledHook: settledRead('cold start settled') });
+    await timed(`${HOME} 4`, goHome, { until: DARK, limitMs: LONG });
+  }
+  if (GUEST_PHASES) await guestLog();
   await guestLoad('end');
   result.stats = await ev('window.vetroState.stats');
   // The snapshots saved in this session (why, size, ms on the machine's thread

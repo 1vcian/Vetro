@@ -2,7 +2,7 @@
 // A compact text summary of a tools/aosp/live-path.mjs run, for CI notices
 // (a notice is the only part of a run that can be read without signing in).
 //
-//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|guest]
+//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|guest|guestlog]
 //
 // actions: one line per action (press to first frame, to the screen changed,
 // to the awaited outcome, to settled; guest MIPS; guest seconds in wall
@@ -10,7 +10,8 @@
 // error, if the run ended with one, and the snapshots saved (in the
 // background or in the foreground, with the time the machine's thread spent).
 // guest: with live-path's --guest-phases, the guest's CPU time per process
-// across the install and the opening, and the guest's log of both.
+// and per thread across the install and the openings; guestlog: the guest's
+// log of them.
 // profiles: for each Worker CPU profile the self time by kind of code and
 // the 22 functions with the most.
 
@@ -41,19 +42,17 @@ function jitLines(a) {
 
 if (what === 'actions') {
   console.log(`url ${r.url}, ${r.visit} visit${r.error ? `, ERROR: ${String(r.error).split('\n')[0]}` : ''}`);
-  // The install first: a notice is cut after a few kilobytes, and the idle
-  // taps come before it in the list of actions.
+  if (r.setup) console.log(`setup: ${r.setup.cmd}: ${r.setup.out.replace(/\s+/g, ' ').slice(0, 300)}`);
+  // The install and the actions first, one line each, the idle taps in one
+  // line and the JIT's counters last: a notice is cut after 4096 characters.
+  const line = (a) => `${a.name}: frame ${ms(a.frameMs)}, changed ${ms(a.changedMs)}, done ${ms(a.doneMs)}, settled ${ms(a.settledMs)}, ${num(a.mips)} MIPS, guest ${num(a.guestS)}s in ${num(a.wallS)}s${a.speed > 1 ? `, speed ×${a.speed}` : ''}${costLine(a)}`;
   if (r.install) {
     const i = r.install;
     console.log(`${i.app} installed in ${ms(i.ms)}${i.guestS !== undefined ? `: ${num(i.mips)} MIPS, guest ${num(i.guestS)}s${costLine(i)}` : ''}`);
-    if (i.steps > 2e8) jitLines(i);
   }
-  for (const a of r.actions ?? []) {
-    console.log(`${a.name}: frame ${ms(a.frameMs)}, changed ${ms(a.changedMs)}, done ${ms(a.doneMs)}, settled ${ms(a.settledMs)}, ${num(a.mips)} MIPS, guest ${num(a.guestS)}s in ${num(a.wallS)}s${a.speed > 1 ? `, speed ×${a.speed}` : ''}${costLine(a)}`);
-    // The JIT's counters for the actions that keep the guest busy (the
-    // others are the idle loop's).
-    if (a.steps > 2e8 && /drawer|Settings|open |start /.test(a.name)) jitLines(a);
-  }
+  const idle = (r.actions ?? []).filter((a) => a.name.startsWith('idle tap'));
+  for (const a of r.actions ?? []) if (!idle.includes(a)) console.log(line(a));
+  if (idle.length) console.log(`idle taps (${idle.length}): frame ${idle.map((a) => ms(a.frameMs)).join(' ')}, MIPS ${idle.map((a) => num(a.mips, 0)).join(' ')}`);
   const mips = (r.timeline ?? []).map((t) => t.mips).filter((v) => typeof v === 'number').sort((a, b) => a - b);
   if (mips.length) console.log(`timeline: ${mips.length} samples, MIPS median ${num(mips[mips.length >> 1])}, max ${num(mips.at(-1))}`);
   // The guest CPU speed over the session (ADR 0051): how long at each.
@@ -70,30 +69,70 @@ if (what === 'actions') {
     console.log(`snapshot "${s.why}": ${num((s.size ?? 0) / 2 ** 20, 0)} MiB, ${how}`);
   }
   if (r.gpu) console.log(`graphics: ${JSON.stringify(r.gpu).slice(0, 300)}`);
-} else if (what === 'guest') {
-  // --guest-phases: guest CPU seconds per process (own + waited-for
-  // children) and per system_server thread between consecutive reads, the
-  // busiest first, then the guest's log of the install and the opening.
+  // The JIT's counters for the install and the actions that keep the guest
+  // busy (the others are the idle loop's).
+  if (r.install?.steps > 2e8) {
+    console.log(`install ${r.install.app}:`);
+    jitLines(r.install);
+  }
+  for (const a of r.actions ?? []) {
+    if (!(a.steps > 2e8 && /drawer|Settings|open |start /.test(a.name))) continue;
+    console.log(`${a.name}:`);
+    jitLines(a);
+  }
+} else if (what === 'guest' || what === 'guestlog') {
+  // --guest-phases: between consecutive reads, the guest's CPU by kind
+  // (/proc/stat, including processes that exited in between), the CPU
+  // seconds per process (own + waited-for children; matched by pid, since a
+  // kernel worker's name changes with its work) and per thread of
+  // system_server, the catalog app, SurfaceFlinger and System UI, the
+  // busiest first, and the kernel's swap and reclaim counters. `guestlog`:
+  // the guest's log from the first read on.
   const snaps = r.guestCpu ?? [];
   const sec = (t) => (t / 100).toFixed(2);
-  for (let i = 1; i < snaps.length; i++) {
-    const a = snaps[i - 1];
-    const b = snaps[i];
-    const rows = [];
-    for (const [k, v] of Object.entries(b.procs)) {
-      const o = a.procs[k] ?? { own: 0, kids: 0 };
-      const d = v.own - o.own + v.kids - o.kids;
-      if (d > 0) rows.push([d, `${k}${v.kids - o.kids ? ` (children ${sec(v.kids - o.kids)})` : ''}${a.procs[k] ? '' : ' new'}`]);
+  const byPid = (o) => new Map(Object.entries(o ?? {}).map(([k, v]) => [/\[(\d+)\]$/.exec(k)?.[1] ?? k, [k, v]]));
+  if (what === 'guest') {
+    for (let i = 1; i < snaps.length; i++) {
+      const a = snaps[i - 1];
+      const b = snaps[i];
+      const rows = [];
+      const before = byPid(a.procs);
+      for (const [pid, [k, v]] of byPid(b.procs)) {
+        const o = before.get(pid)?.[1] ?? { own: 0, kids: 0 };
+        const d = v.own - o.own + v.kids - o.kids;
+        if (d > 0) rows.push([d, `${k}${v.kids - o.kids ? ` (children ${sec(v.kids - o.kids)})` : ''}${before.has(pid) ? '' : ' new'}`]);
+      }
+      rows.sort((x, y) => y[0] - x[0]);
+      const total = rows.reduce((n, [d]) => n + d, 0);
+      let cpu = '';
+      if (a.cpu && b.cpu) {
+        const d = (k) => b.cpu[k] - a.cpu[k];
+        const busy = d('user') + d('nice') + d('system') + d('irq') + d('softirq');
+        cpu = `; guest CPU busy ${sec(busy)}s (user ${sec(d('user') + d('nice'))}, system ${sec(d('system'))}, irq ${sec(d('irq') + d('softirq'))}), idle ${sec(d('idle'))}s, iowait ${sec(d('iowait'))}s`;
+      }
+      console.log(`${a.label} -> ${b.label}: uptime ${(b.uptime - a.uptime).toFixed(1)}s${cpu}; ${sec(total)}s in live processes`);
+      for (const [d, k] of rows.slice(0, 12)) console.log(`  ${sec(d)}s ${k}`);
+      for (const [g, t] of Object.entries(b.threads ?? {})) {
+        // The older format: system_server's threads alone, not by group.
+        if (typeof t !== 'object') continue;
+        const o = a.threads?.[g] ?? {};
+        const th = Object.entries(t).map(([k, v]) => [v - (o[k] ?? 0), k]).filter(([d]) => d > 0).sort((x, y) => y[0] - x[0]);
+        if (th.length) console.log(`  ${g}: ${th.slice(0, 8).map(([d, k]) => `${k.replace(/\[\d+\]$/, '')} ${sec(d)}`).join(', ')}`);
+      }
+      const vm = Object.entries(b.vmstat ?? {}).map(([k, v]) => [k, v - (a.vmstat?.[k] ?? 0)]).filter(([, v]) => v);
+      if (vm.length) console.log(`  vmstat: ${vm.map(([k, v]) => `${k} ${v}`).join(', ')}`);
     }
-    rows.sort((x, y) => y[0] - x[0]);
-    const total = rows.reduce((n, [d]) => n + d, 0);
-    console.log(`${a.label} -> ${b.label}: guest uptime ${(b.uptime - a.uptime).toFixed(1)}s, ${sec(total)}s CPU in live processes`);
-    for (const [d, k] of rows.slice(0, 14)) console.log(`  ${sec(d)}s ${k}`);
-    const th = Object.entries(b.threads).map(([k, v]) => [v - (a.threads[k] ?? 0), k]).filter(([d]) => d > 0).sort((x, y) => y[0] - x[0]);
-    if (th.length) console.log(`  system_server threads: ${th.slice(0, 10).map(([d, k]) => `${k} ${sec(d)}s`).join(', ')}`);
+    if (snaps.length) console.log(`(uptime at the reads: ${snaps.map((x) => `${x.label} ${x.uptime}`).join(', ')})`);
+  } else {
+    // Only the lines from the first read on (`logcat -v monotonic`: the
+    // first field is the guest's uptime), shortened.
+    const from = snaps[0]?.uptime ?? -Infinity;
+    for (const l of r.guestLog ?? []) {
+      const t = Number(l.trim().split(/\s+/)[0]);
+      if (!(t >= from)) continue;
+      console.log(l.replace(/^\s*(\S+)\s+(\d+)\s+(\d+)\s+/, '$1 $2/$3 ').slice(0, 160));
+    }
   }
-  if (snaps.length) console.log(`(uptime at the reads: ${snaps.map((x) => `${x.label} ${x.uptime}`).join(', ')})`);
-  for (const l of (r.guestLog ?? []).slice(-120)) console.log(l.slice(0, 220));
 } else {
   // Rust symbols (v0 mangling) are long: their identifiers are enough here.
   // Outside an identifier, `s…_` (a disambiguator) and `B…_` (a back
