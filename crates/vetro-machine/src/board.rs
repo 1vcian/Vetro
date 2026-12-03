@@ -852,8 +852,10 @@ pub(crate) struct Cores {
     /// eagerly and TLBIs and code watches are broadcast.
     pub parallel: AtomicBool,
     /// With the cores in parallel: the clock (steps of every core plus the
-    /// time skipped when all wait; CNTPCT is that of `clock / n`).
-    pub clock: AtomicU64,
+    /// time skipped when all wait; CNTPCT is that of `clock / n`). On a
+    /// cache line of its own: every core adds to it, and the flags around
+    /// it are read by every core on every step.
+    pub clock: Line<AtomicU64>,
     /// Cores waiting in WFI.
     pub idle: AtomicUsize,
     /// The host wants the cores to stop (`Machine::stop_parallel`).
@@ -872,8 +874,23 @@ pub(crate) struct Cores {
     pub skipped: AtomicU64,
 }
 
-/// One core's shared state.
+/// A value on cache lines of its own (128 bytes: two 64-byte lines, as
+/// adjacent-line prefetchers pair them), so that writes to it do not slow
+/// the reads of its neighbours on other host cores (false sharing).
+#[repr(align(128))]
+pub(crate) struct Line<T>(pub T);
+
+impl<T> core::ops::Deref for Line<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+/// One core's shared state, on cache lines of its own (see [`Line`]): each
+/// core reads its slot on every step, other cores write to it.
 #[allow(dead_code)] // the parallel cores' fields: machine::parallel
+#[repr(align(128))]
 pub(crate) struct Slot {
     /// Its IRQ line (`IRQ_*`).
     irq: AtomicU8,
@@ -955,7 +972,7 @@ impl Cores {
                 })
                 .collect(),
             parallel: AtomicBool::new(false),
-            clock: AtomicU64::new(0),
+            clock: Line(AtomicU64::new(0)),
             idle: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
             halt: AtomicU8::new(0),
@@ -1274,14 +1291,43 @@ pub(crate) struct Env<'a> {
     /// CNTPCT for the counter reads, if the caller computes it (the parallel
     /// cores' shared clock); otherwise the board's.
     pub now: Option<u64>,
+    /// Cores in parallel, the interpreter: the core's instructions not yet
+    /// added to the shared clock. They are added (and `now` computed) only
+    /// when a timer or GIC register is accessed, not on every instruction.
+    pub lazy: Option<LazyClock<'a>>,
     /// A timer or GIC register was read or written through this value.
     pub touched: bool,
 }
 
 impl<'a> Env<'a> {
     pub fn new(cell: &'a BoardCell, core: usize) -> Self {
-        Env { cell, core, now: None, touched: false }
+        Env { cell, core, now: None, lazy: None, touched: false }
     }
+
+    /// Adds the pending instructions of `lazy` to the shared clock and sets
+    /// `now`, before a timer or GIC register is accessed: so a counter read
+    /// on any core is never behind one made before on another.
+    fn settle_clock(&mut self) {
+        if let Some(l) = self.lazy.as_mut() {
+            let d = core::mem::take(l.pending);
+            let c = if d > 0 {
+                l.clock.fetch_add(d, Ordering::SeqCst) + d
+            } else {
+                l.clock.load(Ordering::SeqCst)
+            };
+            self.now = Some((l.counter)(c / l.div));
+        }
+    }
+}
+
+/// The shared clock as an interpreter step sees it ([`Env::lazy`]).
+pub(crate) struct LazyClock<'a> {
+    pub clock: &'a AtomicU64,
+    pub pending: &'a mut u64,
+    /// The machine's cores (CNTPCT is the counter of `clock / div`).
+    pub div: u64,
+    /// Steps to CNTPCT.
+    pub counter: fn(u64) -> u64,
 }
 
 /// The CPU interface's "no interrupt" INTID.
@@ -1304,6 +1350,7 @@ impl CpuEnv for Env<'_> {
     fn read_sysreg(&mut self, reg: EnvReg) -> u64 {
         use EnvReg::*;
         self.touched = true;
+        self.settle_clock();
         let mut b = self.cell.borrow_mut();
         if let Some(n) = self.now {
             b.cntpct = b.cntpct.max(n);
@@ -1345,6 +1392,7 @@ impl CpuEnv for Env<'_> {
     fn write_sysreg(&mut self, reg: EnvReg, value: u64) {
         use EnvReg::*;
         self.touched = true;
+        self.settle_clock();
         let mut b = self.cell.borrow_mut();
         if let Some(n) = self.now {
             b.cntpct = b.cntpct.max(n);
