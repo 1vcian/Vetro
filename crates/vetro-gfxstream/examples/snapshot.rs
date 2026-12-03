@@ -9,6 +9,12 @@
 //!     back in phase A's last batch), restored into a new renderer, then the
 //!     guest redraws: DIR/snap-b.bin (to replay on a fresh WebGL2 context)
 //!     and DIR/snap-expected.rgba (the window after the redraw).
+//!   cargo run -p vetro-gfxstream --example snapshot -- capture DIR OUTS
+//!     a graphics capture (ADR 0070): the scene again, a capture keyframe
+//!     taken with OUTS as its readbacks, then the same renderer goes on and
+//!     the guest redraws; DIR/capture.bin is the keyframe followed by the
+//!     redraw's batches, which on a fresh WebGL2 context must give
+//!     DIR/snap-expected.rgba; DIR/capture-key.bin the keyframe alone.
 
 use vetro_gfxstream::guest::{Guest, scene, scene_redraw, scene_redraw_expected};
 use vetro_gfxstream::{GlExecutor, NullExecutor, Recorder};
@@ -65,8 +71,25 @@ fn main() {
             std::fs::write(format!("{dir}/snap-expected.rgba"), scene_redraw_expected()).unwrap();
             println!("{dir}/snap-b.bin: {} bytes, snapshot {} bytes", log.len(), bytes.len());
         }
+        Some("capture") => {
+            let outs = std::fs::read(&args[3]).unwrap();
+            let mut gu = Guest::new(Box::new(NullExecutor::default()));
+            scene(&mut gu);
+            gu.gfx.flush_ops();
+            gu.gfx.gl.set_executor(Box::new(Scripted(Some(outs))));
+            let mut log = gu.gfx.capture_keyframe(usize::MAX).expect("the keyframe");
+            let key = log.len();
+            gu.gfx.gl.set_executor(Box::new(Recorder::new(NullExecutor::default())));
+            scene_redraw(&mut gu);
+            gu.gfx.flush_ops();
+            log.extend(take_recording(&mut gu));
+            std::fs::write(format!("{dir}/capture.bin"), &log).unwrap();
+            std::fs::write(format!("{dir}/capture-key.bin"), &log[..key]).unwrap();
+            std::fs::write(format!("{dir}/snap-expected.rgba"), scene_redraw_expected()).unwrap();
+            println!("{dir}/capture.bin: {} bytes, keyframe {key} bytes", log.len());
+        }
         _ => {
-            eprintln!("usage: snapshot save DIR | snapshot restore DIR OUTS");
+            eprintln!("usage: snapshot save DIR | snapshot restore DIR OUTS | snapshot capture DIR OUTS");
             std::process::exit(2);
         }
     }

@@ -83,7 +83,7 @@ jobs:
           [ -f target/aosp/chrome-measurements.json ] && echo "::notice title=Android measurements::$(tr -d '\n' < target/aosp/chrome-measurements.json | cut -c1-3000)" || true
           if [ -s android.log ]; then
             # One notice (a step shows at most ten): the lines that matter.
-            echo "::notice title=Android::$(grep -E '^(first start|second start|APK installed|touch received|snapshot after|adb ready|taps after|navigation keys)' android.log | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+            echo "::notice title=Android::$(grep -E '^(first start|second start|APK installed|touch received|snapshot after|adb ready|taps after|navigation keys|GL error checks|graphics capture)' android.log | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
           fi
       - if: failure()
         run: |
@@ -95,6 +95,7 @@ jobs:
           path: |
             target/aosp/*.png
             target/aosp/chrome-measurements.json
+            target/aosp/*.vglcap.gz
           if-no-files-found: ignore
 
   # Android online (ADR 0048), in headless Chrome: the app with the Node

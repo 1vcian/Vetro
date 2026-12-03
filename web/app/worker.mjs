@@ -118,6 +118,7 @@
 
 import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
+import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
@@ -349,6 +350,90 @@ const devicesOf = (c) => machineDevices(DEV, c);
 /** The WebGL2 executor of the accelerated path (ADR 0037), or null. */
 let glExec = null;
 let glStatsAt = 0;
+/** Graphics diagnostics (ADR 0070): bytes of the ring of recent batches. */
+const GL_RING_BYTES = 16 << 20;
+/** Contents a capture's keyframe may read back (asked for, after an error). */
+const GL_KEYFRAME_MAX = 512 << 20;
+const GL_KEYFRAME_MAX_AUTO = 128 << 20;
+/** A capture in progress (a Promise), the one taken after the first GL error, and whether it was tried. */
+let glCapturing = null;
+let glErrorCapture = null;
+let glAutoCaptureTried = false;
+let glReportVersion = -1;
+
+/** Diagnostics of `exec` per `?gldiag=` ('0' off, 'ops' a check after every op, else on). */
+function setGlDiag(exec, mode) {
+  exec.diag.checkEvery = mode === '0' ? 0 : 1;
+  exec.diag.everyOp = mode === 'ops';
+  exec.ring = mode === '0' ? null : new BatchRing(GL_RING_BYTES);
+}
+
+/**
+ * A graphics capture (ADR 0070, web/app/gl-capture.mjs): the keyframe, then
+ * the next `frames` presents (at most `ms`), the ring's history and the first
+ * failing batch, with the device, the errors and `page` (what the page knows:
+ * profile, URL). Returns { bytes (gzip), name, info }.
+ */
+async function glCapture({ reason = 'asked', frames = 3, ms = 3000, page = {}, maxBytes = GL_KEYFRAME_MAX } = {}) {
+  if (!glExec || !m) throw new Error('no WebGL graphics in this session (gpu=webgl)');
+  // One at a time: after the one in progress (the automatic one, say).
+  while (glCapturing) await glCapturing.catch(() => {});
+  let release;
+  glCapturing = new Promise((ok) => { release = ok; });
+  try {
+    // Before the keyframe: its readbacks would end the history.
+    const history = glExec.ring?.snapshot() ?? null;
+    const t0 = performance.now();
+    const key = m.glCaptureKeyframe(maxBytes);
+    const keyframeMs = performance.now() - t0;
+    if (!key) throw new Error(`no keyframe: no 3D renderer, or its contents exceed ${maxBytes >> 20} MiB`);
+    const done = glExec.startCapture(key, { maxFrames: frames });
+    const timer = setTimeout(() => glExec.finishCapture('time'), ms);
+    const r = await done;
+    clearTimeout(timer);
+    const replay = new Uint8Array(r.bytes);
+    let p = 0;
+    for (const b of r.parts) {
+      replay.set(b, p);
+      p += b.byteLength;
+    }
+    const sections = [{ name: 'replay', bytes: replay, keyframeBytes: r.keyframeBytes, batches: r.batches, frames: r.frames, stoppedBy: r.why }];
+    if (history) sections.push({ name: 'history', bytes: history.bytes, batches: history.batches, ms: Math.round(history.ms), dropped: glExec.ring.dropped });
+    const eb = glExec.diag.errorBatch;
+    if (eb) sections.push({ name: 'error-batch', bytes: eb.bytes, batch: eb.batch, errors: eb.errors });
+    // The live page's last frame: the replay's last frame must match it.
+    if (r.screen) sections.push({ name: 'screen', bytes: r.screen.rgba, width: r.screen.width, height: r.screen.height, format: 'RGBA rows from the top' });
+    const header = {
+      format: 'vetro-gl-capture', created: new Date().toISOString(), reason, keyframeMs: Math.round(keyframeMs),
+      device: glExec.deviceInfo(), errors: glExec.errorReport(), executor: { ...glExec.stats }, decoder: m.glStats(),
+      app: { ...page, cpus: cfg?.cpus ?? 1, width: cfg?.width, height: cfg?.height, manifest: android?.manifestUrl ?? null, snapshotKey: snapKey ?? null, userAgent: navigator.userAgent },
+    };
+    const raw = encodeCapture(header, sections);
+    const t1 = performance.now();
+    const bytes = await gzip(raw);
+    const info = {
+      reason, size: bytes.byteLength, raw: raw.byteLength, keyframeBytes: r.keyframeBytes, keyframeMs: Math.round(keyframeMs),
+      gzipMs: Math.round(performance.now() - t1), batches: r.batches, frames: r.frames, stoppedBy: r.why,
+      history: history ? { batches: history.batches, bytes: history.bytes.byteLength, ms: Math.round(history.ms) } : null,
+      errors: header.errors.kinds.length,
+    };
+    const name = `vetro-gl-${new Date().toISOString().replace(/[:.]/g, '-')}.vglcap.gz`;
+    return { bytes, name, info };
+  } finally {
+    glCapturing = null;
+    release();
+  }
+}
+
+/** The first GL error of the session: a capture, kept for the page to download (once). */
+function glAutoCapture() {
+  if (glAutoCaptureTried || !glExec?.diag.checkEvery) return;
+  glAutoCaptureTried = true;
+  glCapture({ reason: 'first GL error', maxBytes: GL_KEYFRAME_MAX_AUTO }).then((r) => {
+    glErrorCapture = r;
+    post({ type: 'gl-capture', auto: true, name: r.name, info: r.info });
+  }, (e) => post({ type: 'gl-capture', auto: true, error: String(e.message ?? e) }));
+}
 
 /**
  * WebGL2 for the accelerated path: an executor on an OffscreenCanvas, or the
@@ -582,6 +667,7 @@ async function start(c) {
     const g = c.android ? makeGlExecutor(c) : { why: 'only with the AOSP image' };
     if (g.exec) {
       glExec = g.exec;
+      setGlDiag(glExec, c.glDiag ?? '1');
       setGlExecutor(glExec);
       post({ type: 'gpu', mode: 'webgl' });
     } else {
@@ -1248,7 +1334,13 @@ function flush() {
   if (glExec && performance.now() - glStatsAt > 1000) {
     glStatsAt = performance.now();
     const log = m.glTakeLog();
-    post({ type: 'gl', stats: m.glStats(), executor: { ...glExec.stats }, log: [...log, ...glExec.log.splice(0)] });
+    const errors = glExec.errorReport();
+    post({ type: 'gl', stats: m.glStats(), executor: { ...glExec.stats }, log: [...log, ...glExec.log.splice(0)], errors,
+      ring: glExec.ring ? { bytes: glExec.ring.bytes, batches: glExec.ring.batches, held: glExec.ring.held, capacity: glExec.ring.capacity } : null });
+    if (errors.version !== glReportVersion) {
+      glReportVersion = errors.version;
+      if (errors.kinds.length && !errors.contextLost) glAutoCapture();
+    }
   }
   const c = m.cursor();
   if (c && c.updates !== lastCursor) {
@@ -1644,6 +1736,13 @@ const enc = new TextEncoder();
 /** The page's reads: detail, exports, registers, memory, timeline window. */
 async function inspect(msg) {
   switch (msg.op) {
+    case 'gl-capture': {
+      // The one taken after the first error, or a new one.
+      const r = msg.which === 'error' ? glErrorCapture : await glCapture({ frames: msg.frames, ms: msg.ms, page: msg.page ?? {} });
+      if (!r) throw new Error('no capture was taken after an error');
+      const bytes = r.bytes.slice();
+      return { result: { bytes, name: r.name, info: r.info }, transfer: [bytes.buffer] };
+    }
     case 'request':
       return { result: m.inspectRequest(msg.index) };
     case 'har': {

@@ -720,3 +720,73 @@ fn opengl_es1_fixed_arrays_in_buffer_objects() {
     );
     assert!(other.gfx.gl.log.is_empty(), "{:?}", other.gfx.gl.log);
 }
+
+/// Ops of a `Recorder` log: (code, argument words).
+fn recorder_ops(rec: &[u8]) -> Vec<(Code, Vec<u32>)> {
+    let u = |p: usize| u32::from_le_bytes(rec[p..p + 4].try_into().unwrap());
+    let (mut v, mut p) = (Vec::new(), 0);
+    while p + 12 <= rec.len() {
+        let (nw, nb, no) = (u(p) as usize, u(p + 4) as usize, u(p + 8) as usize);
+        let words: Vec<u32> = (0..nw).map(|i| u(p + 12 + i * 4)).collect();
+        let mut i = 0;
+        while i < words.len() {
+            let n = (words[i] & 0xffff) as usize;
+            v.push((CODES[(words[i] >> 16) as usize].0, words[i + 1..i + n].to_vec()));
+            i += n;
+        }
+        p += 12 + nw * 4 + nb + no;
+    }
+    assert_eq!(p, rec.len(), "whole batches");
+    v
+}
+
+/// A graphics capture's keyframe (ADR 0070): the snapshot's rebuild (reset,
+/// objects, contents read back now), a present of the scanout, then the
+/// live state the decoder had applied (here the scene's program, its
+/// external texture and the window's framebuffer), so the guest's next
+/// batches replay after it as they ran. The live renderer only reads back:
+/// its applied state and the ops that follow are those it would have had
+/// without the keyframe.
+#[test]
+fn capture_keyframe_rebuilds_then_applies_the_live_state() {
+    let (mut gu, log) = guest();
+    crate::guest::scene(&mut gu);
+    let applied = gu.gfx.gl.applied.clone();
+    assert_ne!(applied.program, 0, "the scene leaves its program bound");
+    let before = log.borrow().batches.len();
+    assert_eq!(gu.gfx.capture_keyframe(0), None, "over the limit: nothing read back");
+    assert_eq!(log.borrow().batches.len(), before);
+    let n_ops = ops(&log).len();
+    let key = gu.gfx.capture_keyframe(usize::MAX).expect("a keyframe");
+    assert_eq!(log.borrow().batches.len(), before + 1, "one live batch, the readbacks");
+    let read = ops(&log).split_off(n_ops);
+    assert!(
+        read.iter()
+            .all(|(c, _)| matches!(c, Code::ReadTexture | Code::ReadTextureLevel | Code::ReadBufferData)),
+        "{read:?}"
+    );
+    assert_eq!(gu.gfx.gl.applied, applied, "the live state is untouched");
+
+    let o = recorder_ops(&key);
+    assert_eq!(o[0].0, Code::ResetAll);
+    let cb7 = gu.gfx.gl.cbs[&7].id;
+    let reset = o.iter().position(|(c, _)| *c == Code::ResetState).expect("the rebuild's end");
+    let present = o.iter().position(|(c, a)| *c == Code::Present && a == &[cb7, 64, 64]).expect("scanout 0");
+    assert!(reset < present);
+    let tail = &o[present + 1..];
+    assert!(tail.iter().any(|(c, a)| *c == Code::UseProgram && a == &[applied.program]), "{tail:?}");
+    assert!(
+        tail.iter()
+            .any(|(c, a)| *c == Code::BindFramebuffer && a[1] == applied.draw_fbo && applied.draw_fbo != 0),
+        "{tail:?}"
+    );
+
+    // The guest goes on with the live renderer, as without the keyframe.
+    let mut s = call(g::glClear, &[V::S(0x4000)]);
+    s.extend(call(g::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    let o = ops(&log);
+    let next: Vec<Code> = o[o.len() - 2..].iter().map(|(c, _)| *c).collect();
+    assert!(next.contains(&Code::Clear), "{next:?}");
+    assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
+}

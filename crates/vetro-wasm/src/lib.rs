@@ -1155,6 +1155,27 @@ pub unsafe extern "C" fn vetro_gl_take_log(vm: *mut Vm) -> usize {
     vm.message.len()
 }
 
+/// The keyframe of a graphics capture (ADR 0070) into the result buffer
+/// (`vetro_result_ptr`): the gfxstream batches, in the `Recorder` format,
+/// that rebuild the renderer's objects with their contents read back now and
+/// then set the state the WebGL context has. Returns its length; 0 without a
+/// renderer or if the contents to read back exceed `max_bytes`. On the
+/// thread that owns the WebGL context, between two slices.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_gl_capture_keyframe(vm: *mut Vm, max_bytes: u64) -> usize {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    let max = usize::try_from(max_bytes).unwrap_or(usize::MAX);
+    let key = vm
+        .with_gpu(|g| {
+            g.renderer_as_mut::<vetro_machine::vetro_gfxstream::Gfxstream>()
+                .and_then(|r| r.capture_keyframe(max))
+        })
+        .flatten()
+        .unwrap_or_default();
+    vm.set_result(key)
+}
+
 /// 1 if scanout `scanout` shows a 3D resource (its pixels are drawn by the
 /// WebGL2 executor, not in `vetro_display_ptr`).
 #[unsafe(no_mangle)]

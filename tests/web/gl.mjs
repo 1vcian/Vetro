@@ -15,7 +15,12 @@
 // 2. With --recording=FILE (a `vetro boot --gpu=gfxstream --gl-record=FILE`
 //    run), the whole guest session is replayed: no op may fail, the frames
 //    are counted and the last one is written to FILE.png.
-// 3. The graphics mode the app chooses (no image needed: the Worker decides
+// 3. Graphics diagnostics (ADR 0070): a capture's keyframe taken in the
+//    middle of a session, followed by the guest's next batches, replays on a
+//    fresh context to the expected window, also wrapped in the gzip capture
+//    file; a failing op is found by the per-batch check and named with its
+//    arguments, once per kind; the cost of the checks is measured.
+// 4. The graphics mode the app chooses (no image needed: the Worker decides
 //    before it fetches the image): `&gpu=webgl` on a Chrome with WebGL2 ->
 //    'webgl'; without `gpu=` -> DEFAULT_GPU (web/node/android.mjs); on a Chrome
 //    without WebGL2 in its Workers (getContext('webgl2') gives null, as
@@ -110,11 +115,12 @@ run(async () => {
           if (first === null) first = { i, want: expected[i], got: last?.[i] };
         }
       }
-      return { renderer, batches, frames, bad, first, log: exec.log, stats: exec.stats, got: last ? Array.from(last) : null };
+      return { renderer, batches, frames, bad, first, log: exec.log, stats: exec.stats, got: last ? Array.from(last) : null, errors: exec.errorReport() };
     })()`);
     console.log(`WebGL2 renderer: ${r.renderer}; ${r.batches} batches, ${r.stats.ops} ops, ${r.frames} frame(s)`);
     if (r.got) writeFileSync(join(out, 'scene.png'), png(64, 64, Uint8Array.from(r.got)));
     check(r.log.length === 0, `executor errors: ${r.log.join('\n')}`);
+    check(r.errors.checks === r.batches && r.errors.kinds.length === 0, `GL error checks on the scene: ${JSON.stringify(r.errors)}`);
     check(r.frames === 1, `expected one presented frame, got ${r.frames}`);
     check(r.bad === 0, `scene differs from the expected image in ${r.bad} bytes (first: ${JSON.stringify(r.first)}); see target/gl/scene.png`);
     console.log('synthetic scene: identical to the expected image (clears, scissor, BGRA buffer as external texture, client-side arrays)');
@@ -183,6 +189,8 @@ run(async () => {
     check(s.bad === 0, `after snapshot and restore the redraw differs in ${s.bad} bytes (first: ${JSON.stringify(s.first)}); see target/gl/snap.png`);
     console.log(`snapshot with GPU resources: ${outs.bytes.length} bytes read back, restored on a fresh WebGL2 context, the guest redraws with its program and textures: identical`);
 
+    await diagnostics(page, out);
+
     if (recording) {
       const name = recording.split('/').pop();
       const rr = await page.eval(`(async () => {
@@ -190,7 +198,10 @@ run(async () => {
         const canvas = new OffscreenCanvas(1280, 800);
         let frames = 0, lastFrame = null;
         const exec = new WebGlExecutor(canvas, (b, w, h) => { frames++; lastFrame?.close(); lastFrame = b; });
-        const bytes = new Uint8Array(await (await fetch('/rec/${name}')).arrayBuffer());
+        // A recording, or a graphics capture (ADR 0070, .vglcap or .vglcap.gz).
+        const { gunzipMaybe, decodeCapture, isCapture } = await import('/app/gl-capture.mjs');
+        const bytes = await gunzipMaybe(new Uint8Array(await (await fetch('/rec/${name}')).arrayBuffer()));
+        const header = isCapture(bytes) ? decodeCapture(bytes).header : null;
         const t0 = performance.now();
         const batches = replayRecording(exec, bytes);
         const ms = performance.now() - t0;
@@ -201,8 +212,14 @@ run(async () => {
           const blob = await c.convertToBlob({ type: 'image/png' });
           png = Array.from(new Uint8Array(await blob.arrayBuffer()));
         }
-        return { batches, frames, ms, log: exec.log, stats: exec.stats, png };
+        return { batches, frames, ms, log: exec.log, stats: exec.stats, png, header, errors: exec.errorReport() };
       })()`);
+      if (rr.header) {
+        const h = rr.header;
+        console.log(`capture ${name}: taken ${h.created} (${h.reason}) on ${h.device?.unmaskedRenderer ?? h.device?.renderer}; ${h.errors?.kinds?.length ?? 0} GL error kind(s) there; sections ${h.sections.map((x) => `${x.name} ${x.bytes} B`).join(', ')}`);
+        for (const k of h.errors?.kinds ?? []) console.log(`  there: ${k.key} ${k.args?.join(' ') ?? ''} (x${k.count})`);
+      }
+      for (const k of rr.errors.kinds) console.log(`  replay: GL error ${k.key} ${k.args.join(' ')} (x${k.count})`);
       console.log(`recording ${name}: ${rr.batches} batches, ${rr.stats.ops} ops, ${rr.frames} frames in ${(rr.ms / 1000).toFixed(1)} s`);
       if (rr.png) writeFileSync(`${recording}.png`, Buffer.from(rr.png));
       for (const l of rr.log.slice(0, 40)) console.log(`  executor: ${l}`);
@@ -214,6 +231,118 @@ run(async () => {
   }
   await graphicsMode(chrome);
 });
+
+/**
+ * Graphics diagnostics (ADR 0070), on the page of the scene tests: the
+ * capture keyframe, the capture file, the GL error checks and their cost.
+ */
+async function diagnostics(page, out) {
+  // Phase A's read-back bytes (the snapshot test above) answer the
+  // keyframe's readbacks; then the same renderer goes on and redraws.
+  execFileSync('cargo', ['run', '-q', '-p', 'vetro-gfxstream', '--example', 'snapshot', '--', 'capture', out, join(out, 'snap-outs.bin')], { cwd: root, stdio: 'inherit' });
+  const c = await page.eval(`(async () => {
+    const { WebGlExecutor, replayRecording } = await import('/app/gl.mjs');
+    const { encodeCapture, decodeCapture, gzip, gunzipMaybe } = await import('/app/gl-capture.mjs');
+    const expected = new Uint8Array(await (await fetch('/data/snap-expected.rgba')).arrayBuffer());
+    const raw = new Uint8Array(await (await fetch('/data/capture.bin')).arrayBuffer());
+    const file = await gzip(encodeCapture({ format: 'vetro-gl-capture', reason: 'test' }, [{ name: 'replay', bytes: raw }, { name: 'history', bytes: new Uint8Array(12) }]));
+    const results = [];
+    for (const bytes of [raw, await gunzipMaybe(file)]) {
+      let frames = 0, last = null;
+      const exec = new WebGlExecutor(new OffscreenCanvas(64, 64), (b) => { frames++; b.close(); });
+      replayRecording(exec, bytes, { onBatch: (o) => { if (o.length) last = o.slice(); } });
+      let bad = 0;
+      for (let i = 0; i < expected.length; i++) if (Math.abs(expected[i] - (last?.[i] ?? -99)) > 2) bad++;
+      results.push({ bad, frames, log: exec.log, kinds: exec.errorReport().kinds.length });
+      exec.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+    const d = decodeCapture(await gunzipMaybe(file));
+    // The executor's side, as in the page: a live executor has run the
+    // keyframe's batches, the capture starts with it and records the
+    // redraw's batches (with what they read back) and the frame it
+    // presents; the file replays to that frame.
+    const { replayCapture } = await import('/app/gl.mjs');
+    const key = new Uint8Array(await (await fetch('/data/capture-key.bin')).arrayBuffer());
+    const live = new WebGlExecutor(new OffscreenCanvas(64, 64), (b) => b.close());
+    let p = 0;
+    const dv = new DataView(raw.buffer);
+    const batches = [];
+    while (p < raw.length) {
+      const nw = dv.getUint32(p, true), nb = dv.getUint32(p + 4, true), no = dv.getUint32(p + 8, true);
+      batches.push({ at: p, words: new Uint32Array(raw.slice(p + 12, p + 12 + nw * 4).buffer), blob: raw.slice(p + 12 + nw * 4, p + 12 + nw * 4 + nb), out: new Uint8Array(no) });
+      p += 12 + nw * 4 + nb + no;
+    }
+    let done = null;
+    for (const b of batches) {
+      if (b.at === key.length) done = live.startCapture(key, { maxFrames: 5 });
+      live.execute(b.words, b.blob, b.out);
+    }
+    live.finishCapture('end');
+    const r = await done;
+    live.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    const whole = new Uint8Array(r.bytes);
+    let q = 0;
+    for (const part of r.parts) { whole.set(part, q); q += part.length; }
+    const sections = [{ name: 'replay', bytes: whole }, { name: 'screen', bytes: r.screen.rgba, width: r.screen.width, height: r.screen.height }];
+    const rc = await replayCapture(await gzip(encodeCapture({ format: 'vetro-gl-capture' }, sections)));
+    const exec = { why: r.why, frames: r.frames, same: whole.length === raw.length, replayFrames: rc.frames, diff: rc.diff, kinds: rc.errors.kinds.length, log: rc.log };
+    return { results, exec, raw: raw.length, file: file.length, sections: d.header.sections.map((x) => x.name + ':' + x.bytes) };
+  })()`);
+  for (const [i, r] of c.results.entries()) {
+    const what = i ? 'the gzip capture file' : 'the keyframe and the batches after it';
+    check(r.log.length === 0 && r.kinds === 0, `capture replay (${what}): executor errors ${r.log.join('; ')}, ${r.kinds} GL error kinds`);
+    check(r.frames >= 2, `capture replay (${what}): ${r.frames} frames, expected the keyframe's present and the redraw's`);
+    check(r.bad === 0, `capture replay (${what}) differs from the expected window in ${r.bad} bytes`);
+  }
+  check(c.sections.join() === `replay:${c.raw},history:12`, `capture sections: ${c.sections}`);
+  const x = c.exec;
+  check(x.why === 'end' && x.frames === 1 && x.same, `executor capture: stopped by ${x.why} after ${x.frames} frames, as long as the recording: ${x.same}`);
+  check(x.diff?.size && x.diff.pixels === 0 && x.replayFrames === 2 && x.kinds === 0 && x.log.length === 0,
+    `replayCapture against the live frame: ${JSON.stringify(x)}`);
+  console.log(`graphics capture: a keyframe in the middle of the session (${c.raw} bytes with the redraw, ${c.file} gzip) replays on a fresh context to the expected window; ` +
+    'recorded by the executor with its last frame, the file replays to that frame');
+
+  // GL errors: a batch whose second op fails (glEnable of an invalid
+  // capability: INVALID_ENUM), drawn three times, then one that fails once.
+  const e = await page.eval(`(async () => {
+    const { WebGlExecutor } = await import('/app/gl.mjs');
+    const O = await import('/app/gl-ops.mjs');
+    const exec = new WebGlExecutor(new OffscreenCanvas(16, 16), (b) => b.close());
+    const f = (x) => new Uint32Array(new Float32Array([x]).buffer)[0];
+    const bad = new Uint32Array([(O.ClearColor << 16) | 5, f(0), f(0), f(0), f(1), (O.Enable << 16) | 2, 0x1234, (O.Disable << 16) | 2, 0x0BE2]);
+    const good = new Uint32Array([(O.ClearColor << 16) | 5, f(0), f(0), f(0), f(1)]);
+    const none = new Uint8Array();
+    for (let k = 0; k < 3; k++) exec.execute(bad, none, none);
+    const one = exec.errorReport();
+    const errorBatch = exec.diag.errorBatch?.batch ?? null;
+    // An error that does not come back: named by batch only, after the probe.
+    const other = new WebGlExecutor(new OffscreenCanvas(16, 16), (b) => b.close());
+    other.execute(bad, none, none);
+    for (let k = 0; k < 64; k++) other.execute(good, none, none);
+    const two = other.errorReport();
+    // Cost: the same batches with and without the check, alternated.
+    const bench = (exec, every) => {
+      exec.diag.checkEvery = every;
+      const t0 = performance.now();
+      for (let k = 0; k < 2000; k++) exec.execute(good, none, none);
+      return performance.now() - t0;
+    };
+    const fresh = new WebGlExecutor(new OffscreenCanvas(16, 16), (b) => b.close());
+    let on = 0, off = 0;
+    for (let r = 0; r < 5; r++) { off += bench(fresh, 0); on += bench(fresh, 1); }
+    for (const x of [exec, other, fresh]) x.gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return { one, two, errorBatch, perBatchUs: (on - off) / 10000 * 1000, checkUs: fresh.diag.checkMs / fresh.diag.checks * 1000 };
+  })()`);
+  const k = e.one.kinds;
+  check(k.length === 1 && k[0].key === 'Enable INVALID_ENUM' && k[0].args.join() === '0x1234', `the failing op is named: ${JSON.stringify(e.one)}`);
+  check(e.one.batchErrors === 2 && e.one.probes === 1 && e.one.version === 1 && e.errorBatch === 1,
+    `one report per kind, the other batches counted: ${JSON.stringify(e.one)}, error batch ${e.errorBatch}`);
+  const k2 = e.two.kinds;
+  check(k2.length === 1 && k2[0].key === 'batch INVALID_ENUM' && k2[0].note, `an error that does not come back: ${JSON.stringify(e.two)}`);
+  console.log(`GL errors: '${k[0].key}' named with its arguments (${k[0].args.join(' ')}) after the batch check, reported once; ` +
+    `an error that does not recur is reported by batch; one getError per batch costs ${e.checkUs.toFixed(1)} us ` +
+    `(with against without: ${e.perBatchUs.toFixed(1)} us per batch)`);
+}
 
 /**
  * The mode the app's Worker reports for the AOSP image, in a Chrome with or

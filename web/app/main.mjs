@@ -68,7 +68,7 @@ import { stepToward, wheelBeginsDrag, wheelScale } from './wheel.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
-import { AnalysisPanels } from './analysis.mjs';
+import { AnalysisPanels, download } from './analysis.mjs';
 import { ANDROID_MACHINE, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
@@ -780,8 +780,75 @@ async function installApk(bytes, name = 'app.apk') {
   }
 }
 
+// ---- Graphics diagnostics (ADR 0070) ------------------------------------------
+
+/** Error kinds already announced (once each, a few in the status bar). */
+const glAnnounced = new Set();
+const mib1 = (n) => `${(n / 2 ** 20).toFixed(1)} MiB`;
+
+/** The WebGL executor's error report: in vetroState, the console and Tools; new kinds announced once. */
+function onGlErrors(errors, ring) {
+  vetroState.gpu.errors = errors;
+  vetroState.gpu.ring = ring;
+  for (const k of errors.kinds) {
+    if (glAnnounced.has(k.key)) continue;
+    glAnnounced.add(k.key);
+    const what = k.op ? `${k.error} in ${k.op}(${k.args.join(', ')})` : `${k.error}${k.note ? ` (${k.note})` : ''}`;
+    console.warn(`vetro-gl: GL error ${what}, batch ${k.firstBatch}, frame ${k.frame}`);
+    if (glAnnounced.size <= 3) setStatus(`graphics: GL error ${k.op ? `${k.error} in ${k.op}` : k.error}; Tools > Capture graphics saves a file for a bug report`);
+  }
+  const n = errors.kinds.length;
+  $('gl-diag').textContent = errors.checkEvery || errors.everyOp
+    ? (n ? `GL errors: ${n} kind${n > 1 ? 's' : ''} (${errors.kinds.slice(0, 3).map((k) => k.key).join('; ')}${n > 3 ? '; …' : ''})` : 'no GL errors')
+    : '';
+}
+
+/** The capture taken after the first GL error: offered for download. */
+function onGlAutoCapture(msg) {
+  vetroState.gpu = { ...(vetroState.gpu ?? {}), errorCapture: msg.error ? { error: msg.error } : { name: msg.name, info: msg.info } };
+  if (msg.error) {
+    console.warn(`vetro-gl: no capture after the error: ${msg.error}`);
+    return;
+  }
+  $('gl-error-capture').hidden = false;
+  $('gl-error-capture').title = `Captured after the first GL error: ${mib1(msg.info.size)}, ${msg.info.frames} frame(s)`;
+}
+
+/**
+ * A graphics capture (web/app/gl-capture.mjs): `which` 'new' takes one now,
+ * 'error' the one taken after the first GL error. Downloads it if
+ * `save`; returns { name, info, bytes? }.
+ */
+async function glCapture({ which = 'new', frames = 3, ms = 3000, save = true, bytes = false } = {}) {
+  const page = { profile: form.elements.profile?.value ?? null, url: location.href, devicePixelRatio: window.devicePixelRatio };
+  const r = await panels.call('gl-capture', { which, frames, ms, page });
+  const g = (vetroState.gpu ??= {});
+  g.captures = [...(g.captures ?? []), { name: r.name, ...r.info }];
+  if (save) download(r.bytes, r.name, 'application/gzip');
+  return { name: r.name, info: r.info, ...(bytes ? { bytes: r.bytes } : {}) };
+}
+
+for (const [id, which] of [['gl-capture', 'new'], ['gl-error-capture', 'error']]) {
+  $(id).addEventListener('click', async () => {
+    const b = $(id);
+    b.disabled = true;
+    setStatus(which === 'new' ? 'graphics capture: recording the next frames…' : 'graphics capture: downloading');
+    try {
+      const r = await glCapture({ which });
+      setStatus(`graphics capture ${r.name}: ${mib1(r.info.size)}, ${r.info.frames} frame(s), ${r.info.errors} GL error kind(s); attach it to the bug report`);
+    } catch (e) {
+      setStatus(`graphics capture failed: ${e.message ?? e}`);
+    } finally {
+      b.disabled = false;
+    }
+  });
+}
+
 window.vetroAndroid = {
   state: () => androidState,
+  /** Graphics capture (ADR 0070): see glCapture; tools pass { save: false, bytes: true }. */
+  glCapture,
+  glErrors: () => vetroState.gpu?.errors ?? null,
   install: installApk,
   shell: (cmd) => adbRequest('shell', { cmd }),
   devices: () => adbRequest('devices'),
@@ -1016,6 +1083,10 @@ async function start() {
     // counters of region calls, chains and exits, without the per-step class
     // profile (ADR 0049: that one costs ~15% of the Worker).
     jitCount: q.get('jitcount') === '1',
+    // Graphics diagnostics (ADR 0070): GL error checks, the ring of recent
+    // batches and the capture after the first error; ?gldiag=0 turns them
+    // off, ?gldiag=ops checks after every op (slow: for developers).
+    glDiag: q.get('gldiag') ?? '1',
     // Measurement knobs (tools/aosp/live-path.mjs, ADR 0041): entries before
     // a block is compiled, blocks per module, MiB of live JIT modules.
     // A fixed guest CPU speed (ADR 0051; 1 = the reference 100 MHz) instead
@@ -1125,12 +1196,17 @@ async function start() {
         break;
       case 'gpu':
         vetroState.gpu = { ...(vetroState.gpu ?? {}), mode: msg.mode, why: msg.why ?? null };
+        $('gl-capture').hidden = msg.mode !== 'webgl';
         if (msg.mode !== 'webgl') setStatus(`accelerated graphics unavailable (${msg.why}): using SwiftShader`);
         break;
       case 'gl':
         vetroState.gpu = { ...(vetroState.gpu ?? {}), stats: msg.stats, executor: msg.executor };
         for (const l of msg.log) console.warn(`vetro-gl: ${l}`);
         (vetroState.gpu.log ??= []).push(...msg.log.slice(0, Math.max(0, 500 - vetroState.gpu.log.length)));
+        if (msg.errors) onGlErrors(msg.errors, msg.ring);
+        break;
+      case 'gl-capture':
+        onGlAutoCapture(msg);
         break;
       case 'cursor':
         onCursor(msg);

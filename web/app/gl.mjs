@@ -9,8 +9,37 @@
 // Everything the guest can query was answered by the decoder; the only
 // results that come from here are the readbacks (ReadPixels, ReadTexture,
 // GetBufferSubData, GetQueryResult).
+//
+// Diagnostics (ADR 0070): GLES failures set an error flag instead of
+// throwing. One getError() per batch finds them (the flags stay set until
+// read, so a check every `checkEvery` batches still sees them); a batch that
+// reports one turns on, for the next batches, a check after every op, which
+// names the first failing op and its arguments (the guest redraws the same
+// way, so the error comes back). Each kind (op and error) is reported once,
+// with a count. The last batches are kept in a ring and a capture records a
+// keyframe and what follows, for a file that replays outside the page.
 
 import * as O from './gl-ops.mjs';
+import { BatchRing, copyBatch, decodeCapture, gunzipMaybe, isCapture } from './gl-capture.mjs';
+
+/** Op names by code (gl-ops.mjs). */
+export const OP_NAMES = Object.entries(O).reduce((a, [k, v]) => { if (typeof v === 'number') a[v] = k; return a; }, []);
+
+/** WebGL error names. */
+export const GL_ERROR_NAMES = {
+  0x0500: 'INVALID_ENUM', 0x0501: 'INVALID_VALUE', 0x0502: 'INVALID_OPERATION', 0x0505: 'OUT_OF_MEMORY',
+  0x0506: 'INVALID_FRAMEBUFFER_OPERATION', 0x9242: 'CONTEXT_LOST_WEBGL',
+};
+const errorName = (e) => GL_ERROR_NAMES[e] ?? `0x${e.toString(16)}`;
+
+/** Batches checked op by op after a batch reports an error. */
+const PROBE_BATCHES = 64;
+/** Wall time between two probes (an error that comes back every frame is named once, then counted per batch). */
+const PROBE_INTERVAL_MS = 10_000;
+/** Kinds of error kept. */
+const MAX_KINDS = 64;
+/** Bytes of the first failing batch kept for the capture. */
+const MAX_ERROR_BATCH = 4 << 20;
 
 const KIND = ['texture', 'buffer', 'framebuffer', 'renderbuffer', 'shader', 'program', 'vertexArray', 'sampler', 'query', 'transformFeedback'];
 
@@ -87,6 +116,15 @@ export class WebGlExecutor {
     this.elementBuffers = new Map();
     this.stats = { batches: 0, ops: 0, frames: 0, errors: 0 };
     this.log = [];
+    /** GL errors (ADR 0070): `checkEvery` 0 turns the checks off; `everyOp` checks after every op. */
+    this.diag = {
+      checkEvery: 1, everyOp: false, checks: 0, checkMs: 0, ringMs: 0, batchErrors: 0, probes: 0, probeLeft: 0, probeAt: -Infinity,
+      probeNamed: false, pending: null, kinds: new Map(), contextLost: false, version: 0, errorBatch: null,
+    };
+    /** The last batches (BatchRing), or null. */
+    this.ring = null;
+    /** A capture in progress: { parts, bytes, batches, frames, maxFrames, maxBytes, done }. */
+    this.capture = null;
     const vs = this.#compile(gl.VERTEX_SHADER, BLIT_VS);
     const fs = this.#compile(gl.FRAGMENT_SHADER, BLIT_FS);
     this.blit = gl.createProgram();
@@ -158,6 +196,8 @@ export class WebGlExecutor {
     const text = (off, len) => new TextDecoder().decode(bytes(off, len).slice());
     let o = 0;
     this.stats.batches++;
+    const d = this.diag;
+    const probe = d.everyOp || d.probeLeft > 0;
     for (let i = 0; i < w.length;) {
       const h = w[i], code = h >>> 16, n = h & 0xffff, a = i + 1;
       if (n === 0) break;
@@ -488,10 +528,163 @@ export class WebGlExecutor {
           default: this.#warn(`unknown op ${code}`);
         }
       } catch (e) {
-        this.#warn(`op ${code}: ${e.message}`);
+        this.#warn(`op ${OP_NAMES[code] ?? code}: ${e.message}`);
+      }
+      if (probe) {
+        const e = gl.getError();
+        if (e) this.#opError(e, code, w.subarray(a, i + n));
       }
       i += n;
     }
+    this.#afterBatch(w, blob, out, probe);
+  }
+
+  /** The batch's error check, then the ring and the capture. */
+  #afterBatch(w, blob, out, probed) {
+    const d = this.diag;
+    if (probed) {
+      if (!d.everyOp && --d.probeLeft === 0) this.#probeEnded();
+      else if (!d.everyOp && d.probeNamed) { d.probeLeft = 0; this.#probeEnded(); }
+    } else if (d.checkEvery && !d.contextLost && this.stats.batches % d.checkEvery === 0) {
+      const t0 = performance.now();
+      const e = this.gl.getError();
+      d.checks++;
+      d.checkMs += performance.now() - t0;
+      if (e) this.#batchError(e, w, blob, out);
+    }
+    if (this.ring) {
+      const t0 = performance.now();
+      this.ring.push(w, blob, out, t0);
+      d.ringMs += performance.now() - t0;
+    }
+    const c = this.capture;
+    if (c && !c.done) {
+      const b = copyBatch(w, blob, out);
+      c.parts.push(b);
+      c.bytes += b.byteLength;
+      c.batches++;
+      if (c.frames >= c.maxFrames || c.bytes >= c.maxBytes) this.#captureDone(c.frames >= c.maxFrames ? 'frames' : 'bytes');
+    }
+  }
+
+  /** A batch left error flags set: read them all, then name the op in the next batches. */
+  #batchError(first, w, blob, out) {
+    const d = this.diag;
+    const errors = [first];
+    for (let k = 0, e; k < 8 && (e = this.gl.getError()); k++) errors.push(e);
+    if (errors.includes(0x9242) || this.gl.isContextLost()) {
+      d.contextLost = true;
+      this.#kind('context lost', { op: null, error: 'CONTEXT_LOST_WEBGL', args: [] });
+      return;
+    }
+    d.batchErrors++;
+    if (!d.errorBatch) {
+      const len = 12 + w.byteLength + blob.byteLength + out.byteLength;
+      if (len <= MAX_ERROR_BATCH) d.errorBatch = { batch: this.stats.batches, errors: errors.map(errorName), bytes: copyBatch(w, blob, out) };
+    }
+    d.pending ??= { errors: errors.map(errorName), batch: this.stats.batches, at: performance.now() };
+    const now = performance.now();
+    if (now - d.probeAt >= PROBE_INTERVAL_MS) {
+      d.probeAt = now;
+      d.probes++;
+      d.probeLeft = PROBE_BATCHES;
+      d.probeNamed = false;
+    }
+  }
+
+  /** Op `code` (arguments `args`) left error `e` while probing. */
+  #opError(e, code, args) {
+    const d = this.diag;
+    for (let k = 0; k < 8 && this.gl.getError(); k++);
+    if (e === 0x9242) {
+      d.contextLost = true;
+      this.#kind('context lost', { op: null, error: 'CONTEXT_LOST_WEBGL', args: [] });
+      return;
+    }
+    const op = OP_NAMES[code] ?? `op${code}`;
+    d.probeNamed = true;
+    d.pending = null;
+    this.#kind(`${op} ${errorName(e)}`, { op, error: errorName(e), args: Array.from(args.subarray(0, 16), (x) => `0x${x.toString(16)}`) });
+  }
+
+  /** A probe found nothing: the error did not come back while it was on. */
+  #probeEnded() {
+    const d = this.diag;
+    if (d.pending && !d.probeNamed) {
+      this.#kind(`batch ${d.pending.errors.join('+')}`, { op: null, error: d.pending.errors.join('+'), args: [], note: 'op not identified: the error did not come back while every op was checked' });
+    }
+    d.pending = null;
+  }
+
+  /** Counts an error kind; a new one is reported (`diag.version` changes). */
+  #kind(key, info) {
+    const d = this.diag;
+    const k = d.kinds.get(key);
+    if (k) {
+      k.count++;
+      k.lastBatch = this.stats.batches;
+      return;
+    }
+    if (d.kinds.size >= MAX_KINDS) return;
+    d.kinds.set(key, { key, ...info, count: 1, firstBatch: this.stats.batches, lastBatch: this.stats.batches, frame: this.stats.frames, at: performance.now() });
+    d.version++;
+  }
+
+  /** The error report (JSON-able): checks, their cost, the kinds. */
+  errorReport() {
+    const d = this.diag;
+    return {
+      checkEvery: d.checkEvery, everyOp: d.everyOp, checks: d.checks, checkMs: +d.checkMs.toFixed(3), ringMs: +d.ringMs.toFixed(3),
+      batchErrors: d.batchErrors, probes: d.probes, contextLost: d.contextLost, version: d.version,
+      kinds: [...d.kinds.values()],
+    };
+  }
+
+  /**
+   * Starts a capture after `keyframe` (Recorder batches from
+   * `Machine.glCaptureKeyframe`): the next batches are appended until
+   * `maxFrames` presents or `maxBytes`; `finish()` (or those limits) ends it.
+   * Returns a Promise of { parts, bytes, batches, frames, screen, why }
+   * (`screen`: the last frame presented, RGBA rows from the top, or null).
+   */
+  startCapture(keyframe, { maxFrames = 3, maxBytes = 128 << 20 } = {}) {
+    if (this.capture && !this.capture.done) this.#captureDone('replaced');
+    let resolve;
+    const done = new Promise((r) => { resolve = r; });
+    this.capture = { parts: [keyframe], bytes: keyframe.byteLength, keyframeBytes: keyframe.byteLength, batches: 0, frames: 0, startFrames: this.stats.frames, maxFrames, maxBytes, done: false, resolve };
+    return done;
+  }
+
+  /** Ends the capture in progress (`why`: what stopped it). */
+  finishCapture(why = 'time') {
+    if (this.capture && !this.capture.done) this.#captureDone(why);
+  }
+
+  #captureDone(why) {
+    const c = this.capture;
+    c.done = true;
+    this.capture = null;
+    c.resolve({ parts: c.parts, bytes: c.bytes, keyframeBytes: c.keyframeBytes, batches: c.batches, frames: c.frames, screen: c.screen ?? null, why });
+  }
+
+  /** What a bug report needs to know about this context: names, limits, extensions. */
+  deviceInfo() {
+    const gl = this.gl;
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const p = (k) => { const v = gl.getParameter(k); return v && typeof v === 'object' ? Array.from(v) : v; };
+    const limits = {};
+    for (const k of ['MAX_TEXTURE_SIZE', 'MAX_RENDERBUFFER_SIZE', 'MAX_CUBE_MAP_TEXTURE_SIZE', 'MAX_3D_TEXTURE_SIZE',
+      'MAX_ARRAY_TEXTURE_LAYERS', 'MAX_VERTEX_ATTRIBS', 'MAX_TEXTURE_IMAGE_UNITS', 'MAX_VERTEX_TEXTURE_IMAGE_UNITS',
+      'MAX_COMBINED_TEXTURE_IMAGE_UNITS', 'MAX_DRAW_BUFFERS', 'MAX_COLOR_ATTACHMENTS', 'MAX_SAMPLES',
+      'MAX_VERTEX_UNIFORM_VECTORS', 'MAX_FRAGMENT_UNIFORM_VECTORS', 'MAX_VARYING_VECTORS', 'MAX_UNIFORM_BLOCK_SIZE',
+      'MAX_UNIFORM_BUFFER_BINDINGS', 'MAX_VIEWPORT_DIMS', 'ALIASED_POINT_SIZE_RANGE', 'ALIASED_LINE_WIDTH_RANGE']) {
+      limits[k] = p(gl[k]);
+    }
+    return {
+      vendor: p(gl.VENDOR), renderer: p(gl.RENDERER), version: p(gl.VERSION), glsl: p(gl.SHADING_LANGUAGE_VERSION),
+      unmaskedVendor: dbg ? p(dbg.UNMASKED_VENDOR_WEBGL) : null, unmaskedRenderer: dbg ? p(dbg.UNMASKED_RENDERER_WEBGL) : null,
+      limits, belowProfile: WebGlExecutor.check(gl), extensions: gl.getSupportedExtensions() ?? [],
+    };
   }
 
   /** Deletes every object and resets the context (before a snapshot restore). */
@@ -750,6 +943,32 @@ export class WebGlExecutor {
     gl.colorMask(...mask);
   }
 
+  /**
+   * The canvas just drawn, as RGBA rows from the top (a capture keeps its
+   * last frame, to compare with the replay's): read before the transfer.
+   */
+  #readCanvas(width, height) {
+    const gl = this.gl;
+    const fb = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const pbo = gl.getParameter(gl.PIXEL_PACK_BUFFER_BINDING);
+    const keys = [GL.PACK_ALIGNMENT, GL.PACK_ROW_LENGTH, GL.PACK_SKIP_ROWS, GL.PACK_SKIP_PIXELS];
+    const saved = keys.map((k) => gl.getParameter(k));
+    gl.bindFramebuffer(GL.READ_FRAMEBUFFER, null);
+    if (pbo) gl.bindBuffer(GL.PIXEL_PACK_BUFFER, null);
+    gl.pixelStorei(GL.PACK_ALIGNMENT, 1);
+    for (const k of keys.slice(1)) gl.pixelStorei(k, 0);
+    const px = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, GL.RGBA, GL.UNSIGNED_BYTE, px);
+    keys.forEach((k, i) => gl.pixelStorei(k, saved[i]));
+    if (pbo) gl.bindBuffer(GL.PIXEL_PACK_BUFFER, pbo);
+    gl.bindFramebuffer(GL.READ_FRAMEBUFFER, fb);
+    // GL's rows are bottom first.
+    const rgba = new Uint8Array(px.length);
+    const row = width * 4;
+    for (let y = 0; y < height; y++) rgba.set(px.subarray((height - 1 - y) * row, (height - y) * row), y * row);
+    return { width, height, rgba };
+  }
+
   /** Draws texture `tex` on the canvas (texture row 0 at the top: Android's
    * buffer order) and hands the frame to the page. */
   #present(tex, width, height) {
@@ -789,6 +1008,11 @@ export class WebGlExecutor {
     gl.viewport(...s.viewport);
     gl.bindFramebuffer(GL.DRAW_FRAMEBUFFER, s.draw);
     this.stats.frames++;
+    if (this.capture) {
+      this.capture.frames++;
+      this.capture.screen = this.#readCanvas(width, height);
+    }
+    if (this.keepLastFrame) this.lastFrame = this.#readCanvas(width, height);
     const bitmap = this.canvas.transferToImageBitmap();
     this.onFrame?.(bitmap, width, height);
   }
@@ -797,10 +1021,13 @@ export class WebGlExecutor {
 /**
  * Replays a recording of `vetro boot --gpu=gfxstream --gl-record=FILE`
  * (crates/vetro-gfxstream/src/exec.rs, `Recorder`): per batch u32 words,
- * u32 blob bytes, u32 out bytes, then the three parts. Calls `onFrame` for
- * every presented frame.
+ * u32 blob bytes, u32 out bytes, then the three parts; or of a graphics
+ * capture (gl-capture.mjs, uncompressed): its `replay` section. Calls
+ * `onBatch` with each batch's read results.
  */
 export function replayRecording(executor, bytes, { maxBatches = Infinity, onBatch = null } = {}) {
+  // A capture file (gl-capture.mjs, uncompressed): its `replay` section.
+  if (isCapture(bytes)) bytes = decodeCapture(bytes).sections.get('replay') ?? new Uint8Array();
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let p = 0, batches = 0;
   while (p + 12 <= bytes.byteLength && batches < maxBatches) {
@@ -817,4 +1044,37 @@ export function replayRecording(executor, bytes, { maxBatches = Infinity, onBatc
     batches++;
   }
   return batches;
+}
+
+/**
+ * Replays a graphics capture file (gl-capture.mjs, gzip or not) on a new
+ * WebGL2 context and compares its last frame with the one the page showed
+ * (`screen` section): { header, batches, frames, log, errors, last, diff }
+ * (`diff`: pixels with a channel more than 2 apart, of `total`; null
+ * without a `screen`).
+ */
+export async function replayCapture(file) {
+  const { header, sections } = decodeCapture(await gunzipMaybe(file));
+  const exec = new WebGlExecutor(new OffscreenCanvas(1, 1), (b) => b.close());
+  exec.keepLastFrame = true;
+  try {
+    const batches = replayRecording(exec, sections.get('replay') ?? new Uint8Array());
+    const last = exec.lastFrame ?? null;
+    const screen = sections.get('screen');
+    const want = header.sections.find((x) => x.name === 'screen');
+    let diff = null;
+    if (screen && last) {
+      diff = { pixels: 0, total: want.width * want.height, size: last.width === want.width && last.height === want.height };
+      if (diff.size) {
+        for (let i = 0; i < screen.length; i += 4) {
+          for (let k = 0; k < 3; k++) {
+            if (Math.abs(screen[i + k] - last.rgba[i + k]) > 2) { diff.pixels++; break; }
+          }
+        }
+      }
+    }
+    return { header, batches, frames: exec.stats.frames, log: exec.log, errors: exec.errorReport(), last, diff };
+  } finally {
+    exec.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
 }
