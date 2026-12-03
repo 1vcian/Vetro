@@ -206,7 +206,16 @@ jobs:
           notice() { echo "::notice title=$1::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"; }
           node tools/aosp/live-summary.mjs "$f" actions | notice "live path (${{ matrix.name }})"
           node tools/aosp/live-summary.mjs "$f" profiles | notice "live path profiles (${{ matrix.name }})"
-          node tools/aosp/live-summary.mjs "$f" guest | notice "live path guest (${{ matrix.name }})"
+      # The guest's CPU per process and its log (--guest-phases): longer than
+      # one notice (4096 characters), so in parts; at most 10 notices a step.
+      - if: always()
+        run: |
+          f=target/aosp/live/measurements-first.json
+          [ -f "$f" ] || exit 0
+          notices() { awk -v t="$1" 'function flush() { if (buf != "" && n < 5) printf "::notice title=%s %d::%s\n", t, ++n, buf; buf = "" }
+            { gsub(/\r/, ""); gsub(/%/, "%25"); line = $0 "%0A"; if (length(buf) + length(line) > 3900) flush(); buf = buf line } END { flush() }'; }
+          node tools/aosp/live-summary.mjs "$f" guest | notices "live path guest (${{ matrix.name }})"
+          node tools/aosp/live-summary.mjs "$f" guestlog | notices "live path guest log (${{ matrix.name }})"
       - if: always()
         uses: actions/upload-artifact@v6
         with:
