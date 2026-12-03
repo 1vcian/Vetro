@@ -8,8 +8,8 @@
 //                            [--parallel] [--interp] [--jobs K]
 //
 // --jobs defaults to the core count. Prints one line per workload
-// (`SMP-BENCH {...}` JSON: wall seconds for 1 and K jobs, guest
-// instructions, MIPS, throughput = K * t1 / tK) and a summary.
+// (`SMP-BENCH {...}` JSON: wall seconds for 1 and K jobs, MIPS, throughput
+// = K * t1 / tK, pace = guest seconds per wall second) and a summary.
 // Needs target/guest-kernel (tools/guest-kernel/build.sh) and, with
 // --parallel, the threads build (tools/wasm-threads.sh).
 
@@ -67,11 +67,13 @@ at = until(PROMPT, at - 1); // settle
 function timed(cmd, k) {
   const line = k === 1 ? `${cmd}; echo SMP-DONE-$((40+2))\n` : `for j in $(seq ${k}); do ( ${cmd} ) & done; wait; echo SMP-DONE-$((40+2))\n`;
   const s0 = m.steps;
+  const g0 = m.guestNs;
   const t = performance.now();
   m.consoleWrite(line);
   at = until('SMP-DONE-42', at);
   at = until(PROMPT, at);
-  return { s: (performance.now() - t) / 1000, steps: Number(m.steps - s0) };
+  const s = (performance.now() - t) / 1000;
+  return { s, steps: Number(m.steps - s0), guest: Number(m.guestNs - g0) / 1e9 };
 }
 
 const results = [];
@@ -88,6 +90,9 @@ for (const [name, cmd] of WORKLOADS) {
     mips1: +(one.steps / one.s / 1e6).toFixed(1),
     mipsK: +(many.steps / many.s / 1e6).toFixed(1),
     throughput: +((jobs * one.s) / many.s).toFixed(2),
+    // Guest seconds per wall second (the guest's clock against the host's).
+    pace1: +(one.guest / one.s).toFixed(3),
+    paceK: +(many.guest / many.s).toFixed(3),
   };
   results.push(r);
   console.log(`SMP-BENCH ${JSON.stringify(r)}`);

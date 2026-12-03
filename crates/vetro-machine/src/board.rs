@@ -1310,6 +1310,9 @@ impl<'a> Env<'a> {
     fn settle_clock(&mut self) {
         if let Some(l) = self.lazy.as_mut() {
             let d = core::mem::take(l.pending);
+            // One for one here; the core adds the waiting cores' share of
+            // them at its next flush (`machine::parallel`).
+            *l.unscaled += d;
             let c = if d > 0 {
                 l.clock.fetch_add(d, Ordering::SeqCst) + d
             } else {
@@ -1324,6 +1327,8 @@ impl<'a> Env<'a> {
 pub(crate) struct LazyClock<'a> {
     pub clock: &'a AtomicU64,
     pub pending: &'a mut u64,
+    /// Steps added one for one (their share is added later).
+    pub unscaled: &'a mut u64,
     /// The machine's cores (CNTPCT is the counter of `clock / div`).
     pub div: u64,
     /// Steps to CNTPCT.
