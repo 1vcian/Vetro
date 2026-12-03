@@ -197,6 +197,8 @@ node tests/web/browser-smp.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 node tests/web/browser-retired.mjs
+echo "==> cross-origin isolation without server headers (coi-serviceworker, ADR 0042)"
+node tests/web/browser-isolation.mjs
 
 echo "==> the app online through the gateway in Chrome (ADR 0048)"
 node tests/web/browser-online.mjs

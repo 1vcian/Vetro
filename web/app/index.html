@@ -16,7 +16,10 @@
        asked for (?threads=1, ?cpus=2|4|auto): the service worker adds the
        headers, at the cost of one reload on the first visit. -->
   <script src="isolation.js"></script>
-  <script src="vendor/coi-serviceworker.js"></script>
+  <!-- In app/, not vendor/: a service worker controls only the pages under
+       its own folder (from vendor/ the page was never controlled, so never
+       isolated, and asking for cores reloaded it in vain). -->
+  <script src="coi-serviceworker.js"></script>
   <script type="module" src="start.mjs"></script>
 </head>
 <body>
