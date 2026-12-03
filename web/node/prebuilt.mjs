@@ -230,7 +230,8 @@ export async function findPrebuiltIn(bases, key, opts = {}) {
     if (found.info) return { base, ...found };
     reasons.push(found.missing);
   }
-  return { missing: reasons.join('; ') };
+  // The same reason from several folders is said once.
+  return { missing: [...new Set(reasons)].join('; ') };
 }
 
 /**

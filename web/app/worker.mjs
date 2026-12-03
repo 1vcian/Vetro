@@ -123,7 +123,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, ScanoutReads, SETUP_PROP, setupMark, tuningCommand } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -818,6 +818,7 @@ async function start(c) {
     }
     times.total = performance.now() - t0;
     post({ type: 'restored', steps: Number(m.steps), size: restored.size, times, savedAt: restored.meta.savedAt, console: tail, prebuilt: restored.prebuilt, app: restored.meta.app ?? null,
+      apps: Array.isArray(restored.meta.apps) ? restored.meta.apps : null,
       progress: android?.progress.events ?? null, memory: m.memoryBytes }, [tail.buffer]);
   } else if (android) {
     if (prebuilt) status('the prebuilt snapshot could not be restored: cold boot');
@@ -840,7 +841,7 @@ async function start(c) {
   if (c.jit && c.jitHot && restored && store) {
     // ADR 0064 (`?jithint=1` or `=URL`): a prebuilt snapshot without a hint
     // of its own here gets the one published next to it, kept in OPFS.
-    const { hot, from } = await jitHintForRestore({ store, key: phoneKey, prebuilt: !!(android && restored.meta.prebuilt && c.jitPrebuiltHint), url: prebuiltHintUrl(), pending: prebuiltHint });
+    const { hot, from } = await jitHintForRestore({ store, key: phoneKey, prebuilt: !!(android && restored.meta.prebuilt && wantsPrebuiltHint(c)), url: prebuiltHintUrl(), pending: prebuiltHint });
     if (hot) m.jitSeed(hot);
     jitHint.seeded = hot ? hot.length / JIT_HINT_ENTRY : 0;
     jitHint.from = from;
@@ -992,7 +993,7 @@ async function fetchPrebuilt(times, found) {
   const { base, info } = found;
   ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   // ADR 0064 (`?jithint=`): its JIT hint, fetched while the snapshot downloads.
-  if (cfg.jit && cfg.jitHot && cfg.jitPrebuiltHint) prebuiltHint = fetchJitHint(prebuiltHintUrl());
+  if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
   const target = await store.downloadTarget(phoneKey);
   const resumed = target.resume?.sha256 === info.sha256 ? target.resume.verified * PREBUILT_CHUNK : 0;
   post({ type: 'prebuilt', state: 'downloading', size: info.size, resumedFrom: resumed, key: snapKey });
@@ -1019,6 +1020,18 @@ async function fetchPrebuilt(times, found) {
     post({ type: 'prebuilt', state: 'failed', error: String(e.message ?? e) });
     throw Object.assign(new Error(`downloading the prebuilt snapshot failed (${e.message ?? e}): reload the page to resume the download, or choose a cold boot`), { prebuilt: true });
   }
+}
+
+/**
+ * Whether a prebuilt snapshot's published JIT hint is asked for (ADR 0064):
+ * with `?jithint=` on (the default) and one core. The ready-made phones with
+ * more cores are made with the cores in their own Workers, where no hint is
+ * read, so none is published next to them (a request would be a 404); a
+ * `?jithint=URL` is always fetched (measurements).
+ */
+function wantsPrebuiltHint(c) {
+  if (typeof c.jitPrebuiltHint === 'string') return true;
+  return !!c.jitPrebuiltHint && (c.cpus ?? 1) <= 1;
 }
 
 /** Where the prebuilt snapshot's JIT hint is: next to it, or `?jithint=URL` (measurements). */
@@ -1125,7 +1138,7 @@ function androidTick() {
       // and expiring server sessions must instead use the visitor's time.
       // In the same shell, the guest tuning once (ADR 0070). Nothing waits
       // for either (adb is ready meanwhile).
-      adb.shell(`su 0 date -u @${Math.floor(Date.now() / 1000)}; ${tuningCommand()}`).catch(() => {});
+      adb.shell(`${clockCommand(Date.now())}; ${tuningCommand()}`).catch(() => {});
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;
@@ -1246,22 +1259,29 @@ async function adbInstall(bytes, msg) {
   return { info, output, component, start, installMs, openMs: performance.now() - t0 - installMs };
 }
 
+/** Launcher activities resolved in this session (package to component): later openings skip the lookup. */
+const launchers = new Map();
+
 /**
  * Opens an installed package: its launcher activity (`launcher`, a full
- * class name, if known, else asked to the package manager) with `am start -W`.
+ * class name, if known, or resolved earlier in this session, else asked to
+ * the package manager in the same shell) with `openAppCommand`, which
+ * returns once the app has drawn.
  */
 async function adbOpen(pkg, launcher, msg) {
   if (!/^[A-Za-z0-9_.]+$/.test(pkg ?? '')) throw new Error(`not a package name: ${pkg}`);
   const adb = android.adb;
-  let component = launcher && /^[A-Za-z0-9_.$]+$/.test(launcher) ? `${pkg}/${launcher}` : null;
-  if (!component) {
-    const r = await adb.shell(`cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${pkg} | tail -n 1`);
-    component = r.stdout.trim().includes('/') ? r.stdout.trim() : null;
-  }
-  if (!component) throw new Error(`${pkg} has no launcher activity`);
+  let component = launcher && /^[A-Za-z0-9_.$]+$/.test(launcher) ? `${pkg}/${launcher}` : launchers.get(pkg) ?? null;
   m.timelineInput(TIMELINE_INPUT.OTHER, `open ${pkg}`);
-  post({ type: 'adb-progress', id: msg.id, text: `opening ${component}` });
-  const r = await adb.shell(openAppCommand(component));
+  post({ type: 'adb-progress', id: msg.id, text: `opening ${component ?? pkg}` });
+  let r;
+  if (component) r = await adb.shell(openAppCommand(component));
+  else {
+    r = await adb.shell(resolveAndOpenCommand(pkg));
+    component = /^component=(\S+\/\S+)$/m.exec(r.stdout)?.[1] ?? null;
+    if (!component) throw new Error(`${pkg} has no launcher activity`);
+  }
+  launchers.set(pkg, component);
   return { component, start: `${r.stdout}${r.stderr}`.trim() };
 }
 

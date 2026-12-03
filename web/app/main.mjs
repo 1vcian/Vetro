@@ -73,8 +73,9 @@ import { ANDROID_MACHINE, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASE
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
-import { browserIssues, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
-import { appLauncher, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
+import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
+import { blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
+import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -170,17 +171,38 @@ function progress(text, fraction = undefined, kind = '') {
 const embedded = () => document.documentElement.classList.contains('embed');
 let embedNoteTimer = null;
 /**
+ * The catalog app an embedded phone keeps its screen covered for (`app=`):
+ * a restored phone with another app in front (the demo phone's front app,
+ * or the visitor's last one) is never shown before the requested app is.
+ * Null once it is open, or could not be (`uncover`).
+ */
+let cover = null;
+let coverTimer = null;
+/** The last frame size drawn while covered (`screenDrawn`). */
+let drawnWhileCovered = null;
+/**
  * Embedded, the progress line is the only text on the page: over the whole
- * screen until the guest draws (`embed-ready`), then a pill at the bottom of
- * the screen while something is going on, gone a moment after a final
+ * screen until the guest draws (`embed-ready`) and the app asked for is in
+ * front (`cover`), then a pill at the top of the screen (clear of Android's
+ * navigation bar) while something is going on, gone a moment after a final
  * message, kept for an error.
  */
 function embedNote(text, fraction, kind) {
   if (!embedded()) return;
   clearTimeout(embedNoteTimer);
   const note = $('embed-note');
-  note.hidden = !text;
-  if (text && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, 3000);
+  note.hidden = !text && !cover;
+  if (text && !cover && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, 3000);
+}
+
+/** The requested app is in front (or will not be): the screen shows. */
+function uncover() {
+  if (!cover) return;
+  cover = null;
+  clearTimeout(coverTimer);
+  vetroState.covered = false;
+  if (drawnWhileCovered) screenDrawn(...drawnWhileCovered);
+  embedNote($('progress-text').textContent, undefined, $('progress-line').dataset.kind);
 }
 
 /**
@@ -192,7 +214,8 @@ function screenDrawn(width, height) {
   const root = document.documentElement;
   root.style.setProperty('--screen-ratio', String(width / height));
   root.dataset.screen = width > height ? 'landscape' : 'portrait';
-  root.classList.add('embed-ready');
+  if (cover) drawnWhileCovered = [width, height];
+  else root.classList.add('embed-ready');
 }
 
 const panels = new AnalysisPanels({ post: (msg, transfer = []) => worker?.postMessage(msg, transfer), setStatus });
@@ -566,7 +589,11 @@ async function loadProfiles(wanted) {
       setStatus(`device profile ${wanted}: ${e.message ?? e}`);
     }
   }
-  if (wanted && !profiles.has(wanted)) setStatus(`unknown device profile ${wanted}: using ${DEFAULT_PROFILE}`);
+  if (wanted && !profiles.has(wanted)) {
+    // Said on the progress line when the phone starts (`start`), not only in the status.
+    vetroState.profileWarning = `There is no device profile "${wanted}": the phone uses the ${selectedProfile()?.id ?? DEFAULT_PROFILE} profile`;
+    setStatus(vetroState.profileWarning);
+  }
   if (osValue() === 'android') {
     applyProfile();
     // An explicit `ram=` in the URL wins over the profile's RAM.
@@ -840,6 +867,24 @@ function renderPhases() {
 }
 
 /** Download of the prebuilt snapshot (ADR 0031): progress bar and text. */
+/**
+ * Once a phone is kept in this browser (downloaded or saved), asks it to keep
+ * the site's storage under pressure (`navigator.storage.persist()`): without
+ * it the browser may evict gigabytes of saved phones. Asked once;
+ * `vetroState.storage` says how it went.
+ */
+function keepStorage() {
+  if (vetroState.storage) return;
+  vetroState.storage = { persisted: null };
+  const s = navigator.storage;
+  if (!s?.persist) {
+    vetroState.storage.persisted = false;
+    vetroState.storage.error = 'no navigator.storage.persist()';
+    return;
+  }
+  s.persist().then((ok) => { vetroState.storage.persisted = ok; }, (e) => { vetroState.storage.persisted = false; vetroState.storage.error = String(e.message ?? e); });
+}
+
 function onPrebuilt(msg) {
   const box = $('prebuilt-box');
   const text = $('prebuilt-text');
@@ -848,10 +893,14 @@ function onPrebuilt(msg) {
   androidState.prebuilt = { ...prev, ...msg };
   delete androidState.prebuilt.type;
   switch (msg.state) {
-    case 'missing':
-      $('boot-info').textContent = `No ready-made snapshot for this version of Vetro and of the image (${msg.reason}): cold boot, about 15 minutes with one core (about 10 with two) before the home screen.`;
-      progress('Starting the phone from scratch: the first start takes about 15 minutes with one core (about 10 with two), later ones a few seconds…', null);
+    case 'missing': {
+      // In plain words: the graphics (no ready-made phone without WebGL2) or the server.
+      const why = coldBootReason({ reason: msg.reason, gpu: vetroState.gpu?.mode ?? gpuMode(), why: vetroState.gpu?.why ?? null });
+      vetroState.coldBootReason = why;
+      $('boot-info').textContent = `${why}: the phone starts from scratch, about 15 minutes with one core (about 10 with two) before the home screen.`;
+      progress(`${why}. Starting the phone from scratch: the first start takes about 15 minutes with one core (about 10 with two), later ones a few seconds…`, null);
       break;
+    }
     case 'downloading': {
       box.hidden = false;
       if (msg.loaded === undefined) {
@@ -862,14 +911,16 @@ function onPrebuilt(msg) {
         break;
       }
       bar.value = msg.loaded / msg.total;
-      const rate = (msg.loaded - msg.resumedFrom) / Math.max(msg.ms, 1) * 1000;
-      text.textContent = `${mibText(msg.loaded)} of ${mibText(msg.total)} · ${(rate / 1e6).toFixed(1)} MB/s` +
-        (rate > 0 ? ` · about ${etaText(msg.total - msg.loaded, rate)} left` : '') + (msg.resumedFrom ? ` · resumed at ${mibText(msg.resumedFrom)}` : '');
+      // No speed or time left until enough has come in to tell.
+      const rate = downloadRate(msg);
+      text.textContent = `${mibText(msg.loaded)} of ${mibText(msg.total)}` + (rate ? ` · ${(rate / 1e6).toFixed(1)} MB/s · about ${etaText(msg.total - msg.loaded, rate)} left` : '') +
+        (msg.resumedFrom ? ` · resumed at ${mibText(msg.resumedFrom)}` : '');
       progress(`Downloading the phone: ${mibText(msg.loaded)} of ${mibText(msg.total)}` +
-        (rate > 0 ? `, about ${etaText(msg.total - msg.loaded, rate)} left` : '') + ' (only this once)', msg.loaded / msg.total);
+        (rate ? `, about ${etaText(msg.total - msg.loaded, rate)} left` : '') + ' (only this once)', msg.loaded / msg.total);
       break;
     }
     case 'done':
+      keepStorage();
       bar.value = 1;
       text.textContent = `Downloaded and verified: ${mibText(msg.size)} in ${(msg.ms / 1000).toFixed(0)} s${msg.retries ? ` (${msg.retries} retries)` : ''}. Restoring…`;
       setStatus(text.textContent);
@@ -910,8 +961,13 @@ function onAndroidMessage(msg) {
     case 'adb-status': {
       const wasReady = androidState.adb.state === 'ready';
       androidState.adb = { state: msg.state, devices: msg.devices, error: msg.error, times: msg.times ?? androidState.adb.times };
-      // Installed apps are read again whenever adb (re)connects (also after a restore).
-      if (msg.state === 'ready' && !wasReady) refreshCatalog();
+      // Installed apps are read again whenever adb (re)connects (also after a
+      // restore). An app the restored snapshot has opens first, without
+      // waiting for that.
+      if (msg.state === 'ready' && !wasReady) {
+        launchApp?.();
+        refreshCatalog();
+      }
       const d = msg.devices?.[0];
       $('adb-status').textContent = msg.state === 'ready' ? `connected: ${d?.serial ?? '?'} (${d?.model ?? ''}, ${msg.banner?.props?.['ro.product.name'] ?? ''})`
         : msg.state === 'connecting' ? 'connecting to adbd…' : `waiting for adbd${msg.error ? ` (${msg.error})` : ''}`;
@@ -1122,10 +1178,23 @@ async function start() {
     progress('Vetro is already running in another tab or window of this site. Close it, then reload this page.', undefined, 'error');
     return;
   }
-  progress(android ? 'Starting the phone…' : 'Starting Linux…', null);
+  progress(android ? (vetroState.profileWarning ? `${vetroState.profileWarning}. Starting the phone…` : 'Starting the phone…') : 'Starting Linux…', null);
   if (android) {
     renderPhases();
-    loadCatalogPanel(config.android.manifest, new URL(q.get('catalog') || CATALOG_URL, location.href).href);
+    const catalogLoaded = loadCatalogPanel(config.android.manifest, new URL(q.get('catalog') || CATALOG_URL, location.href).href);
+    // The URL's app must be in the catalog before anything is looked up,
+    // downloaded or kept under its name (a mistyped `app=` once downloaded
+    // the plain phone again and saved it as that app's phone).
+    if (plan.app) {
+      await withTimeout(FETCH_TIMEOUT_MS, 'the app catalog', () => catalogLoaded).catch(() => {});
+      const problem = appProblem(catalog, plan.app);
+      if (problem) {
+        setStatus(`not started: ${problem}`);
+        uncover();
+        progress(problem, undefined, 'error');
+        return;
+      }
+    }
   }
   startedAt = performance.now();
   worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
@@ -1192,7 +1261,7 @@ async function start() {
         if (msg.input) perf.input = msg.input;
         break;
       case 'restored': {
-        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null };
+        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null, apps: msg.apps ?? null };
         if (msg.progress) {
           androidState.phases = msg.progress.map((p) => ({ ...p, wallMs: undefined }));
           androidState.booted = { restored: true };
@@ -1208,14 +1277,22 @@ async function start() {
         const t = msg.times;
         setStatus(`restored from the snapshot of ${new Date(msg.savedAt).toLocaleString()} (${(msg.size / 2 ** 20).toFixed(1)} MiB, ` +
           `restore ${t.restore.toFixed(0)} ms, ready in ${(vetroState.boot.ms / 1000).toFixed(2)} s)`);
-        progress(android ? 'Ready' : 'Ready: the shell is in the console');
+        // Embedded with another app in front: covered until the asked one is (at most 2 minutes).
+        if (cover && msg.app === cover) uncover();
+        if (cover) {
+          coverTimer = setTimeout(uncover, 120_000);
+          progress(`Opening ${catalog.entries.get(cover)?.name ?? 'the app'}…`, null);
+        } else progress(android ? 'Ready' : 'Ready: the shell is in the console');
         break;
       }
       case 'cold':
         vetroState.boot = { mode: 'cold', ms: performance.now() - startedAt, times: msg.times, android: msg.android };
+        // A cold boot shows the phone starting; the app is installed after it.
+        uncover();
         break;
       case 'snapshot':
         vetroState.snapshots.push({ ...msg, at: performance.now() - startedAt });
+        keepStorage();
         $('snapinfo').textContent = msg.background
           ? `snapshot saved in the background (${msg.why}): ${(msg.size / 2 ** 20).toFixed(1)} MiB in ${(msg.writeMs / 1000).toFixed(1)} s, ${msg.saveMs.toFixed(0)} ms on the machine's thread`
           : `snapshot saved (${msg.why}): ${(msg.size / 2 ** 20).toFixed(1)} MiB in ${(msg.saveMs + msg.writeMs).toFixed(0)} ms`;
@@ -1349,12 +1426,18 @@ if (plan.embed) {
   document.documentElement.classList.add('embed');
   $('embed-note').append($('progress-line'));
 }
+cover = plan.embed && plan.os === 'android' && plan.app ? plan.app : null;
+vetroState.covered = !!cover;
+/** The restored snapshot has app `id` installed (`meta.apps`, the demo phone's): no need to read the packages first. */
+const restoredHas = (id) => !!vetroState.boot?.apps?.includes(id);
 let launchApp = plan.app
   ? appLauncher({
     id: plan.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress,
     // Restored from the app's own snapshot, or a shared one with this app in
     // front (ADR 0052): it is on the screen already. Behind, in Recents: opened.
     isOpen: () => vetroState.boot?.app === plan.app,
+    installed: () => restoredHas(plan.app),
+    done: uncover,
   })
   : null;
 // The embedding page can switch apps in the running phone (ADR 0052): no
@@ -1365,9 +1448,12 @@ if (plan.embed && plan.os === 'android') {
     const req = embedRequest(e.data, APP_ID);
     if (!req) return;
     vetroState.embedRequest = req;
-    if (req.home) $('nav-home').click();
-    else {
-      launchApp = appLauncher({ id: req.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress });
+    if (req.home) {
+      uncover();
+      $('nav-home').click();
+    } else {
+      if (cover) cover = req.app;
+      launchApp = appLauncher({ id: req.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress, installed: () => restoredHas(req.app), done: uncover });
       // Not ready yet: the next catalog refresh (adb connected) runs it.
       launchApp();
     }
@@ -1413,9 +1499,16 @@ function showSupport(issues) {
   return fatal;
 }
 
-const blocked = showSupport(browserIssues(probeBrowser(), plan.os));
-if (blocked) progress('Vetro cannot run in this browser: see the notice below. Use a recent desktop Chrome or Edge.', undefined, 'error');
-else if (plan.autostart) {
+const issues = browserIssues(probeBrowser(), plan.os);
+const blocked = showSupport(issues);
+if (blocked) {
+  progress(blockedLine(issues, plan.embed), undefined, 'error');
+  // Embedded, the notice is not shown: the line links to the guide instead.
+  if (plan.embed) {
+    const a = Object.assign(document.createElement('a'), { id: 'blocked-help', href: new URL('../docs/troubleshooting.html', location.href).href, target: '_blank', rel: 'noopener', textContent: 'Why, and what to do' });
+    $('progress-line').append(a);
+  }
+} else if (plan.autostart) {
   start().catch((err) => {
     setStatus(`error: ${err.message ?? err}`);
     progress(`Something went wrong: ${err.message ?? err}. Reload the page to try again.`, undefined, 'error');

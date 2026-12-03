@@ -309,7 +309,21 @@ export function colorSeen(px, rgb, tol = 8) {
  * the activity again on top, and a shared snapshot's app in Recents (ADR
  * 0052, amendment of 2026-12-03) would lose what the visitor sees.
  */
-export const openAppCommand = (component) => `am start -W -n '${component}'`;
+export const openAppCommand = (component) => `${OPEN_APP} '${component}'`;
+/**
+ * `am start -W -n` without the `am` script around it (Android 15's
+ * /system/bin/am is a shell script that runs `cmd activity`): one process
+ * less on the emulated CPU. `-W` returns once the app has drawn.
+ */
+export const OPEN_APP = 'cmd activity start-activity -W -n';
+
+/**
+ * Opens package `pkg`'s launcher activity when the page does not know it yet:
+ * resolved and started in one shell (one adb round trip less on the way to
+ * the app). The first line of its output is `component=<package/class>`.
+ */
+export const resolveAndOpenCommand = (pkg) =>
+  `c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${pkg} | tail -n 1) && case $c in */*) echo "component=$c" && ${OPEN_APP} "$c" ;; *) echo "no launcher: $c"; exit 1 ;; esac`;
 
 export const HOME_QUERY = 'dumpsys window | grep mCurrentFocus';
 export const isHome = (out) => /launcher/i.test(out);
@@ -474,6 +488,19 @@ export function tuningCommand(commands = ANDROID_TUNING) {
   const mark = setupMark(commands);
   const each = commands.map((c) => `{ ${c} || su 0 ${c}; }`);
   return `[ "$(getprop ${TUNING_PROP})" = ${mark} ] || { ${[...each, `setprop ${TUNING_PROP} ${mark}`].join(' && ')}; }`;
+}
+
+/**
+ * Sets the guest's clock to `ms` (the visitor's time, milliseconds since the
+ * epoch) after a restore, so that TLS and expiring sessions work: through
+ * AlarmManager (`cmd alarm set-time`, allowed to adb's shell user), which
+ * also tells the system (TIME_SET: the status bar's clock changes at once,
+ * not at the next minute); `date` as root if that fails. The milliseconds
+ * are computed here: the guest shell's arithmetic is 32-bit.
+ */
+export function clockCommand(ms) {
+  const t = Math.floor(ms);
+  return `cmd alarm set-time ${t} >/dev/null 2>&1 || su 0 date -u @${Math.floor(t / 1000)}`;
 }
 
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */

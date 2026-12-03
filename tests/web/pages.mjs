@@ -130,7 +130,7 @@ run(async () => {
         if (port !== 8080 && r.progress.includes('Failed to fetch')) return { ...r, refused: true };
         throw new Fail(`the default page failed: ${JSON.stringify(r)}`);
       }
-      return r && /^(Downloading the phone|Starting the phone from scratch|Ready)/.test(r.progress) ? r : null;
+      return r && /^(Downloading the phone|Ready)|Starting the phone from scratch/.test(r.progress) ? r : null;
     }, 120_000);
     check(!phone.form && !phone.tools && JSON.stringify(phone.support) === '[]', `the default page: ${JSON.stringify(phone)}`);
     console.log(`Launch Vetro: the phone starts by itself ("${phone.progress}"), no form, Tools closed, no browser notice` +

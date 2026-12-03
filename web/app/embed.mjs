@@ -16,23 +16,30 @@ import { DEMO_PHONE, prebuiltAppBase } from '../node/prebuilt.mjs';
  * says the app is on the screen already (restored from its own snapshot, or
  * from a shared one with it in front; a shared snapshot's other apps are
  * running in Recents, and opening one brings it to the front).
+ * `installed()` says the phone has the app without reading its packages
+ * first (the restored snapshot's `meta.apps`): it opens as soon as adb is
+ * ready, not after the packages were read. `done(ok)` is called once, when
+ * the app is open (true) or could not be (false).
  * Resolves true once the app is open.
  */
-export function appLauncher({ id, catalog, adbReady, progress, isOpen = () => false }) {
+export function appLauncher({ id, catalog, adbReady, progress, isOpen = () => false, installed = () => false, done = () => {} }) {
   let claimed = false;
   return async function run() {
     if (claimed || !catalog.loaded || !adbReady()) return false;
     claimed = true;
     const entry = catalog.entries.get(id);
+    let ok = false;
     try {
       if (!entry) throw new Error(`There is no app "${id}" in Vetro's catalog for this phone.`);
+      const has = installed() || catalog.states.get(id)?.phase === 'installed';
       // The app's own prebuilt snapshot was restored: it is open already, and
       // starting it again would interrupt the visitor.
-      if (catalog.states.get(id)?.phase === 'installed' && isOpen()) {
+      if (has && isOpen()) {
         progress(`${entry.name} is ready`);
+        ok = true;
         return true;
       }
-      if (catalog.states.get(id)?.phase !== 'installed') {
+      if (!has) {
         progress(`Installing ${entry.name}…`, null);
         const state = await catalog.install(id);
         if (state.phase !== 'installed') throw new Error(`${entry.name} could not be installed${state.error ? `: ${state.error}` : '.'}`);
@@ -40,14 +47,29 @@ export function appLauncher({ id, catalog, adbReady, progress, isOpen = () => fa
       progress(`Opening ${entry.name}…`, null);
       await catalog.open(id);
       progress(`${entry.name} is ready`);
+      ok = true;
       return true;
     } catch (e) {
       progress(e.message ?? String(e), undefined, 'error');
       return false;
+    } finally {
+      done(ok);
     }
   };
 }
 
+
+/**
+ * Why the page cannot start a phone for catalog app `id` (the URL's
+ * `app=`), or null: checked before anything is looked up, downloaded or
+ * saved under the app's name. `catalog` is the loaded catalog panel
+ * (`loaded`, `entries`, `error`).
+ */
+export function appProblem(catalog, id) {
+  if (!catalog.loaded) return `The app catalog could not be loaded (${catalog.error ?? 'no answer'}). Reload the page to try again.`;
+  if (!catalog.entries.has(id)) return `There is no app "${id}" in Vetro's catalog for this phone.`;
+  return null;
+}
 
 /**
  * The message the embedded phone posts to the page that embeds it once it
