@@ -557,6 +557,21 @@ impl Machine {
         self.jit.as_ref().and_then(|j| j.profile())
     }
 
+    /// With the cores in parallel, services the GPU only on the host's
+    /// thread, core 0's (ADR 0069): its renderer draws with a context that
+    /// belongs to that thread (WebGL in the page's Worker). Another core that
+    /// touches the GPU leaves it to core 0 and kicks it. No effect with the
+    /// cores in turns; host configuration, not in snapshots.
+    pub fn set_gpu_on_host_thread(&self, on: bool) {
+        let Some(slot) = self.slots.gpu else { return };
+        let mut b = self.board.borrow_mut();
+        if on {
+            b.host_slots |= 1 << slot;
+        } else {
+            b.host_slots &= !(1 << slot);
+        }
+    }
+
     /// Slots of the attached virtio devices.
     pub fn slots(&self) -> Slots {
         self.slots
@@ -615,9 +630,12 @@ impl Machine {
         f: impl FnOnce(&mut T) -> R,
     ) -> Option<R> {
         let mut b = self.board.borrow_mut();
-        let d = b.virt.virtio_mut(slot?)?.device_as_mut::<T>()?;
+        let slot = slot?;
+        let d = b.virt.virtio_mut(slot)?.device_as_mut::<T>()?;
         let r = f(d);
         b.virtio_dirty = true;
+        // Another core may service the rest before core 0 looks (ADR 0069).
+        b.host_slot_touched(slot);
         Some(r)
     }
 
@@ -1782,10 +1800,19 @@ mod tests {
 
     /// [`blk_machine`] with `cpus` cores (the others off).
     pub(super) fn blk_machine_cpus(open: bool, cpus: u32) -> (Machine, u32) {
+        blk_machine_backend(Box::new(Gate { open, disk: test_disk() }), cpus)
+    }
+
+    /// The disk of [`blk_machine`]: byte i is `i * 7 + i / 512`.
+    pub(super) fn test_disk() -> MemBackend {
+        MemBackend::from_vec((0..2048u32).map(|i| (i * 7 + i / 512) as u8).collect())
+    }
+
+    /// [`blk_machine_cpus`] with the disk's backend.
+    pub(super) fn blk_machine_backend(backend: Box<dyn BlockBackend>, cpus: u32) -> (Machine, u32) {
         let cfg = MachineConfig { ram_size: 1 << 20, cpus, ..MachineConfig::default() };
         let mut m = Machine::with_devices(&cfg, &Devices::none());
-        let disk = MemBackend::from_vec((0..2048u32).map(|i| (i * 7 + i / 512) as u8).collect());
-        let blk = VirtioBlk::new(Box::new(Gate { open, disk }), Default::default());
+        let blk = VirtioBlk::new(backend, Default::default());
         let slot = m.board.borrow_mut().virt.attach_virtio_next(Box::new(blk)).unwrap();
         let base = map::VIRTIO_BASE + u64::from(slot) * map::VIRTIO_SLOT_SIZE;
         {

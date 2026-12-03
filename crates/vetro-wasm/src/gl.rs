@@ -23,7 +23,7 @@ mod host {
     }
 }
 
-/// Executor in JS.
+/// The batches' runner in JS (`vetro_host.gl_execute`).
 #[derive(Default)]
 pub struct JsExecutor;
 
@@ -48,12 +48,57 @@ impl GlExecutor for JsExecutor {
     fn execute(&mut self, _words: &[u32], _blob: &[u8], _out: &mut [u8]) {}
 }
 
-/// Gives the machine's gfxstream renderer the JS executor. False if the
-/// GPU has no 3D renderer.
+std::thread_local! {
+    /// This thread owns the WebGL context: the one that called [`enable`].
+    static GL_THREAD: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// An executor bound to the thread that owns the WebGL context (ADR 0069).
+/// With the cores in parallel the GPU is serviced on that thread (core 0's,
+/// `Machine::set_gpu_on_host_thread`), but a device reset (Status = 0) runs
+/// on the thread of whichever core wrote it, and destroys the renderer's
+/// objects there: those batches, which read nothing back, wait here and run
+/// on the owner thread before its next batch, in order. A batch with reads
+/// on another thread cannot happen; it would read zeros (as in Node, where
+/// there is no WebGL at all).
+pub struct ThreadBound<E> {
+    inner: E,
+    deferred: Vec<(Vec<u32>, Vec<u8>)>,
+    /// Batches with reads that reached another thread (expected 0).
+    pub stray_reads: u64,
+}
+
+impl<E: GlExecutor> ThreadBound<E> {
+    pub fn new(inner: E) -> Self {
+        ThreadBound { inner, deferred: Vec::new(), stray_reads: 0 }
+    }
+}
+
+impl<E: GlExecutor> GlExecutor for ThreadBound<E> {
+    fn execute(&mut self, words: &[u32], blob: &[u8], out: &mut [u8]) {
+        if !GL_THREAD.with(|t| t.get()) {
+            if out.is_empty() {
+                self.deferred.push((words.to_vec(), blob.to_vec()));
+            } else {
+                out.fill(0);
+                self.stray_reads += 1;
+            }
+            return;
+        }
+        for (w, b) in core::mem::take(&mut self.deferred) {
+            self.inner.execute(&w, &b, &mut []);
+        }
+        self.inner.execute(words, blob, out);
+    }
+}
+
+/// Gives the machine's gfxstream renderer the JS executor, bound to this
+/// thread. False if the GPU has no 3D renderer.
 pub fn enable(gpu: &mut VirtioGpu) -> bool {
     match gpu.renderer_as_mut::<Gfxstream>() {
         Some(r) => {
-            r.gl.set_executor(Box::new(JsExecutor));
+            GL_THREAD.with(|t| t.set(true));
+            r.gl.set_executor(Box::new(ThreadBound::new(JsExecutor)));
             true
         }
         None => false,
@@ -86,4 +131,51 @@ pub fn scanout_rgba(gpu: &mut VirtioGpu, scanout: u32) -> Option<(u32, u32, Vec<
         out[d..d + (rw * 4) as usize].copy_from_slice(&px[s..s + (rw * 4) as usize]);
     }
     Some((rw, rh, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Records the batches it runs (their first word) and answers reads.
+    struct Log(Arc<Mutex<Vec<u32>>>);
+
+    impl GlExecutor for Log {
+        fn execute(&mut self, words: &[u32], _blob: &[u8], out: &mut [u8]) {
+            self.0.lock().unwrap().push(words[0]);
+            out.fill(7);
+        }
+    }
+
+    /// A write-only batch from another thread (a core Worker resetting the
+    /// GPU, ADR 0069) runs on the owner thread before its next batch, in
+    /// order; a read from another thread reads zeros and is counted. Red
+    /// without `ThreadBound`: the core Worker's batches ran nowhere and the
+    /// renderer's objects stayed alive in WebGL.
+    #[test]
+    fn batches_from_another_thread_run_on_the_owner_thread() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut e = ThreadBound::new(Log(log.clone()));
+        GL_THREAD.with(|t| t.set(true));
+        e.execute(&[1], &[], &mut []);
+        let mut e = std::thread::scope(|s| {
+            s.spawn(move || {
+                e.execute(&[2], &[], &mut []);
+                e.execute(&[3], &[], &mut []);
+                let mut out = [1u8; 4];
+                e.execute(&[4], &[], &mut out);
+                assert_eq!(out, [0; 4], "no reads off the owner thread");
+                e
+            })
+            .join()
+            .unwrap()
+        });
+        assert_eq!(*log.lock().unwrap(), [1], "nothing ran on the other thread");
+        assert_eq!(e.stray_reads, 1);
+        let mut out = [0u8; 2];
+        e.execute(&[5], &[], &mut out);
+        assert_eq!(out, [7, 7]);
+        assert_eq!(*log.lock().unwrap(), [1, 2, 3, 5], "deferred first, in order");
+    }
 }

@@ -1105,11 +1105,17 @@ pub extern "C" fn vetro_machine_new_smp(
 
 /// Installs the WebGL2 executor (import `vetro_host.gl_execute`) in the
 /// GPU's gfxstream renderer: 1 if the machine has one (`GPU_3D`), else 0.
+/// The calling thread owns the context: with the cores in parallel the GPU
+/// is serviced there, by core 0 (ADR 0069).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_gl_enable(vm: *mut Vm) -> u32 {
     // SAFETY: `vm` comes from `vetro_machine_new`.
     let vm = unsafe { &*vm };
-    vm.with_gpu(gl::enable).unwrap_or(false) as u32
+    let on = vm.with_gpu(gl::enable).unwrap_or(false);
+    if on {
+        vm.m.set_gpu_on_host_thread(true);
+    }
+    on as u32
 }
 
 /// gfxstream counters into `out` (u64): GLES calls, batches run, frames

@@ -730,6 +730,12 @@ pub struct Board {
     /// parallel: whoever touches a device services it, core 0 polls the
     /// stack).
     pub(crate) serviced: bool,
+    /// Virtio slots (bit k = slot k) serviced only on core 0's thread while
+    /// the cores run in parallel (ADR 0069): the GPU whose renderer draws
+    /// with the WebGL context of the host's thread. Another core that
+    /// touches one leaves it to core 0 ([`Cores::host_due`]). Host
+    /// configuration, not machine state: not in snapshots.
+    pub(crate) host_slots: u32,
 }
 
 impl Board {
@@ -748,6 +754,7 @@ impl Board {
             host_wait: false,
             cores: Arc::new(Cores::new(cpus)),
             serviced: false,
+            host_slots: 0,
         }
     }
 
@@ -786,19 +793,30 @@ impl Board {
 
     /// With the cores in parallel, a change is applied at once: devices
     /// serviced, lines and deadlines updated (nobody polls `irq_dirty`).
-    fn settle(&mut self) {
+    /// `core` is the core whose thread this is (0 = the host's).
+    fn settle(&mut self, core: usize) {
         if self.cores.parallel.load(Ordering::Relaxed) {
             if self.virtio_dirty {
-                self.service_virtio();
+                self.service_virtio_on(core);
             }
             self.update_irqs();
         }
     }
 
-    /// Runs the virtio devices on top of RAM.
+    /// Runs the virtio devices on top of RAM (on the host's thread: all
+    /// of them).
     pub fn service_virtio(&mut self) {
+        self.service_virtio_on(0);
+    }
+
+    /// [`Board::service_virtio`] on core `core`'s thread: with the cores in
+    /// parallel, a core other than 0 leaves the host's slots
+    /// ([`Board::host_slots`]) to core 0 (ADR 0069), which
+    /// [`Board::host_slot_touched`] called.
+    pub(crate) fn service_virtio_on(&mut self, core: usize) {
+        let skip = if core != 0 && self.cores.parallel.load(Ordering::Relaxed) { self.host_slots } else { 0 };
         let Board { ram, virt, .. } = self;
-        virt.service_virtio(&mut RamRef(ram));
+        virt.service_virtio_except(&mut RamRef(ram), skip);
         self.host_wait = (0..map::VIRTIO_SLOTS as u32).any(|k| {
             self.virt.virtio(k).and_then(|t| t.device_as::<VirtioBlk>()).is_some_and(VirtioBlk::has_pending)
         });
@@ -824,7 +842,17 @@ impl Board {
         self.virt.gpio_mut().set_input(line, level);
         self.lines_changed();
         self.irq_dirty = true;
-        self.settle();
+        self.settle(0);
+    }
+
+    /// Virtio slot `slot` wants servicing: if it is one of the host's slots
+    /// and the cores run in parallel, core 0 is asked to service it on its
+    /// thread (ADR 0069); any core may be the caller.
+    pub(crate) fn host_slot_touched(&mut self, slot: u32) {
+        if self.host_slots & (1 << slot) != 0 && self.cores.parallel.load(Ordering::Relaxed) {
+            self.cores.host_due.store(true, Ordering::SeqCst);
+            self.cores.kick(0);
+        }
     }
 
     fn mmio_touched(&mut self, pa: u64) {
@@ -833,8 +861,11 @@ impl Board {
         let virtio_end = map::VIRTIO_BASE + map::VIRTIO_SLOTS * map::VIRTIO_SLOT_SIZE;
         if (map::VIRTIO_BASE..virtio_end).contains(&pa) {
             self.virtio_dirty = true;
+            if self.virt.current_cpu() != 0 {
+                self.host_slot_touched(((pa - map::VIRTIO_BASE) / map::VIRTIO_SLOT_SIZE) as u32);
+            }
         }
-        self.settle();
+        self.settle(self.virt.current_cpu());
     }
 }
 
@@ -872,6 +903,10 @@ pub(crate) struct Cores {
     /// Clock steps skipped by the all-idle time jumps since core 0 last
     /// looked (its `perf.wfi_steps`, as with the cores in turns).
     pub skipped: AtomicU64,
+    /// Another core left the host's slots (`Board::host_slots`) to be
+    /// serviced: core 0 services them on its thread at its next look
+    /// (ADR 0069).
+    pub host_due: AtomicBool,
 }
 
 /// A value on cache lines of its own (128 bytes: two 64-byte lines, as
@@ -979,6 +1014,7 @@ impl Cores {
             net_deadline: AtomicU64::new(u64::MAX),
             horizon: AtomicU64::new(u64::MAX),
             skipped: AtomicU64::new(0),
+            host_due: AtomicBool::new(false),
         }
     }
 
@@ -1427,7 +1463,8 @@ impl CpuEnv for Env<'_> {
             _ => {}
         }
         b.lines_changed();
-        b.settle();
+        let core = b.virt.current_cpu();
+        b.settle(core);
     }
 }
 

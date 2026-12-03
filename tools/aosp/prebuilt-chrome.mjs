@@ -157,6 +157,10 @@ try {
   const first = await ev('window.vetroState.snapshots[0]');
   measures.home = { wallSecs: (Date.now() - t0) / 1000, snapshot: first };
   log(`home screen snapshot (${first.why}, ${(first.size / 2 ** 20).toFixed(0)} MiB) after ${measures.home.wallSecs.toFixed(0)} s`);
+  // The cores in parallel and the frames drawn (ADR 0069: with gpu=webgl too).
+  const run = await ev('({ parallel: window.vetroState.stats?.parallelCores ?? null, steps: window.vetroState.stats?.steps ?? null, gl: window.vetroState.gpu?.stats ?? null })');
+  measures.home.run = run;
+  log(`cores in parallel: ${run.parallel}, steps ${run.steps}, gl ${JSON.stringify(run.gl)}`);
   await until('adb', "window.vetroAndroid.state().adb.state === 'ready'", 2000);
   if (settleMs) {
     const ts = Date.now();
