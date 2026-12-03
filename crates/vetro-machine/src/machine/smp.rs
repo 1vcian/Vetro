@@ -496,6 +496,15 @@ pub(super) mod tests {
         assert!(!all.save().windows(4).any(|w| w == b"TCOR"), "every core on: no section");
     }
 
+    /// The configuration hash with another core count is that machine's.
+    #[test]
+    fn config_hash_for_other_core_counts() {
+        let four = machine(4);
+        for n in [1, 2, 4] {
+            assert_eq!(four.config_hash_for_cpus(n), machine(n).config_hash(), "{n} cores");
+        }
+    }
+
     /// The machine is idle only when every core that is on waits with
     /// nothing to wake it: core 0 starts core 1 and both park in WFI.
     #[test]

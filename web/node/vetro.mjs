@@ -655,6 +655,15 @@ export class Machine {
   }
 
   /**
+   * The configuration hash this machine would have with `cpus` cores (ADR
+   * 0073, proposed), or null with a vetro-wasm that cannot say.
+   */
+  snapshotConfigHashFor(cpus) {
+    const f = this.#x.vetro_snapshot_config_hash_cpus;
+    return f ? BigInt.asUintN(64, f(this.#vm, cpus)) : null;
+  }
+
+  /**
    * Snapshot of the whole machine, copied out of the module's memory
    * (Uint8Array). Read the console first: the output not yet read by JS
    * is not included.

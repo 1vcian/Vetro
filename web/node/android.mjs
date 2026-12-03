@@ -136,6 +136,28 @@ export const DEFAULT_GPU = 'webgl';
  * contains it. `files`: virtio-vsock for the file manager (on by default in
  * the app).
  */
+/**
+ * One ready-made phone for every core count (ADR 0073, proposed): with
+ * `hotplug`, the Android machine always has ANDROID_CORES cores and the
+ * snapshots are made with cores 1.. parked (Linux CPU hotplug); the page
+ * brings online as many as the host runs in parallel, the others stay
+ * parked. LEGACY_CORES: the core counts of phones visitors saved before.
+ */
+export const ANDROID_CORES = 4;
+export const LEGACY_CORES = [1, 2];
+
+/**
+ * Root shell command (adb's shell is uid shell: `su 0`) that leaves cores
+ * 1..online-1 online and parks the others, then prints the online list.
+ * `before`: commands run first in the same root shell (the clock).
+ */
+export function coresOnlineCommand(online, { cores = ANDROID_CORES, before = '' } = {}) {
+  const n = Math.max(1, Math.min(cores, online | 0));
+  const writes = [];
+  for (let i = 1; i < cores; i++) writes.push(`echo ${i < n ? 1 : 0} > /sys/devices/system/cpu/cpu${i}/online`);
+  return `su 0 sh -c '${before ? `${before}; ` : ''}${writes.join('; ')}; cat /sys/devices/system/cpu/online'`;
+}
+
 export const ANDROID_MACHINE = { ramMiB: 2048, width: 1280, height: 800, pointer: 'multitouch', net: true, files: true };
 
 /**

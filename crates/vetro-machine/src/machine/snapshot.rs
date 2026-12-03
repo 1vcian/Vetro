@@ -25,10 +25,10 @@ use vetro_snapshot::{Error, Reader, Snapshot, Writer};
 use super::{Devices, Machine, MachineConfig, Pointer};
 
 /// The configuration content that the hash identifies.
-fn config_bytes(m: &Machine) -> Vec<u8> {
+fn config_bytes(m: &Machine, cpus: u32) -> Vec<u8> {
     let mut w = Writer::new();
     w.str("vetro-machine");
-    let MachineConfig { ram_size, now_secs, seed, cpus } = m.cfg;
+    let MachineConfig { ram_size, now_secs, seed, cpus: _ } = m.cfg;
     w.u64(ram_size);
     w.u64(now_secs);
     w.u64(seed);
@@ -117,7 +117,15 @@ impl Machine {
     /// occupancy. A snapshot applies only to a machine with the same
     /// hash.
     pub fn config_hash(&self) -> u64 {
-        vetro_snapshot::hash64(&config_bytes(self))
+        vetro_snapshot::hash64(&config_bytes(self, self.cfg.cpus))
+    }
+
+    /// The configuration hash this machine would have with `cpus` cores and
+    /// everything else the same (ADR 0073, proposed): how the page finds a
+    /// visitor's phone saved with another core count before the Android
+    /// machine got a fixed one.
+    pub fn config_hash_for_cpus(&self, cpus: u32) -> u64 {
+        vetro_snapshot::hash64(&config_bytes(self, cpus.max(1)))
     }
 
     /// Saves the complete machine state (see the module). Changes

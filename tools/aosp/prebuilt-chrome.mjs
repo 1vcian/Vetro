@@ -56,6 +56,12 @@
 //   --cpus=N        guest cores (ADR 0042; default 1), in parallel in the page
 //                   (`cpus=N`: cross-origin isolation through the app's
 //                   service worker); the snapshot's key changes with N
+//   --park          with --cpus=4: one ready-made phone for every core count
+//                   (ADR 0073, proposed): everything as above with the 4 cores
+//                   online, then, right before the save, cores 1-3 parked with
+//                   Linux CPU hotplug (`su 0`, sysfs) and --park-settle=S
+//                   seconds (default 60) on one core; the page brings cores
+//                   online again at run time (`?hotplug=1`)
 //   --hint-only     the JIT hint of the snapshot already published for this
 //                   vetro-wasm and profile (ADR 0064), not a new snapshot: the
 //                   page restores the prebuilt snapshot instead of a cold
@@ -84,7 +90,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
-import { ANDROID_COMPACT, ANDROID_WARMUP, DEFAULT_MANIFEST, openAppCommand } from '../../web/node/android.mjs';
+import { ANDROID_COMPACT, ANDROID_CORES, ANDROID_WARMUP, coresOnlineCommand, DEFAULT_MANIFEST, openAppCommand } from '../../web/node/android.mjs';
 import { JIT_HINT_ENTRY, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, snapshotApps } from '../../web/node/prebuilt.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -124,6 +130,9 @@ if (appOnly && !appId && !apkArg) throw new Error('--app-only needs --app or --a
 if (appOnly && appIds.length > 1) throw new Error('--app-only pins one app: give one --app');
 const site = arg('site', null);
 const hintOnly = flag('hint-only');
+const park = flag('park');
+const parkSettleMs = Number(arg('park-settle', 60)) * 1000;
+if (park && cpus !== String(ANDROID_CORES)) throw new Error(`--park needs --cpus=${ANDROID_CORES}`);
 if (hintOnly && (appId || apkArg)) throw new Error('--hint-only: not with --app or --apk');
 /** Launcher apps that stay with --app-only: settings, the file picker, microG (apps may need them). */
 const APP_ONLY_KEEP = ['com.android.settings', 'com.android.documentsui', 'com.google.android.gms'];
@@ -323,6 +332,18 @@ try {
     }
     Object.assign(measures.app, { openMs: Date.now() - ta, focus });
     log(`app open: ${focus}`);
+  }
+  if (park) {
+    // ADR 0073: the snapshot with one core online; apps, pools and caches
+    // were made with four (parking from the boot would size them for one).
+    const tp = Date.now();
+    const online = (await sh(coresOnlineCommand(1))).trim().split('\n').at(-1);
+    if (online !== '0') throw new Error(`cores 1-3 not parked: online ${online}`);
+    await sleep(parkSettleMs);
+    const after = (await sh('cat /sys/devices/system/cpu/online; cat /dev/cpuset/top-app/effective_cpus')).trim().split('\n');
+    if (after[0] !== '0') throw new Error(`a parked core came back: online ${after[0]}`);
+    measures.park = { ms: Date.now() - tp, online: after[0], topApp: after[1] };
+    log(`cores 1-3 parked (online ${after[0]}, top-app ${after[1]}), ${((Date.now() - tp) / 1000).toFixed(0)} s`);
   }
   const n = await ev('(window.vetroState.snapshots ?? []).length');
   await ev("document.getElementById('save').click()");

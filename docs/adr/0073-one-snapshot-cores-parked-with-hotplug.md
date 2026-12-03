@@ -53,7 +53,120 @@ the same guest time as one core for the same instructions; 4x less before),
 `cpu_off_then_on_again`, `snapshot_with_cores_off`,
 `parallel::tests::cpu_off_then_on_in_parallel`.
 
+### Q1. CPU hotplug works under Vetro, in parallel and in turns
+
+Measured on the build VM (8 threads, 64 GB, Chrome headless with WebGL2 on
+SwiftShader), image fc198d7, the published 4-core `light` snapshot
+(`562c41b8…`) restored from R2, through the page's adb
+(`tools/aosp/hotplug/probe.txt`, one run in parallel and one in turns with
+`?cputurns=1`):
+
+- The page's adb shell is uid `shell`: the sysfs writes need `su 0`
+  (userdebug image). `echo 0` to cpu1–3: `online` 0, `nproc` 1; the kernel
+  logs `psci: CPU1 killed (polled 0 ms)` (CPU_OFF, then AFFINITY_INFO
+  answering off); `echo 1`: `CPU1: Booted secondary processor
+  0x0000000001`, GICv3 redistributor found again, `online` 0-3, and the
+  cores run (their `/proc/stat` times grow again). The same in turns.
+- `possible`/`present` stay 0-3 and `getconf _NPROCESSORS_CONF` stays 4
+  (bionic reads `possible`); `_NPROCESSORS_ONLN` follows the online cores.
+- Android's cpusets (cgroup v1 `cpuset`, mounted with `noprefix`): `cpus`
+  keeps 0-3 in every group, `effective_cpus` drops to 0 and comes back to
+  0-3 by itself when the cores return; no group needs rewriting.
+- No ANR, crash or tombstone (`am_anr`/`am_crash` events, `/data/anr`) and
+  SurfaceFlinger keeps its 75 Hz vsync, over the probe (about 4 minutes)
+  and over every path run below (`tools/aosp/hotplug/after.txt`).
+- Vetro's paths: in turns, an off core is skipped by the round robin
+  (`Smp::next_on`) and costs nothing but guest time (fixed above); in
+  parallel, an off core's Worker waits on its condition variable with a 20
+  ms timeout (`ParCore::run`): measured at about 0.3% of a host thread per
+  parked core (thread CPU times over a path run, `top -H`), against 75–100%
+  for a running one. Broadcast TLBIs and code-watch requests skip the cores
+  that are off (`Cores::broadcast`), and CPU_ON flushes the TLB of the core
+  it starts (`ParCore::power_on`); the off core's JIT keeps its code, which
+  the per-core dirty-page list invalidates at its next run (the list grows
+  while the core is off: one entry per code page written, bounded by the
+  pages; worth draining for a core off for hours). CPU_OFF then CPU_ON of
+  the same core: `smp::tests::cpu_off_then_on_again` and
+  `parallel::tests::cpu_off_then_on_in_parallel`.
+- Snapshots with cores off: the power state is in the `SMP ` section (as
+  before), the time share in `TCOR`; `smp::tests::snapshot_with_cores_off`
+  restores one and continues identically. In Chrome: SAVE-RESTORE
+
 MEASUREMENTS
+
+### Q4. Bringing the cores online after a restore
+
+From the published snapshot on R2 (fresh Chrome profile): the phone is on
+the screen 22–25 s after Start (download 14–16 s of it), adb is ready
+32–36 s after Start (6–8 s after the phone shows; 11 runs), and one adb
+command `su 0 sh -c 'for c in 1 2 3; do echo 1 > …/cpu$c/online; done'`
+takes 4.4–5.4 s (the page's adb costs 2.3–3.7 s even for `cat`; the
+kernel brings a core up in about 40 ms). So the cores can be online about
+37–41 s after Start, 15 s after the visitor first sees the phone. Meanwhile
+the visitor has a one-core phone at the speed of a real one-core machine
+(Q2), not a slower one. Faster paths, none without a new image: Vetro
+cannot do it itself (the guest has to hotplug: a CPU_ON nobody asked for
+would start a core Linux does not know about); `vetro-files` (vsock, root,
+ADR 0020) has no write that suits sysfs (it writes through a temporary
+file and a rename) and would need a new operation; an init trigger on a
+property still needs adb to set the property. The cheap step is to fold
+the command into the adb setup the page already runs after connecting
+(saves one round trip, 2–3 s).
+
+### Q5. The JIT hint
+
+Measured: every path run in turns or with one core saved a hint with the
+"app installed" snapshot (409–426 KB), every run with the cores in
+parallel saved **none** (0 bytes), parked cores or not. Cause: the page
+reads the hint after `stop_parallel`, which switches core 0's JIT back to
+turns (`set_parallel(false)`, `set_yields(true)`), and a mode change
+forgets every block, the list of compiled regions included; for the same
+reason a hint seeded at the restore was wiped as soon as the cores went
+parallel. Found on the way: core 0's JIT kept the abort flag that
+`request_stop` raises, so after the first parallel stretch the machine's
+JIT never ran again in turns (only the interpreter: a recording, a replay
+or `cputurns` after parallel). Fixed in the prototype
+(`Machine::keep_hot`/`reseed_hot`: the starts compiled before a switch are
+kept for the hint and seeded again after it, with the ones seeded at the
+restore; a fresh abort flag in turns), tested by
+`tests/hot_hint.rs` (both fail without the fix). So the snapshot maker can
+save a hint with the cores parked (in turns, or after a parallel stretch),
+and the hint seeded at the restore is still there when the cores go
+parallel; only core 0 seeds it (the other cores adopt its modules, ADR
+0068). HINT-MEASURE
+
+### Q6. Android-side risks
+
+- **CPU counts seen by apps.** `possible` is 0-3 whatever is online, so
+  `_SC_NPROCESSORS_CONF` is 4 for everyone; Java's
+  `Runtime.availableProcessors()` (libcore: `sysconf(_SC_NPROCESSORS_CONF)`
+  on Android), ART's parallel GC threads and most native pools that use
+  the configured count size for 4 even on a one-core page. That is what
+  the published 4-core snapshot already does; on one online core the extra
+  threads time-share it. Pools sized from `_SC_NPROCESSORS_ONLN`
+  (`std::thread::hardware_concurrency` in libc++, `nproc`) take the value
+  at their creation.
+- **When to park.** Booting with cores 1–3 parked from the start
+  (`maxcpus=1`, also a new boot parameter in the key) makes the snapshot as
+  slow to produce as a one-core boot (1709/1679 s to the home screen on
+  the VM against 800/816 s with 4) and sizes every pool created from the
+  online count for one core, which then stays undersized when the page
+  brings 4 online. Parking **just before the save** (after the boot,
+  settle, warm-up and app installs with 4 cores online) keeps the pools
+  sized for 4, costs nothing at boot and was what Q1–Q3 measured.
+  Recommended.
+- **Running apps in the demo snapshot** (Minesweeper, Flowit, launcher,
+  system UI) were started with 4 online: their thread counts are those of
+  a 4-core phone, as on the current 4-core snapshot.
+- **cpusets / `cpu.max` / energy model.** The cpuset groups keep `0-3` and
+  follow the online mask by themselves (Q1); the image sets no `cpu.max`
+  or uclamp per core; the device tree's cpu nodes (QEMU's layout: `psci`
+  enable method, one cluster in `cpu-map`) have no `capacity-dmips-mhz`
+  and there is no cpufreq, so there is no energy model and EAS stays off;
+  the cores are identical (no big.LITTLE). The kernel log of the restored
+  sessions has no energy-model or capacity line around the hotplugs (the
+  boot's own lines are no longer in its ring buffer). No ANR or crash in
+  any run.
 
 ## Decision (proposed)
 

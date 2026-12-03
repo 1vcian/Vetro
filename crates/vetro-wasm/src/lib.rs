@@ -1560,6 +1560,16 @@ pub unsafe extern "C" fn vetro_snapshot_config_hash(vm: *mut Vm) -> u64 {
     vm.machine().config_hash()
 }
 
+/// The configuration hash this machine would have with `cpus` cores (ADR
+/// 0073, proposed): the key of a visitor's phone saved with another core
+/// count. Not yet part of the ABI's version (optional in the loader).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_config_hash_cpus(vm: *mut Vm, cpus: u32) -> u64 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    vm.machine().config_hash_for_cpus(cpus)
+}
+
 /// ABI 13 (ADR 0031): how the next snapshots compress RAM and disks: 0 =
 /// fast (the default, for snapshots saved while the guest waits), 1 = small
 /// (frames with LZ77 and Huffman codes: several times slower to save, about a

@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_CORES, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -49,7 +49,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, savedPhoneKey, sharedPrebuiltInfos, snapshotApps,
 } from '../../web/node/prebuilt.mjs';
 
@@ -341,6 +341,25 @@ test('persistence: MemFile, snapshot cache, keys', async () => {
   const b = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 2 });
   const c = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 3 });
   eq(a === b && a !== c && a.length === 32, true, 'key stable with respect to order, different for one value');
+});
+
+test('one phone for every core count: cores online, phones saved before (ADR 0073)', async () => {
+  eq(ANDROID_CORES, 4, 'the Android machine has 4 cores');
+  eq(coresOnlineCommand(1), "su 0 sh -c 'echo 0 > /sys/devices/system/cpu/cpu1/online; echo 0 > /sys/devices/system/cpu/cpu2/online; echo 0 > /sys/devices/system/cpu/cpu3/online; cat /sys/devices/system/cpu/online'", 'one: the others parked');
+  eq(coresOnlineCommand(2, { before: 'date -u @5' }), "su 0 sh -c 'date -u @5; echo 1 > /sys/devices/system/cpu/cpu1/online; echo 0 > /sys/devices/system/cpu/cpu2/online; echo 0 > /sys/devices/system/cpu/cpu3/online; cat /sys/devices/system/cpu/online'", 'two, after the clock');
+  check(coresOnlineCommand(9).includes('echo 1 > /sys/devices/system/cpu/cpu3/online') && coresOnlineCommand(0).includes('echo 0 > /sys/devices/system/cpu/cpu1/online'), 'clamped to 1..4');
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const [k4, k1, k2] = ['a', 'b', 'c'].map((c) => c.repeat(32));
+  const legacy = [{ cpus: 1, key: k1 }, { cpus: 2, key: k2 }];
+  const store = SnapshotStore.memory();
+  eq(await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest }), null, 'nothing saved: the new phone is downloaded');
+  await store.save(k1, { why: 'home' }, new Uint8Array(4));
+  const one = await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest });
+  eq([one?.cpus, one?.key, !!one?.meta], [1, k1, true], 'a one-core phone saved before is used, with one core');
+  const app = await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest, base: 'https://r2.example/aosp/v1/apps/flowit/', app: 'flowit' });
+  eq(app, null, 'an app start does not take the plain one-core phone');
+  await store.save(k4, { why: 'home' }, new Uint8Array(4));
+  eq(await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest }), null, 'a phone under the new key wins');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {
