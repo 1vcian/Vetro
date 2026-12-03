@@ -60,8 +60,10 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
       file_read: () => {
         throw new Error('file_read in a core Worker');
       },
-      // Devices are serviced by whichever core touches them; WebGL lives
-      // with the page's Worker, so 3D batches from here run nowhere.
+      // The GPU with WebGL is serviced by core 0 on the page's Worker, which
+      // owns the context (ADR 0069); batches of a GPU reset written from
+      // here wait in Rust for that thread. Not called; a no-op all the same
+      // (a throw here would leave the board's lock poisoned).
       gl_execute: () => {},
     },
     vetro_jit: engine.imports(),

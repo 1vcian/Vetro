@@ -413,15 +413,13 @@ async function pauseCores() {
 
 /**
  * Cores 1..n in their Workers again (if the machine has several, the page
- * is isolated, no recording or replay is in progress and the graphics are
- * not the accelerated ones).
+ * is isolated and no recording or replay is in progress). With the
+ * accelerated graphics the GPU is serviced on this Worker, which owns the
+ * WebGL context, by core 0 (ADR 0069): the other cores leave it to it.
  */
 async function resumeCores() {
   if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module) return;
   if (m.rrStatus?.().state === 'Recording') return;
-  // The accelerated graphics' WebGL context lives on this Worker: a 3D batch
-  // a core Worker serviced would run nowhere. The cores stay in turns.
-  if (cfg.gpu === 'webgl') return status('cores in turns: accelerated graphics need them on this Worker');
   try {
     const n = await m.startParallel({ jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null });
     status(`${n + 1} cores in parallel`);
@@ -1616,6 +1614,8 @@ async function loop() {
         // the interpreter and by env.simd (cumulative), for live-path.mjs.
         jitProfile: jitProfileOn && now - lastProfile > 5000 ? ((lastProfile = now), m.jitProfile(400)) : undefined,
         inputs: inputLog.length,
+        // Guest cores running in parallel now (ADR 0042), 1 in turns.
+        parallelCores: m.parallel ? (cfg.cpus ?? 1) : 1,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

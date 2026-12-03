@@ -64,6 +64,10 @@
 //                   <key>.json as it is on R2 (VETRO_HINT_ONLY=1
 //                   upload-snapshot.sh publishes the hint next to it).
 //                   Not with --app/--apk
+//   --probe         after adb: Settings opened (`am start -W`), then the frames
+//                   presented and the screen's colors over 20 s, and Home
+//                   (the accelerated graphics still drawing, e.g. with the
+//                   cores in parallel, ADR 0069)
 //   --chrome-profile=DIR  Chrome's profile in DIR, kept afterwards (default: a
 //                   temporary one, deleted): the page's own saved snapshot
 //                   stays in its OPFS, so tools/aosp/live-path.mjs
@@ -101,6 +105,7 @@ const warm = flag('warm');
 const compact = !flag('no-compact');
 const cpus = String(Number(arg('cpus', 1)));
 const keepProfile = arg('chrome-profile', null);
+const probe = flag('probe');
 const appArg = arg('app', null);
 const appSettleMs = Number(arg('app-settle', 60)) * 1000;
 /** The catalog apps in the order they are opened (the last one in front). */
@@ -175,8 +180,40 @@ try {
     const first = await ev('window.vetroState.snapshots[0]');
     measures.home = { wallSecs: (Date.now() - t0) / 1000, snapshot: first };
     log(`home screen snapshot (${first.why}, ${(first.size / 2 ** 20).toFixed(0)} MiB) after ${measures.home.wallSecs.toFixed(0)} s`);
+    // The cores in parallel and the frames drawn (ADR 0069: with gpu=webgl too).
+    const run = await ev('({ parallel: window.vetroState.stats?.parallelCores ?? null, steps: window.vetroState.stats?.steps ?? null, home: window.vetroAndroid?.state().home ?? null, gl: window.vetroState.gpu?.stats ?? null })');
+    measures.home.run = run;
+    log(`cores in parallel: ${run.parallel}, steps ${run.steps}, home ${JSON.stringify(run.home)}, gl ${JSON.stringify(run.gl)}`);
   }
   await until('adb', "window.vetroAndroid.state().adb.state === 'ready'", 2000);
+  if (probe) {
+    // Distinct colors on a 16x16 grid of the page's screen canvas.
+    const colors = () => ev(`(() => {
+      const c = document.getElementById('screen');
+      const o = new OffscreenCanvas(c.width, c.height);
+      const g = o.getContext('2d');
+      g.drawImage(c, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const seen = new Set();
+      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+        const i = (Math.floor((y + 0.5) * c.height / 16) * c.width + Math.floor((x + 0.5) * c.width / 16)) * 4;
+        seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+      }
+      return seen.size;
+    })()`);
+    const gl = () => ev('window.vetroState.gpu?.stats ?? null');
+    const g0 = await gl();
+    const c0 = await colors();
+    const t = Date.now();
+    const out = (await sh('am start -W -a android.settings.SETTINGS | tail -n 3')).trim().split('\n').join(' | ');
+    const ms = Date.now() - t;
+    await sleep(20_000);
+    const g1 = await gl();
+    const c1 = await colors();
+    measures.probe = { before: { colors: c0, gl: g0 }, settings: { ms, out }, after: { colors: c1, gl: g1 }, parallel: await ev('window.vetroState.stats?.parallelCores ?? null') };
+    log(`probe: home ${c0} colors; Settings in ${ms} ms (${out}); 20 s later ${c1} colors, presents +${(g1?.presents ?? 0) - (g0?.presents ?? 0)}, gl ${JSON.stringify(g1)}, cores in parallel ${measures.probe.parallel}`);
+    await sh('input keyevent KEYCODE_HOME');
+  }
   if (settleMs) {
     const ts = Date.now();
     for (;;) {

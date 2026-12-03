@@ -454,13 +454,17 @@ export class Machine {
     return this.#x.vetro_gl_enable(this.#vm) === 1;
   }
 
-  /** gfxstream counters { calls, batches, presents, readbackBytes, unhandled }, or null. */
+  /**
+   * gfxstream counters { calls, batches, presents, readbackBytes, unhandled,
+   * deferred, strayReads }, or null (the last two: batches from a core
+   * Worker's thread, ADR 0069; 0 from an older build).
+   */
   glStats() {
-    const p = this.#scratch(40);
-    const n = this.#x.vetro_gl_stats(this.#vm, p, 5);
+    const p = this.#scratch(56);
+    const n = this.#x.vetro_gl_stats(this.#vm, p, 7);
     if (n < 5) return null;
-    const v = new BigUint64Array(this.#x.memory.buffer, p, 5);
-    return { calls: Number(v[0]), batches: Number(v[1]), presents: Number(v[2]), readbackBytes: Number(v[3]), unhandled: Number(v[4]) };
+    const v = new BigUint64Array(this.#x.memory.buffer, p, n);
+    return { calls: Number(v[0]), batches: Number(v[1]), presents: Number(v[2]), readbackBytes: Number(v[3]), unhandled: Number(v[4]), deferred: Number(v[5] ?? 0n), strayReads: Number(v[6] ?? 0n) };
   }
 
   /** New lines of the gfxstream decoder's log (unhandled calls…). */

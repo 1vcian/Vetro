@@ -1,0 +1,67 @@
+name: smp-webgl
+
+# Android's cold boot to the home screen in headless Chrome with the
+# accelerated graphics (gpu=webgl, ADR 0037/0047; WebGL2 on Chrome's own
+# SwiftShader, the runner has no GPU) and 1 or 2 guest cores, the 2 in
+# parallel (ADR 0042, ADR 0069: the GPU serviced on the page's Worker by
+# core 0). Each twice (hosted runners vary). The app built here, the image
+# from its public address, tools/aosp/prebuilt-chrome.mjs with a cold boot
+# (its snapshot is not published). By hand, or by pushing a branch named
+# smp-webgl/<anything> (delete it afterwards).
+on:
+  workflow_dispatch:
+  push:
+    branches: ["smp-webgl/**"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - run: tools/wasm-threads.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wasm
+          path: |
+            target/wasm32-unknown-unknown/release/vetro_wasm.wasm
+            target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm
+
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        cpus: ["1", "2"]
+        repeat: ["1", "2"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v6
+        with:
+          name: wasm
+          path: target/wasm32-unknown-unknown/release
+      - name: Cold boot in Chrome with WebGL
+        run: |
+          set -o pipefail
+          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --cpus=${{ matrix.cpus }} --gpu=webgl --no-compact --probe --minutes=330 \
+            --out="$RUNNER_TEMP/prebuilt" 2>&1 | sed "s/^/[cpus=${{ matrix.cpus }} #${{ matrix.repeat }}] /" | tee boot.log
+      - if: always()
+        run: |
+          grep -E 'graphics:|cores in parallel|cores in turns|home screen snapshot|probe:|Error|error' boot.log | grep -v 'vetro-gl' | head -n 40 > one.txt || true
+          echo "::notice title=smp webgl cpus=${{ matrix.cpus }} #${{ matrix.repeat }}::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' one.txt | cut -c1-3500)"
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: boot-log-${{ matrix.cpus }}-${{ matrix.repeat }}
+          path: boot.log
+          if-no-files-found: ignore

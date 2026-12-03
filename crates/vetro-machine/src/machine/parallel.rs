@@ -191,8 +191,10 @@ impl ParCore {
         let now = self.counter(c);
         let mut b = cell.borrow_mut();
         b.cntpct = b.cntpct.max(now);
-        if b.virtio_dirty {
-            b.service_virtio();
+        // Core 0 also services what the others left to its thread (ADR 0069).
+        let host = self.idx == 0 && cell.cores.host_due.swap(false, Ordering::SeqCst);
+        if b.virtio_dirty || host {
+            b.service_virtio_on(self.idx);
         }
         b.update_irqs();
         self.cntvoff = b.virt.timers[self.idx].cntvoff;
@@ -478,6 +480,12 @@ impl ParCore {
                     };
                     break;
                 }
+                if main && cores.host_due.load(Ordering::SeqCst) {
+                    // Another core left a device to this thread (ADR 0069):
+                    // serviced by the caller, still in WFI.
+                    out = Wait::Later;
+                    break;
+                }
                 if slot.kick.load(Ordering::SeqCst) != seen
                     || slot.has_requests()
                     || self.irq(cell)
@@ -526,6 +534,11 @@ impl ParCore {
             self.service(cores);
             if !self.waits.is_empty() {
                 self.wait_acks(cores);
+            }
+            if main && cores.host_due.load(Ordering::SeqCst) {
+                // A device another core touched that only this thread may
+                // service (the WebGL-backed GPU, ADR 0069).
+                self.sync(cell);
             }
             if cores.stop.load(Ordering::SeqCst) {
                 self.flush(cores);
@@ -752,6 +765,7 @@ impl Machine {
         cores.idle.store(0, Ordering::SeqCst);
         cores.stop.store(false, Ordering::SeqCst);
         cores.halt.store(0, Ordering::SeqCst);
+        cores.host_due.store(false, Ordering::SeqCst);
         for (i, s) in cores.slots.iter().enumerate() {
             s.on.store(smp.vcpus[i].on, Ordering::SeqCst);
             *crate::board::lock_slot(&s.start) = None;
@@ -865,6 +879,10 @@ impl Machine {
         b.virt.set_current_cpu(0);
         b.lines_changed();
         b.irq_dirty = true;
+        if cores.host_due.swap(false, Ordering::SeqCst) {
+            // Left by another core to core 0 (ADR 0069): serviced in turns.
+            b.virtio_dirty = true;
+        }
     }
 
     /// [`Machine::run`] with the cores in parallel: core 0 for up to
@@ -905,6 +923,10 @@ impl Machine {
     fn par_sync(&mut self, now: u64) {
         let mut b = self.board.borrow_mut();
         b.cntpct = b.cntpct.max(now);
+        if b.cores.host_due.swap(false, Ordering::SeqCst) {
+            // Devices the other cores left to this thread (ADR 0069).
+            b.virtio_dirty = true;
+        }
         let now = b.cntpct;
         let net_due = self.net_deadline.is_some_and(|d| now >= d);
         let touched = core::mem::take(&mut b.serviced);
@@ -1035,6 +1057,102 @@ mod tests {
         assert_eq!(again, Stop::Blocked, "without data it stays stopped");
         assert_eq!(before, [0, 0], "no response to the guest");
         assert_eq!(after, [1, 0], "one response in the used ring");
+        let expected: Vec<u8> = (512..516u32).map(|i| (i * 7 + 1) as u8).collect();
+        assert_eq!(read(&m, DATA, 4), expected, "sector 1 of the disk");
+    }
+
+    /// A device kept on the host's thread (`Board::host_slots`, the
+    /// WebGL-backed GPU in the page, ADR 0069) is serviced on core 0's
+    /// thread even when another core notifies it, and the cores stay in
+    /// parallel: core 1 notifies a virtio-blk queue while core 0 only
+    /// counts, and every read of the disk runs on the host's thread. Red
+    /// without `host_slots` in `Board::service_virtio_on`: core 1's thread
+    /// serviced it (in the page, a 3D batch in a core Worker, which has no
+    /// WebGL).
+    #[test]
+    fn a_host_slot_is_serviced_on_core_0s_thread() {
+        use super::super::tests::{DATA, USED, blk_machine_backend, test_disk};
+        use std::sync::Mutex;
+        use std::thread::ThreadId;
+        use vetro_platform::virtio::{BlockBackend, BlockError, MemBackend};
+
+        /// The disk, noting the thread of every read.
+        struct Probe {
+            disk: MemBackend,
+            threads: Arc<Mutex<Vec<ThreadId>>>,
+        }
+        impl BlockBackend for Probe {
+            fn size(&self) -> u64 {
+                self.disk.size()
+            }
+            fn read_sectors(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlockError> {
+                self.threads.lock().unwrap().push(std::thread::current().id());
+                self.disk.read_sectors(sector, buf)
+            }
+            fn write_sectors(&mut self, sector: u64, data: &[u8]) -> Result<(), BlockError> {
+                self.disk.write_sectors(sector, data)
+            }
+            fn flush(&mut self) -> Result<(), BlockError> {
+                Ok(())
+            }
+        }
+
+        let threads = Arc::new(Mutex::new(Vec::new()));
+        let (mut m, slot) =
+            blk_machine_backend(Box::new(Probe { disk: test_disk(), threads: threads.clone() }), 2);
+        m.board.borrow_mut().host_slots = 1 << slot;
+        // Core 1 runs the notification (`str w1, [x0]`, then counts); core 0
+        // starts past it and only counts.
+        let notify = m.cpu.x[0];
+        {
+            let smp = m.smp.as_mut().expect("two cores");
+            let v = &mut smp.vcpus[1];
+            v.on = true;
+            v.cpu.pc = m.cpu.pc;
+            v.cpu.x[0] = notify;
+        }
+        m.cpu.pc += 4;
+        let read = |m: &Machine, pa: u64, n: usize| {
+            let mut v = vec![0u8; n];
+            assert!(m.board.borrow().ram.read(pa, &mut v));
+            v
+        };
+        let cores = m.start_parallel().expect("parallel");
+        let host = std::thread::current().id();
+        let used = std::thread::scope(|s| {
+            let handles: Vec<_> = cores
+                .into_iter()
+                .map(|mut c| {
+                    s.spawn(move || {
+                        c.set_jit(None);
+                        while !c.stopped() {
+                            let _ = c.run(1 << 12);
+                        }
+                        c
+                    })
+                })
+                .collect();
+            let mut used = read(&m, USED + 2, 2);
+            for _ in 0..2000 {
+                let _ = m.run(1 << 12);
+                used = read(&m, USED + 2, 2);
+                if used == [1, 0] {
+                    break;
+                }
+            }
+            assert!(m.is_parallel(), "the cores stay in parallel");
+            m.request_stop();
+            let cores: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
+            m.stop_parallel(cores);
+            used
+        });
+        assert_eq!(used, [1, 0], "one response in the used ring");
+        let threads = threads.lock().unwrap().clone();
+        assert!(!threads.is_empty(), "the disk was read");
+        assert!(
+            threads.iter().all(|&t| t == host),
+            "every read on the host's thread: {threads:?} (host {host:?})"
+        );
         let expected: Vec<u8> = (512..516u32).map(|i| (i * 7 + 1) as u8).collect();
         assert_eq!(read(&m, DATA, 4), expected, "sector 1 of the disk");
     }

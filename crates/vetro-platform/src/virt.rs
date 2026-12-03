@@ -136,7 +136,17 @@ impl Virt {
     /// Makes all attached virtio devices do their work (see
     /// [`VirtioMmio::service`]).
     pub fn service_virtio(&mut self, ram: &mut dyn GuestRam) {
-        for id in self.virtio {
+        self.service_virtio_except(ram, 0);
+    }
+
+    /// [`Virt::service_virtio`] leaving out the slots in `skip` (bit k =
+    /// slot k): devices that must be serviced on another host thread
+    /// (cores in parallel, the WebGL-backed GPU).
+    pub fn service_virtio_except(&mut self, ram: &mut dyn GuestRam, skip: u32) {
+        for (k, id) in self.virtio.into_iter().enumerate() {
+            if skip & (1 << k) != 0 {
+                continue;
+            }
             let t: &mut VirtioMmio = self.bus.device_mut(id).unwrap();
             if t.device().is_some() {
                 t.service(ram);

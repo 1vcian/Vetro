@@ -103,7 +103,9 @@ falls back to 1. Record & replay forces one deterministic turn order (the
 parallel cores are stopped). Devices are serviced by whichever core touches
 them, under the board's lock; the accelerated graphics (ADR 0037, the
 default since ADR 0047) call WebGL on the app's Worker, which a core Worker
-cannot reach, so with `gpu=webgl` the cores stay in turns.
+cannot reach, so with `gpu=webgl` the cores stay in turns. (Superseded by
+ADR 0069: the GPU is serviced by core 0 on the app's Worker, the other cores
+leave it to it, and the cores run in parallel with `gpu=webgl` too.)
 
 ## Maintenance burden
 - Step 1: 1/5 (a build script, a vendored file, the loader).
