@@ -7,6 +7,7 @@ import os
 import socket
 import subprocess
 import sys
+import time
 import unittest
 import io
 import urllib.request
@@ -150,6 +151,41 @@ class MachineOnTheConsole(unittest.TestCase):
             app.run_console(runner, False, out)
         self.assertEqual(out.getvalue().splitlines(), ["Press Ctrl+C to quit.", app.WAITING, "Local Android: Starting Android · KVM",
                                                         "Local Android: Running Android · KVM"])
+
+
+    @unittest.skipIf(sys.platform == "win32", "os.kill(SIGTERM) ends the process on Windows")
+    def test_a_signal_never_interrupts_a_call_to_the_gateway(self):
+        # SIGTERM arriving while the console waits for the gateway's thread
+        # (runner.call) used to raise KeyboardInterrupt inside the future's
+        # wait, which could leave its lock held: the gateway's thread then
+        # hung and the program did not end (test_it_runs_says_where... was
+        # flaky). The console loop now polls a lock-free flag the handler
+        # sets (app._Flag: a threading.Event's lock, held by the main thread
+        # in Event.wait when the handler runs, deadlocked too).
+        import signal
+        machine = SimpleNamespace(status="Stopped", status_text="Stopped")
+        stats = {"sessions": 0, "conns": 0, "conns_total": 0, "bytes_to_remote": 0, "bytes_to_guest": 0, "dns": 0, "refused": 0}
+        gateway = SimpleNamespace(machine=machine, stats=SimpleNamespace(snapshot=lambda: dict(stats)))
+        finished = []
+
+        def call(fn):
+            os.kill(os.getpid(), signal.SIGTERM)
+            finished.append(True)  # not interrupted
+            return fn()
+        runner = SimpleNamespace(gateway=gateway, call=call)
+        signals = app._Signals()
+        old = {name: signal.getsignal(getattr(signal, name)) for name in ("SIGTERM", "SIGINT")}
+        try:
+            signals.install()
+            signals.interrupt = False
+            started = time.monotonic()
+            app.run_console(runner, False, io.StringIO(), signals.asked)
+        finally:
+            for name, handler in old.items():
+                signal.signal(getattr(signal, name), handler)
+        self.assertTrue(signals.asked.is_set())
+        self.assertEqual(finished, [True])
+        self.assertLess(time.monotonic() - started, 5)
 
 
 class Running(unittest.TestCase):
