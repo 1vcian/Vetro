@@ -1351,19 +1351,41 @@ export class Machine {
       }
       for (const p of peers[0]) x.jitEngine.connect(p);
     }
-    const workers = [];
-    const allocs = [];
-    for (let i = 1; i <= n; i++) {
-      const core = x.vetro_parallel_core(this.#vm, i) >>> 0;
-      const stack = x.vetro_alloc(CORE_STACK) >>> 0;
-      const tls = x.vetro_alloc(Math.max(tlsSize, 16)) >>> 0;
-      if (!stack || !tls) throw new Error('vetro_alloc failed for a core Worker');
-      allocs.push([stack, CORE_STACK], [tls, Math.max(tlsSize, 16)]);
-      workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget, peers: peers[i] }, peers[i]));
+    const par = { workers: [], allocs: [], total };
+    try {
+      for (let i = 1; i <= n; i++) {
+        const core = x.vetro_parallel_core(this.#vm, i) >>> 0;
+        const stack = x.vetro_alloc(CORE_STACK) >>> 0;
+        const tls = x.vetro_alloc(Math.max(tlsSize, 16)) >>> 0;
+        if (stack) par.allocs.push([stack, CORE_STACK]);
+        if (tls) par.allocs.push([tls, Math.max(tlsSize, 16)]);
+        if (!stack || !tls) throw new Error('vetro_alloc failed for a core Worker');
+        par.workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget, peers: peers[i] }, peers[i]));
+      }
+      await Promise.all(par.workers.map((w) => w.ready));
+    } catch (e) {
+      // A core Worker that does not start (its script refused, an error
+      // before `ready`) must not leave the machine waiting for it: the cores
+      // that did start stop, all of them go back in turns, and the caller
+      // hears why.
+      await this.#takeBack(par);
+      throw e;
     }
-    await Promise.all(workers.map((w) => w.ready));
-    this.#par = { workers, allocs, total };
+    this.#par = par;
     return n;
+  }
+
+  /** Stops the cores' Workers of `par` and takes the cores back. */
+  async #takeBack(p) {
+    const x = this.#x;
+    x.vetro_parallel_request_stop(this.#vm);
+    const reports = await Promise.all(p.workers.map((w) => w.done));
+    x.vetro_parallel_stop(this.#vm);
+    x.jitEngine?.disconnect();
+    for (const w of p.workers) w.terminate();
+    for (const [ptr, len] of p.allocs) x.vetro_free(ptr, len);
+    if (x.jitEngine) x.jitEngine.budget = p.total;
+    return reports;
   }
 
   /**
@@ -1382,14 +1404,7 @@ export class Machine {
   async stopParallel() {
     const p = this.#par;
     if (!p) return [];
-    const x = this.#x;
-    x.vetro_parallel_request_stop(this.#vm);
-    const reports = await Promise.all(p.workers.map((w) => w.done));
-    x.vetro_parallel_stop(this.#vm);
-    x.jitEngine?.disconnect();
-    for (const w of p.workers) w.terminate();
-    for (const [ptr, len] of p.allocs) x.vetro_free(ptr, len);
-    if (x.jitEngine) x.jitEngine.budget = p.total;
+    const reports = await this.#takeBack(p);
     this.#par = null;
     return reports;
   }
@@ -1423,6 +1438,13 @@ async function spawnCore(url, msg, transfer = []) {
   if (typeof Worker === 'function' && typeof process === 'undefined') {
     const w = new Worker(url, { type: 'module' });
     w.onmessage = (e) => onMsg(e.data);
+    // A script that does not load (refused, e.g. without the isolation
+    // headers, or missing) or an uncaught error: an `error` event, with no
+    // message when the script never loaded.
+    w.onerror = (e) => {
+      e.preventDefault?.();
+      onMsg({ type: 'error', error: e.message || `the core Worker ${url} did not start (its script did not load)` });
+    };
     w.postMessage(msg, transfer);
     const ping = () => new Promise((ok) => {
       pongs.push(ok);
