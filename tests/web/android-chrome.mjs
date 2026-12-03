@@ -247,10 +247,17 @@ async function graphicsCapture(page) {
   console.log(`GL error checks: ${e.checks} getError for ${gpu.executor?.batches} batches, ${(e.checkMs / Math.max(1, e.checks) * 1000).toFixed(0)} us each ` +
     `(${e.checkMs.toFixed(0)} ms in all), ring ${(e.ringMs / Math.max(1, gpu.ring?.batches ?? 1) * 1000).toFixed(1)} us per batch, ` +
     `${((gpu.ring?.bytes ?? 0) / 2 ** 20).toFixed(1)} MiB through it; ${e.kinds.length} error kind(s)${e.kinds.length ? `: ${e.kinds.map((k) => `${k.key} ${k.args.join(' ')} x${k.count}`).join('; ')}` : ''}`);
+  if (gpu.errorCapture) console.log(`graphics capture after the first GL error: ${JSON.stringify(gpu.errorCapture)}`);
   const started = Date.now();
   const cap = page.eval(`window.vetroAndroid.glCapture({ save: false, bytes: true, frames: 3, ms: 30000 }).then((r) => { window.__glcap = r.bytes; return r.info; })`);
   await new Promise((ok) => setTimeout(ok, 500));
-  await page.eval("window.vetroAndroid.shell('input swipe 540 1600 540 900 400')").catch(() => {});
+  // Settings' list scrolled by a swipe in the middle of the screen, up then down.
+  const size = /(\d+)x(\d+)/.exec((await page.eval("window.vetroAndroid.shell('wm size')")).stdout ?? '');
+  const [w, h] = size ? [Number(size[1]), Number(size[2])] : [960, 600];
+  const x = w >> 1;
+  for (const [y0, y1] of [[h * 0.75, h * 0.3], [h * 0.3, h * 0.75]]) {
+    await page.eval(`window.vetroAndroid.shell('input swipe ${x} ${y0 | 0} ${x} ${y1 | 0} 300')`).catch(() => {});
+  }
   const info = await cap;
   misure.gl_capture = info;
   console.log(`graphics capture: ${(info.size / 2 ** 20).toFixed(1)} MiB gzip (${(info.raw / 2 ** 20).toFixed(1)} MiB raw; keyframe ${(info.keyframeBytes / 2 ** 20).toFixed(1)} MiB ` +
