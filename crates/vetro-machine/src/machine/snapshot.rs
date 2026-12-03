@@ -308,6 +308,9 @@ impl Machine {
 
     /// The sections before the RAM.
     fn load_head(&mut self, r: &mut Reader<'_>) -> Result<(), Error> {
+        // Another state: the hot starts kept for the previous one are not its own.
+        self.hot_carry.clear();
+        self.hot_seed.clear();
         let mut s = r.section(b"MACH")?;
         self.steps = s.u64()?;
         self.timer_deadline = s.opt_u64()?;

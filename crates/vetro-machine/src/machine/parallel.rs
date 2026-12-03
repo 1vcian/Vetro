@@ -807,9 +807,14 @@ impl Machine {
             rate,
         );
         core0.interp = self.interp;
-        core0.jit = self.jit.take().map(|mut j| {
+        let jit = self.jit.take();
+        if let Some(j) = jit.as_deref() {
+            self.keep_hot(j);
+        }
+        core0.jit = jit.map(|mut j| {
             j.set_yields(false);
             j.set_parallel(true);
+            self.reseed_hot(&mut *j);
             j.set_share(Some(share.clone()));
             j.set_abort(cores.slots[0].abort.clone());
             cores.slots[0].limit.store(j.limit_addr(), Ordering::SeqCst);
@@ -844,10 +849,18 @@ impl Machine {
         self.mmu.tlb_mut().flush_all();
         self.interp = Next::Jit;
         self.wfi_pending = core0.wfi_pending;
+        if let Some(j) = core0.jit.as_deref() {
+            self.keep_hot(j);
+        }
         self.jit = core0.jit.map(|mut j| {
             j.set_share(None);
             j.set_parallel(false);
             j.set_yields(true);
+            // Its abort flag was core 0's slot's, which `request_stop` left
+            // raised: in turns every JIT run would end at once (the cores ran
+            // interpreted after their first parallel stretch).
+            j.set_abort(Arc::new(core::sync::atomic::AtomicBool::new(false)));
+            self.reseed_hot(&mut *j);
             j
         });
         cores.slots[0].limit.store(0, Ordering::SeqCst);

@@ -196,6 +196,13 @@ pub struct Machine {
     /// With the cores in parallel: core 0's state (`cpu`, `mmu`, `jit`
     /// are then unused).
     par: Option<Box<parallel::ParCore>>,
+    /// The JIT's hot region starts across the switches between turns and
+    /// parallel (ADR 0063, 0073): a switch changes the JIT's mode, which
+    /// forgets every block, so the starts compiled before it are kept here
+    /// for [`Machine::jit_hot_starts`] and seeded again after it, with the
+    /// ones seeded at the restore (`hot_seed`). Host-side knowledge only.
+    hot_carry: Vec<(u64, u8)>,
+    hot_seed: Vec<(u64, u8)>,
 }
 
 /// How [`Machine::run_cpu`] ends a stretch of one core.
@@ -381,6 +388,8 @@ impl Machine {
             bias: 0,
             waits: Vec::new(),
             par: None,
+            hot_carry: Vec::new(),
+            hot_seed: Vec::new(),
         }
     }
 
@@ -506,6 +515,8 @@ impl Machine {
         }
         self.jit = jit;
         self.interp = Next::Jit;
+        self.hot_carry.clear();
+        self.hot_seed.clear();
     }
 
     // ---- Introspection (ADR 0027) ------------------------------------------
@@ -577,7 +588,27 @@ impl Machine {
     /// The starts of the regions the JIT has compiled (ADR 0063); empty
     /// without the JIT. Host-side knowledge only: not part of the state.
     pub fn jit_hot_starts(&self) -> Vec<(u64, u8)> {
-        self.jit.as_ref().map(|j| j.hot_starts()).unwrap_or_default()
+        let Some(j) = self.jit.as_ref() else { return Vec::new() };
+        let mut keys = j.hot_starts();
+        keys.extend_from_slice(&self.hot_carry);
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
+    /// Before a change of the JIT's mode (turns and parallel, ADR 0042),
+    /// which forgets every block: the starts it compiled, kept for the hint.
+    pub(crate) fn keep_hot(&mut self, jit: &dyn SysJitDyn) {
+        self.hot_carry.extend(jit.hot_starts());
+        self.hot_carry.sort_unstable();
+        self.hot_carry.dedup();
+    }
+
+    /// After the change: what was hot is hot again (compiled at its next
+    /// entry, as with the hint of ADR 0063), not after the threshold.
+    pub(crate) fn reseed_hot(&self, jit: &mut dyn SysJitDyn) {
+        jit.seed_hot(&self.hot_carry);
+        jit.seed_hot(&self.hot_seed);
     }
 
     /// Makes these region starts hot at once (ADR 0063): they are compiled
@@ -587,6 +618,7 @@ impl Machine {
     pub fn jit_seed_hot(&mut self, keys: &[(u64, u8)]) {
         if let Some(j) = self.jit.as_mut() {
             j.seed_hot(keys);
+            self.hot_seed = keys.to_vec();
         }
     }
 
