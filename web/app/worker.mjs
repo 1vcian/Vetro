@@ -516,7 +516,12 @@ async function resumeCores() {
   if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module) return;
   if (m.rrStatus?.().state === 'Recording') return;
   try {
-    const n = await m.startParallel({ jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null });
+    // The core Workers' script from the app's own folder: inside the scope
+    // of coi-serviceworker where it provides the isolation (core-worker.mjs).
+    const n = await m.startParallel({
+      jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null,
+      workerUrl: new URL('./core-worker.mjs', import.meta.url),
+    });
     status(`${n + 1} cores in parallel`);
   } catch (e) {
     status(`cores in turns: ${e.message ?? e}`);
