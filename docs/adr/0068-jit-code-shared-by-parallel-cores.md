@@ -1,6 +1,7 @@
 # ADR 0068 — JIT code shared by the cores in parallel
 
-- Status: proposed (M4, 2026-12-03); measurements below. Follows ADR 0042
+- Status: accepted (M4, 2026-12-03), on by default with the cores in
+  parallel (`shareJit: false` / `--no-jit-share` turn it off). Follows ADR 0042
   (its 2026-12-03 amendment named this as the next lever), 0041 and 0049.
 
 ## Context
@@ -67,9 +68,12 @@ native engine (wasmtime) uses one wasmtime engine per process and a map of
 published modules, so the native parallel tests (litmus, the parallel boot
 test) run with the sharing.
 
-Adopted modules count against the adopting engine's code budget like
-compiled ones (the budget stands for live code and the process's limits are
-per process; counting them is the conservative choice).
+An adopted module counts against the adopting engine's code budget for one
+of its regions' share (`bytes / regions`): the core takes the module for one
+region, and the code itself is the publisher's. Counted whole (the first
+version), the adopted modules filled the budget sixteen times faster than
+the regions they brought; the evictions that followed threw away more than
+the sharing saved (measured below).
 
 ## Tests
 - `a_second_core_reuses_the_modules_of_the_first`
@@ -84,4 +88,27 @@ per process; counting them is the conservative choice).
 - `crates/vetro-jit/src/share.rs`: the registry's keys and withdrawal.
 
 ## Measurements
-Pending (workflow `smp-android.yml`, Node 24, shared against per core).
+Android's cold boot to the home screen in Node 24 (V8 13.6) on hosted
+runners (4 host threads), workflow `smp-android.yml`
+(`tools/aosp/prebuilt-snapshot.mjs`), the same build with and without
+`--no-jit-share`, each twice per run. Wall seconds to the home screen drawn;
+modules compiled and compile time per core (V8 `new WebAssembly.Module` +
+instantiation, main thread of each Worker).
+
+| | 1 core | 2 cores, per core | 2 cores, shared | 4 cores, per core | 4 cores, shared |
+|---|---|---|---|---|---|
+| first version, adopted counted whole (run 47057442190) | 1542 | 936, 907 | 970, 1206 | 1303, 1726 | 1648, 1724 |
+| final (run 47064081104) | 1718 | 1219, 975 | **944, 748** | 1554, 2101 | **1250, 1308** |
+
+Final run, per core: with four cores 72,000–102,000 modules compiled and
+73–88 s compiling, against 265,000–300,000 modules and 203–310 s per core;
+each core instantiated 80,000–111,000 modules from the others. With two
+cores 101,000–119,000 modules and 32–59 s, against 241,000–270,000 and
+67–97 s. First version: 205,000–229,000 modules per core with four cores,
+twice the budget refusals of per-core code, no gain.
+
+So four cores now reach the home screen 1.2–1.6 times sooner than with
+their code per core, and sooner than one core (1.3x); two cores 1.0–1.6
+times sooner. Hosted runners vary by 20–40% between jobs; the comparison is
+within one run. Node 22 (V8 12) is unchanged: its modules have their own
+tables and share nothing.
