@@ -21,6 +21,14 @@ $('screen-wrap').replaceChildren(screen);
 const display = mountDisplay(screen, {
   base, key,
   onStatus: text => { $('progress-text').textContent = 'Local Android · ' + text; },
+  // Laid out like the embedded phone (app.css, "The local Android"): the
+  // screen at its own aspect ratio, and Back, Home and Recents in the strip
+  // under it only in landscape, as main.mjs's screenDrawn does.
+  onSize(width, height) {
+    const root = document.documentElement;
+    root.style.setProperty('--screen-ratio', String(width / height));
+    root.dataset.screen = width > height ? 'landscape' : 'portrait';
+  },
 });
 for (const id of ['machine', 'android-box', 'nav', 'android-dev']) $(id).hidden = false;
 for (const id of ['console-box', 'tools-bar', 'phases']) $(id).hidden = true;

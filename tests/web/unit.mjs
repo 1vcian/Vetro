@@ -11,7 +11,8 @@
 // (web/node/disk.mjs, android.mjs, apk.mjs, M5/M6), the resource table and
 // icon of an APK, the app catalog's parsing, minimum image version, SHA-256
 // check, download and install states (web/node/catalog.mjs, ADR 0033), the
-// zero-choice launch plan and the browser check (web/app/launch.mjs, M10).
+// zero-choice launch plan and the browser check (web/app/launch.mjs, M10),
+// the address of Connect's local display (relay/py/vetro_connect/viewer).
 //
 //   node tests/web/unit.mjs
 
@@ -46,8 +47,9 @@ import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
+import { displayUrl } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
-import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
+import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findPrebuilt, findPrebuiltIn, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps,
@@ -781,6 +783,12 @@ test('Android image versions and app colours (ADR 0032)', () => {
   check(colorSeen([0x15, 0x65, 0xc0], blue) && colorSeen([0x1a, 0x60, 0xc6], blue), 'blue, also within the tolerance');
   check(!colorSeen([0xc0, 0x65, 0x15], blue), 'red and blue swapped is not the app colour any more');
   check(!colorSeen(null, blue) && !colorSeen([0x15, 0x65, 0xd0], blue), 'no pixel, or too far');
+});
+
+test('Connect\'s local display goes through the gateway\'s own port (viewer/display-url.js)', () => {
+  // One `ssh -L 8787:127.0.0.1:8787` is enough: no second, random port.
+  eq(displayUrl(new URL('http://127.0.0.1:8787/machine/'), 'k3y_-x'), 'ws://127.0.0.1:8787/machine/display?key=k3y_-x', 'site or Connect page');
+  eq(displayUrl('http://127.0.0.1:41234/machine/', 'a b'), 'ws://127.0.0.1:41234/machine/display?key=a+b', 'another port, escaped key');
 });
 
 test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
@@ -1594,6 +1602,71 @@ test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel
     }
     check(x === to && n <= Math.ceil(Math.abs(to - from) / WHEEL_STEP) + 1, `from ${from} to ${to}: ${n} steps, at ${x}`);
   }
+});
+
+test('wheel scrolling: the contact\'s life (wheelDrag, shared with Vetro Connect\'s local Android)', () => {
+  // A fake clock: frames run when the test says.
+  let t = 1000;
+  let frames = [];
+  const clock = { now: () => t, frame: (f) => frames.push(f), cancel: () => { frames = []; } };
+  const tick = (ms = 16) => {
+    t += ms;
+    const run = frames;
+    frames = [];
+    for (const f of run) f(t);
+  };
+  const log = [];
+  let free = true;
+  const drag = wheelDrag({
+    down: (x, y) => (free ? void log.push(['down', x, y]) : false),
+    move: (x, y) => log.push(['move', x, y]),
+    up: () => log.push(['up']),
+  }, clock);
+  // Small trackpad motion is only added up: nothing touches the screen.
+  drag.wheel(0, -0.005, 0.5, 0.5);
+  drag.wheel(0, 0, 0.5, 0.5);
+  eq(log, [], 'below the threshold: no contact');
+  check(!drag.active, 'not down yet');
+  // A pause starts over: the earlier motion is forgotten.
+  t += 400;
+  drag.wheel(0, -0.02, 0.5, 0.5);
+  eq(log, [], 'after a pause the motion starts over');
+  // No free contact: the drag waits, the motion is kept.
+  free = false;
+  drag.wheel(0, -0.01, 0.5, 0.5);
+  eq(log, [], 'no slot: no contact');
+  free = true;
+  // Enough motion: down under the pointer, then bounded steps to the target.
+  drag.wheel(0, -0.1, 0.5, 0.5);
+  eq(log, [['down', 0.5, 0.5]], 'down where the pointer is');
+  check(drag.active, 'down');
+  const target = 0.5 - 0.13;
+  for (let i = 0; i < 5; i++) tick();
+  const moves = log.filter((e) => e[0] === 'move');
+  check(moves.length >= Math.ceil(0.13 / WHEEL_STEP), `a drag of several steps (${moves.length})`);
+  check(moves.every((m, i) => Math.abs(m[2] - (i ? moves[i - 1][2] : 0.5)) <= WHEEL_STEP + 1e-12), 'bounded steps');
+  check(Math.abs(moves.at(-1)[2] - target) < 1e-12 && moves.at(-1)[1] === 0.5, `arrives at ${target}: ${moves.at(-1)}`);
+  check(log.at(-1)[0] === 'move', 'still down right after the motion');
+  // 150 ms after the last motion, arrived: up.
+  for (let i = 0; i < 12; i++) tick();
+  eq(log.at(-1), ['up'], 'lifted after the motion stops');
+  check(!drag.active && frames.length === 0, 'no frame left');
+  // The pointer's position and the target stay away from the edges.
+  log.length = 0;
+  drag.wheel(0, 0.5, 0.99, 0.01);
+  eq(log, [['down', 0.92, 0.08]], 'down inside the edge band');
+  tick();
+  eq(log.at(-1), ['move', 0.92, 0.08 + WHEEL_STEP], 'one step towards the target');
+  // A real press (or a blur) lifts it at once.
+  drag.end();
+  eq(log.at(-1), ['up'], 'end() lifts the contact');
+  check(frames.length === 0, 'and stops its frames');
+  drag.end();
+  eq(log.filter((e) => e[0] === 'up').length, 1, 'a second end() does nothing');
+  // wheelMotion: the finger moves against the wheel, in fractions of the screen.
+  eq(wheelMotion({ deltaX: 0, deltaY: 100, deltaMode: 0 }, 400, 800), [-0, -0.125], 'pixels');
+  eq(wheelMotion({ deltaX: -2, deltaY: 0, deltaMode: 1 }, 320, 800), [0.1, -0], 'lines');
+  eq(wheelMotion({ deltaX: 0, deltaY: 1, deltaMode: 2 }, 400, 800), [-0, -1], 'pages');
 });
 
 test('adb install: ART\'s install-time dexopt skipped before pm install (ADR 0067)', async () => {

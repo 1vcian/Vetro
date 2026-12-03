@@ -2,13 +2,27 @@ import { mountDisplay } from './display.js';
 
 const key = location.hash.slice(1);
 const status = document.querySelector('#status');
-const controls = [...document.querySelectorAll('nav button')];
+const controls = [...document.querySelectorAll('#bar button')];
 const display = mountDisplay(document.querySelector('#screen'), {
   base: new URL('./', location.href), key,
   onStatus: text => { status.textContent = text; },
   onReady: on => { for (const button of controls) button.disabled = !on; },
+  // The embedded phone's layout (style.css): the screen's aspect ratio, and
+  // the navigation buttons only in landscape.
+  onSize(width, height) {
+    const root = document.documentElement;
+    root.style.setProperty('--screen-ratio', String(width / height));
+    root.dataset.screen = width > height ? 'landscape' : 'portrait';
+  },
 });
 for (const id of ['back', 'home', 'wake']) document.getElementById(id).onclick = () => display.key(id);
+// Android has no Recents key on a keyboard: the key event through adb, as the workspace does.
+document.getElementById('recents').onclick = async () => {
+  try {
+    const {withAdb} = await import('./install.js');
+    await withAdb(key, adb => adb.shell('input keyevent KEYCODE_APP_SWITCH'));
+  } catch (e) { status.textContent = e.message; }
+};
 const apk = document.getElementById('apk'), message = document.getElementById('install-status');
 apk.onchange = async () => {
   const file = apk.files[0]; if (!file) return;

@@ -124,6 +124,25 @@ def status_lines(s: Mapping[str, int]) -> List[str]:
     ]
 
 
+class MachineLines:
+    """The local Android machine on the console: a line at each change of its
+    status (downloading, preparing, starting, running, stopped, failed), and
+    while the image downloads its progress at most every `every` seconds."""
+
+    def __init__(self, every: float = 5.0) -> None:
+        self.every = every
+        self.status = self.text = "Stopped"
+        self.printed = 0.0
+
+    def update(self, status: str, text: str, now: float) -> Optional[str]:
+        """The line to print for the machine's `status` and `text`
+        (LocalMachine.status, .status_text), or None."""
+        if status == self.status and (text == self.text or now - self.printed < self.every):
+            return None
+        self.status, self.text, self.printed = status, text, now
+        return "Local Android: " + text
+
+
 def parse_connect_map(text: str) -> Dict[Tuple[str, int], Tuple[str, int]]:
     """`ip:port=ip:port,…` (TEST ONLY, see --test-connect-map)."""
     out = {}
@@ -310,7 +329,7 @@ def run_window(runner: Runner, url: str, note: str = "", signals: Optional["_Sig
         snapshot = gateway.stats.snapshot()
         status.configure(text=headline(snapshot) if internet.get() else "External internet is off.")
         running, stopping, message = runner.call(lambda: (bool(gateway.machine.task and not gateway.machine.task.done()),
-            gateway.machine.stop_flag.is_set(), gateway.machine.status))
+            gateway.machine.stop_flag.is_set(), gateway.machine.status_text))
         if not running:
             local.set(False)
         machine_button.configure(state="disabled" if running and stopping else "normal")
@@ -345,8 +364,11 @@ def _control(runner: Runner, out: TextIO) -> None:
             return
 
 
-def run_console(runner: Runner, test_control: bool, out: TextIO) -> None:
-    """The status on the console, until Ctrl+C."""
+def run_console(runner: Runner, test_control: bool, out: TextIO, stop: Optional["_Flag"] = None) -> None:
+    """The status on the console, until Ctrl+C (or until `stop` is set: then
+    a signal only sets it, and never interrupts a `runner.call` halfway,
+    which could leave its future's lock held and the gateway's thread
+    stuck)."""
     gateway = runner.gateway
     assert gateway is not None
     try:
@@ -357,8 +379,18 @@ def run_console(runner: Runner, test_control: bool, out: TextIO) -> None:
         said = headline(last)
         print(said, file=out, flush=True)
         printed = time.monotonic()
+        machine = MachineLines()
         while True:
-            time.sleep(1)
+            line = machine.update(*runner.call(lambda: (gateway.machine.status, gateway.machine.status_text)), time.monotonic())
+            if line:
+                print(line, file=out, flush=True)
+            if stop is None:
+                time.sleep(1)
+            else:
+                for _ in range(10):
+                    if stop.is_set():
+                        return
+                    time.sleep(0.1)
             now = gateway.stats.snapshot()
             if headline(now) != said:
                 said = headline(now)
@@ -371,13 +403,28 @@ def run_console(runner: Runner, test_control: bool, out: TextIO) -> None:
         pass
 
 
+class _Flag:
+    """A flag a signal handler may set: unlike threading.Event, no lock (a
+    handler that takes the lock the main thread holds in Event.wait never
+    returns)."""
+
+    def __init__(self) -> None:
+        self._set = False
+
+    def set(self) -> None:
+        self._set = True
+
+    def is_set(self) -> bool:
+        return self._set
+
+
 class _Signals:
     """SIGTERM and Ctrl+C: on the console they interrupt the wait; with the
     window open they only set `asked` (tkinter would swallow the exception),
     and the window closes at its next refresh."""
 
     def __init__(self) -> None:
-        self.asked = threading.Event()
+        self.asked = _Flag()
         self.interrupt = True
 
     def __call__(self, signum: int, frame: Any) -> None:
@@ -445,6 +492,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("Vetro Connect %s: the gateway is running at %s (this computer only)." % (__version__, gateway.url), file=out)
         print("The phone: %s" % initial_url, file=out)
         print("Allowed origins: %s" % ", ".join(origins), file=out, flush=True)
+        if args.local_compute and args.no_browser:
+            # A computer without a screen: the page runs on another one,
+            # which reaches this gateway (display included) through one port.
+            print("From another computer: ssh -N -L %d:127.0.0.1:%d <this computer>, then open the phone's address there."
+                  % (gateway.port, gateway.port), file=out, flush=True)
     if testing:
         print("TEST MODE: destinations or names are replaced by --test-* options.", file=sys.stderr, flush=True)
     signals = _Signals()
@@ -458,7 +510,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             shown = run_window(runner, url, "   TEST MODE" if testing else "", signals)
             signals.interrupt = True
         if not shown and not signals.asked.is_set():
-            run_console(runner, args.test_control, out)
+            # The status loop waits on the signal instead (run_console);
+            # test control reads stdin, which only an interrupt ends.
+            signals.interrupt = bool(args.test_control)
+            if not signals.asked.is_set():
+                run_console(runner, args.test_control, out, None if args.test_control else signals.asked)
     except KeyboardInterrupt:
         pass
     runner.stop()

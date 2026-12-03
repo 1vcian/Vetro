@@ -260,6 +260,8 @@ class Gateway:
             h = request.headers
             if request.path.startswith("/machine/catalog/"):
                 await self._catalog_asset(request, writer)
+            elif request.path == "/machine/display":
+                await self._display(request, reader, writer)
             elif request.path.startswith("/machine/"):
                 writer.write(http_bytes(await self.machine.http(request)))
             elif "upgrade" in h and "upgrade" in [t.strip().lower() for t in h.get("connection", "").split(",")]:
@@ -309,6 +311,40 @@ class Gateway:
             while chunk := await asyncio.to_thread(stream.read, 256 * 1024):
                 writer.write(chunk)
                 await writer.drain()
+
+    async def _display(self, request: Request, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """The local machine's display (LocalMachine.display_target): the
+        upgrade goes on to QEMU's VNC WebSocket, which answers it, and from
+        then on the bytes are piped both ways until either side closes."""
+        target = self.machine.display_target(request)
+        if isinstance(target, Response):
+            writer.write(http_bytes(target))
+            return
+        try:
+            qemu_reader, qemu_writer = await asyncio.wait_for(asyncio.open_connection(LOOPBACK, target), REQUEST_TIMEOUT)
+        except (OSError, asyncio.TimeoutError):
+            writer.write(http_bytes(Response(502)))
+            return
+        h = request.headers
+        head = ["GET / HTTP/1.1", "Host: %s:%d" % (LOOPBACK, target), "Upgrade: websocket", "Connection: Upgrade",
+                "Sec-WebSocket-Key: " + h["sec-websocket-key"], "Sec-WebSocket-Version: 13"]
+        if "sec-websocket-protocol" in h:
+            head.append("Sec-WebSocket-Protocol: " + h["sec-websocket-protocol"])
+        qemu_writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1"))
+
+        async def pump(src: asyncio.StreamReader, dst: asyncio.StreamWriter) -> None:
+            while data := await src.read(64 * 1024):
+                dst.write(data)
+                await dst.drain()
+
+        pumps = [asyncio.ensure_future(pump(reader, qemu_writer)), asyncio.ensure_future(pump(qemu_reader, writer))]
+        try:
+            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in pumps:
+                task.cancel()
+            await asyncio.gather(*pumps, return_exceptions=True)
+            qemu_writer.transport.abort()
 
     async def _upgrade(self, request: Request, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         def refuse(status: int, why: str) -> None:
