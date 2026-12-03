@@ -1,7 +1,8 @@
 # ADR 0042 — Multi-core guest: deterministic cores in turns, parallel cores in Workers
 
 - Status: accepted (M4, 2026-10-02); amended 2026-12-03 (guest time with
-  the cores in parallel, the clock's cache line: see "Amendment"), and again
+  the cores in parallel, the clock's cache line: see "Amendment"; the
+  review's fixes and a core Worker that dies: "Amendment, second part"), and again
   2026-12-03 (the core count in Chrome on 8 threads, cores in turns, the
   user's path from multi-core snapshots). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
@@ -141,8 +142,9 @@ two changes:
   slots shared cache lines with it: every core wrote the line every core
   reads on every step. Now an interpreter step adds nothing; its steps go to
   the clock at a timer or GIC register access (so a counter read is never
-  behind one made before on another core), at the next flush after 256
-  steps, or at the end of a stretch. The clock and each slot are on 128-byte
+  behind one made before on another core), or once 256 of its steps are
+  pending (corrected in the second part: the text said "or at the end of a
+  stretch", which the code never did). The clock and each slot are on 128-byte
   lines of their own. Two jobs on two parallel cores with the interpreter:
   1.06–1.76x the work of one job in the same time before, 1.96–2.0x after.
 - **Guest time at the pace of the running cores.** CNTPCT is the counter of
@@ -231,3 +233,90 @@ catalog app opened, Home; two runs each, interleaved;
 1 core, 46-49 s with 2 and 36-42 s with 4 (Settings 15.5-59.1 s, 11.0-11.9 s,
 7.8-8.5 s). The 2-core and 4-core `light` snapshots and the 2-core
 `phone-light` one are published on R2 next to the 1-core ones.
+
+## Amendment (2026-12-03, second part): the review's fixes, a core Worker that dies
+
+A review of the first part found these; each fix has a test that is red
+without it (`crates/vetro-machine/src/machine/parallel.rs`, `machine.rs`,
+`tests/web/litmus.mjs`).
+
+- **The JIT's one-for-one steps get their share within 256 steps.** The
+  regions add the steps before a counter read to the clock one for one; the
+  waiting cores' share of them was added only once 256 *interpreter* steps
+  were pending, so in a clock-reading loop it waited for the end of the
+  core's whole run (guest time 1:1, then a jump of up to `(n-1)` times the
+  run). Now a core flushes once `pending + unscaled` (steps not yet in the
+  clock plus steps without their share) reaches 256; the clock stays
+  monotonic (a flush only adds), and the waiting cores whose deadline the
+  one-for-one steps reached are woken at that flush. A JIT run is still at
+  most one slice (2^15 steps): within it the clock moves one for one.
+  (The first part said "or at the end of a stretch": the code never did
+  that, and does not need to with this bound.)
+- **Core 0 waiting in WFI at the host is idle.** `wait` returns to the host
+  every ~4 ms, at the end of the quantum, for the network or a device
+  (`Later`, `Idle`), and gave its idle count back each time: for the share,
+  core 0 counted as running all the time the host spent outside `run`, and a
+  busy core 1 counted one for one. Core 0 now stays counted as waiting (with
+  its `wait_until`) until it is woken, taken back, or returns `Blocked` (a
+  disk waiting for the host: there time must not jump).
+- **Core 0's quantum and the network's deadline in its own steps.** They are
+  distances on the clock, and each of core 0's steps adds `cores / running`
+  to it: converted like the JIT's budget (`core_steps`), so a quantum no
+  longer overshoots by up to `cores / running`.
+- **Far deadlines saturate.** `steps_for(c)` overflowed for a counter value
+  beyond that of `u64::MAX` steps (a guest may set CNTP_CVAL to anything):
+  a panic in debug, a loop without end in release (the host's thread hung),
+  in every mode. It returns `u64::MAX` there; the JIT's budget is computed
+  in 128 bits.
+- **The last steps reach the clock** when a core powers off (CPU_OFF) or a
+  run returns on a power-off or reset.
+
+**A core Worker that dies after `ready`** (a trap or exception in its core,
+an `error` or `messageerror` event, an exit without its report) froze the
+machine silently: its slot stayed on, a core broadcasting a TLBI waited for
+it forever (core 0 too, which then never returned to the page), core 0's
+runs slowed to one step per 4 ms, and taking the cores back dropped its JIT
+on core 0's thread (`JsModule::drop` on the wrong JS engine, where its
+module indices are other modules). Decision: **the machine stops with a
+clear error**, rather than going on in turns: the core stopped at an unknown
+point, possibly inside a region with half its effects done or holding a lock
+the cores share (the board, the JIT code registry), so resuming could
+corrupt the guest silently. How:
+
+- `core-worker.mjs` calls `vetro_core_fail` on a trap or exception (atomics
+  only, safe after a trap): the core is marked lost (`Cores::lost`) and the
+  cores are asked to stop, so no core waits for it (`wait_acks` gives up on
+  a stop) and core 0's run returns.
+- `Machine.run` (JS) then throws `core N stopped: …` (from
+  `vetro_parallel_lost`, or from the Worker's `error` event, which also asks
+  the cores to stop); it keeps throwing. The page shows it as the machine's
+  error. `stopParallel` still takes the cores back; a JIT that its thread
+  did not drop is leaked (`stop_parallel` forgets it), never dropped on
+  another engine.
+- `startParallel` gives up on a Worker that does not answer `ready` within
+  `readyMs` (60 s): it is terminated and the cores are back in turns.
+- Not covered: a core that dies holding the board's lock (core 0 then
+  blocks at its next device access) or killed with no chance to run
+  `vetro_core_fail` while core 0 waits for it in a TLBI.
+
+Measured (build VM, 8 vCPUs, Node 22, the M3 guest kernel, `tools/smp-bench.mjs`;
+origin/main 8532c71 against this change, interleaved, the VM shared under a
+lock): guest seconds per wall second, one job (`pace1`) and as many jobs as
+cores (`paceK`). Without host time between runs the averages do not change
+(one core: sha256 6.6, shell loop 1.3; two cores: 4.7/4.4 and 1.18/1.17;
+four: 5.1/4.6 and 1.10/1.06, within the noise): fixes 1 and 3 only change
+when the share is added, not how much. With the host's thread out of `run`
+for 4 ms after each quantum (`--host-ms 4`, as the page's loop does with its
+own work), where core 0 waits at the host while another core works (fix 2),
+two runs each, before → after:
+
+| | shell loop, one job | shell loop, all jobs | sha256, one job |
+|---|---|---|---|
+| 2 cores | 0.90, 0.89 → 1.20, 1.18 | 0.66, 0.66 → 0.66, 0.88 | 0.93, 2.68 → 0.92, 0.91 |
+| 4 cores | 0.78, 0.77 → 0.84, 1.14 | 0.55, 0.57 → 0.57, 0.57 | 2.51, 2.56 → 3.09, 3.10 |
+
+The one-job rows depend on the core the guest puts the job on (on core 0,
+the host's pauses stop it whatever the share; sha256 with two cores landed
+there in three of four runs). The one-core pace of the same loop on this
+host is 1.3: with core 0 waiting at the host, the guest's time with one
+busy core now runs at 0.65-0.92 of that pace instead of 0.59-0.69.
