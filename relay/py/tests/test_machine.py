@@ -163,6 +163,30 @@ class DisplayTests(unittest.IsolatedAsyncioTestCase):
         r = await self.machine.http(Request("POST", "/machine/adb/open", {**site, "authorization": "Bearer wrong"}))
         self.assertEqual(r.status, 403)
 
+    async def test_every_viewer_import_is_served(self):
+        # The viewer's modules import each other and web/app files (wheel.mjs:
+        # the phone's own wheel scrolling) by relative paths; each must be
+        # one Connect serves, the same bytes as in the repository.
+        import re
+        from urllib.parse import urljoin
+        site = {**self.host, "origin": "https://1vcian.me"}
+        web = Path(__file__).resolve().parents[3] / "web"
+        seen, todo = set(), ["/machine/display.js", "/machine/viewer.js", "/machine/app/main.mjs"]
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            r = await self.machine.http(Request("GET", path, site))
+            self.assertEqual(r.status, 200, path)
+            if path.endswith((".js", ".mjs")):
+                for target in re.findall(rb"""(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}/[^'"]+)['"]""", r.body):
+                    todo.append(urljoin(path, target.decode()))
+        self.assertIn("/machine/app/wheel.mjs", seen)
+        r = await self.machine.http(Request("GET", "/machine/app/wheel.mjs", site))
+        self.assertEqual(r.body, (web / "app/wheel.mjs").read_bytes())
+        self.assertEqual(r.headers["content-type"], "text/javascript")
+
     async def test_foreign_origin_gets_no_cors(self):
         evil = {**self.host, "origin": "https://example.org"}
         r = await self.machine.http(Request("OPTIONS", "/machine/adb/open", evil))

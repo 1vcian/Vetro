@@ -88,6 +88,10 @@
 #      (tests/web/browser-speed.mjs, ADR 0051): at speed 1 a busy loop takes
 #      its instructions' worth of real time, with the automatic speed less,
 #      guest seconds stay real seconds, the snapshot carries the speed.
+#  21. Vetro Connect's local Android viewer in headless Chrome
+#      (relay/test/connect-viewer.mjs, M7): a fake Connect and VNC server;
+#      wheel scrolling as a one-finger drag, the embedded phone's layout and
+#      buttons.
 #
 #   tools/web-test.sh [--no-jit]
 #
@@ -208,3 +212,6 @@ node tests/web/browser-speed.mjs
 
 echo "==> the app online through the Python gateway in Chrome (ADR 0050)"
 node relay/test/python-browser.mjs
+
+echo "==> Vetro Connect's local Android viewer in Chrome: wheel scrolling, the embedded phone's layout (M7)"
+node relay/test/connect-viewer.mjs

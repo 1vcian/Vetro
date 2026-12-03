@@ -1,20 +1,33 @@
 * { box-sizing: border-box }
-body { background: #141617; color: #f0f3f4; font: 16px system-ui, sans-serif; margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto }
+body { background: #141617; color: #f0f3f4; font: 16px system-ui, sans-serif; margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr) auto auto }
 header, nav { display: flex; align-items: center; gap: 1rem; padding: .9rem 1.3rem }
 header { flex-wrap: wrap }
 output { margin-inline-start: auto; font-size: .85rem; color: #bbc9cf }
-#screen { min-height: 0; overflow: hidden; background: #080909 }
-nav { justify-content: center }
+nav { justify-content: center; flex-wrap: wrap }
+nav output:empty { display: none }
 button { font: inherit; background: #30373a; color: inherit; padding: .45rem 1rem; border: 1px solid #566065; border-radius: .35rem }
 button:disabled { opacity: .45 }
 
-#screen { touch-action: none }
+/* Like the embedded phone (web/app/app.css, "Embedded phone"): the whole
+   screen at its own aspect ratio (--screen-ratio, from the display's size;
+   portrait until it is known), and under it one thin strip: Back, Home and
+   Recents as icons in landscape (Android draws its own navigation bar in
+   portrait), Power at its left end. */
+main { min-height: 0; container-type: size; display: grid; place-items: center }
+#phone { --bar: 40px; --r: var(--screen-ratio, 0.5625); width: min(100cqw, (100cqh - var(--bar)) * var(--r)) }
+#screen { width: 100%; aspect-ratio: var(--r); overflow: hidden; background: #000; touch-action: none }
 /* Android uses touch input. Keep the host pointer when noVNC sets an empty guest cursor inline. */
 #screen canvas { cursor: default !important }
+#bar { position: relative; display: flex; justify-content: center; align-items: center; height: var(--bar); background: #000 }
+#nav { display: flex; gap: 28px }
+#bar button { display: inline-flex; width: 36px; height: 32px; padding: 0; align-items: center; justify-content: center; border: 0; border-radius: 8px; background: none; color: #d8dee6; font-size: 0; cursor: pointer }
+#bar button:hover:not(:disabled) { background: rgb(255 255 255 / .1) }
+#bar svg { width: 15px; height: 15px }
+#wake { position: absolute; left: 8px }
+html:not([data-screen='landscape']) #nav { display: none }
+
 #network { padding: .4rem 1.3rem }
 #events { max-height: 24vh; overflow: auto; white-space: pre-wrap }
-nav { flex-wrap: wrap }
-nav output:empty { display: none }
 body.embedded { display: block }
-.embedded #screen { height: 100% }
+.embedded main { height: 100% }
 .embedded header, .embedded nav, .embedded #network { display: none }

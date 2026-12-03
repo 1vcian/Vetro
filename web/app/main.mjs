@@ -64,7 +64,7 @@
 // mode and the counters.
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
-import { stepToward, wheelBeginsDrag, wheelScale } from './wheel.mjs';
+import { wheelDrag, wheelMotion } from './wheel.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
@@ -429,27 +429,19 @@ screen.addEventListener('contextmenu', (e) => e.preventDefault());
 // the view under the pointer without adding a mouse or changing guest drivers.
 // The contact goes down only once the motion is a drag (wheel.mjs): small
 // trackpad motion is added up first, so it never becomes a tap.
-let wheelTouch = null;
-let wheelPending = null;
-function endWheelTouch() {
-  wheelPending = null;
-  if (!wheelTouch) return;
-  cancelAnimationFrame(wheelTouch.frame);
-  send({ type: 'touch', slot: wheelTouch.slot, x: 0, y: 0, down: false });
-  slots.delete('wheel');
-  wheelTouch = null;
-}
-function moveWheelTouch(now) {
-  const touch = wheelTouch;
-  if (!touch) return;
-  // Bounded steps: a page-sized wheel tick must be a drag, not a single jump
-  // from down to up that Android can batch into a tap.
-  touch.x = stepToward(touch.x, touch.targetX);
-  touch.y = stepToward(touch.y, touch.targetY);
-  send({ type: 'touch', slot: touch.slot, x: absAxis(touch.x), y: absAxis(touch.y), down: true });
-  if (now - touch.last > 150 && touch.x === touch.targetX && touch.y === touch.targetY) endWheelTouch();
-  else touch.frame = requestAnimationFrame(moveWheelTouch);
-}
+const wheelTouch = wheelDrag({
+  down(x, y) {
+    const slot = slotFor('wheel');
+    if (slot === null) return false;
+    send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
+  },
+  move: (x, y) => send({ type: 'touch', slot: slots.get('wheel'), x: absAxis(x), y: absAxis(y), down: true }),
+  up() {
+    send({ type: 'touch', slot: slots.get('wheel'), x: 0, y: 0, down: false });
+    slots.delete('wheel');
+  },
+});
+const endWheelTouch = () => wheelTouch.end();
 screen.addEventListener('blur', endWheelTouch);
 screen.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -457,36 +449,10 @@ screen.addEventListener('wheel', (e) => {
     if (e.deltaY) send({ type: 'wheel', delta: e.deltaY < 0 ? 1 : -1 });
     return;
   }
-  if ((!e.deltaX && !e.deltaY) || (slots.size && !wheelTouch)) return;
+  if (slots.size && !wheelTouch.active) return;
   const r = screen.getBoundingClientRect();
-  const clamp = (n) => Math.max(0.08, Math.min(0.92, n));
-  const dx = (-e.deltaX * wheelScale(e.deltaMode, r.width)) / r.width;
-  const dy = (-e.deltaY * wheelScale(e.deltaMode, r.height)) / r.height;
-  // Lift at the edge before continuing a long trackpad scroll. A real pointer
-  // press or blur also releases the contact, preventing stuck fingers.
-  if (wheelTouch && ((dy < 0 && wheelTouch.y < 0.09) || (dy > 0 && wheelTouch.y > 0.91))) endWheelTouch();
-  if (!wheelTouch) {
-    // Add the motion up until it is a drag (a pause starts over).
-    const now = performance.now();
-    if (!wheelPending || now - wheelPending.t > 300) {
-      wheelPending = { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height), dx: 0, dy: 0, t: now };
-    }
-    wheelPending.dx += dx;
-    wheelPending.dy += dy;
-    wheelPending.t = now;
-    if (!wheelBeginsDrag(wheelPending.dx, wheelPending.dy)) return;
-    const { x, y } = wheelPending;
-    const slot = slotFor('wheel');
-    if (slot === null) return;
-    wheelTouch = { slot, x, y, targetX: clamp(x + wheelPending.dx), targetY: clamp(y + wheelPending.dy), last: now, frame: 0 };
-    wheelPending = null;
-    send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
-    wheelTouch.frame = requestAnimationFrame(moveWheelTouch);
-    return;
-  }
-  wheelTouch.targetX = clamp(wheelTouch.targetX + dx);
-  wheelTouch.targetY = clamp(wheelTouch.targetY + dy);
-  wheelTouch.last = performance.now();
+  const [dx, dy] = wheelMotion(e, r.width, r.height);
+  wheelTouch.wheel(dx, dy, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
 }, { passive: false });
 
 const power = $('power');

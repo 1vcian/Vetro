@@ -2,7 +2,12 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vetro · Local Android</title><link rel="stylesheet" href="style.css"><script type="module" src="viewer.js"></script></head>
 <body><header><strong>Vetro</strong><span>Local Android</span><output id="status" aria-live="polite">Connecting…</output></header>
-<main id="screen" aria-label="Android display"></main>
-<nav aria-label="Device controls"><button id="back" disabled>Back</button><button id="home" disabled>Home</button><button id="wake" disabled>Power</button><label>Install APK <input type="file" id="apk" accept=".apk"></label><output id="install-status" aria-live="polite"></output></nav>
+<main><div id="phone">
+<div id="screen" aria-label="Android display"></div>
+<div id="bar" role="toolbar" aria-label="Device controls">
+<button id="wake" type="button" title="Power" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v6M4.4 4.2a5.2 5.2 0 107.2 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Power</button>
+<span id="nav"><button id="back" type="button" title="Back" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.5 2.5v11L3.5 8z" fill="currentColor"/></svg>Back</button><button id="home" type="button" title="Home screen" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5" fill="currentColor"/></svg>Home</button><button id="recents" type="button" title="Recent apps" disabled><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="2" fill="currentColor"/></svg>Recents</button></span>
+</div></div></main>
+<nav aria-label="Install"><label>Install APK <input type="file" id="apk" accept=".apk"></label><output id="install-status" aria-live="polite"></output></nav>
 <details id="network"><summary>Network events</summary><pre id="events"></pre></details>
 </body></html>

@@ -121,6 +121,8 @@ jobs:
           cmp served-workspace.html web/app/index.html
           curl --fail --silent http://127.0.0.1:18787/machine/app/main.mjs -o served-workspace.mjs
           cmp served-workspace.mjs relay/py/vetro_connect/viewer/workspace.js
+          curl --fail --silent http://127.0.0.1:18787/machine/app/wheel.mjs -o served-wheel.mjs
+          cmp served-wheel.mjs web/app/wheel.mjs
           session() { curl --silent -o /dev/null -w '%{http_code}' -X POST -H "Origin: $1" -d '{}' http://127.0.0.1:18787/session; }
           test "$(session https://1vcian.me)" = 200
           test "$(session https://evil.example)" = 403
