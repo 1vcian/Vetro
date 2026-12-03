@@ -48,6 +48,7 @@ async function main() {
   check(out === 'Success' && adbd.installed?.length === apk.length && adbd.installed.every((x, i) => x === apk[i]), 'install: 300 KB push and pm install');
   check(adbd.opened.includes('sync:') && adbd.quit && adbd.files.size === 0, 'install: sync with QUIT, temporary file removed');
   check(adbd.commands.some((x) => x.startsWith('pm install -r /data/local/tmp/prova.apk')), 'install: pm install -r');
+  check(adbd.props?.get('pm.dexopt.install') === 'skip' && adbd.props?.get('pm.dexopt.install-fast') === 'skip', 'install: dexopt filter skip set first (ADR 0067)');
   // Push progress (the app catalog's bar): monotonic, in 1 MiB batches, ending at the total.
   const big = new Uint8Array(2_500_000).map((_, i) => (i * 13) & 0xff);
   big.set(enc.encode('PK\x03\x04'));

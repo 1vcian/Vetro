@@ -122,7 +122,13 @@ export class FakeAdbd {
 
   #shell(s) {
     const v2 = s.service.startsWith('shell,v2,raw:');
-    const cmd = s.service.slice(v2 ? 13 : 6);
+    let cmd = s.service.slice(v2 ? 13 : 6);
+    // Leading `setprop <name> <value>;` (the install's dexopt filter, ADR
+    // 0067): recorded in `props`, the rest runs as its own command.
+    for (let m; (m = /^setprop (\S+) (\S+)(?: 2>\/dev\/null)?; /.exec(cmd));) {
+      (this.props ??= new Map()).set(m[1], m[2]);
+      cmd = cmd.slice(m[0].length);
+    }
     this.commands.push(cmd);
     let out = '';
     let err = '';
