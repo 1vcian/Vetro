@@ -90,6 +90,8 @@ pub(crate) struct ParCore {
 pub struct Core {
     board: Arc<BoardCell>,
     core: ParCore,
+    /// The JIT code the cores share (ADR 0068).
+    share: Arc<vetro_jit::CodeShare>,
 }
 
 // SAFETY: a `Core` is moved to its thread before its JIT exists (`set_jit`
@@ -675,6 +677,7 @@ impl Core {
         self.core.jit = jit.map(|mut j| {
             j.set_yields(false);
             j.set_parallel(true);
+            j.set_share(Some(self.share.clone()));
             j.set_abort(slot.abort.clone());
             slot.limit.store(j.limit_addr(), Ordering::SeqCst);
             j
@@ -764,9 +767,12 @@ impl Machine {
             b.cntpct = b.cntpct.max(counter(self.clock() / rate));
             b.update_irqs();
         }
+        // One registry of shared JIT code per parallel run (ADR 0068).
+        let share = Arc::new(vetro_jit::CodeShare::new());
         let others: Vec<Core> = (1..n as usize)
             .map(|i| Core {
                 board: board.clone(),
+                share: share.clone(),
                 core: ParCore::new(
                     i,
                     smp.vcpus[i].cpu.clone(),
@@ -787,6 +793,7 @@ impl Machine {
         core0.jit = self.jit.take().map(|mut j| {
             j.set_yields(false);
             j.set_parallel(true);
+            j.set_share(Some(share.clone()));
             j.set_abort(cores.slots[0].abort.clone());
             cores.slots[0].limit.store(j.limit_addr(), Ordering::SeqCst);
             j
@@ -821,6 +828,7 @@ impl Machine {
         self.interp = Next::Jit;
         self.wfi_pending = core0.wfi_pending;
         self.jit = core0.jit.map(|mut j| {
+            j.set_share(None);
             j.set_parallel(false);
             j.set_yields(true);
             j

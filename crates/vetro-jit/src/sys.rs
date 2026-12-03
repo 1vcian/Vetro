@@ -71,6 +71,7 @@ use vetro_mmu::{BusError, Inval, Mmu, MmuBus, PhysMemory, tcr};
 
 use crate::engine::{Engine, Host, TABLE_SIZE};
 use crate::profile::Profile;
+use crate::share::CodeShare;
 use crate::state::{self, JitState, area, off};
 use crate::translate::{self, Chaining, MAX_REGION, Region, SysTarget, ZVA_BYTES};
 use crate::wasm::MemoryImport;
@@ -279,6 +280,12 @@ pub struct SysJitStats {
     pub flushed_base: u64,
     /// Software TLB entries looked at by flushes and range TLBIs.
     pub tlb_scanned: u64,
+    /// Cores in parallel (ADR 0068): modules this JIT compiled and published
+    /// to the other cores, modules another core published that this one
+    /// instantiated, and regions it took from them instead of compiling.
+    pub published: u64,
+    pub adopted_modules: u64,
+    pub adopted: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -474,6 +481,17 @@ struct Mod<M> {
     _m: M,
     /// Looked up (entered through the host) since the last eviction.
     used: Cell<bool>,
+    /// Published to the other cores under this id (ADR 0068): withdrawn
+    /// when the module goes.
+    published: Option<(std::sync::Arc<CodeShare>, u32)>,
+}
+
+impl<M> Drop for Mod<M> {
+    fn drop(&mut self) {
+        if let Some((share, id)) = &self.published {
+            share.withdraw(*id);
+        }
+    }
 }
 
 /// Modules compiled between two jump cache refreshes (ADR 0041): after one,
@@ -911,6 +929,10 @@ impl<M> Cache<M> {
     }
 }
 
+/// A module another core published, instantiated here (ADR 0068): the
+/// module and its first table entry.
+type Adopted<M> = (std::rc::Weak<Mod<M>>, u32);
+
 /// The system-mode JIT.
 pub struct SysJit<E: Engine> {
     engine: E,
@@ -938,6 +960,13 @@ pub struct SysJit<E: Engine> {
     abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// Steps of the current run the regions added to the shared clock.
     flushed: u64,
+    /// The registry of the code shared with the other cores in parallel
+    /// (ADR 0068), when the engine chains through the shared table (a module
+    /// with its own table names table entries of this core).
+    share: Option<std::sync::Arc<CodeShare>>,
+    /// Modules published by other cores and instantiated here: id → (module,
+    /// first table entry).
+    adopted: HashMap<u32, Adopted<E::Module>>,
 }
 
 /// The guest clock for the regions (ADR 0026): instructions executed
@@ -1226,6 +1255,8 @@ impl<E: Engine> SysJit<E> {
             parallel: false,
             abort: None,
             flushed: 0,
+            share: None,
+            adopted: HashMap::new(),
             profile: cfg.profile.then(|| {
                 crate::helper::profile(true);
                 Profile::default()
@@ -1274,6 +1305,69 @@ impl<E: Engine> SysJit<E> {
             self.parallel = on;
             self.forget_blocks();
         }
+    }
+
+    /// The registry of the code shared by the cores in parallel (ADR 0068),
+    /// or `None` (one core, or the cores in turns). Ignored unless the engine
+    /// chains through the shared table and can share its modules: the
+    /// regions this JIT compiles from now on are offered to the others, and
+    /// a region another core offers is instantiated from its module instead
+    /// of compiled. Only *who compiles* changes: a region is taken only with
+    /// the same key, instructions and settings, i.e. the same bytes.
+    pub fn set_share(&mut self, share: Option<std::sync::Arc<CodeShare>>) {
+        self.share = share.filter(|_| self.engine.shared_table());
+    }
+
+    /// The JIT's settings that the code of a region depends on besides its
+    /// key and instructions (ADR 0068): memory import, names, yields,
+    /// parallel.
+    fn share_tag(&self) -> u64 {
+        let m = self.cfg.memory;
+        (m.min as u64) << 32
+            | (m.shared_max.map_or(0, |x| x as u64 + 1) & 0x1fff_ffff) << 3
+            | (self.cfg.names as u64)
+            | (self.yields as u64) << 1
+            | (self.parallel as u64) << 2
+    }
+
+    /// The region of `key` with `words` from a module another core published
+    /// (ADR 0068): its entries, recorded as if compiled here. `None` if no
+    /// core offers it, its module did not reach this engine yet, or there is
+    /// no free table chunk (the caller compiles it as usual).
+    fn adopt(&mut self, key: Key, pa: u64, words: &[u32], block: &Region) -> Option<Entries<E::Module>> {
+        let share = self.share.as_ref()?;
+        let per = self.cfg.batch as u32;
+        let f = share.lookup(self.share_tag(), key.0, key.1, words)?;
+        if f.count > per || f.index >= f.count {
+            return None;
+        }
+        let have = self.adopted.get(&f.id).and_then(|(w, base)| w.upgrade().map(|m| (m, *base)));
+        let (module, base) = match have {
+            Some(x) => x,
+            None => {
+                let chunk = self.alloc_chunk()?;
+                let Some(m) = self.engine.adopt(f.id) else {
+                    self.cache.free_chunks.push(chunk);
+                    return None;
+                };
+                let base = chunk * per;
+                self.engine.place(&m, f.count, base);
+                let module = Rc::new(Mod { _m: m, used: Cell::new(false), published: None });
+                self.cache.modules.push((Rc::downgrade(&module), chunk));
+                self.cache.stats.adopted_modules += 1;
+                self.cache.since_sweep += 1;
+                self.adopted.insert(f.id, (Rc::downgrade(&module), base));
+                if self.cache.since_sweep >= SWEEP_MODULES {
+                    self.refresh_marks();
+                }
+                (module, base)
+            }
+        };
+        let es = entries_of(block, &module, base + f.index);
+        self.cache.stats.adopted += 1;
+        self.cache.compiled.insert((key, words.to_vec()), es.clone());
+        self.cache.record_entries(key, pa, &es);
+        Some(es)
     }
 
     /// A flag another core sets to end this core's run at the next region
@@ -1940,6 +2034,9 @@ impl<E: Engine> SysJit<E> {
             self.cache.record_entries(key, pa, &es);
             return Ok(es[0].1.clone());
         }
+        if let Some(es) = self.adopt(key, pa, &words, &block) {
+            return Ok(es[0].1.clone());
+        }
         self.cache.pending.push(Pending { key, pa, words, block });
         if self.cache.pending.len() < self.cfg.batch {
             // The waiting blocks stay watched: a write removes them
@@ -1962,8 +2059,18 @@ impl<E: Engine> SysJit<E> {
 
     /// Compiles the waiting blocks into one module.
     fn compile_pending(&mut self) {
-        let n = self.cache.pending.len() as u32;
         self.cache.pending_hits = 0;
+        if self.share.is_some() {
+            // Another core may have published some of them meanwhile (ADR
+            // 0068): taken from its module, not compiled again.
+            let pending = std::mem::take(&mut self.cache.pending);
+            for p in pending {
+                if self.adopt(p.key, p.pa, &p.words, &p.block).is_none() {
+                    self.cache.pending.push(p);
+                }
+            }
+        }
+        let n = self.cache.pending.len() as u32;
         if n == 0 {
             return;
         }
@@ -2008,7 +2115,21 @@ impl<E: Engine> SysJit<E> {
         self.cache.stats.modules += 1;
         // Marked when one of its regions is looked up (not the first entry,
         // which follows the compilation).
-        let module = Rc::new(Mod { _m: module, used: Cell::new(false) });
+        let mut published = None;
+        if let Some(share) = &self.share
+            && shared
+        {
+            let id = crate::share::next_id();
+            if self.engine.share(&module, id) {
+                let tag = self.share_tag();
+                let regions: Vec<(u64, u64, u8, &[u32])> =
+                    self.cache.pending.iter().map(|p| (tag, p.key.0, p.key.1, &p.words[..])).collect();
+                share.publish(id, &regions);
+                self.cache.stats.published += 1;
+                published = Some((share.clone(), id));
+            }
+        }
+        let module = Rc::new(Mod { _m: module, used: Cell::new(false), published });
         self.cache.modules.push((Rc::downgrade(&module), chunk));
         self.cache.since_sweep += 1;
         if self.cache.since_sweep >= SWEEP_MODULES {
@@ -2016,20 +2137,7 @@ impl<E: Engine> SysJit<E> {
         }
         let pending = std::mem::take(&mut self.cache.pending);
         for (i, p) in pending.into_iter().enumerate() {
-            let slot = base + i as u32;
-            let first = p.block.entry_index();
-            let mut es: Vec<(u64, Rc<Compiled<E::Module>>)> = p
-                .block
-                .entries()
-                .into_iter()
-                .map(|(epc, bb, max)| {
-                    let c = Compiled { module: module.clone(), slot, max_steps: max as u8, bb: bb as u8 };
-                    (epc, Rc::new(c))
-                })
-                .collect();
-            let at = es.iter().position(|e| e.1.bb as u32 == first).expect("region entry");
-            es.swap(0, at);
-            let es: Entries<E::Module> = es.into();
+            let es = entries_of(&p.block, &module, base + i as u32);
             self.cache.stats.blocks += 1;
             self.cache.compiled.insert((p.key, p.words), es.clone());
             self.cache.record_entries(p.key, p.pa, &es);
@@ -2144,6 +2252,8 @@ impl<E: Engine> SysJit<E> {
             c.pages.entry(p.pa >> 12).or_default().push(p.key);
         }
         c.compiled.retain(|_, es| !is_dead(&es[0].1.module));
+        self.adopted.retain(|_, (w, _)| w.strong_count() > 0 && !dead.contains(&(w.as_ptr() as usize)));
+        let c = &mut self.cache;
         c.stats.evictions += 1;
         c.stats.evicted_modules += dead.len() as u64;
         for (w, _) in &c.modules {
@@ -2170,6 +2280,7 @@ impl<E: Engine> SysJit<E> {
         c.retired.clear();
         c.since_sweep = 0;
         c.stats.resets += 1;
+        self.adopted.clear();
         self.dispatcher = None;
         self.engine.reset();
         self.engine.reserve(self.cfg.state_addr as usize + area::SIZE as usize);
@@ -2183,6 +2294,23 @@ impl<E: Engine> SysJit<E> {
             c.pages.entry(pa >> 12).or_default().push(k);
         }
     }
+}
+
+/// The entries of `block` compiled as table entry `slot` of `module`, the
+/// region's start first.
+fn entries_of<M>(block: &Region, module: &Rc<Mod<M>>, slot: u32) -> Entries<M> {
+    let first = block.entry_index();
+    let mut es: Vec<(u64, Rc<Compiled<M>>)> = block
+        .entries()
+        .into_iter()
+        .map(|(epc, bb, max)| {
+            let c = Compiled { module: module.clone(), slot, max_steps: max as u8, bb: bb as u8 };
+            (epc, Rc::new(c))
+        })
+        .collect();
+    let at = es.iter().position(|e| e.1.bb as u32 == first).expect("region entry");
+    es.swap(0, at);
+    es.into()
 }
 
 /// The system-mode JIT as an object (for `vetro-machine`, which
@@ -2220,6 +2348,8 @@ pub trait SysJitDyn {
     }
     /// Keys hot at once ([`SysJit::seed_hot`]).
     fn seed_hot(&mut self, _keys: &[(u64, u8)]) {}
+    /// The code shared with the other cores ([`SysJit::set_share`]).
+    fn set_share(&mut self, _share: Option<std::sync::Arc<CodeShare>>) {}
 }
 
 impl<E: Engine> SysJitDyn for SysJit<E> {
@@ -2258,6 +2388,9 @@ impl<E: Engine> SysJitDyn for SysJit<E> {
     }
     fn flush_writes(&mut self) {
         SysJit::flush_writes(self)
+    }
+    fn set_share(&mut self, share: Option<std::sync::Arc<CodeShare>>) {
+        SysJit::set_share(self, share)
     }
     fn profile_step(&mut self, cpu: &Cpu, mmu: &mut Mmu, phys: &mut dyn SysPhys) {
         SysJit::profile_step(self, cpu, mmu, phys)

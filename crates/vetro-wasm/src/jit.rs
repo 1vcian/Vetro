@@ -105,6 +105,20 @@ impl Engine for JsEngine {
 
     /// Runs block `b<index>` on the state at offset `state` of the
     /// shared memory; during execution `ld`/`st` call `host`.
+    /// ADR 0068: JS posts the module to the engines of the other cores'
+    /// Workers, if it is connected to them.
+    fn share(&mut self, m: &JsModule, id: u32) -> bool {
+        // SAFETY: JS import, no memory access.
+        unsafe { js::share(m.0, id) != 0 }
+    }
+
+    /// ADR 0068: a module another core's Worker posted, if it arrived.
+    fn adopt(&mut self, id: u32) -> Option<JsModule> {
+        // SAFETY: JS import, no memory access.
+        let m = unsafe { js::adopt(id) };
+        (m >= 0).then_some(JsModule(m))
+    }
+
     fn run(&mut self, m: &JsModule, index: u32, state: u32, host: &mut dyn Host) -> u32 {
         assert!(state as usize + off::SIZE <= SHARED_LEN && state.is_multiple_of(16), "JitState misplaced");
         let base = self.shared.0.as_mut_ptr();
@@ -262,6 +276,12 @@ mod js {
         /// 1 if every region module may import the block table at no cost
         /// per instance (ADR 0049).
         pub fn shared() -> u32;
+        /// Posts the module to the other cores' engines under `id` (ADR
+        /// 0068): 1 if posted, 0 if this engine shares nothing.
+        pub fn share(module: i32, id: u32) -> u32;
+        /// Instantiates the module posted under `id` by another core's
+        /// engine (ADR 0068): its index, or < 0 if it has not arrived.
+        pub fn adopt(id: u32) -> i32;
     }
 
     /// Calls the function at entry `entry` of the function table
@@ -298,6 +318,12 @@ mod js {
     pub unsafe fn reset() {}
     pub unsafe fn shared() -> u32 {
         0
+    }
+    pub unsafe fn share(_module: i32, _id: u32) -> u32 {
+        0
+    }
+    pub unsafe fn adopt(_id: u32) -> i32 {
+        -1
     }
 }
 

@@ -100,7 +100,9 @@ use display::WebDisplay;
 /// `vetro_jit_seed`.
 /// 21: import `vetro_jit.ready` removed (background JIT compilation deleted,
 /// ADR 0038 and 0063).
-pub const ABI_VERSION: u32 = 21;
+/// 22: imports `vetro_jit.share` and `vetro_jit.adopt` (JIT code shared by
+/// the cores in parallel, ADR 0068).
+pub const ABI_VERSION: u32 = 22;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;

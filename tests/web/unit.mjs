@@ -45,6 +45,7 @@ import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps } from '../../web/node/prebuilt.mjs';
 
@@ -498,6 +499,48 @@ test('non-UTF-8 names and SQL arguments (vetro.mjs)', () => {
   eq([sqlValue(['i', '-3']), sqlValue(['f', '1.0']), sqlValue(['f', 'inf']), sqlValue(['t', 'x']), sqlValue(null)], [-3, 1, null, 'x', null], 'values');
   eq(sqlValue(['f', '-inf']), -Infinity, 'minus infinity');
   eq([...sqlValue(['b', '00ab'])], [0, 0xab], 'BLOB');
+});
+
+test('JIT engines of parallel cores share their modules (ADR 0068)', async () => {
+  // (module (func (export "b0") (param i32) (result i32) local.get 0 i32.const 1 i32.add))
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f, 3, 2, 1, 0,
+    7, 6, 1, 2, 0x62, 0x30, 0, 0, 10, 9, 1, 7, 0, 0x20, 0, 0x41, 1, 0x6a, 0x0b]);
+  const vetro = { memory: new WebAssembly.Memory({ initial: 1 }), vetro_jit_ld: () => 0n, vetro_jit_st: () => 0, vetro_jit_resolve: () => 0 };
+  const turn = () => new Promise((ok) => setTimeout(ok, 20));
+  const mk = () => {
+    const e = new JitEngine({ sharedTable: true });
+    e.attach(vetro);
+    return e;
+  };
+  const [a, b] = [mk(), mk()];
+  const alone = mk();
+  eq(alone.share(alone.compile(bytes), 5), 0, 'not connected: nothing posted');
+  const ch = new MessageChannel();
+  a.connect(ch.port1);
+  b.connect(ch.port2);
+  const id = a.compile(bytes);
+  eq(b.adopt(7), -1, 'nothing posted yet');
+  eq(a.share(id, 7), 1, 'posted');
+  await turn();
+  const got = b.adopt(7);
+  check(got >= 0, `adopted: ${got}`);
+  eq(b.run(got, 0, 41), 42, 'the adopted module runs');
+  eq([b.stats.modules, b.stats.received, b.stats.adopted], [0, 1, 1], 'nothing compiled by the second engine');
+  // The publisher drops it: the other engine stops offering it, its instance stays.
+  a.drop(id);
+  await turn();
+  eq(b.adopt(7), -1, 'withdrawn');
+  eq(b.run(got, 0, 1), 2, 'the instance taken before still runs');
+  // Own tables (V8 before 13): the code names table entries, nothing is posted.
+  const c = new JitEngine({ sharedTable: false });
+  c.attach(vetro);
+  const ch2 = new MessageChannel();
+  c.connect(ch2.port1);
+  eq(c.share(c.compile(bytes), 9), 0, 'own tables share nothing');
+  a.disconnect();
+  b.disconnect();
+  c.disconnect();
+  ch2.port2.close();
 });
 
 test('file manager: viewers', () => {

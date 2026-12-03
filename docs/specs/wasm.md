@@ -92,6 +92,8 @@ incompatible change to the signatures or codes below; the JS loader
 - 21 (M10): import `vetro_jit.ready` removed with background JIT
   compilation (ADR 0038, measured without gain in ADR 0063): every module is
   ready when `vetro_jit.compile` returns.
+- 22 (M4): imports `vetro_jit.share` and `vetro_jit.adopt`: the JIT code
+  of the cores in parallel is shared between their Workers (ADR 0068).
 
 ### Memory
 
@@ -492,6 +494,8 @@ JS provides them at instantiation (`web/node/vetro.mjs`):
 | `vetro_jit.reset` | `()` | discards all instances and recreates the block table |
 | `vetro_jit.drop` | `(module: i32)` | frees the module (vetro-jit evicted it or reset, ADR 0041): its block table entries are cleared, so nothing keeps it alive, and its bytes no longer count against the code budget |
 | `vetro_jit.shared` | `() -> u32` | ABI 18: 1 if the engine shares a table's dispatch data among the instances that import it, so every region module imports the block table and chains to any region with a tail call (ADR 0049, `JitEngine.sharedTables()`); 0: chaining within the module and through the dispatcher |
+| `vetro_jit.share` | `(module: i32, id: u32) -> u32` | ABI 22: posts the compiled module to the JIT engines of the other cores in parallel under the process-wide `id` (ADR 0068); 1 if posted, 0 if the engine is not connected to others or its regions do not chain through the shared table. When the module is dropped the others stop offering it |
+| `vetro_jit.adopt` | `(id: u32) -> i32` | ABI 22: instantiates (without compiling) the module another core's engine posted under `id`, like `compile`; its index, or < 0 if it has not arrived, was withdrawn or does not fit the code budget (ADR 0068) |
 
 ## The JIT engine in JavaScript
 
@@ -514,6 +518,12 @@ JS `WebAssembly` API. The pieces:
   - the shared memory is vetro-wasm's linear memory;
   - `imports()`: the `vetro_jit.*` imports; `attach(exports)` after
     instantiation.
+  - `connect(port)` / `disconnect()` (ADR 0068): with the cores in
+    parallel, `Machine.startParallel` connects every pair of engines (the
+    machine's and each core Worker's) with a `MessageChannel`; `share`
+    posts a `WebAssembly.Module` (V8 shares its code between Workers) to
+    every peer, `adopt` instantiates one received, `drop` and `reset` post
+    `{ forget }` for the shared ones.
 - `crates/vetro-wasm/src/jit.rs`, Rust side: `impl vetro_jit::Engine for
   JsEngine`.
   - The shared memory is a 256 KiB buffer aligned to 16 inside

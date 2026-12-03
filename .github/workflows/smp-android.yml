@@ -1,7 +1,8 @@
 name: smp-android
 
-# Android's cold boot to the home screen in Node with 1 guest core against 4
-# cores in parallel (ADR 0042), each twice (hosted runners vary): wall time
+# Android's cold boot to the home screen in Node with 2 and 4 guest cores in
+# parallel (ADR 0042), their JIT code shared or per core (ADR 0068), each
+# twice (hosted runners vary), and 1 core once for reference: wall time
 # to the launcher focused and the home screen drawn
 # (tools/aosp/prebuilt-snapshot.mjs, the snapshot it writes is not used). By
 # hand, or by pushing a branch named smp-android/<anything> (delete it
@@ -37,13 +38,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ["--cpus=1", "--cpus=2 --parallel"]
-        repeat: ["1", "2", "3"]
+        # ADR 0068: the cores' JIT code shared or per core. Node 24 (V8 13):
+        # the regions chain through the shared table, which sharing needs
+        # (V8 12 gives every module its own table; nothing is shared there).
+        variant: ["--cpus=2 --parallel", "--cpus=2 --parallel --no-jit-share", "--cpus=4 --parallel", "--cpus=4 --parallel --no-jit-share"]
+        repeat: ["1", "2"]
+        include:
+          - variant: "--cpus=1"
+            repeat: "1"
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
       - uses: actions/download-artifact@v6
         with:
           name: wasm
@@ -89,6 +96,6 @@ jobs:
           # One notice per job (an annotation holds about 4 KB).
           for f in logs/*/boot.log; do
             grep -E 'boot finished|home screen drawn|core [0-9]' "$f" \
-              | sed -E 's/(instructions), JIT .*"compileMs":([0-9]+)[^}]*"refused":([0-9]+).*/\1, compile \2 ms, refused \3/; s/(core 0 JIT) .*"compileMs":([0-9]+).*"jitSteps":([0-9]+).*/\1 compile \2 ms, jitSteps \3/; s/mCurrentFocus=.*//' > one.txt || true
+              | sed -E 's/(instructions), JIT \{"modules":([0-9]+),.*"compileMs":([0-9]+)[^}]*"refused":([0-9]+).*"received":([0-9]+),"adopted":([0-9]+).*/\1, modules \2, compile \3 ms, refused \4, received \5, adopted \6/; s/(core 0 JIT) \{"modules":([0-9]+),.*"compileMs":([0-9]+)[^}]*"received":([0-9]+),"adopted":([0-9]+)\}.*"jitSteps":([0-9]+).*/\1 modules \2, compile \3 ms, received \4, adopted \5, jitSteps \6/; s/mCurrentFocus=.*//' > one.txt || true
             echo "::notice title=smp android $(head -c 40 one.txt)::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' one.txt)"
           done

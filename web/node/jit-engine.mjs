@@ -16,7 +16,13 @@
 // - memory: it is vetro-wasm's linear memory, where `JitState`, the
 //   jump cache, the software TLB and the guest RAM live.
 //
-// vetro-wasm calls it through the imports `vetro_jit.compile/entry/place/drop/reset/shared`
+// - share(id, gid) / adopt(gid): with the guest's cores in parallel (ADR
+//   0068) each core's Worker has its own engine, connected to the others by
+//   MessagePorts (`connect`): a module one core compiled is posted to the
+//   others (a WebAssembly.Module is shared between Workers, its code with
+//   it), which instantiate it instead of compiling the same regions again.
+//
+// vetro-wasm calls it through the imports `vetro_jit.compile/entry/place/drop/reset/shared/share/adopt`
 // (crates/vetro-wasm/src/jit.rs). No dependencies: only the
 // WebAssembly API, the same in Node and in the browser.
 
@@ -49,8 +55,16 @@ export class JitEngine {
   /** Entries of vetro-wasm's function table handed out with `entry`, and the free ones. */
   #entries = [];
   #free = [];
-  /** Compiled modules, bytes and resets, for the benchmarks. */
-  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0 };
+  /**
+   * Compiled modules, bytes and resets, for the benchmarks; modules posted to
+   * the other cores, received from them and instantiated from them (ADR 0068).
+   */
+  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0, shared: 0, received: 0, adopted: 0 };
+
+  /** The other cores' engines (ADR 0068): MessagePorts. */
+  #peers = [];
+  /** Modules the other cores posted: gid -> { module, bytes }. */
+  #received = new Map();
 
   /** Whether region modules import the block table (ADR 0049): null = not probed yet. */
   #shared = null;
@@ -121,23 +135,89 @@ export class JitEngine {
 
   /** Compiles and instantiates a generated module; returns its index. */
   compile(bytes) {
-    const v = this.#vetro;
     if (this.#since > 0 && this.#since + bytes.length > this.#budget) {
       this.stats.refused++;
       throw new RangeError(`JIT code limit (${this.#budget} bytes since the last reset)`);
     }
-    const id = this.#next++;
     const t0 = performance.now();
-    const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
+    const module = new WebAssembly.Module(bytes);
+    const id = this.#instantiate(module, bytes.length);
+    this.stats.compileMs += performance.now() - t0;
+    this.stats.modules++;
+    this.stats.bytes += bytes.length;
+    return id;
+  }
+
+  /** Instantiates a compiled region module (`size`: its bytes); returns its index. */
+  #instantiate(module, size) {
+    const v = this.#vetro;
+    const id = this.#next++;
+    const instance = new WebAssembly.Instance(module, {
       env: { mem: v.memory, tbl: this.#tbl(), ld: v.vetro_jit_ld, st: v.vetro_jit_st, resolve: v.vetro_jit_resolve },
       rt: this.#rt,
     });
-    this.stats.compileMs += performance.now() - t0;
     this.#instances.set(id, instance.exports);
-    this.stats.modules++;
-    this.stats.bytes += bytes.length;
-    this.#since += bytes.length;
-    this.#live.set(id, { bytes: bytes.length, places: [] });
+    this.#since += size;
+    this.#live.set(id, { bytes: size, places: [], module, gid: null });
+    return id;
+  }
+
+  /**
+   * ADR 0068: connects this engine to another core's engine (one end of a
+   * MessageChannel; the other end goes to the other engine). Modules posted
+   * by that engine can then be adopted, and this engine's shared modules are
+   * posted to it.
+   */
+  connect(port) {
+    port.onmessage = (e) => {
+      const d = e.data;
+      if (d.forget !== undefined) this.#received.delete(d.forget);
+      else {
+        this.#received.set(d.gid, { module: d.module, bytes: d.bytes });
+        this.stats.received++;
+      }
+    };
+    // Node: a port must not keep the process (or the Worker) alive.
+    port.unref?.();
+    this.#peers.push(port);
+  }
+
+  /** ADR 0068: closes the connections to the other engines and forgets what they posted. */
+  disconnect() {
+    for (const p of this.#peers) p.close();
+    this.#peers = [];
+    this.#received.clear();
+    // Nothing is offered any more: no `forget` to post when these modules go.
+    for (const l of this.#live.values()) l.gid = null;
+  }
+
+  /**
+   * ADR 0068: posts module `id` to the other engines under `gid` (unique in
+   * the process); 1 if posted, 0 if not connected or the regions do not
+   * chain through the shared table (a module with its own table names this
+   * engine's table entries).
+   */
+  share(id, gid) {
+    const l = this.#live.get(id);
+    if (!l || this.#peers.length === 0 || !this.shared()) return 0;
+    l.gid = gid;
+    for (const p of this.#peers) p.postMessage({ gid, module: l.module, bytes: l.bytes });
+    this.stats.shared++;
+    return 1;
+  }
+
+  /**
+   * ADR 0068: instantiates the module another engine posted under `gid`
+   * (no compilation: V8 shares the module's code between Workers); its
+   * index, or -1 if it has not arrived, was withdrawn or does not fit the
+   * code budget (the caller then compiles the region itself).
+   */
+  adopt(gid) {
+    const r = this.#received.get(gid);
+    if (!r) return -1;
+    if (this.#since > 0 && this.#since + r.bytes > this.#budget) return -1;
+    const id = this.#instantiate(r.module, r.bytes);
+    this.stats.adopted++;
     return id;
   }
 
@@ -169,6 +249,9 @@ export class JitEngine {
     const l = this.#live.get(id);
     if (!l) return;
     this.#live.delete(id);
+    // ADR 0068: the other engines stop offering it (those that adopted it
+    // keep their instances).
+    if (l.gid !== null) for (const p of this.#peers) p.postMessage({ forget: l.gid });
     this.#since -= l.bytes;
     this.stats.dropped++;
     const t = this.#table;
@@ -185,6 +268,7 @@ export class JitEngine {
 
   /** Discards instances and table: the following modules use a new table. */
   reset() {
+    for (const l of this.#live.values()) if (l.gid !== null) for (const p of this.#peers) p.postMessage({ forget: l.gid });
     this.#instances.clear();
     this.#live.clear();
     this.#table = null;
@@ -244,6 +328,15 @@ export class JitEngine {
       place: (id, count, base) => this.place(id, count, base),
       reset: () => this.reset(),
       shared: () => this.shared(),
+      share: (id, gid) => this.share(id, gid >>> 0),
+      adopt: (gid) => {
+        try {
+          return this.adopt(gid >>> 0);
+        } catch (e) {
+          console.error(`vetro_jit.adopt: ${e}`);
+          return -1;
+        }
+      },
     };
   }
 }
