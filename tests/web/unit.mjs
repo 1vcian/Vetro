@@ -43,6 +43,7 @@ import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/v
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps } from '../../web/node/prebuilt.mjs';
@@ -1513,6 +1514,24 @@ test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel
     }
     check(x === to && n <= Math.ceil(Math.abs(to - from) / WHEEL_STEP) + 1, `from ${from} to ${to}: ${n} steps, at ${x}`);
   }
+});
+
+test('adb install: ART\'s install-time dexopt skipped before pm install (ADR 0067)', async () => {
+  eq(INSTALL_DEXOPT, 'skip', 'the page skips dex2oat at install');
+  const cmd = installCommand('/data/local/tmp/a.apk');
+  const at = (s) => cmd.indexOf(s);
+  check(at('setprop pm.dexopt.install skip') >= 0 && at('setprop pm.dexopt.install-fast skip') >= 0, `both install reasons set: ${cmd}`);
+  check(at('setprop pm.dexopt.install skip') < at('pm install -r /data/local/tmp/a.apk'), 'set before pm install');
+  check(/rm -f \/data\/local\/tmp\/a\.apk; exit \$e$/.test(cmd), 'the APK removed, pm\'s exit code kept');
+  eq(installCommand('/x.apk', { dexopt: null }), 'pm install -r /x.apk; e=$?; rm -f /x.apk; exit $e', 'null keeps the guest\'s default');
+  let bad = null;
+  try { installCommand('/x.apk', { dexopt: 'skip; reboot' }); } catch (e) { bad = e; }
+  check(/not a compiler filter/.test(bad?.message), 'a filter from the URL cannot add commands');
+  // AdbClient.install sends that command after the push.
+  const sent = [];
+  const fake = { push: async (p) => sent.push(`push ${p}`), shell: async (c) => (sent.push(c), { stdout: 'Success\n', stderr: '', exitCode: 0 }) };
+  eq(await AdbClient.prototype.install.call(fake, new Uint8Array(4), { name: 'org.x.apk' }), 'Success', 'pm said Success');
+  eq(sent, ['push /data/local/tmp/org.x.apk', installCommand('/data/local/tmp/org.x.apk')], 'push, then the install command');
 });
 
 test('snapshot cache: metadata and reading into a given buffer', async () => {

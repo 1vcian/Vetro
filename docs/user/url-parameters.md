@@ -48,3 +48,4 @@ and the ADRs named). They are not meant for normal use and may be removed.
 | `jitthreshold=<n>`, `jitbatch=<n>`, `jitbudget=<MiB>` | When a block is compiled, blocks per module, memory for compiled code (ADR 0041). |
 | `jitprofile=1`, `jitcount=1` | Extra counters in the page's statistics (ADR 0049). |
 | `jithot=0` | Turns off the saved hot-code hint (ADR 0063). |
+| `installdexopt=guest`, `installdexopt=<filter>` | ART's compiler filter for app installs: the guest's own default, or another filter, instead of skipping dex2oat (ADR 0067). |

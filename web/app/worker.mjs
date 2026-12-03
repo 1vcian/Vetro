@@ -1050,7 +1050,7 @@ async function adbInstall(bytes, msg) {
   post({ type: 'adb-progress', id: msg.id, text: `installing ${info.package} (${kib} KiB)`, fraction: 0 });
   const t0 = performance.now();
   const onProgress = (sent, total) => post({ type: 'adb-progress', id: msg.id, text: sent < total ? `sending ${info.package} to the device (${(sent / 1024).toFixed(0)} of ${kib} KiB)` : `pm install ${info.package}`, fraction: sent / total });
-  const output = await adb.install(bytes, { name: `${info.package}.apk`, onProgress });
+  const output = await adb.install(bytes, { name: `${info.package}.apk`, onProgress, dexopt: cfg?.installDexopt });
   const installMs = performance.now() - t0;
   let component = null;
   let start = null;

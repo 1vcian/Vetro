@@ -1021,6 +1021,9 @@ async function start() {
     jitThreshold: Number(q.get('jitthreshold')) || null,
     jitBatch: Number(q.get('jitbatch')) || null,
     jitBudget: Number(q.get('jitbudget')) ? Number(q.get('jitbudget')) << 20 : null,
+    // ART's dexopt filter for adb installs (ADR 0067): `skip` by default;
+    // ?installdexopt=guest keeps the guest's own, another value sets it.
+    installDexopt: q.get('installdexopt') === 'guest' ? null : (q.get('installdexopt') || undefined),
     realtime: el.realtime.checked,
     opfs: el.opfs.checked,
     snapshot: el.snapshot.checked,
