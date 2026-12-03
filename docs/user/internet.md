@@ -153,23 +153,57 @@ computer. On the remote computer:
 ./vetro-connect --no-ui --no-browser --local-compute
 ```
 
-The console says what the local Android does: the image download with its
+The console says what the local phone does: the image download with its
 progress (about 1.7 GB, only the first time), the disk being prepared,
 `Starting Android · KVM`, `Running Android · KVM`, or why it failed. It also
-prints the phone's address, which ends in `#local=` and a key.
+prints the phone's address, which ends in `#local=` and a key, and the
+`ssh` command to use from your computer.
 
 On your own computer, forward the gateway's port. One tunnel carries
 everything, the display included:
 
 ```sh
-ssh -N -L 8787:127.0.0.1:8787 user@raspberrypi.local
+ssh -N -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+    -o ExitOnForwardFailure=yes -L 8787:127.0.0.1:8787 user@raspberrypi.local
+```
+
+The three options keep the tunnel honest: `ServerAlive*` notices within
+about 45 seconds that the connection died (a laptop that slept, a Wi-Fi
+that changed) instead of hanging on it, and `ExitOnForwardFailure` makes
+`ssh` stop when it cannot forward the port, instead of running without it.
+To reconnect by itself whenever it stops, run it in a loop:
+
+```sh
+while true; do
+  ssh -N -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+      -o ExitOnForwardFailure=yes -L 8787:127.0.0.1:8787 user@raspberrypi.local
+  sleep 5
+done
+```
+
+So that the loop does not stop to ask for the password each time, give the
+remote computer your SSH key once (`ssh-keygen` first if you have none):
+
+```sh
+ssh-copy-id user@raspberrypi.local
 ```
 
 Then open the phone's address printed on the remote console in Chrome on
 your computer. If Connect says it is running on a port other than 8787 (8787
 was taken there), forward that port instead, with the same number on both
 sides. The key in the address is what lets the page drive that Android:
-share it only with whoever should.
+share it only with whoever should. Once the page has read it, the key leaves
+the address bar; reloading the page in the same tab still works.
+
+When the page says "Vetro cannot reach Vetro Connect on this computer", the
+tunnel is usually what dropped: start it again (or let the loop do it) and
+reload the page.
+
+If `raspberrypi.local` does not resolve (no mDNS on your network), your
+router may know the computer as `raspberrypi.<router's domain>` instead
+(for example `raspberrypi.lan` or `raspberrypi.home`), or use its address:
+`arp -a` on your computer lists the devices on the network with their
+addresses, and `hostname -I` on the remote computer prints its own.
 
 ## A gateway on a server
 

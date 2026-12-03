@@ -10,7 +10,11 @@ network through the gateway.
 from __future__ import annotations
 
 import re
-from typing import Optional
+import socket
+import sys
+import threading
+import time
+from typing import Collection, FrozenSet, Optional
 
 ALLOWED_PORTS = (80, 443)
 
@@ -82,10 +86,80 @@ def port_allowed(port: object) -> bool:
     return port in ALLOWED_PORTS
 
 
-def check_destination(ip: object, port: object) -> Optional[str]:
-    """The REFUSED reason for a destination, or None if it may be connected to."""
+def check_destination(ip: object, port: object, own: Collection[str] = ()) -> Optional[str]:
+    """The REFUSED reason for a destination, or None if it may be connected
+    to. `own`: this computer's own addresses (own_addresses), refused too."""
     if not port_allowed(port):
         return "port"
-    if address_blocked(ip) is not None:
+    if address_blocked(ip) is not None or ip in own:
         return "address"
     return None
+
+
+def parse_fib_trie(text: str) -> FrozenSet[str]:
+    """The local addresses in Linux's /proc/net/fib_trie (each "|-- a.b.c.d"
+    followed by "/32 host LOCAL")."""
+    found = set()
+    last = None
+    for line in text.splitlines():
+        m = re.search(r"\|-- ([0-9.]+)$", line)
+        if m:
+            last = m.group(1)
+        elif last and "/32 host LOCAL" in line:
+            found.add(last)
+    return frozenset(a for a in found if parse_ipv4(a) is not None)
+
+
+def local_addresses() -> FrozenSet[str]:
+    """This computer's own IPv4 addresses, as far as the standard library can
+    tell: the default route's source address (a UDP socket connected without
+    sending anything), the host name's addresses (all interfaces on
+    Windows), and on Linux every local address of the routing table. A
+    computer with a public IPv4 address on an interface would otherwise let
+    the guest reach its own services listening on 0.0.0.0."""
+    found = set()
+    for probe in ("1.1.1.1", "8.8.8.8"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((probe, 53))
+                found.add(s.getsockname()[0])
+        except OSError:
+            pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            found.add(info[4][0])
+    except (OSError, UnicodeError):
+        pass
+    if sys.platform.startswith("linux"):
+        try:
+            with open("/proc/net/fib_trie", encoding="ascii", errors="replace") as f:
+                found |= parse_fib_trie(f.read())
+        except OSError:
+            pass
+    return frozenset(a for a in found if parse_ipv4(a) is not None)
+
+
+#: Interfaces change (a laptop changes network): the addresses are read
+#: again in the background after this long (s).
+OWN_TTL_S = 60.0
+_own = {"addresses": frozenset(), "at": None, "busy": False}
+_own_lock = threading.Lock()
+
+
+def refresh_own_addresses() -> FrozenSet[str]:
+    """Reads this computer's addresses now (blocking: a host name lookup)."""
+    addresses = local_addresses()
+    with _own_lock:
+        _own.update(addresses=addresses, at=time.monotonic(), busy=False)
+    return addresses
+
+
+def own_addresses() -> FrozenSet[str]:
+    """This computer's addresses as last read; never blocks: when they are
+    old, they are read again on another thread."""
+    with _own_lock:
+        stale = _own["at"] is None or time.monotonic() - _own["at"] >= OWN_TTL_S
+        if stale and not _own["busy"]:
+            _own["busy"] = True
+            threading.Thread(target=refresh_own_addresses, name="vetro-addresses", daemon=True).start()
+        return _own["addresses"]

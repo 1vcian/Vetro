@@ -5,13 +5,15 @@ import { apkInfo } from '../node/apk.mjs';
 import { CATALOG_URL } from '../node/catalog.mjs';
 import { withAdb } from '../install.js';
 import { mountDisplay } from '../display.js';
+import { takeLocalKey } from './local-key.mjs';
 
 // Loaded from Vetro Connect (http://127.0.0.1:<port>/machine/app/main.mjs),
 // either by Connect's own copy of the page or by the site with
 // `?gateway=http://127.0.0.1:<port>#local=<key>` (web/app/start.mjs).
 const $ = id => document.getElementById(id);
 const base = new URL('../', import.meta.url);
-const key = location.hash.slice(1).replace(/^local=/, '');
+// The key, then out of the address bar and the history (local-key.mjs).
+const key = takeLocalKey();
 const headers = { Authorization: 'Bearer ' + key };
 const local = (path) => new URL(path, base);
 const screen = document.createElement('div');
@@ -20,7 +22,7 @@ screen.title = 'Android running on this computer';
 $('screen-wrap').replaceChildren(screen);
 const display = mountDisplay(screen, {
   base, key,
-  onStatus: text => { $('progress-text').textContent = 'Local Android · ' + text; },
+  onStatus: text => { $('progress-text').textContent = 'Local phone · ' + text; },
   // Laid out like the embedded phone (app.css, "The local Android"): the
   // screen at its own aspect ratio, and Back, Home and Recents in the strip
   // under it only in landscape, as main.mjs's screenDrawn does.
@@ -38,7 +40,7 @@ if (location.origin === base.origin) for (const link of document.querySelectorAl
 }
 document.querySelector('.app-foot span').textContent = 'Android runs on this computer through Vetro Connect.';
 $('boot-info').textContent = 'Vetro Connect manages this Android session.';
-$('adb-status').textContent = 'Commands run on the local Android device.';
+$('adb-status').textContent = 'Commands run on the local phone.';
 let pending = Promise.resolve();
 function device(operation) {
   const job = pending.then(() => withAdb(key, operation));

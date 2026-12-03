@@ -11,6 +11,7 @@ import time
 import unittest
 import io
 import urllib.request
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -121,17 +122,17 @@ class MachineOnTheConsole(unittest.TestCase):
     def test_a_line_per_status_and_the_download_every_few_seconds(self):
         lines = MachineLines(every=5)
         self.assertIsNone(lines.update("Stopped", "Stopped", 0), "never started: nothing to say")
-        self.assertEqual(lines.update("Preparing local Android", "Preparing local Android", 1), "Local Android: Preparing local Android")
+        self.assertEqual(lines.update("Preparing the local phone", "Preparing the local phone", 1), "Local phone: Preparing the local phone")
         d = "Downloading the Vetro Android image"
-        self.assertEqual(lines.update(d, d, 2), "Local Android: " + d, "a new status at once")
+        self.assertEqual(lines.update(d, d, 2), "Local phone: " + d, "a new status at once")
         self.assertIsNone(lines.update(d, d + " · 10 of 1,688 MB (0%)", 3), "progress waits")
         self.assertIsNone(lines.update(d, d + " · 50 of 1,688 MB (2%)", 6.9))
-        self.assertEqual(lines.update(d, d + " · 60 of 1,688 MB (3%)", 7), "Local Android: " + d + " · 60 of 1,688 MB (3%)")
+        self.assertEqual(lines.update(d, d + " · 60 of 1,688 MB (3%)", 7), "Local phone: " + d + " · 60 of 1,688 MB (3%)")
         self.assertIsNone(lines.update(d, d + " · 60 of 1,688 MB (3%)", 20), "no change, no line")
-        self.assertEqual(lines.update("Preparing Android storage", "Preparing Android storage", 20.5), "Local Android: Preparing Android storage")
-        self.assertEqual(lines.update("Starting Android · KVM", "Starting Android · KVM", 21), "Local Android: Starting Android · KVM")
-        self.assertEqual(lines.update("Running Android · KVM", "Running Android · KVM", 22), "Local Android: Running Android · KVM")
-        self.assertEqual(lines.update("Failed: QEMU did not start", "Failed: QEMU did not start", 23), "Local Android: Failed: QEMU did not start")
+        self.assertEqual(lines.update("Preparing Android storage", "Preparing Android storage", 20.5), "Local phone: Preparing Android storage")
+        self.assertEqual(lines.update("Starting Android · KVM", "Starting Android · KVM", 21), "Local phone: Starting Android · KVM")
+        self.assertEqual(lines.update("Running Android · KVM", "Running Android · KVM", 22), "Local phone: Running Android · KVM")
+        self.assertEqual(lines.update("Failed: QEMU did not start", "Failed: QEMU did not start", 23), "Local phone: Failed: QEMU did not start")
 
     def test_the_console_loop_prints_them(self):
         machine = SimpleNamespace(status="Starting Android · KVM", status_text="Starting Android · KVM")
@@ -149,8 +150,8 @@ class MachineOnTheConsole(unittest.TestCase):
         out = io.StringIO()
         with mock.patch("time.sleep", sleep):
             app.run_console(runner, False, out)
-        self.assertEqual(out.getvalue().splitlines(), ["Press Ctrl+C to quit.", app.WAITING, "Local Android: Starting Android · KVM",
-                                                        "Local Android: Running Android · KVM"])
+        self.assertEqual(out.getvalue().splitlines(), ["Press Ctrl+C to quit.", app.WAITING, "Local phone: Starting Android · KVM",
+                                                        "Local phone: Running Android · KVM"])
 
 
     @unittest.skipIf(sys.platform == "win32", "os.kill(SIGTERM) ends the process on Windows")
@@ -235,6 +236,135 @@ class Running(unittest.TestCase):
         with self.assertRaises(OSError):
             socket.create_connection(("127.0.0.1", gateway.port), timeout=2).close()
         runner.stop()  # twice is fine
+
+
+class Shutdown(unittest.TestCase):
+    @unittest.skipIf(sys.platform == "win32", "os.kill(SIGTERM) ends the process on Windows")
+    def test_a_second_signal_never_aborts_the_shutdown(self):
+        # Window mode: Quit, then Ctrl+C again while the gateway stops (and
+        # tells QEMU to quit). rc.4 turned interrupts back on after the
+        # window: the second signal ended the program halfway.
+        import signal
+        stopped = []
+
+        class FakeRunner:
+            def __init__(self, make, port, fallback, verbose=False):
+                machine = SimpleNamespace(page="", directory=Path("nowhere") / "phone", start=lambda: "x", open_url=lambda: "y")
+                self.gateway = SimpleNamespace(port=1, url="http://127.0.0.1:1", machine=machine)
+
+            def start(self):
+                return self.gateway
+
+            def call(self, fn):
+                return fn()
+
+            def stop(self):
+                os.kill(os.getpid(), signal.SIGTERM)
+                os.kill(os.getpid(), signal.SIGINT)
+                stopped.append(True)  # not interrupted
+
+        old = {name: signal.getsignal(getattr(signal, name)) for name in ("SIGTERM", "SIGINT")}
+        try:
+            with mock.patch.object(app, "Runner", FakeRunner), mock.patch.object(app, "run_window", lambda *a: True), \
+                 mock.patch("sys.stdout", io.StringIO()):
+                try:
+                    code = app.main(["--no-browser", "--port", "0"])
+                except KeyboardInterrupt:
+                    code = "interrupted"
+        finally:
+            for name, handler in old.items():
+                signal.signal(getattr(signal, name), handler)
+        self.assertEqual((code, stopped), (0, [True]))
+
+    def test_the_window_keeps_refreshing_after_a_failed_call(self):
+        # An exception from runner.call (its 10 s timeout) inside the Tk
+        # refresh stopped the refresh loop for good: no more status, and
+        # signals never closed the window.
+        scheduled = []
+
+        class Widget:
+            def __init__(self, *a, **k):
+                pass
+
+            def grid(self, *a, **k):
+                pass
+
+            def configure(self, *a, **k):
+                pass
+
+        class Tk(Widget):
+            def title(self, *a):
+                pass
+
+            def resizable(self, *a):
+                pass
+
+            def after(self, ms, fn):
+                scheduled.append(fn)
+
+            def mainloop(self):
+                for _ in range(3):
+                    scheduled.pop(0)()
+
+            def destroy(self):
+                pass
+
+        class Var:
+            def __init__(self, value=None):
+                self.value = value
+
+            def get(self):
+                return self.value
+
+            def set(self, value):
+                self.value = value
+
+        ttk = SimpleNamespace(Frame=Widget, Label=Widget, Checkbutton=Widget, Button=Widget)
+        tk = SimpleNamespace(Tk=Tk, BooleanVar=Var, ttk=ttk)
+        calls = []
+
+        def call(fn):
+            calls.append(fn)
+            if len(calls) > 1:
+                raise TimeoutError()
+            return fn()
+
+        stats = {"sessions": 0, "conns": 0, "conns_total": 0, "bytes_to_remote": 0, "bytes_to_guest": 0, "dns": 0, "refused": 0}
+        machine = SimpleNamespace(task=None, directory=Path("nowhere") / "phone")
+        gateway = SimpleNamespace(url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True), machine=machine,
+                                  stats=SimpleNamespace(snapshot=lambda: dict(stats)))
+        with mock.patch.dict(sys.modules, {"tkinter": tk, "tkinter.ttk": ttk}):
+            self.assertTrue(app.run_window(SimpleNamespace(gateway=gateway, call=call), PAGE))
+        self.assertGreaterEqual(len(calls), 4, "every refresh ran")
+        self.assertEqual(len(scheduled), 1, "and the next one is scheduled")
+
+
+class Hardening(unittest.TestCase):
+    def test_open_files_up_to_the_hard_limit(self):
+        def fake(soft, hard, refuse=()):
+            calls = []
+
+            def setrlimit(kind, limits):
+                if limits[0] in refuse:
+                    raise ValueError("too many")
+                calls.append(limits)
+            return SimpleNamespace(RLIMIT_NOFILE=7, RLIM_INFINITY=-1, getrlimit=lambda kind: (soft, hard), setrlimit=setrlimit), calls
+
+        module, calls = fake(256, 65536)
+        app.raise_open_files(module)
+        self.assertEqual(calls, [(65536, 65536)])
+        module, calls = fake(256, -1, refuse=(-1,))  # macOS: unlimited, but at most OPEN_MAX
+        app.raise_open_files(module)
+        self.assertEqual(calls, [(10240, -1)])
+        module, calls = fake(1024, 1024)
+        app.raise_open_files(module)
+        self.assertEqual(calls, [])
+        app.raise_open_files()  # the real one, wherever this runs
+
+    def test_the_ssh_hint_survives_idle_networks(self):
+        hint = app.ssh_hint(8787)
+        for option in ("ServerAliveInterval=15", "ServerAliveCountMax=3", "ExitOnForwardFailure=yes", "-L 8787:127.0.0.1:8787", "ssh -N"):
+            self.assertIn(option, hint)
 
 
 class Program(unittest.TestCase):

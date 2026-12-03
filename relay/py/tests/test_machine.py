@@ -89,7 +89,7 @@ class HostFitTests(unittest.TestCase):
         async def command(*args, **kw):
             return "Accelerators supported in QEMU binary:\ntcg\nkvm\n"
 
-        async def launch(qemu, accel, port):
+        async def launch(qemu, accel, port, extra=()):
             launched.append(accel)
             machine.stop_flag.set()
             raise RuntimeError("stop here")
@@ -137,8 +137,55 @@ class DisplayTests(unittest.IsolatedAsyncioTestCase):
         for headers in (self.host, {**self.host, "host": "example.org", "authorization": "Bearer test-session"}):
             r = await self.machine.http(Request("GET", "/machine/status", headers))
             self.assertEqual(r.status, 403)
-        r = await self.machine.http(Request("GET", "/machine/status", {**self.host, "authorization": "Bearer test-session"}))
+        # Connect's own page: a same-origin GET has no Origin, but Sec-Fetch-Site.
+        r = await self.machine.http(Request("GET", "/machine/status", {**self.host, "authorization": "Bearer test-session",
+                                                                       "sec-fetch-site": "same-origin"}))
         self.assertEqual(json.loads(r.body)["port"], 0)
+
+    async def test_status_holds_the_display_password_only_for_trusted_pages(self):
+        # The key alone is not enough: no Origin and no same-origin fetch
+        # (another program, a page of another site) is refused.
+        key = {**self.host, "authorization": "Bearer test-session"}
+        for extra in ({}, {"origin": "https://example.org"}, {"sec-fetch-site": "cross-site"},
+                      {"origin": "https://example.org", "sec-fetch-site": "same-origin"}):
+            for path in ("/machine/status", "/machine/events"):
+                r = await self.machine.http(Request("GET", path, {**key, **extra}))
+                self.assertEqual(r.status, 403, (path, extra))
+        for extra in ({"origin": "https://1vcian.me"}, {"origin": "http://127.0.0.1:1234"}, {"sec-fetch-site": "same-origin"}):
+            r = await self.machine.http(Request("GET", "/machine/status", {**key, **extra}))
+            self.assertEqual(r.status, 200, extra)
+
+    async def test_a_non_ascii_key_is_a_wrong_key(self):
+        # compare_digest(str, str) raises on non-ASCII text: the request used
+        # to end without an answer (an internal error) instead of 403.
+        site = {**self.host, "origin": "https://1vcian.me"}
+        for path, method in (("/machine/status", "GET"), ("/machine/touch", "POST"), ("/machine/adb/open", "POST"),
+                             ("/machine/inspect/requests", "GET")):
+            r = await self.machine.http(Request(method, path, {**site, "authorization": "Bearer t\xe9st-session"}))
+            self.assertEqual(r.status, 403, path)
+        self.assertEqual(self.machine.display_target(upgrade("127.0.0.1:1234", "https://1vcian.me", "/machine/display?key=t%C3%A9st")).status, 403)
+
+    async def test_the_browser_gets_a_one_time_address_not_the_key(self):
+        self.machine.page = "https://1vcian.me/Vetro/app/?gateway=http://127.0.0.1:1234"
+        address = self.machine.open_url()
+        self.assertNotIn("test-session", address)
+        self.assertTrue(address.startswith("http://127.0.0.1:1234/machine/open?once="))
+        target = address.removeprefix("http://127.0.0.1:1234")
+        r = await self.machine.http(Request("GET", target, self.host))
+        self.assertEqual((r.status, r.headers["location"]), (303, self.machine.url))
+        self.assertEqual(r.headers["referrer-policy"], "no-referrer")
+        r = await self.machine.http(Request("GET", target, self.host))
+        self.assertEqual(r.status, 410, "used once only")
+        for bad in ("/machine/open", "/machine/open?once=", "/machine/open?once=guess"):
+            self.assertEqual((await self.machine.http(Request("GET", bad, self.host))).status, 410)
+        late = self.machine.open_url().removeprefix("http://127.0.0.1:1234")
+        with patch("time.monotonic", return_value=10**9):
+            self.assertEqual((await self.machine.http(Request("GET", late, self.host))).status, 410, "expired")
+        stopped = self.machine.open_url().removeprefix("http://127.0.0.1:1234")
+        self.machine.stop()
+        self.assertEqual((await self.machine.http(Request("GET", stopped, self.host))).status, 410, "the machine stopped")
+        self.machine.token = "next-session"  # started again: an address of the last run leads nowhere
+        self.assertEqual((await self.machine.http(Request("GET", stopped, self.host))).status, 410, "nor after a new start")
 
     async def test_foreign_origin_cannot_control_guest(self):
         r = await self.machine.http(Request("POST", "/machine/adb/open", {
@@ -294,3 +341,362 @@ class DisplayThroughTheGateway(unittest.IsolatedAsyncioTestCase):
         writer.write(b"rfb frames")
         self.assertEqual(await asyncio.wait_for(reader.readexactly(10), 5), b"RFB FRAMES")
         writer.close()
+
+
+class MachineLane(unittest.IsolatedAsyncioTestCase):
+    """The local Android's internet: one lane, carried by the network helper,
+    that must outlive a page's lane (rc.4 lost the internet for good after
+    the lane's maximum life of one hour)."""
+
+    async def asyncSetUp(self):
+        from vetro_connect import machine_net
+        self.clock = [0.0]
+        self.gateway = Gateway(secret="k" * 40, origins=["https://1vcian.me"], limits=limits_from({}),
+                               lane_options={"now": lambda: self.clock[0], "tick_ms": 0})
+        self.written = []
+
+        class Stdin:
+            def write(_, data):
+                self.written.append((data[0], data[5:]))
+
+            def is_closing(_):
+                return False
+
+        self.network = machine_net.MachineNetwork(self.gateway)
+        self.network.proc = SimpleNamespace(stdin=Stdin())
+        patcher = patch.object(machine_net, "REOPEN_S", 0.01, create=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def online(self):
+        """The last Online/Down the helper was told: True, False or None."""
+        states = [data for kind, data in self.written if kind == 3]
+        return None if not states else states[-1] == b"\1"
+
+    async def test_the_lane_has_no_maximum_life(self):
+        self.network.set_enabled(True)
+        lane = self.network.lane
+        self.assertTrue(self.online())
+        self.clock[0] += 25 * 60 * 60 * 1000  # a day and more
+        lane.tick()
+        self.assertFalse(lane.closed, "the machine's lane never expires")
+        self.assertTrue(self.online())
+        self.network.set_enabled(False)
+        self.assertFalse(self.online())
+
+    async def test_idle_guest_connections_last_longer_than_a_page_s(self):
+        from vetro_connect.lane import IDLE_MS
+        from vetro_connect.machine_net import MACHINE_IDLE_MS
+        self.network.set_enabled(True)
+        self.assertGreaterEqual(self.network.lane.idle_ms, 2 * 60 * 60 * 1000)
+        self.assertGreater(MACHINE_IDLE_MS, IDLE_MS)
+
+    async def test_a_lane_that_ends_by_itself_is_reopened(self):
+        self.network.set_enabled(True)
+        first = self.network.lane
+        first.end("error")
+        self.assertFalse(self.online())
+        for _ in range(100):
+            if self.network.lane is not None:
+                break
+            await asyncio.sleep(0.01)
+        self.assertIsNotNone(self.network.lane)
+        self.assertIsNot(self.network.lane, first)
+        self.assertTrue(self.online(), "the helper is told the machine is online again")
+
+    async def test_no_reopening_when_the_internet_is_off_or_the_machine_stops(self):
+        self.network.set_enabled(True)
+        self.gateway.cfg.enabled = False
+        self.network.set_enabled(False)
+        await asyncio.sleep(0.05)
+        self.assertIsNone(self.network.lane)
+        self.gateway.cfg.enabled = True
+        self.network.set_enabled(True)
+        self.network.closing = True
+        self.network.lane.end("error")
+        await asyncio.sleep(0.05)
+        self.assertIsNone(self.network.lane)
+
+
+class OrphanQemu(unittest.TestCase):
+    """A QEMU left running by a Connect that died hard (killed, crashed, its
+    console closed) keeps memory, cores and the disk's write lock: the next
+    start stops it, and only it."""
+
+    def sleeper(self, *args):
+        import subprocess
+        import sys
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
+        def end():
+            if p.poll() is None:
+                p.kill()
+            p.wait()
+        self.addCleanup(end)
+        return p
+
+    def test_a_qemu_of_ours_left_running_is_stopped(self):
+        from vetro_connect.machine import PIDFILE, stop_stale_qemu
+        with tempfile.TemporaryDirectory() as tmp:
+            pidfile = Path(tmp) / PIDFILE
+            qemu = self.sleeper("qemu-system-aarch64", "-pidfile", str(pidfile))
+            pidfile.write_text("%d\n" % qemu.pid)
+            self.assertTrue(stop_stale_qemu(Path(tmp)))
+            qemu.wait(timeout=20)
+            self.assertFalse(pidfile.exists())
+
+    def test_anything_else_is_left_alone(self):
+        from vetro_connect.machine import PIDFILE, stop_stale_qemu
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as other:
+            pidfile = Path(tmp) / PIDFILE
+            # Another phone's QEMU (another directory), and a process that
+            # took the pid over and is not QEMU at all.
+            for args in (("qemu-system-aarch64", "-pidfile", str(Path(other) / PIDFILE)), ("unrelated", str(pidfile))):
+                process = self.sleeper(*args)
+                pidfile.write_text(str(process.pid))
+                self.assertFalse(stop_stale_qemu(Path(tmp)))
+                self.assertIsNone(process.poll(), args)
+            self.assertFalse(pidfile.exists(), "a pidfile that is not ours any more goes")
+            self.assertFalse(stop_stale_qemu(Path(tmp)), "no pidfile")
+
+    def test_a_qemu_that_ignores_sigterm_is_killed(self):
+        from vetro_connect.machine import PIDFILE, stop_stale_qemu
+        line = ["qemu-system-aarch64 -pidfile /x/" + PIDFILE]
+        calls = []
+
+        def terminate(pid, force):
+            calls.append(force)
+            if force:
+                line[0] = None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / PIDFILE).write_text("4242")
+            line[0] = "qemu-system-aarch64 -pidfile " + str(Path(tmp) / PIDFILE)
+            self.assertTrue(stop_stale_qemu(Path(tmp), cmdline=lambda pid: line[0], terminate=terminate,
+                                            sleep=lambda s: None, wait_s=1))
+        self.assertEqual(calls, [False, True])
+
+    def test_one_connect_per_phone(self):
+        from vetro_connect.machine import DirectoryLock
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = DirectoryLock(Path(tmp) / "connect.lock"), DirectoryLock(Path(tmp) / "connect.lock")
+            self.assertTrue(first.acquire())
+            self.assertFalse(second.acquire(), "a second Connect leaves the phone alone")
+            first.release()
+            self.assertTrue(second.acquire())
+            second.release()
+
+    @unittest.skipUnless(__import__("shutil").which("qemu-system-aarch64"), "QEMU not installed")
+    def test_exit_with_parent_with_the_installed_qemu(self):
+        # Its `-run-with help` exits with status 1 (QEMU 11.1): the list is
+        # read anyway (rc.5's first draft took the status as "not there").
+        import shutil
+        import subprocess
+        from vetro_connect import machine
+        qemu = shutil.which("qemu-system-aarch64")
+        listed = "exit-with-parent=" in subprocess.run([qemu, "-run-with", "help"], capture_output=True, text=True).stdout
+        self.assertEqual(asyncio.run(machine.exit_with_parent(qemu)) != [], listed and __import__("os").name != "nt")
+
+    def test_exit_with_parent_where_qemu_has_it(self):
+        from vetro_connect import machine
+        import sys
+        answers = {"new": "run-with options:\n  chroot=<str>\n  exit-with-parent=<bool (on/off)>\n  user=<str>\n",
+                   "old": "run-with options:\n  async-teardown=<bool (on/off)>\n  chroot=<str>\n"}
+
+        async def output(qemu, *args):
+            self.assertEqual(args, ("-run-with", "help"))
+            if qemu == "missing":
+                raise FileNotFoundError(qemu)
+            return answers.get(qemu, "qemu-system-aarch64: -run-with: invalid option")
+
+        with patch.object(machine, "output", output):
+            for qemu, expected in (("new", ["-run-with", "exit-with-parent=on"]), ("old", []), ("ancient", []), ("missing", [])):
+                got = asyncio.run(machine.exit_with_parent(qemu))
+                self.assertEqual(got, [] if sys.platform == "win32" else expected, qemu)
+
+    @unittest.skipUnless(__import__("os").name == "nt", "Windows Job Objects")
+    def test_windows_job_ends_qemu_with_connect(self):
+        from vetro_connect import machine
+        import ctypes
+        process = self.sleeper()
+        self.assertTrue(machine.end_with_connect(process.pid))
+        ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(machine._JOB))  # as when Connect ends
+        machine._JOB = None
+        process.wait(timeout=10)
+
+
+class FakeAdbd:
+    """The network helper's ADB channel with a guest adbd behind it."""
+
+    def __init__(self, network):
+        from vetro_connect.machine_net import A_CLSE, A_CNXN, A_OKAY, A_OPEN, A_WRTE, adb_message, adb_messages
+        self.k = SimpleNamespace(CLSE=A_CLSE, CNXN=A_CNXN, OKAY=A_OKAY, OPEN=A_OPEN, WRTE=A_WRTE)
+        self.message, self.messages = adb_message, adb_messages
+        self.network = network
+        self.received = bytearray()
+        self.services = []
+        self.ops = []
+        self.pending = b""
+
+    def write(self, frame):
+        import struct
+        kind, n = struct.unpack(">BI", frame[:5])
+        data = frame[5:]
+        if kind not in (4, 5, 6):
+            return
+        self.ops.append(kind)
+        self.received += data
+        for cmd, arg0, arg1, payload in self.messages(self.received):
+            if cmd == self.k.CNXN:
+                self.pending += self.message(self.k.CNXN, 0x01000001, 4096, b"device::\0")
+            elif cmd == self.k.OPEN:
+                self.services.append(payload)
+                self.pending += self.message(self.k.OKAY, 9, arg0) + self.message(self.k.WRTE, 9, arg0, b"")
+            elif cmd == self.k.OKAY and arg1 == 9:
+                self.pending += self.message(self.k.CLSE, 9, arg0)
+        reply, self.pending = self.pending[:100], self.pending[100:]  # a few bytes at a time
+        self.network.reply.set_result(bytes([2]) + struct.pack(">I", len(data)) + reply)
+
+    def is_closing(self):
+        return False
+
+
+class GuestSyncBeforeStop(unittest.IsolatedAsyncioTestCase):
+    async def test_sync_through_adbd(self):
+        from vetro_connect.machine_net import MachineNetwork
+        gateway = SimpleNamespace(limits=limits_from({}), cfg=SimpleNamespace(enabled=False))
+        network = MachineNetwork(gateway)
+        adbd = FakeAdbd(network)
+        network.proc = SimpleNamespace(stdin=adbd)
+        await asyncio.wait_for(network.guest_shell("sync"), 5)
+        self.assertEqual(adbd.services, [b"shell:sync\0"])
+        self.assertEqual((adbd.ops[0], adbd.ops[-1]), (4, 6), "the ADB channel opened and released")
+
+    async def test_the_guest_syncs_before_qemu_quits(self):
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        steps = []
+
+        async def guest_shell(command):
+            steps.append(command)
+
+        async def qmp(name, args=None):
+            steps.append(name)
+
+        machine.network = SimpleNamespace(guest_shell=guest_shell)
+        machine.proc = SimpleNamespace(returncode=None, terminate=lambda: steps.append("terminate"))
+        machine._qmp = qmp
+        await machine._request_shutdown(machine.proc)
+        self.assertEqual(steps, ["sync", "quit"])
+
+    async def test_a_guest_that_does_not_answer_still_stops(self):
+        from vetro_connect import machine as module
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        steps = []
+
+        async def guest_shell(command):
+            await asyncio.Event().wait()
+
+        async def qmp(name, args=None):
+            steps.append(name)
+
+        machine.network = SimpleNamespace(guest_shell=guest_shell)
+        machine.proc = SimpleNamespace(returncode=None)
+        machine._qmp = qmp
+        with patch.object(module, "SYNC_TIMEOUT_S", 0.05):
+            await machine._request_shutdown(machine.proc)
+        self.assertEqual(steps, ["quit"])
+
+
+@unittest.skipIf(__import__("os").name == "nt", "POSIX permissions (Windows: the per-user AppData)")
+class SharedComputer(unittest.TestCase):
+    def test_the_phone_s_files_are_this_user_s_only(self):
+        import os
+        import stat
+        with tempfile.TemporaryDirectory() as tmp:
+            vetro = Path(tmp) / "Vetro"
+            phone = vetro / machine_image.VERSION
+            phone.mkdir(parents=True)
+            for folder in (vetro, phone):
+                folder.chmod(0o755)
+            for name in ("userdata.qcow2", "qemu.log"):
+                (phone / name).write_bytes(b"x")
+                (phone / name).chmod(0o644)
+            (phone / "base").mkdir()
+            machine_image.secure_storage(phone)
+            mode = lambda p: stat.S_IMODE(os.stat(p).st_mode)
+            self.assertEqual((mode(vetro), mode(phone)), (0o700, 0o700))
+            self.assertEqual([mode(phone / n) for n in ("userdata.qcow2", "qemu.log")], [0o600, 0o600])
+
+
+
+class PlantedExecutables(unittest.TestCase):
+    def test_executables_are_never_taken_from_the_current_directory(self):
+        # Windows looks in the current directory first: a packaged Connect
+        # started from Downloads would run a planted qemu-img.exe.
+        import os
+        binary = "qemu-img" + (".exe" if os.name == "nt" else "")
+        with tempfile.TemporaryDirectory() as tmp:
+            planted, real = Path(tmp) / "downloads", Path(tmp) / "bin"
+            for folder in (planted, real):
+                folder.mkdir()
+                (folder / binary).write_text("#!/bin/sh\n")
+                (folder / binary).chmod(0o755)
+            here = os.getcwd()
+            os.chdir(planted)
+            try:
+                for path in (os.pathsep.join([".", str(real)]), os.pathsep.join(["", str(real)]),
+                             os.pathsep.join([str(planted), str(real)])):
+                    with patch.dict(os.environ, {"PATH": path}):
+                        self.assertEqual(machine_image.executable("qemu-img"), str(real / binary), path)
+            finally:
+                os.chdir(here)
+
+
+class StaleData(unittest.TestCase):
+    def test_staging_left_by_a_crash_is_removed_once_old(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            phone = Path(tmp)
+            for name in ("tmpab12cd_9", "tmpzz99yy00"):
+                (phone / name / "base").mkdir(parents=True)
+                (phone / name / "base" / "super.img").write_bytes(b"x" * 10)
+            (phone / ("new-" + "0" * 16 + ".qcow2")).write_bytes(b"x")
+            for name in ("userdata.qcow2", "base", "tmp", "tmpfolder-of-the-user", "qemu.log"):
+                (phone / name).mkdir() if name in ("base", "tmp", "tmpfolder-of-the-user") else (phone / name).write_bytes(b"x")
+            old = 1_000_000
+            for entry in phone.iterdir():
+                os.utime(entry, (old, old))
+            os.utime(phone / "tmpzz99yy00", None)  # a Connect preparing right now
+            removed = machine_image.clean_staging(phone, now=old + machine_image.STALE_S + 1)
+            self.assertEqual(sorted(removed), ["new-" + "0" * 16 + ".qcow2", "tmpab12cd_9"])
+            self.assertEqual(sorted(p.name for p in phone.iterdir()),
+                             ["base", "qemu.log", "tmp", "tmpfolder-of-the-user", "tmpzz99yy00", "userdata.qcow2"])
+
+    @unittest.skipIf(__import__("os").name == "nt", "symbolic links")
+    def test_never_through_a_link(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as elsewhere:
+            (Path(elsewhere) / "keep").write_text("x")
+            os.symlink(elsewhere, Path(tmp) / "tmpabcdefgh")
+            os.utime(Path(tmp) / "tmpabcdefgh", (1, 1), follow_symlinks=False)
+            self.assertEqual(machine_image.clean_staging(Path(tmp), now=10**10), [])
+            self.assertTrue((Path(elsewhere) / "keep").exists())
+
+    def test_older_phones_are_reported_never_deleted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vetro = Path(tmp) / "Vetro"
+            phone = vetro / machine_image.VERSION
+            old = vetro / "android-15.0.0_r36-BP1A.250505.005.D1-f08b79e"
+            phone.mkdir(parents=True)
+            (old / "base").mkdir(parents=True)
+            (old / "userdata.qcow2").write_bytes(b"x" * 100_000)
+            (vetro / "notes").mkdir()
+            found = machine_image.old_versions(phone)
+            self.assertEqual([p for p, _ in found], [old])
+            self.assertGreaterEqual(found[0][1], 100_000)
+            self.assertEqual(machine_image.old_versions(Path(tmp) / "elsewhere"), [], "not in a --machine-dir")
+            from vetro_connect.app import old_phone_lines
+            lines = old_phone_lines(phone)
+            self.assertEqual(len(lines), 1)
+            self.assertIn(str(old), lines[0])
+            self.assertIn("delete that folder", lines[0])
+            self.assertTrue(old.exists())

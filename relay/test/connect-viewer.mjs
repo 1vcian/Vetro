@@ -10,7 +10,9 @@
 // - The mouse wheel and the trackpad scroll as on the phone in the browser
 //   (web/app/wheel.mjs): small trackpad motion touches nothing; a wheel tick
 //   is a drag of one finger on /machine/touch (begin, updates against the
-//   wheel, end); VNC never gets wheel buttons.
+//   wheel, end); VNC never gets wheel buttons. A lifted finger whose POST
+//   fails is sent again (rc.4 dropped it: the finger stayed down).
+// - The key leaves the address bar once read (web/app/local-key.mjs).
 // - The layout of the embedded phone: the screen at the display's aspect
 //   ratio, a thin strip right under it with Power; Back, Home and Recents in
 //   the strip only in landscape. Back and Home are VNC keys, Recents goes
@@ -128,7 +130,7 @@ function vnc(socket, head, req, { width, height, log }) {
 
 /** The fake Connect: the viewer's files, a status, touches and adb recorded, the display. */
 async function fakeConnect() {
-  const state = { touches: [], adb: [], vnc: [], width: 360, height: 640, port: 5999 };
+  const state = { touches: [], adb: [], vnc: [], width: 360, height: 640, port: 5999, failEnds: 0 };
   const server = createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
     let body = '';
@@ -139,7 +141,13 @@ async function fakeConnect() {
         return res.end(JSON.stringify({ status: 'Android is running', backend: 'tcg', version: 'test', internet: false, port: state.port, password: 'pw' }));
       }
       if (path === '/machine/touch' && req.method === 'POST') {
-        state.touches.push(JSON.parse(body));
+        const touch = JSON.parse(body);
+        if (touch[0] === 'end' && state.failEnds > 0) {
+          state.failEnds--;
+          res.writeHead(503);
+          return res.end();
+        }
+        state.touches.push(touch);
         res.writeHead(204);
         return res.end();
       }
@@ -229,6 +237,15 @@ async function viewer(cdp, connect, path, ids) {
   check(Math.abs(state.touches[0][1] - 16384) < 400 && Math.abs(state.touches[0][2] - 16384) < 400, `${path}: down under the pointer: ${state.touches[0]}`);
   check(!state.vnc.some((e) => e.mask !== undefined && e.mask & 0x78), `${path}: VNC got wheel buttons: ${JSON.stringify(state.vnc)}`);
   console.log(`${path}: wheel tick → ${phases.length} touch events (${phases[0]} … ${phases.at(-1)}), no VNC wheel buttons`);
+  // A lifted finger that Connect did not take (a failed POST) is sent again:
+  // dropped, the finger would stay down in Android.
+  state.touches.length = 0;
+  state.failEnds = 2;
+  await wheel(120);
+  await page.waitFor(`${path}: the finger lifted after two failed POSTs`, async () => state.touches.at(-1)?.[0] === 'end', 10_000);
+  check(state.failEnds === 0, `${path}: the end was refused twice first`);
+  // The key out of the address bar (and the history) once read.
+  check(await page.eval('location.hash') === '', `${path}: the key is still in the address: ${await page.eval('location.href')}`);
 
   // Landscape (the display reconnects with another size): Back, Home and
   // Recents in the strip, at its middle.

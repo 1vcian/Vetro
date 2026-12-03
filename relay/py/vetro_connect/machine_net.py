@@ -3,11 +3,45 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+import math
 import secrets
 import time
 import struct
 
 from .ledger import Ledger
+
+#: The machine's own guest connections may sit idle much longer than a page's:
+#: Android's push channels and other long-lived TCP connections send a
+#: keepalive only every few minutes to tens of minutes; Linux's own TCP
+#: keepalive starts after two hours. Beyond this, a silent connection is reset.
+MACHINE_IDLE_MS = 135 * 60 * 1000
+#: After the machine's lane ended by itself (an error, a limit), the delay
+#: before the next one, while the internet is on.
+REOPEN_S = 1.0
+
+
+A_CNXN, A_OPEN, A_OKAY, A_CLSE, A_WRTE = 0x4E584E43, 0x4E45504F, 0x59414B4F, 0x45534C43, 0x45545257
+
+
+def adb_message(command, arg0, arg1, data=b""):
+    """One ADB transport message (web/node/adb.mjs): six little-endian words
+    (command, two arguments, the data's length and byte sum, command ^
+    0xffffffff), then the data."""
+    return struct.pack("<6I", command, arg0, arg1, len(data), sum(data) & 0xFFFFFFFF, command ^ 0xFFFFFFFF) + data
+
+
+def adb_messages(buffer):
+    """The complete messages at the start of `buffer` (a bytearray, consumed)."""
+    out = []
+    while len(buffer) >= 24:
+        command, arg0, arg1, n = struct.unpack_from("<4I", buffer)
+        if n > 1 << 20:
+            raise ValueError("Invalid ADB message")
+        if len(buffer) < 24 + n:
+            break
+        out.append((command, arg0, arg1, bytes(buffer[24:24 + n])))
+        del buffer[:24 + n]
+    return out
 
 
 class MachineNetwork:
@@ -28,6 +62,8 @@ class MachineNetwork:
         self.connected = asyncio.Event()
         self.failed = asyncio.Event()
         self.ledger = Ledger(gateway.limits, enabled=lambda: gateway.cfg.enabled)
+        self.closing = False
+        self._reopen = None
 
     async def start(self, helper):
         self.helper = helper
@@ -136,7 +172,7 @@ class MachineNetwork:
                 if self.lease and time.monotonic() - self.lease_at < 30:
                     return None
                 self.lease = secrets.token_urlsafe(18)
-            elif not self.lease or not secrets.compare_digest(self.lease, lease):
+            elif not self.lease or not secrets.compare_digest(self.lease.encode(), lease.encode("utf-8", "surrogateescape")):
                 return None
             self.lease_at = time.monotonic()
             self.reply = asyncio.get_running_loop().create_future()
@@ -146,6 +182,50 @@ class MachineNetwork:
                 self.lease = ""
             return self.lease, result
 
+    async def guest_shell(self, command):
+        """Runs `command` in the guest's shell through adbd (the image has no
+        ADB authorization, ADR 0022) and returns when it has finished; for
+        Connect's own use (the `sync` before the machine stops), so any
+        operation of the page is ended first. Raises if the guest does not
+        answer; the caller bounds the time."""
+        async with self.adb_lock:
+            if self.failed.is_set():
+                raise ConnectionError("Network helper stopped")
+            self.lease = ""
+            loop = asyncio.get_running_loop()
+
+            async def exchange(op, data=b""):
+                self.reply = loop.create_future()
+                self._write(op, data)
+                reply = await asyncio.wait_for(self.reply, 5)
+                return reply[0], struct.unpack(">I", reply[1:5])[0], reply[5:]
+
+            out = bytearray(adb_message(A_CNXN, 0x01000001, 256 * 1024, b"host::\0"))
+            incoming = bytearray()
+            op = 4
+            try:
+                while True:
+                    state, accepted, data = await exchange(op, bytes(out[:32768]))
+                    op = 5
+                    del out[:accepted]
+                    incoming += data
+                    for cmd, arg0, arg1, payload in adb_messages(incoming):
+                        if cmd == A_CNXN:
+                            out += adb_message(A_OPEN, 1, 0, b"shell:" + command.encode() + b"\0")
+                        elif cmd == A_WRTE and arg1 == 1:
+                            out += adb_message(A_OKAY, 1, arg0)
+                        elif cmd == A_CLSE and arg1 == 1:
+                            return
+                    if state == 0 and not data:
+                        raise ConnectionError("adbd closed the connection")
+                    if not accepted and not data:
+                        await asyncio.sleep(0.01)
+            finally:
+                try:
+                    await exchange(6)
+                except (asyncio.TimeoutError, ConnectionError):
+                    pass
+
     async def _tick(self):
         while True:
             await asyncio.sleep(.05)
@@ -153,21 +233,53 @@ class MachineNetwork:
             await self.proc.stdin.drain()
 
     def set_enabled(self, enabled):
-        if self.lane is not None:
-            self.lane.on_close()
-            self.lane = None
+        """The kill switch for the machine: one lane while the internet is on.
+        The lane has no maximum life (a page's lane is renewed by the page;
+        nothing would renew this one) and a longer idle limit; if it ends by
+        itself while the internet is on, another one opens."""
+        lane, self.lane = self.lane, None
+        if self._reopen is not None:
+            self._reopen.cancel()
+            self._reopen = None
+        if lane is not None:
+            lane.on_close()
         self._write(3, b"\0")
-        if enabled and self.ledger.open_lane(0).ok:
-            def send(data):
-                if isinstance(data, bytes):
-                    self._write(1, data)
-            self.lane = self.gateway.new_lane(self.ledger, 0, send, lambda *_: self._write(3, b"\0"))
-            self.lane.start()
+        if enabled:
+            self._open_lane()
+
+    def _open_lane(self):
+        self._reopen = None
+        if self.closing or self.lane is not None or not self.gateway.cfg.enabled:
+            return
+        if not self.ledger.open_lane(0).ok:
+            self._retry()
+            return
+
+        def send(data):
+            if isinstance(data, bytes):
+                self._write(1, data)
+
+        def ended(*_):
+            self._write(3, b"\0")
+            if self.lane is lane:
+                self.lane = None
+                self._retry()
+
+        lane = self.gateway.new_lane(self.ledger, 0, send, ended, max_life_ms=math.inf, idle_ms=MACHINE_IDLE_MS)
+        self.lane = lane
+        lane.start()
+        if self.lane is lane:
             self._write(3, b"\1")
+
+    def _retry(self):
+        if self.closing or not self.gateway.cfg.enabled or self._reopen is not None:
+            return
+        self._reopen = asyncio.get_running_loop().call_later(REOPEN_S, self._open_lane)
 
     async def close(self):
         if self.reply and not self.reply.done():
             self.reply.set_exception(ConnectionError("Local machine stopped"))
+        self.closing = True
         self.set_enabled(False)
         if self.server:
             self.server.close()

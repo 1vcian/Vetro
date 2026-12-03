@@ -66,3 +66,36 @@ class Ports(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnAddresses(unittest.TestCase):
+    FIB = """Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 0.0.0.0
+        /0 universe UNICAST
+     +-- 127.0.0.0/8 2 0 2
+        |-- 127.0.0.1
+           /32 host LOCAL
+     +-- 203.0.113.0/24 2 0 2
+        |-- 203.0.113.0
+           /24 link UNICAST
+        |-- 203.0.113.7
+           /32 host LOCAL
+        |-- 203.0.113.255
+           /32 link BROADCAST
+"""
+
+    def test_linux_routing_table(self):
+        from vetro_connect.policy import parse_fib_trie
+        self.assertEqual(parse_fib_trie(self.FIB), {"127.0.0.1", "203.0.113.7"})
+
+    def test_own_addresses_refused_like_private_ones(self):
+        from vetro_connect.policy import check_destination
+        self.assertEqual(check_destination("93.184.215.20", 443, {"93.184.215.20"}), "address")
+        self.assertIsNone(check_destination("93.184.215.14", 443, {"93.184.215.20"}))
+
+    def test_this_computer_s_addresses_are_found(self):
+        from vetro_connect.policy import local_addresses, own_addresses, refresh_own_addresses
+        found = local_addresses()
+        self.assertTrue(all(isinstance(a, str) for a in found))
+        self.assertEqual(refresh_own_addresses(), own_addresses())
