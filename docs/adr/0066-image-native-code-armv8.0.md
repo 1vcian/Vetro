@@ -70,18 +70,72 @@ run-time feature detection; crypto modules refuse to load without the
 feature); the 64-bit-only ABI.
 
 ## Verification
-So far (2026-12-02, build fc198d7 still running on the VM):
-- A QEMU 10 build whose cortex-a53 reports ID_AA64ISAR0 = 0x00010000 (CRC32
-  only; TCG then treats AES/SHA/PMULL as UNDEFINED) reproduces the Pi:
-  the published image f08b79e stops in first-stage init with
-  `InitFatalReboot: signal 4`, `#00 pc 00000000003ccc94 /init`, 7 s into
-  the boot. The same image on the stock QEMU, under the same load, goes past
-  KeyMint and starts zygote.
-- `tools/aosp/remote/isa-scan.py` on f08b79e: 831 native files with
-  instructions beyond ARMv8.0 + CRC32 (26,260 crypto, 5,046 LSE, 26,208
-  other: SVE, dot product, i8mm, MTE, MOPS kernels).
-Missing: the new image's scan, its boots (stock and no-crypto QEMU, Vetro in
-Chrome) and the browser speed comparison.
+Build fc198d7 on the build VM (8 vCPUs): 410 min, every C/C++ module and
+the dexpreopt redone. Artifacts (not uploaded): `super.img` 1,542,491,212
+bytes (f08b79e: 1,557,220,456), `vendor/build.prop`:
+`dalvik.vm.isa.arm64.variant=generic`, `ro.bionic.cpu_variant=generic`.
+
+A CPU without crypto, under QEMU. QEMU 10 has no switch for AES/SHA on
+AArch64, but TCG decodes AES/SHA/PMULL only when ID_AA64ISAR0 says they
+exist. A local QEMU build whose cortex-a53 reports ID_AA64ISAR0 = 0x00010000
+(CRC32 only) is the Pi 4's instruction set: in the guest `/proc/cpuinfo`
+says `fp asimd evtstrm crc32 cpuid`, and one-instruction static probes run
+with adb exit with SIGILL for `aese`, `sha256h` and `pmull`, normally for
+`crc32x`.
+- Published image f08b79e: `InitFatalReboot: signal 4`,
+  `#00 pc 00000000003ccc94 /init`, 7 s into the boot, exactly the Pi's log.
+  (On the stock QEMU, under the same load, it goes past KeyMint to zygote.)
+- New image: `sys.boot_completed` at 811 s, the launcher focused at
+  1029 s (wall, one emulated vCPU, VM otherwise idle), no SIGILL in the
+  console or logcat, no tombstone. On the stock QEMU (crypto present,
+  `aes pmull sha1 sha2` in `/proc/cpuinfo`): 813 s and 1016 s.
+
+Static scan (`tools/aosp/remote/isa-scan.py`: every AArch64 ELF in super's
+partitions, APEX payloads, APK libraries and the init_boot and vendor_boot
+ramdisks, 2,775 files, disassembled for ARMv8.0 + CRC32 + FP/SIMD only).
+Old and new both have 831 files with instructions beyond that level:
+
+| | f08b79e | fc198d7 |
+|---|---|---|
+| AES, SHA1/SHA2, PMULL 64-bit | 26,260 | 26,196 |
+| LSE atomics | 5,046 | 5,046 |
+| other (SHA512, SVE, dot product, i8mm, MTE, MOPS) | 26,208 | 26,132 |
+
+The hardware routines stay in the binaries; what changed is how they are
+reached. Only three files changed counts: `libtextclassifier.so` lost its
+64 AES instructions (code clang emitted because `-mcpu=cortex-a53` allowed
+it, so unguarded before), `libvpx.so` and `libcodec2_soft_av1enc.so` a few
+dot-product/SVE words. In the new image, with the build's unstripped
+symbols (703 of the 831 files), every function holding a crypto
+instruction belongs to a family that checks the HWCAPs first:
+- BoringSSL (`aes_hw_*`, `aes_gcm_{enc,dec}_kernel`, `gcm_*_v8`,
+  `sha{1,256}_block_data_order_hw`): `CRYPTO_is_ARMv8_*_capable()` reads
+  `OPENSSL_armcap_P`, set from `getauxval(AT_HWCAP)`. In the binary: the new
+  first-stage `/init`'s `SHA256_Update` runs
+  `CRYPTO_once(OPENSSL_cpuid_setup)`, tests bit 4 (ARMV8_SHA256) with
+  `tbnz` and calls `sha256_block_data_order_nohw` otherwise; the old
+  `/init` calls the `_hw` routine directly at all 4 call sites.
+- zlib's PMULL CRC (`pmull_01/hi/lo`, `crc32_combine_op`,
+  `armv8_crc32_pmull_little`): `arm_cpu_enable_pmull`, 0 by default on
+  Linux, set from `getauxval(AT_HWCAP) & HWCAP_PMULL`.
+- The LZMA SDK in `liblzma` (`AesCbc_*_HW`, `Sha256_UpdateBlocks_HW`):
+  `CPU_IsSupported_*` = `getauxval(AT_HWCAP) & HWCAP_*`.
+- ring in `libnetd_resolv` (`ring_core_android_platform_*`,
+  `sha256_block_armv8`): its own `getauxval(AT_HWCAP)` detection (Rust,
+  unchanged by the CPU variant).
+
+Without symbols remain the prebuilt WebView and microG libraries
+(Chromium/BoringSSL builds, the same bytes in both images), the prebuilt
+VNDK v30–v34 APEXes (not loaded by a v35 vendor) and the vendor ramdisk's
+recovery and fastbootd binaries (same sources and flags, not run in a
+normal boot). LSE and the other extensions are the same counts as before
+and already ran on CPUs without them (Vetro's Cortex-A53 and QEMU's
+cortex-a53): outline atomics (`__aarch64_*` behind
+`__aarch64_have_lse_atomics`), bionic's ifuncs, and the run-time dispatched
+kernels of libvpx, libaom, dav1d and XNNPACK.
+
+Speed in the browser (old vs new cold boot in Chrome, interleaved,
+`tests/web/android-chrome.mjs`): running on the VM, results to come.
 
 ## Consequences
 - The image boots on ARMv8.0 hosts without the crypto extension (Raspberry
