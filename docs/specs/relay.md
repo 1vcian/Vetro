@@ -216,6 +216,60 @@ Chrome asks the user once before a public page may talk to the loopback
 address (the `loopback-network` permission, ADR 0050); nothing in the HTTP
 surface is needed for it.
 
+### Local machine (`/machine/*`)
+Vetro Connect can also run the Vetro AOSP image itself ("Run Android on
+this computer", `--local-compute`): `vetro_connect/machine.py`
+(`LocalMachine`), `machine_image.py` (download and checks), `machine_net.py`
+(the guest's network through `vetro-connect-host`, the same `vetro-net`
+stack, and its gateway lane). It is started only from the desktop (the
+window's checkbox or `--local-compute`), never over HTTP.
+
+- **Image and disk**: `machine_image.VERSION` (today
+  `android-15.0.0_r36-BP1A.250505.005.D1-fc198d7`) from R2, every file
+  checked against the manifest's SHA-256 (the manifest and the disk layout
+  against hashes in the source), assembled into `base/` under the storage
+  folder (`storage()`: `~/Library/Application Support/Vetro/<VERSION>`,
+  `%LOCALAPPDATA%\Vetro\<VERSION>`, `$XDG_DATA_HOME` or
+  `~/.local/share/Vetro/<VERSION>`; `--machine-dir` overrides it); the
+  writable disk is `userdata.qcow2` over `base/disk.img`, never replaced;
+  QEMU's log is `qemu.log` there.
+- **QEMU**: `qemu-system-aarch64` with the first accelerator that starts
+  (`accelerators`: HVF, WHPX or KVM on an ARM64 host, then TCG; TCG only
+  on other hosts), `virt` with GICv3, or the host's GIC under KVM
+  (`machine_option`, a Raspberry Pi 4 has only GICv2); half the host's
+  cores, 2 to 4 (`guest_cpus`); 3 GiB, or what leaves 512 MiB to the host,
+  at least 1 GiB (`guest_memory_mib`); QMP on private stdio; the display
+  is QEMU's VNC WebSocket on `127.0.0.1`, with a VNC password.
+- **Key**: each start draws a key (`secrets.token_urlsafe(32)`) and an
+  8-character VNC password. The page Connect opens carries the key in its
+  fragment: `<--url page>#local=<key>`, or `/machine/app/#<key>` (Connect's
+  own copy of the app). Stopping clears the key.
+
+Every `/machine/*` request must have `Host: 127.0.0.1:<port>` (else 403).
+A request is *trusted* if its `Origin` is the gateway's own URL or an
+allowed origin; trusted cross-origin requests get
+`Access-Control-Allow-Origin` (exposing `x-vetro-lease`) and
+`Cross-Origin-Resource-Policy: cross-origin`, and their preflight
+(`OPTIONS`) is answered 204 (methods GET, POST; headers `authorization`,
+`x-vetro-lease`, `content-type`). "Key" below means
+`Authorization: Bearer <key>`, compared in constant time.
+
+| Endpoint | Method | Needs | Answer |
+|---|---|---|---|
+| `/machine/display` | GET, WebSocket upgrade | trusted, `?key=<key>` (a browser WebSocket cannot send a header), a valid RFC 6455 handshake | piped both ways to QEMU's VNC WebSocket; 403, 400 (handshake), 503 (not running), 502 |
+| `/machine/touch` | POST | trusted, key | body `[phase, x, y]`: `begin`/`update`/`end`, `x`, `y` integers 0-32767; one multitouch slot sent with QMP `input-send-event`; 204 |
+| `/machine/adb/open`, `poll`, `close` | POST | trusted, key; `x-vetro-lease` after `open` | adb's bytes over the guest network (`machine_net.adb`): `open` takes a lease (refused while another is younger than 30 s), body only on `poll` (at most 32 KiB); 200 `application/octet-stream` with `x-vetro-lease`, 409 for a wrong lease, 503 not running |
+| `/machine/inspect/requests`, `har`, `pcapng`, `<n>` | GET | key | the network capture through `vetro-connect-host inspect`: the request list (JSON), HAR, pcapng, or request `n` (JSON, `null` if absent) |
+| `/machine/inspect/clear` | POST | trusted, key | clears the capture; 204 |
+| `/machine/status` | GET | key | JSON `status` (with the download's progress), `backend`, `version`, `internet`, `port` (VNC WebSocket), `password` (only while running) |
+| `/machine/events` | GET | key | JSON list of the network helper's last 200 events (DNS queries, connections) |
+| `/machine/catalog/v1.json`, `icons/<id>.png\|svg`, `apks/<id>/<file>.apk` | GET | `Sec-Fetch-Site: same-origin`, not a navigation | streamed from the catalog mirror on R2, `Content-Security-Policy: sandbox` |
+| `/machine/`, `/machine/app/…`, `/machine/adb.mjs`, the viewer's scripts | GET | | Connect's viewer and its copy of the web app's files (a fixed list) |
+
+The capture keeps the guest's most recent Ethernet frames in memory, at
+most 2 MiB (older ones dropped), without the adb flow (port 5555); it ends
+with the machine. Anything else is 404, or 405 for a method other than GET.
+
 Packaging: `.github/workflows/connect.yml` (pinned PyInstaller,
 `relay/py/build-requirements.txt`): native x64 and ARM64 packages for Windows (.exe), macOS (.zip) and Linux (.tar.gz), unsigned.
 

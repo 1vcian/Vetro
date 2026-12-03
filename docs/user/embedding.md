@@ -101,8 +101,9 @@ to allow yours.
      --apk=path/to/your.apk --app-only --settle=1800 --warm
    ```
 
-   It boots the phone from scratch in a headless Chrome (about 30 to 45
-   minutes), installs your APK, opens it and saves the phone:
+   It boots the phone from scratch in a headless Chrome (about 15
+   minutes), lets it settle (at most `--settle` seconds, here 30 minutes),
+   installs your APK, opens it and saves the phone:
    `target/aosp/prebuilt-chrome/<key>.snap` (about 0.7 GB) and
    `<key>.json`.
 2. **Host them** under one folder, as `snapshots/<key>.snap` and

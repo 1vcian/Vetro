@@ -58,10 +58,12 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
   again.
 - **"No ready-made snapshot for this version"** means there is none for
   this exact version of Vetro, system image and device profile, so the phone
-  boots from scratch (about 45 minutes). This happens right after a new
-  version is published, before its snapshot is uploaded, and always with a
-  profile other than the default. Leaving it to finish is fine: the next
-  start is fast.
+  boots from scratch (about 15 minutes with one core, about 10 with two).
+  This happens right after a new version is published, before its snapshot
+  is uploaded, and always with a profile other than light, full resolution
+  and light phone, or with a core count that has no ready-made snapshot
+  (see `cpus` in [Address options](url-parameters.md)). Leaving it to
+  finish is fine: the next start is fast.
 - A cold boot shows each phase under **Tools**. Long pauses in
   "system_server" and before the home screen are normal on an emulated
   processor.
@@ -76,8 +78,10 @@ processor does all the work.
   `?advanced=1`, can turn it off): it translates the phone's code into
   WebAssembly and is several times faster.
 - With a computer of at least 4 threads, `?cpus=2` in the address gives the
-  phone two cores in parallel: its cold boot takes about a third less time.
-  The first start with two cores has no ready-made snapshot yet, so it is a
+  phone two cores in parallel (with at least 8, `?cpus=4` gives it four):
+  a cold boot takes about a third less time, and apps and Settings open
+  sooner. The light and light phone profiles have ready-made snapshots with
+  two cores, and light with four too, so the first start with them is not a
   cold boot.
 - Keep the tab in the foreground: browsers slow down background tabs.
 - The first time an app opens, its files are still arriving: the second

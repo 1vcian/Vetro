@@ -58,9 +58,10 @@ your own app on your own site).
 computer (Windows, macOS, Linux; or `python3 relay/py/connect.py`). It gives
 the phone in the browser real internet, and it can also run the same
 Android image on your computer itself, with its hardware accelerator
-(QEMU with HVF or KVM on ARM64 machines, a Raspberry Pi 4 included), while the Vetro page stays the
-screen, the app catalog and the tools: much faster than the in-browser
-emulator. Nothing of ours sits in between. See
+(QEMU with HVF or KVM on ARM64 machines, a Raspberry Pi 4 included; on x64
+computers QEMU emulates the processor with TCG, slower), while the Vetro page
+stays the screen, the app catalog and the tools: on ARM64 much faster than
+the in-browser emulator. Nothing of ours sits in between. See
 [Internet for the phone](docs/user/internet.md).
 
 <img src="docs/assets/icons/book-open.svg" width="20" height="20" alt="">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
@@ -143,7 +144,8 @@ user's own computer, or on a server they choose.
   program on your computer (`relay/py`, standard library only; packaged for
   Windows, macOS and Linux) that the page finds on `localhost` and that can
   also run the same Android image natively (QEMU with the computer's hardware
-  virtualization: HVF, KVM or WHPX) while the page stays the screen, the app
+  virtualization on ARM64: HVF, KVM or WHPX; TCG emulation on x64) while the
+  page stays the screen, the app
   catalog and the tools; or the same gateway protocol on a server
   (`relay/src`: Node, also as a Docker container with `relay/compose.yaml`),
   chosen with `?gateway=URL`.
@@ -293,7 +295,8 @@ licence. For a closed commercial product, ask for a commercial licence. See
 
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest
-image.
+image: for the current Android image, fc198d7, see its
+[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/sources/README).
 
 ---
 

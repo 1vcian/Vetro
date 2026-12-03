@@ -1,6 +1,8 @@
 # ADR 0050 — The network gateway on the user's own computer, in Python
 
-- Status: accepted (M7, 2026-11-15). Builds on ADR 0048 (network gateway:
+- Status: accepted (M7, 2026-11-15); amended 2026-11-27 (desktop host
+  architectures), 2026-11-29 (the site drives the local Android) and
+  2026-12-03 (the display through the gateway's port). Builds on ADR 0048 (network gateway:
   protocol, safeguards), whose protocol and page client it uses unchanged.
   Spec: `docs/specs/relay.md` (section "Python gateway").
 

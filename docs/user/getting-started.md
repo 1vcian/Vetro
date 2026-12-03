@@ -22,7 +22,9 @@ says so in a box above the screen instead of failing silently.
 Go to [1vcian.me/Vetro](https://1vcian.me/Vetro/) and click
 **Launch Vetro**. That is all: there is nothing to choose. The phone starts
 by itself, with the settings that suit most people (the current system
-image, the light landscape screen, one processor core).
+image, the light landscape screen, one processor core; `?cpus=2` or
+`?cpus=4` in the address gives it more, see
+[Address options](url-parameters.md)).
 
 The app's own address, [1vcian.me/Vetro/app/](https://1vcian.me/Vetro/app/),
 does the same: bookmark it to go straight to the phone.
@@ -114,8 +116,8 @@ published for WebGL2 only, so there the first start is a cold boot.
 
 A **cold boot** boots the system from nothing instead of downloading the
 snapshot. It downloads only the boot images (about 136 MiB) and the disk
-pieces the system reads, but it takes about 45 minutes before the home
-screen. The boot phases under Tools show each one as it happens (kernel,
+pieces the system reads, but it takes about 15 minutes before the home
+screen with one core (about 10 with two; longer on a slower computer). The boot phases under Tools show each one as it happens (kernel,
 init, zygote, graphics, system_server, boot finished, home screen). When the
 home screen is up, Vetro saves the machine, and later visits resume from
 there as usual.
