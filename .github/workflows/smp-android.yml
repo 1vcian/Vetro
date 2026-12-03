@@ -1,0 +1,78 @@
+name: smp-android
+
+# Android's cold boot to the home screen in Node with 1 guest core against 4
+# cores in parallel (ADR 0042), each twice (hosted runners vary): wall time
+# to the launcher focused and the home screen drawn
+# (tools/aosp/prebuilt-snapshot.mjs, the snapshot it writes is not used). By
+# hand, or by pushing a branch named smp-android/<anything> (delete it
+# afterwards). The image is read from its public address.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["smp-android/**"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - run: tools/wasm-threads.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wasm
+          path: |
+            target/wasm32-unknown-unknown/release/vetro_wasm.wasm
+            target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm
+
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ["--cpus=1", "--cpus=4 --parallel"]
+        repeat: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v6
+        with:
+          name: wasm
+          path: target/wasm32-unknown-unknown/release
+      - name: Cold boot to the home screen
+        run: |
+          set -o pipefail
+          v="${{ matrix.variant }}"
+          wasm=target/wasm32-unknown-unknown/release/vetro_wasm.wasm
+          case "$v" in *--parallel*) wasm=target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm ;; esac
+          node --max-old-space-size=8192 tools/aosp/prebuilt-snapshot.mjs $v --wasm=$wasm --no-compact --out="$RUNNER_TEMP/prebuilt" 2>&1 \
+            | sed "s/^/[$v #${{ matrix.repeat }}] /" | tee boot.log
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: boot-log-${{ strategy.job-index }}
+          path: boot.log
+          if-no-files-found: ignore
+
+  # Every job's milestones in one notice: one API call reads them all.
+  summary:
+    needs: boot
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: boot-log-*
+          path: logs
+      - run: |
+          for f in logs/*/boot.log; do grep -E 'phase: |launcher focused|home screen drawn|snapshot [0-9]|Error|error' "$f" | head -n 40; done > all.txt || true
+          echo "::notice title=smp android summary::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' all.txt)"

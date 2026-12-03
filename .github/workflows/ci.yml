@@ -3,8 +3,9 @@ name: ci
 on:
   push:
     # android-run/* and android-snapshot/* branches only run nightly.yml's Android jobs,
-    # connect-build/* only connect.yml's builds.
-    branches-ignore: ["android-run/**", "android-snapshot/**", "connect-build/**"]
+    # connect-build/* only connect.yml's builds, smp-run/* and smp-android/*
+    # only the core-scaling measurements (smp-bench.yml, smp-android.yml).
+    branches-ignore: ["android-run/**", "android-snapshot/**", "connect-build/**", "smp-run/**", "smp-android/**"]
   pull_request:
   # Full run by hand (all jobs, kselftest included). The nightly schedule
   # ("0 3 * * *") is paused since 2026-10-10 with the project.
