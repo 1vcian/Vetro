@@ -7,6 +7,21 @@
 
 include device/google/cuttlefish/vsoc_arm64_only/BoardConfig.mk
 
+# Native code for plain ARMv8.0-A (ADR 0066). Cuttlefish's cortex-a53 gives
+# clang -mcpu=cortex-a53, which turns on AES/SHA1/SHA2/PMULL and CRC32
+# (__ARM_FEATURE_AES/SHA2/CRC32): BoringSSL and zlib then use those
+# instructions without asking the CPU, and Android stops with SIGILL on a
+# host without them (a Raspberry Pi 4 under KVM: its first-stage init died
+# in BoringSSL's SHA-256). "generic" with TARGET_ARCH_VARIANT := armv8-a
+# (inherited) is the GSI's target (build/make/target/board/generic_arm64):
+# clang gets only -march=armv8-a and such code checks the CPU's HWCAPs at
+# run time. Vetro's emulated CPU stays a Cortex-A53 with crypto (ADR 0005).
+# ART: the variant becomes "generic" (dalvik.vm.isa.arm64.variant), which
+# ART treats exactly as cortex-a53: CRC32 and the A53 erratum workarounds,
+# no LSE, FP16 or dot product (art/runtime/arch/arm64/
+# instruction_set_features_arm64.cc); tools/aosp/fetch.sh checks it.
+TARGET_CPU_VARIANT := generic
+
 TARGET_BOOTLOADER_BOARD_NAME := vetro
 
 # No "cross" host (ADR 0030). Cuttlefish sets HOST_CROSS_OS := linux_musl

@@ -1,8 +1,11 @@
 # ADR 0064 — The JIT hint for first visits, published with the prebuilt snapshot
 
 - Status: accepted (M10, 2026-12-02). The mechanism is in place and the
-  makers produce the hint; the page does not fetch it by default (no gain
-  measured beyond the spread on first visits): `?jithint=1` turns it on.
+  makers produce the hint. Off by default at first (no gain beyond the
+  spread on hosted runners); on by default since 2026-12-03 with image
+  fc198d7, whose snapshots publish one (the build VM's 3 + 3 first visits:
+  busy MIPS +10%, Settings -3.4 s, a ~290 KB file); `?jithint=0` turns it
+  off.
   Follows ADR 0063.
 
 ## Context

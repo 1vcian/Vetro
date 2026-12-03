@@ -14,6 +14,7 @@
 # adb on 127.0.0.1:$VETRO_ADB_PORT (default 5565), QEMU monitor (screendump)
 # on 127.0.0.1:$VETRO_QEMU_MONITOR (default 4454), both on the VM only.
 # The disk is copy-on-write (snapshot=on): every boot is a first boot.
+# VETRO_QEMU_BIN: the QEMU binary (default ~/qemu/bin's QEMU 10).
 # VETRO_QEMU_MEM (default 3G) and VETRO_QEMU_SCREEN (WxH, default the
 # device's 1280x800) give the machine of another device profile, e.g. the
 # app's `light` one: VETRO_QEMU_MEM=2G VETRO_QEMU_SCREEN=960x600 plus
@@ -31,6 +32,9 @@ gpu=virtio-gpu-device
 if [ -n "${VETRO_QEMU_SCREEN:-}" ]; then gpu="$gpu,xres=${VETRO_QEMU_SCREEN%x*},yres=${VETRO_QEMU_SCREEN#*x}"; fi
 qemu=qemu-system-aarch64
 [ -x "$HOME/qemu/bin/qemu-system-aarch64" ] && qemu="$HOME/qemu/bin/qemu-system-aarch64"
+# VETRO_QEMU_BIN: another build, e.g. one whose cortex-a53 has no AES/SHA
+# (a Raspberry Pi 4's instruction set, ADR 0066).
+qemu="${VETRO_QEMU_BIN:-$qemu}"
 mkdir -p "$d"
 running() { [ -s "$d/qemu.pid" ] && kill -0 "$(cat "$d/qemu.pid")" 2>/dev/null; }
 case "${1:-status}" in
