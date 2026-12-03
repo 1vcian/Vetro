@@ -121,7 +121,11 @@ The desktop packages include that helper.
 Android gets half of this computer's cores (at least 2, at most 4) and up to
 3 GB of memory, less on a small computer so that the system keeps 512 MB.
 The image's native code runs on any 64-bit ARM processor (ARMv8.0, with or
-without the crypto extensions).
+without the crypto extensions). It runs on a Raspberry Pi 4 (2 GB, Raspberry
+Pi OS 64-bit, QEMU 10) under KVM, with 2 cores and 1.25 GB for Android: it
+works, slowly, because the Pi has no GPU that Android can use (it draws in
+software) and its disk is the microSD card. A Raspberry Pi 5 or a computer
+with more memory is faster.
 
 The first start downloads about 1.7 GB of the official Vetro AOSP 15 image,
 checks its hashes and assembles a sparse 15.1 GiB disk. Allow enough space
