@@ -122,7 +122,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, SETUP_PROP, setupMark } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, SETUP_PROP, setupMark } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -527,7 +527,11 @@ function snapshotMeta(why) {
     savedAt: new Date().toISOString(),
     why,
   };
-  if (android) meta.progress = android.progress.events;
+  if (android) {
+    meta.progress = android.progress.events;
+    // The image it is for: snapshots of retired images are deleted.
+    meta.image = android.manifest.version;
+  }
   return meta;
 }
 
@@ -733,6 +737,18 @@ async function start(c) {
     post({ type: 'error', text: e.stack ?? String(e) });
   });
   if (restored && android) startPrefetch(sources[0]);
+  if (android && c.opfs) forgetRetiredImages().catch((e) => status(`old images' data not deleted: ${e.message ?? e}`));
+}
+
+/**
+ * Deletes what this browser keeps for Android images no longer published
+ * (`forgetRetired`), once this machine started: only with one of the
+ * published images (not a `?manifest=` of one's own), never its own files.
+ */
+async function forgetRetiredImages() {
+  if (!publishedAndroid(android.manifest.version)) return;
+  const n = await forgetRetired({ store, keep: snapKey, images: android.images, blockSize: ANDROID_DISK.blockSize });
+  if (n.snapshots || n.files) status(`deleted the saved data of images no longer published: ${n.snapshots} snapshots, ${n.files} files`);
 }
 
 /**
@@ -842,7 +858,7 @@ async function fetchPrebuilt(times) {
   try {
     const r = await downloadPrebuilt(info, prebuiltSnapUrl(base, snapKey), target.file, {
       resume: target.resume,
-      saveResume: target.saveResume,
+      saveResume: (s) => target.saveResume({ ...s, image: android.manifest.version }),
       onProgress: (p) => {
         const now = performance.now();
         if (now - last < 250) return;
@@ -850,7 +866,7 @@ async function fetchPrebuilt(times) {
         post({ type: 'prebuilt', state: 'downloading', ...p, ms: now - t0 });
       },
     });
-    const meta = { ...info.meta };
+    const meta = { ...info.meta, image: android.manifest.version };
     meta.size = await target.finish(meta);
     times.prebuilt = performance.now() - t0;
     post({ type: 'prebuilt', state: 'done', size: info.size, bytes: r.bytes, ms: times.prebuilt, resumedFrom: r.resumedFrom, retries: r.retries });

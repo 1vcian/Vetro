@@ -461,6 +461,31 @@ export class SnapshotStore {
     await this.#write(`${key}.json`, new TextEncoder().encode(JSON.stringify({ ...meta, size: bytes.length })));
   }
 
+  /**
+   * Every snapshot kept here, complete or a partial download: `{ key, meta,
+   * resume }` (`meta` from `<key>.json`, `resume` from `<key>.part.json`,
+   * null if missing, `{}` if unreadable).
+   */
+  async entries() {
+    const names = [];
+    if (this.#mem) names.push(...this.#mem.keys());
+    else for await (const name of this.#dir.keys()) names.push(name);
+    const out = new Map();
+    for (const name of names) {
+      const m = /^(.+?)(\.part)?\.json$/.exec(name);
+      if (!m) continue;
+      let value = {};
+      try {
+        value = JSON.parse(new TextDecoder().decode(await this.#read(name))) ?? {};
+      } catch {}
+      const e = out.get(m[1]) ?? { key: m[1], meta: null, resume: null };
+      if (m[2]) e.resume = value;
+      else e.meta = value;
+      out.set(m[1], e);
+    }
+    return [...out.values()];
+  }
+
   async remove(key) {
     await this.#remove(`${key}.json`);
     await this.#remove(`${key}.snap`);

@@ -228,7 +228,7 @@ export class LayoutSource {
     this.size = this.layout.size;
     const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
     const hex = [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
-    this.key = `layout:${this.url}|${this.size}|${hex}`;
+    this.key = layoutKey(this.url, this.size, hex);
     /** SHA-256 of the map's text: the disk's identity wherever it is served from (snapshot keys, ADR 0031). */
     this.sha256 = hex;
     this.sources = this.layout.files.map((f) => new RangeSource(new URL(f.path, this.url).href, { fetch: this.#fetch }));
@@ -281,7 +281,10 @@ export class MemoryCache {
   }
 }
 
-async function hashName(text) {
+/** A disk map's identity for its block cache: its URL, size and the SHA-256 of its text. */
+export const layoutKey = (url, size, sha256) => `layout:${url}|${size}|${sha256}`;
+
+export async function hashName(text) {
   const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return [...new Uint8Array(d).slice(0, 16)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -298,6 +301,17 @@ export class OpfsCache {
   stats = { hits: 0, puts: 0 };
   /** Kept between sessions: worth filling ahead (DiskFeeder.prefetch). */
   persistent = true;
+
+  /** Deletes the cache of source `key` with this block size, if any: the files removed. */
+  static async remove(key, blockSize) {
+    const root = await navigator.storage.getDirectory();
+    const dir = await root.getDirectoryHandle('vetro-disks').catch(() => null);
+    if (!dir) return 0;
+    const name = await hashName(`${key}|${blockSize}`);
+    let n = 0;
+    for (const ext of ['img', 'map']) await dir.removeEntry(`${name}.${ext}`).then(() => n++, () => {});
+    return n;
+  }
 
   static async open(key, blockSize, blocks) {
     const root = await navigator.storage.getDirectory();
