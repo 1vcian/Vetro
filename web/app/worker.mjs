@@ -122,7 +122,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, SETUP_PROP, setupMark } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, SETUP_PROP, setupMark, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -945,8 +945,9 @@ function androidTick() {
       }
       // A restored VM retains the snapshot's wall clock. TLS certificates
       // and expiring server sessions must instead use the visitor's time.
-      // Nothing waits for it (adb is ready meanwhile).
-      adb.shell(`su 0 date -u @${Math.floor(Date.now() / 1000)}`).catch(() => {});
+      // In the same shell, the guest tuning once (ADR 0070). Nothing waits
+      // for either (adb is ready meanwhile).
+      adb.shell(`su 0 date -u @${Math.floor(Date.now() / 1000)}; ${tuningCommand()}`).catch(() => {});
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;

@@ -312,6 +312,31 @@ export function adbSetupCommands(graphics = 'light', profileSetup = []) {
   return [ANDROID_WAKE, ANDROID_GRAPHICS[graphics] ?? ANDROID_GRAPHICS.light, ...profileSetup];
 }
 
+/**
+ * Guest settings that cut work the emulated CPU does not need to do (ADR
+ * 0070), kept apart from the setup above so that changing them does not
+ * change its mark (a changed mark runs the whole setup again after every
+ * prebuilt restore, ~33 s, until the prebuilt is made again):
+ * - no compaction of cached apps (CachedAppOptimizer): an app that goes to
+ *   the background had its memory pushed to zram, compressed by the emulated
+ *   CPU (1-3 s of system_server CPU after an opening), and read back at its
+ *   next opening (1200 pages swapped in, warm start 4.1-5.6 s against
+ *   3.5-3.6 s without). The kernel still swaps under memory pressure, and
+ *   the freezer still stops cached apps.
+ */
+export const ANDROID_TUNING = ['device_config put activity_manager use_compaction false'];
+export const TUNING_PROP = 'debug.vetro.tuning';
+
+/**
+ * One shell command applying ANDROID_TUNING once: a property in the guest's
+ * RAM (kept by its snapshots) holds the mark of the tuning applied, so after
+ * a restore that has it the command is a getprop alone.
+ */
+export function tuningCommand(commands = ANDROID_TUNING) {
+  const mark = setupMark(commands);
+  return `[ "$(getprop ${TUNING_PROP})" = ${mark} ] || { ${commands.join('; ')}; setprop ${TUNING_PROP} ${mark}; }`;
+}
+
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */
 export function setupMark(commands) {
   let h = 0x811c9dc5;

@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, openAppCommand, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, openAppCommand, PHASES, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -1545,6 +1545,20 @@ test('adb setup: the page and the prebuilt snapshot run the same commands (ADR 0
   eq(adbSetupCommands(undefined, light), adbSetupCommands('light', light), 'light graphics by default (the prebuilt\'s)');
   eq(adbSetupCommands('nonsense'), [ANDROID_WAKE, ANDROID_GRAPHICS.light], 'an unknown mode is light');
   check(setupMark(adbSetupCommands('full', light)) !== setupMark(adbSetupCommands('light', light)), 'full graphics: another mark');
+});
+
+test('guest tuning: no compaction of cached apps, once per guest, outside the setup mark (ADR 0070)', () => {
+  check(ANDROID_TUNING.includes('device_config put activity_manager use_compaction false'), 'compaction of cached apps off');
+  const cmd = tuningCommand();
+  check(cmd.includes(`getprop ${TUNING_PROP}`) && cmd.includes(`setprop ${TUNING_PROP} ${setupMark(ANDROID_TUNING)}`), 'guarded by its own mark');
+  check(cmd.indexOf('use_compaction false') < cmd.indexOf('setprop'), 'the mark after the settings');
+  check(tuningCommand(['x']) !== cmd, 'a changed tuning runs again');
+  check(TUNING_PROP.startsWith('debug.') && TUNING_PROP !== SETUP_PROP, 'its own property, one adb\'s shell may set');
+  const light = profileAdbCommands(parseProfile(readFileSync(join(root, 'web/app/profiles/light.json'), 'utf8')));
+  check(!adbSetupCommands('light', light).some((c) => c.includes('use_compaction')), 'the setup and its mark unchanged (no rerun after a prebuilt restore)');
+  // The page runs it after every adb connection, the prebuilt tool before its snapshot.
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('${tuningCommand()}'), 'the page applies it');
+  check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
 });
 
 test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel.mjs)', () => {
