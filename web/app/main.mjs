@@ -561,7 +561,7 @@ function applyProfile() {
   const prebuilt = PREBUILT_PROFILES.includes(p.id);
   $('prebuilt-note').hidden = !prebuilt;
   $('profile-note').textContent = `${p.description || p.name} ` + (prebuilt ? ''
-    : 'Ready-made snapshots are published for the light and light phone profiles: with this one the first start is usually a cold boot ' +
+    : 'Ready-made snapshots are published for the light, full-resolution and light phone profiles: with this one the first start is usually a cold boot ' +
       '(about 45 minutes), then later starts resume in seconds from the snapshot saved in the browser.');
 }
 
@@ -1076,6 +1076,11 @@ async function start() {
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
+    // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
+    // it (on by default since image fc198d7, which publishes one per
+    // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file
+    // (measurements).
+    jitPrebuiltHint: q.get('jithint') === '0' ? null : !q.get('jithint') || q.get('jithint') === '1' ? true : new URL(q.get('jithint'), location.href).href,
     // Measurements (tools/aosp/live-path.mjs --jit-profile): the JIT's
     // instruction classes and FP states in the stats (`stats.jitProfile`).
     jitProfile: q.get('jitprofile') === '1',

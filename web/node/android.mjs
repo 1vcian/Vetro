@@ -7,6 +7,8 @@
 // enough to tell where the machine is. The order is the boot order; a phase
 // seen implies the earlier ones.
 
+import { layoutKey, OpfsCache } from './disk.mjs';
+
 /** Boot phases: [name, label, line matcher]. */
 export const PHASES = [
   ['kernel', 'kernel', /Booting Linux on physical CPU/],
@@ -27,15 +29,81 @@ const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
 
 /**
  * The versions of Vetro's AOSP image the app offers, on R2 (ADR 0022, 0028,
- * 0030), newest first: the first is the default. `…-f08b79e` (ADR 0043) is
+ * 0030), newest first: the first is the default. `…-fc198d7` (ADR 0066) is
+ * `…-f08b79e`'s image with its native code built for plain ARMv8.0-A (no
+ * AES/SHA/PMULL without a HWCAP check; f08b79e was removed from R2 on
+ * 2026-12-03). `…-f08b79e` (ADR 0043) was
  * the slim image (no telephony, printing, backup, cameras, biometrics, demo
  * apps or unused HALs) on top of `…-8b519e5`'s idle guest (ADR 0040). The
  * older images (`…-8b519e5`, `…-64fcd35`, `…-bd09e2f`, `…-9d91633`) were
  * removed from R2 on 2026-10-09 to stay within the free tier.
  */
 export const ANDROID_VERSIONS = [
-  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-f08b79e', label: 'AOSP 15, image f08b79e (default: slim)' },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7', label: 'AOSP 15, image fc198d7 (default: slim, ARMv8.0)' },
 ].map((v) => ({ ...v, manifest: `${R2_AOSP}/${v.version}/manifest.json` }));
+
+/**
+ * Images removed from R2: what a visitor's browser keeps for them (ready-made
+ * or saved snapshots, boot images, the disk's block cache) can never be used
+ * again, and the page deletes it (`retiredSnapshot`, `retiredDiskUrls`) when
+ * it runs a published image. `disk` is the version's `web/disk.json`: its
+ * size and the SHA-256 of its text, which name the block cache.
+ */
+export const RETIRED_ANDROID = [
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-f08b79e', disk: { size: 16177430528, sha256: 'f734ebd1dc8ffc7a104c4147141da0f0e9d6807029dd40482b81d37cd700fa39' } },
+];
+
+/** Whether `version` is one of the images the app offers. */
+export const publishedAndroid = (version) => ANDROID_VERSIONS.some((v) => v.version === version);
+
+/**
+ * Whether a snapshot kept in the browser (`SnapshotStore.entries()`) is for a
+ * retired image: an Android snapshot (its metadata has the boot progress) or
+ * a partial ready-made download tagged with a retired version, or with no
+ * tag at all (kept before the tag existed, 2026-12-03, when every image but
+ * f08b79e was already gone and f08b79e was retired). Linux snapshots and the
+ * snapshots of any other image are kept.
+ */
+export function retiredSnapshot(entry) {
+  const retired = (image) => image === undefined || RETIRED_ANDROID.some((r) => r.version === image);
+  if (entry.meta) return entry.meta.progress !== undefined && retired(entry.meta.image);
+  return entry.resume !== null && entry.resume !== undefined && retired(entry.resume.image);
+}
+
+/** The block cache keys (`LayoutSource.key`) of the retired images' disks. */
+export const retiredDiskKeys = () => RETIRED_ANDROID.map((r) => layoutKey(`${R2_AOSP}/${r.version}/web/disk.json`, r.disk.size, r.disk.sha256));
+
+/**
+ * Deletes from the browser's OPFS what it keeps for the retired images: their
+ * snapshots in `store` (saved, ready-made or partly downloaded; not `keep`),
+ * the boot images in `vetro-images/` other than `images` (the running
+ * image's, from its manifest) and the retired disks' block caches with this
+ * block size. Returns { snapshots, files } deleted.
+ */
+export async function forgetRetired({ store, keep, images, blockSize }) {
+  let snapshots = 0;
+  let files = 0;
+  if (store) {
+    for (const e of await store.entries()) {
+      if (e.key === keep || !retiredSnapshot(e)) continue;
+      await store.remove(e.key);
+      snapshots++;
+    }
+  }
+  const root = await navigator.storage.getDirectory();
+  const own = new Set(images.map((f) => `${f.sha256}.img`));
+  const dir = await root.getDirectoryHandle('vetro-images').catch(() => null);
+  if (dir) {
+    const names = [];
+    for await (const name of dir.keys()) names.push(name);
+    for (const name of names) {
+      if (own.has(name) || !/^[0-9a-f]{64}\.img$/.test(name)) continue;
+      await dir.removeEntry(name).then(() => files++, () => {});
+    }
+  }
+  for (const key of retiredDiskKeys()) files += await OpfsCache.remove(key, blockSize);
+  return { snapshots, files };
+}
 
 /** The version of Vetro's AOSP image the app uses by default. */
 export const DEFAULT_MANIFEST = ANDROID_VERSIONS[0].manifest;

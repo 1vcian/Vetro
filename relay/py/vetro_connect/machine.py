@@ -83,6 +83,16 @@ def guest_memory_mib(host_mib):
     return max(GUEST_MIN_MIB, min(GUEST_MIB, fits))
 
 
+def guest_cpus(host_cpus):
+    """Android's cores: half the computer's, at least 2 and at most 4 (2 on a
+    4-core Raspberry Pi 4, 4 on a PC with 8 or more), 2 where unknown. With
+    KVM, HVF or WHPX each core is a host thread that runs at the host's speed;
+    the other half stays for the host, QEMU's I/O and the display."""
+    if not host_cpus:
+        return 2
+    return max(2, min(4, host_cpus // 2))
+
+
 class LocalMachine:
     def __init__(self, gateway, directory=None):
         self.gateway = gateway
@@ -157,7 +167,7 @@ class LocalMachine:
         directory = self.directory
         args = [qemu, "-no-user-config", "-nodefaults", "-S",
                 "-machine", machine_option(accel), "-accel", accel,
-                "-cpu", "cortex-a53" if accel == "tcg" else "host", "-smp", "2",
+                "-cpu", "cortex-a53" if accel == "tcg" else "host", "-smp", str(guest_cpus(os.cpu_count())),
                 "-m", str(guest_memory_mib(host_memory_mib())),
                 "-global", "virtio-mmio.force-legacy=false", "-kernel", "base/Image",
                 "-initrd", "base/initrd", "-append", (directory/"base/cmdline").read_text().strip(),
@@ -342,7 +352,7 @@ class LocalMachine:
             return Response(200, {**headers, "content-type": "application/json"}, json.dumps(payload).encode())
         shared = {
             "app/": "app/index.html", "app/app.css": "app/app.css", "app/analysis.mjs": "app/analysis.mjs", "app/files.mjs": "app/files.mjs", "app/sqlite.mjs": "app/sqlite.mjs",
-            "app/isolation.js": "app/isolation.js", "app/start.mjs": "app/start.mjs", "app/vendor/coi-serviceworker.js": "app/vendor/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
+            "app/isolation.js": "app/isolation.js", "app/start.mjs": "app/start.mjs", "app/coi-serviceworker.js": "app/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
             "node/apk.mjs": "node/apk.mjs",
             **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
         }

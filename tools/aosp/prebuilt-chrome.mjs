@@ -17,7 +17,10 @@
 // on request (the page's Save button). That snapshot is read out of OPFS and
 // written as <out>/<key>.snap + <out>/<key>.json, the same files as
 // prebuilt-snapshot.mjs (key, parts, size, sha256, chunk hashes, the app's
-// metadata, measurements); tools/aosp/upload-snapshot.sh publishes them.
+// metadata, measurements), with <out>/<key>.jit: the JIT's hot region starts
+// the page saved next to it (ADR 0063, 0064; seeded by first visits with
+// `?jithint=1`);
+// tools/aosp/upload-snapshot.sh publishes them.
 //
 // Options:
 //   --manifest=URL  the image's manifest.json (default: the app's DEFAULT_MANIFEST
@@ -53,6 +56,14 @@
 //   --cpus=N        guest cores (ADR 0042; default 1), in parallel in the page
 //                   (`cpus=N`: cross-origin isolation through the app's
 //                   service worker); the snapshot's key changes with N
+//   --hint-only     the JIT hint of the snapshot already published for this
+//                   vetro-wasm and profile (ADR 0064), not a new snapshot: the
+//                   page restores the prebuilt snapshot instead of a cold
+//                   boot, then settle and the warm-up as above (no compaction),
+//                   and a save; writes <out>/<key>.jit and the published
+//                   <key>.json as it is on R2 (VETRO_HINT_ONLY=1
+//                   upload-snapshot.sh publishes the hint next to it).
+//                   Not with --app/--apk
 //   --probe         after adb: Settings opened (`am start -W`), then the frames
 //                   presented and the screen's colors over 20 s, and Home
 //                   (the accelerated graphics still drawing, e.g. with the
@@ -74,7 +85,7 @@ import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { ANDROID_COMPACT, ANDROID_WARMUP, DEFAULT_MANIFEST, openAppCommand } from '../../web/node/android.mjs';
-import { PREBUILT_CHUNK, PREBUILT_FORMAT, snapshotApps } from '../../web/node/prebuilt.mjs';
+import { JIT_HINT_ENTRY, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, snapshotApps } from '../../web/node/prebuilt.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const arg = (name, def) => {
@@ -112,6 +123,8 @@ const appOnly = flag('app-only');
 if (appOnly && !appId && !apkArg) throw new Error('--app-only needs --app or --apk');
 if (appOnly && appIds.length > 1) throw new Error('--app-only pins one app: give one --app');
 const site = arg('site', null);
+const hintOnly = flag('hint-only');
+if (hintOnly && (appId || apkArg)) throw new Error('--hint-only: not with --app or --apk');
 /** Launcher apps that stay with --app-only: settings, the file picker, microG (apps may need them). */
 const APP_ONLY_KEEP = ['com.android.settings', 'com.android.documentsui', 'com.google.android.gms'];
 
@@ -120,7 +133,7 @@ const log = (s) => console.log(`[${((Date.now() - t0) / 1000).toFixed(0)} s] ${s
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 const srv = site ? null : await serve({ mounts: appMounts(), port });
-const query = new URLSearchParams({ os: 'android', cold: '1', cpus, profile: profileId, manifest });
+const query = new URLSearchParams({ os: 'android', ...(hintOnly ? {} : { cold: '1' }), cpus, profile: profileId, manifest });
 // Always explicit: the app's default is webgl since ADR 0047, so leaving the
 // parameter out for swiftshader made a webgl snapshot.
 query.set('gpu', gpu);
@@ -133,7 +146,7 @@ if (keepProfile) mkdirSync(keepProfile, { recursive: true });
 const { proc, cdp } = await launch(chrome, profileDir, { webgl: true });
 const { page } = await openPage(cdp, url);
 const ev = (e) => page.eval(e);
-const measures = { url, gpu, profile: profileId, cpus: Number(cpus), warm, compact };
+const measures = { url, gpu, profile: profileId, cpus: Number(cpus), warm, compact: compact && !hintOnly, hintOnly };
 
 /** Waits until `expr` is truthy (polled every `every` ms), with the overall limit. */
 async function until(what, expr, every = 5000) {
@@ -158,14 +171,20 @@ try {
   const mode = await until('the graphics mode', 'window.vetroState?.gpu?.mode ?? (window.vetroState?.boot ? "swiftshader" : null)');
   log(`graphics: ${mode}${(await ev('window.vetroState.gpu?.why ?? ""')) ? ` (${await ev('window.vetroState.gpu.why')})` : ''}`);
   if (gpu === 'webgl' && mode !== 'webgl') throw new Error('the page fell back to SwiftShader');
-  await until('the home screen snapshot', '(window.vetroState?.snapshots ?? []).length > 0', 10_000);
-  const first = await ev('window.vetroState.snapshots[0]');
-  measures.home = { wallSecs: (Date.now() - t0) / 1000, snapshot: first };
-  log(`home screen snapshot (${first.why}, ${(first.size / 2 ** 20).toFixed(0)} MiB) after ${measures.home.wallSecs.toFixed(0)} s`);
-  // The cores in parallel and the frames drawn (ADR 0069: with gpu=webgl too).
-  const run = await ev('({ parallel: window.vetroState.stats?.parallelCores ?? null, steps: window.vetroState.stats?.steps ?? null, home: window.vetroAndroid?.state().home ?? null, gl: window.vetroState.gpu?.stats ?? null })');
-  measures.home.run = run;
-  log(`cores in parallel: ${run.parallel}, steps ${run.steps}, home ${JSON.stringify(run.home)}, gl ${JSON.stringify(run.gl)}`);
+  if (hintOnly) {
+    const boot = await until('the restore', 'window.vetroState?.boot ?? null', 5000);
+    if (boot.mode !== 'snapshot' || !boot.prebuilt) throw new Error(`--hint-only: the page did not restore a published prebuilt snapshot (${boot.mode})`);
+    log(`prebuilt snapshot restored after ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+  } else {
+    await until('the home screen snapshot', '(window.vetroState?.snapshots ?? []).length > 0', 10_000);
+    const first = await ev('window.vetroState.snapshots[0]');
+    measures.home = { wallSecs: (Date.now() - t0) / 1000, snapshot: first };
+    log(`home screen snapshot (${first.why}, ${(first.size / 2 ** 20).toFixed(0)} MiB) after ${measures.home.wallSecs.toFixed(0)} s`);
+    // The cores in parallel and the frames drawn (ADR 0069: with gpu=webgl too).
+    const run = await ev('({ parallel: window.vetroState.stats?.parallelCores ?? null, steps: window.vetroState.stats?.steps ?? null, home: window.vetroAndroid?.state().home ?? null, gl: window.vetroState.gpu?.stats ?? null })');
+    measures.home.run = run;
+    log(`cores in parallel: ${run.parallel}, steps ${run.steps}, home ${JSON.stringify(run.home)}, gl ${JSON.stringify(run.gl)}`);
+  }
   await until('adb', "window.vetroAndroid.state().adb.state === 'ready'", 2000);
   if (probe) {
     // Distinct colors on a 16x16 grid of the page's screen canvas.
@@ -264,7 +283,7 @@ try {
     await sh('am force-stop com.android.settings; am kill-all');
     measures.app.disabled = others;
   }
-  if (compact) {
+  if (compact && !hintOnly) {
     const tc = Date.now();
     const out = (await sh(ANDROID_COMPACT)).trim();
     measures.compaction = { ms: Date.now() - tc, output: out };
@@ -305,7 +324,7 @@ try {
     Object.assign(measures.app, { openMs: Date.now() - ta, focus });
     log(`app open: ${focus}`);
   }
-  const n = await ev('window.vetroState.snapshots.length');
+  const n = await ev('(window.vetroState.snapshots ?? []).length');
   await ev("document.getElementById('save').click()");
   await until('the requested snapshot', `window.vetroState.snapshots.length > ${n}`, 2000);
   const saved = await ev(`window.vetroState.snapshots[${n}]`);
@@ -326,6 +345,28 @@ try {
   const size = appMeta.size;
   log(`key ${key}, ${size} bytes`);
   mkdirSync(outDir, { recursive: true });
+  // The JIT hint the page saved with the snapshot (ADR 0063, 0064).
+  const hint = Buffer.from(await ev(`(async () => {
+    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
+    const h = await d.getFileHandle('${key}.jit').catch(() => null);
+    if (!h) return '';
+    const b = new Uint8Array(await (await h.getFile()).arrayBuffer());
+    let s = '';
+    for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+    return btoa(s);
+  })()`), 'base64');
+  if (!hint.length || hint.length % JIT_HINT_ENTRY) throw new Error(`the page saved no usable JIT hint (${hint.length} bytes)`);
+  writeFileSync(join(outDir, `${key}.jit`), hint);
+  measures.jitHint = { starts: hint.length / JIT_HINT_ENTRY, bytes: hint.length };
+  log(`JIT hint: ${hint.length / JIT_HINT_ENTRY} region starts (${hint.length} bytes)`);
+  if (hintOnly) {
+    // The published info file as it is (upload-snapshot.sh checks its sha256 against R2's).
+    const res = await fetch(prebuiltInfoUrl(manifest, key), { cache: 'no-store' });
+    if (!res.ok) throw new Error(`${prebuiltInfoUrl(manifest, key)}: status ${res.status}`);
+    writeFileSync(join(outDir, `${key}.json`), Buffer.from(await res.arrayBuffer()));
+    log(`written ${join(outDir, `${key}.jit`)} and the published ${key}.json`);
+    throw Object.assign(new Error('hint only'), { done: true });
+  }
   const parts = [];
   const STEP = 8 << 20;
   for (let at = 0; at < size; at += STEP) {
@@ -354,6 +395,8 @@ try {
   const shot = await ev("document.getElementById('screen').toDataURL('image/png')");
   writeFileSync(join(outDir, `${key}.png`), Buffer.from(shot.split(',')[1], 'base64'));
   log(`written ${join(outDir, `${key}.snap`)} and .json (sha256 ${info.sha256.slice(0, 12)}…)`);
+} catch (e) {
+  if (!e.done) throw e;
 } finally {
   // closeChrome deletes the profile it is given: not the one to keep.
   await closeChrome(proc, cdp, keepProfile ? mkdtempSync(join(tmpdir(), 'vetro-prebuilt-keep-')) : profileDir);

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vetro_connect.gateway import Request
-from vetro_connect.machine import LocalMachine, accelerators, guest_memory_mib, machine_option, missing_crypto
+from vetro_connect.machine import LocalMachine, accelerators, guest_cpus, guest_memory_mib, machine_option, missing_crypto
 from vetro_connect.machine_image import assemble_disk
 
 
@@ -48,6 +48,15 @@ class HostFitTests(unittest.TestCase):
         # A 2 GB Raspberry Pi 4 reports about 1.8 GiB.
         self.assertEqual(guest_memory_mib(1848), 1280)
         self.assertEqual(guest_memory_mib(1024), 1024)
+
+    def test_guest_cores_fit_the_computer(self):
+        self.assertEqual(guest_cpus(None), 2)
+        self.assertEqual(guest_cpus(2), 2)
+        # A Raspberry Pi 4 has 4 cores.
+        self.assertEqual(guest_cpus(4), 2)
+        self.assertEqual(guest_cpus(6), 3)
+        self.assertEqual(guest_cpus(8), 4)
+        self.assertEqual(guest_cpus(32), 4)
 
 
 class DisplayTests(unittest.IsolatedAsyncioTestCase):

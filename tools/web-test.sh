@@ -74,6 +74,9 @@
 #  18. two guest cores in parallel in the app in Chrome (tests/web/browser-smp.mjs,
 #      ADR 0042): threads build, core 1 in a Worker, two processors seen, the
 #      snapshot with the cores in turns, restored with the cores parallel again.
+#  18b. the saved data of retired Android images (snapshots, boot images,
+#      block cache) deleted from Chrome's OPFS, the rest kept
+#      (tests/web/browser-retired.mjs);
 #  19. the app online in headless Chrome (tests/web/browser-online.mjs, ADR
 #      0048): the Worker's gateway client with the browser's fetch and
 #      WebSocket against the Node gateway, DNS, a 600 KB GET, a refusal, a
@@ -191,6 +194,11 @@ node tests/web/litmus.mjs
 
 echo "==> two guest cores in parallel in the app in Chrome (ADR 0042)"
 node tests/web/browser-smp.mjs
+
+echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
+node tests/web/browser-retired.mjs
+echo "==> cross-origin isolation without server headers (coi-serviceworker, ADR 0042)"
+node tests/web/browser-isolation.mjs
 
 echo "==> the app online through the gateway in Chrome (ADR 0048)"
 node tests/web/browser-online.mjs

@@ -90,8 +90,10 @@ interface in `docs/specs/`.
 | [0061](0061-jit-dispatcher-round-trips.md) | The dispatcher's round trips: measured, changes not taken | record | M10, 2026-12-01 |
 | [0062](0062-chrome-user-path-profile.md) | Where the time goes in Chrome on the user's path | record | M10, 2026-12-01 |
 | [0063](0063-jit-compile-cost-on-the-user-path.md) | The JIT's compilation cost on the user's path in Chrome | accepted | M10, 2026-12-01 |
-| 0064 | The JIT hint for first visits, published with the prebuilt snapshot | measured, on branch `jit/prebuilt-hint` (not on main) | M10, 2026-12-02 |
+| [0064](0064-jit-hint-for-first-visits.md) | The JIT hint for first visits, published with the prebuilt snapshot | accepted, on by default since image fc198d7 | M10, 2026-12-02 |
 | [0065](0065-gateway-without-cloudflare.md) | The network gateway without Cloudflare Workers | accepted | M7, 2026-12-02 |
+| [0066](0066-image-native-code-armv8.0.md) | The image's native code for plain ARMv8.0-A (amends 0005 for the image) | accepted, image fc198d7 published 2026-12-03 | M7, 2026-12-02 |
+| [0067](0067-install-without-dex2oat.md) | App installs without dex2oat | accepted | M5, 2026-12-03 |
 | [0068](0068-jit-code-shared-by-parallel-cores.md) | JIT code shared by the cores in parallel | accepted | M4, 2026-12-03 |
 | [0069](0069-webgl-gpu-with-parallel-cores.md) | The WebGL-backed GPU with the cores in parallel | accepted | M4, 2026-12-03 |
 | [0071](0071-graphics-diagnostics-and-captures.md) | Graphics diagnostics: GL errors and captures for bug reports | accepted | M10, 2026-12-03 |

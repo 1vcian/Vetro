@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, ScanoutReads, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -48,7 +48,10 @@ import { check, makeZip, root, run } from './lib.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
-import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps } from '../../web/node/prebuilt.mjs';
+import {
+  downloadPrebuilt, fetchJitHint, findPrebuilt, findPrebuiltIn, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps,
+} from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
 let count = 0;
@@ -769,7 +772,7 @@ test('the home-screen check reads a 3D scanout only after a new frame', () => {
 
 test('Android image versions and app colours (ADR 0032)', () => {
   eq(DEFAULT_MANIFEST, ANDROID_VERSIONS[0].manifest, 'the first version is the default');
-  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-f08b79e/manifest.json'), `default image f08b79e: ${DEFAULT_MANIFEST}`);
+  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/manifest.json'), `default image fc198d7: ${DEFAULT_MANIFEST}`);
   for (const gone of ['8b519e5', '64fcd35', 'bd09e2f', '9d91633']) {
     check(!ANDROID_VERSIONS.some((v) => v.version.endsWith(`-${gone}`)), `${gone} no longer offered (removed from R2)`);
   }
@@ -1633,6 +1636,34 @@ test('snapshot cache: the JIT hint next to a snapshot, removed with it (ADR 0063
   eq(await store.loadJitHot('k'), null, 'removed with the snapshot');
 });
 
+test('saved data of retired images: which snapshots and disk caches go', async () => {
+  const current = ANDROID_VERSIONS[0].version;
+  const old = RETIRED_ANDROID[0].version;
+  check(publishedAndroid(current) && !publishedAndroid(old), 'the default image is published, the retired one is not');
+  const store = SnapshotStore.memory();
+  const bytes = new Uint8Array([1, 2, 3]);
+  await store.save('android-old', { progress: [], why: 'home' }, bytes); // saved before the tag: f08b79e
+  await store.save('android-old-tagged', { progress: [], image: old }, bytes);
+  await store.save('android-now', { progress: [], image: current }, bytes);
+  await store.save('android-own', { progress: [], image: 'my-own-build' }, bytes); // ?manifest= of one's own
+  await store.save('linux', { why: 'home' }, bytes); // no boot progress: not Android
+  await store.saveJitHot('android-old', new Uint8Array([9]));
+  const target = await store.downloadTarget('partial-old');
+  await target.saveResume({ sha256: 'x', verified: 1 });
+  const target2 = await store.downloadTarget('partial-now');
+  await target2.saveResume({ sha256: 'y', verified: 1, image: current });
+  const entries = await store.entries();
+  eq(entries.map((e) => e.key).sort(), ['android-now', 'android-old', 'android-old-tagged', 'android-own', 'linux', 'partial-now', 'partial-old'], 'entries');
+  const gone = entries.filter(retiredSnapshot).map((e) => e.key).sort();
+  eq(gone, ['android-old', 'android-old-tagged', 'partial-old'], 'retired snapshots');
+  for (const k of gone) await store.remove(k);
+  eq(await store.loadJitHot('android-old'), null, 'its JIT hint goes with it');
+  eq((await store.entries()).map((e) => e.key).sort(), ['android-now', 'android-own', 'linux', 'partial-now'], 'kept');
+  // The block cache name of a retired disk is the one LayoutSource gave it.
+  const url = DEFAULT_MANIFEST.replace(current, old).replace(/manifest\.json$/, 'web/disk.json');
+  eq(retiredDiskKeys()[0], `layout:${url}|${RETIRED_ANDROID[0].disk.size}|${RETIRED_ANDROID[0].disk.sha256}`, 'retired disk cache key');
+});
+
 test('prebuilt snapshot: lookup, verified download, retries, resume, damage (ADR 0031)', async () => {
   const dir = join(root, 'target/web-test/prebuilt/snapshots');
   mkdirSync(dir, { recursive: true });
@@ -1761,6 +1792,61 @@ test('graphics capture: ring of recent batches, capture file (ADR 0071)', async 
   let err = null;
   try { decodeCapture(file.subarray(0, file.length - 1)); } catch (e) { err = e; }
   check(/truncated/.test(err?.message), `truncated file: ${err?.message}`);
+});
+
+test('prebuilt snapshot: its JIT hint fetched, checked, kept, never in the way (ADR 0064)', async () => {
+  const dir = join(root, 'target/web-test/prebuilt-hint/snapshots');
+  mkdirSync(dir, { recursive: true });
+  const key = 'h'.repeat(32);
+  const hint = new Uint8Array(9 * 4).map((_, i) => i);
+  writeFileSync(join(dir, `${key}.jit`), hint);
+  writeFileSync(join(dir, 'odd.jit'), hint.subarray(0, 10));
+  writeFileSync(join(dir, 'empty.jit'), new Uint8Array(0));
+  const requests = [];
+  const srv = await serve({ mounts: [['/img/', join(root, 'target/web-test/prebuilt-hint')]], onRequest: (r) => requests.push(r.path) });
+  const manifest = `${srv.url}/img/manifest.json`;
+  const url = prebuiltJitUrl(manifest, key);
+  try {
+    eq(url, `${srv.url}/img/snapshots/${key}.jit`, 'hint URL next to the snapshot');
+    eq([...(await fetchJitHint(url))], [...hint], 'hint fetched');
+    eq(await fetchJitHint(prebuiltJitUrl(manifest, 'x'.repeat(32))), null, '404: no hint');
+    eq(await fetchJitHint(`${srv.url}/img/snapshots/odd.jit`), null, 'not a whole number of entries');
+    eq(await fetchJitHint(`${srv.url}/img/snapshots/empty.jit`), null, 'empty');
+    eq(await fetchJitHint(url, { max: 27 }), null, 'larger than the limit (declared length)');
+    const undeclared = async (u, o) => {
+      const res = await fetch(u, o);
+      return new Response(res.body, { status: res.status });
+    };
+    eq(await fetchJitHint(url, { max: 27, fetch: undeclared }), null, 'larger than the limit (no declared length)');
+    eq(await fetchJitHint(url, { fetch: async () => new Response('denied', { status: 403 }) }), null, '403: no hint');
+    eq(await fetchJitHint(url, { fetch: async () => { throw new TypeError('Failed to fetch'); } }), null, 'network or CORS error: no hint');
+    check(JIT_HINT_MAX >= 1 << 20, 'the limit leaves room for a real hint (~0.4 MiB)');
+
+    // A prebuilt restore with no hint of its own: fetched, seeded, kept.
+    const store = SnapshotStore.memory();
+    await store.save(key, { prebuilt: true }, new Uint8Array([1]));
+    let r = await jitHintForRestore({ store, key, prebuilt: true, url });
+    eq([r.from, [...r.hot]], ['prebuilt', [...hint]], 'the published hint');
+    eq([...(await store.loadJitHot(key))], [...hint], 'kept next to the snapshot');
+    // The next restore takes the kept one and asks the network nothing.
+    requests.length = 0;
+    r = await jitHintForRestore({ store, key, prebuilt: true, url });
+    eq([r.from, requests.length], ['local', 0], 'the kept hint, no request');
+    // A hint already under way (fetched during the download) is used as is.
+    const other = SnapshotStore.memory();
+    r = await jitHintForRestore({ store: other, key, prebuilt: true, url: 'http://127.0.0.1:1/never', pending: Promise.resolve(hint.subarray(0, 9)) });
+    eq([r.from, r.hot.length], ['prebuilt', 9], 'the pending fetch');
+    // A visitor's own snapshot without a hint: nothing fetched.
+    requests.length = 0;
+    r = await jitHintForRestore({ store: SnapshotStore.memory(), key, prebuilt: false, url });
+    eq([r.hot, r.from, requests.length], [null, null, 0], 'not a prebuilt snapshot: no fetch');
+    // None published (an older snapshot): no hint, nothing kept, no error.
+    const bare = SnapshotStore.memory();
+    r = await jitHintForRestore({ store: bare, key: 'x'.repeat(32), prebuilt: true, url: prebuiltJitUrl(manifest, 'x'.repeat(32)) });
+    eq([r.hot, r.from, await bare.loadJitHot('x'.repeat(32))], [null, null, null], 'no published hint');
+  } finally {
+    await srv.close();
+  }
 });
 
 run(async () => {

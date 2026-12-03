@@ -21,7 +21,7 @@ the address, joined with `&`, for example
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 45 minutes). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
-| `cpus=<n>` | The number of virtual cores (default: picked from this computer's cores). |
+| `cpus=<n>`, `cpus=auto` | The number of virtual cores (default 1). With more than one they run in parallel, each in its own thread; the page reloads once to become cross-origin isolated, which they need. `auto` picks 2 on a computer with at least 4 threads. |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
 
 ## For developers
@@ -49,4 +49,5 @@ and the ADRs named). They are not meant for normal use and may be removed.
 | `jitthreshold=<n>`, `jitbatch=<n>`, `jitbudget=<MiB>` | When a block is compiled, blocks per module, memory for compiled code (ADR 0041). |
 | `jitprofile=1`, `jitcount=1` | Extra counters in the page's statistics (ADR 0049). |
 | `jithot=0` | Turns off the saved hot-code hint (ADR 0063). |
+| `jithint=0` | Does not fetch the hot-code hint published next to a ready-made snapshot (ADR 0064). |
 | `installdexopt=guest`, `installdexopt=<filter>` | ART's compiler filter for app installs: the guest's own default, or another filter, instead of skipping dex2oat (ADR 0067). |

@@ -15,12 +15,15 @@ vm "VETRO_AOSP_TREE=$VETRO_AOSP_TREE VETRO_AOSP_WORK=$VETRO_AOSP_WORK bash $VETR
 mkdir -p "$out/out"
 vm_rsync -a --delete --partial "$VETRO_AOSP_HOST:$VETRO_AOSP_WORK/out/" "$out/out/"
 (cd "$out/out" && shasum -a 256 -c --quiet SHA256SUMS)
-# ART must generate code for Vetro's CPU (Cortex-A53, ARMv8.0 + CRC32 +
-# crypto): with newer variants the JIT would use LSE and FP16 (ADR 0005, 0022).
-variants="$(grep -h '^dalvik.vm.isa.arm64.variant=' "$out"/out/props/*.prop | sort -u)"
+# Plain ARMv8.0 target (ADR 0066): TARGET_CPU_VARIANT generic, seen by bionic
+# and ART. ART must generate code that runs on Vetro's CPU (Cortex-A53,
+# ARMv8.0 + CRC32 + crypto) and on hosts without crypto: its "generic"
+# variant is the cortex-a53 feature set (CRC32, no LSE or FP16); newer
+# variants would make the JIT use LSE and FP16 (ADR 0005, 0022).
+variants="$(grep -h -E '^(dalvik\.vm\.isa\.arm64\.variant|ro\.bionic\.cpu_variant)=' "$out"/out/props/*.prop | sort -u | tr '\n' ' ')"
 grep -h -E '^dalvik\.vm\.isa\.arm64\.(variant|features)=' "$out"/out/props/*.prop | sort -u
-if [ "$variants" != "dalvik.vm.isa.arm64.variant=cortex-a53" ]; then
-  echo "ERROR: ART ISA variant other than cortex-a53: ${variants:-missing}" >&2
+if [ "$variants" != "dalvik.vm.isa.arm64.variant=generic ro.bionic.cpu_variant=generic " ]; then
+  echo "ERROR: ART ISA or bionic CPU variant other than generic: ${variants:-missing}" >&2
   exit 1
 fi
 if grep -h '^ro.product.cpu.abilist32=.' "$out"/out/props/*.prop; then

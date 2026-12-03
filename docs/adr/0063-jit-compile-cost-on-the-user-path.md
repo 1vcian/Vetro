@@ -154,6 +154,8 @@ already cover with thresholds of 0, 1 and 2 (translated at the first entry).
   `tools/aosp/prebuilt-chrome.mjs` after its path) would give first visits
   the same start; it needs a new published file next to the snapshot (its key
   unchanged).
+  Built and measured in ADR 0064: no gain beyond the spread on hosted
+  runners, off by default (`?jithint=1`).
 - The hint lists every region alive at the save (about 43 thousand); keeping
   only those entered recently (the eviction marks of ADR 0041) would compile
   less right after the restore.

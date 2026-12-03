@@ -43,6 +43,12 @@ The same is true for a new version of the system image or of Vetro that
 changes the machine: the old snapshot is not used, and the first start
 downloads (or boots) a fresh one.
 
+When a system image is retired (no longer offered, as image f08b79e on
+3 December 2026), the phone you had on it cannot start again. The next
+time the phone starts on the new image, Vetro deletes what your browser
+kept for the old one: its snapshots, its boot images and its disk pieces.
+Snapshots of other images and of the Linux demo are kept.
+
 ## Starting over
 
 To throw away the saved phone and start from the ready-made snapshot again:

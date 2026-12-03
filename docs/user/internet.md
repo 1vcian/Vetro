@@ -118,6 +118,11 @@ modules. When running Connect from source, first run
 `cargo build --release -p vetro-connect-host` at the repository root.
 The desktop packages include that helper.
 
+Android gets half of this computer's cores (at least 2, at most 4) and up to
+3 GB of memory, less on a small computer so that the system keeps 512 MB.
+The image's native code runs on any 64-bit ARM processor (ARMv8.0, with or
+without the crypto extensions).
+
 The first start downloads about 1.7 GB of the official Vetro AOSP 15 image,
 checks its hashes and assembles a sparse 15.1 GiB disk. Allow enough space
 for the full disk on filesystems without sparse allocation and for changes
