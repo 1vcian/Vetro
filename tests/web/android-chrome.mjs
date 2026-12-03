@@ -281,7 +281,11 @@ async function graphicsCapture(page) {
   }
   writeFileSync(join(out, 'gl-capture.vglcap.gz'), Buffer.concat(parts));
   console.log(`graphics capture: target/aosp/gl-capture.vglcap.gz (${n} bytes)`);
-  check(r.log.length === 0 && r.kinds.length === 0, `the replay of the capture: executor errors ${JSON.stringify(r.log)}, GL errors ${r.kinds}`);
+  // The replay may meet the live session's GL errors again (it reproduces
+  // them outside the page), not new ones.
+  const live = new Set((await page.eval('window.vetroState.gpu.errors.kinds')).map((k) => k.key));
+  check(r.log.length === 0 && r.kinds.every((k) => live.has(k)), `the replay of the capture: executor errors ${JSON.stringify(r.log)}, GL errors ${r.kinds} (live: ${[...live]})`);
+  if (r.kinds.length) console.log(`graphics capture: the replay reproduces the page's GL error(s) ${r.kinds.join(', ')}`);
   check(r.diff?.size && r.diff.pixels === 0, `the replay's last frame differs from the page's: ${JSON.stringify(r.diff)}`);
 }
 

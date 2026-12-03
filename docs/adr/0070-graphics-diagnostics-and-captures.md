@@ -135,9 +135,14 @@ A capture is a **keyframe** followed by the batches of the next frames:
 - The same session found a real error at once:
   `TexParameteri INVALID_ENUM 0xde1 0x8e42 0x1903` (`GL_TEXTURE_SWIZZLE_R`
   = `GL_RED` on a 2D texture: WebGL2 has no texture swizzle), 132 times.
-- Capture there: keyframe 52.2 MiB read back in 428 ms (a one-off stall of
-  the Worker), 62.9 MiB with the history, 1.0 MiB gzip (271 ms); replayed in
-  the page in 311 ms.
+- Captures there (two runs): keyframe 50-52 MiB read back in 428-512 ms (a
+  one-off stall of the Worker), 63 MiB with the history, 1.0-1.1 MiB gzip
+  (271-376 ms). While Settings scrolled: 10 batches and 3 frames after the
+  keyframe; replayed in the page on a fresh context in 910 ms, its last
+  frame equal to the page's (0 of 576,000 pixels differ), and the replay
+  meets the same swizzle error: the file reproduces both outside the page.
+  The automatic capture after the first error: 43 MiB keyframe in 485 ms,
+  0.4 MiB gzip.
 - Memory: the ring's 16 MiB, allocated at the first batch; a capture holds
   its raw bytes until compressed, then the gzip file (the automatic one is
   kept).
