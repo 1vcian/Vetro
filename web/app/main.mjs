@@ -1030,7 +1030,9 @@ async function start() {
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
       // with snapshots/<key>.json): next to the image by default.
       // `prebuilt=` names a snapshot folder; the URL's app (ADR 0052) has its
-      // own, with the app installed and open, if one was made for it.
+      // own, with the app installed and open, if one was made for it, or a
+      // copy of a shared snapshot's info that points at its folder (several
+      // apps open, one in front: the launcher brings this one forward).
       prebuiltBase: q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href
         : plan.app ? prebuiltAppBase(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, plan.app) : null,
       // An embedded phone never cold boots for a missing third-party snapshot
@@ -1290,7 +1292,8 @@ if (plan.embed) {
 let launchApp = plan.app
   ? appLauncher({
     id: plan.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress,
-    // Restored from the app's own snapshot (ADR 0052): it is on the screen already.
+    // Restored from the app's own snapshot, or a shared one with this app in
+    // front (ADR 0052): it is on the screen already. Behind, in Recents: opened.
     isOpen: () => vetroState.boot?.app === plan.app,
   })
   : null;

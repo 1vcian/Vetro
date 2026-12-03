@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, openAppCommand, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -45,7 +45,7 @@ import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
-import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
+import { downloadPrebuilt, findPrebuilt, findPrebuiltIn, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
 let count = 0;
@@ -849,6 +849,90 @@ test('app snapshots: looked up first, the image\'s snapshot after (web/node/preb
   eq([generic.base, asked.length], [manifest, 2], 'no app snapshot: the image\'s');
   const none = await findPrebuiltIn([app, manifest], key, { fetch: fetchWith([]) });
   check(!none.info && none.missing.split('; ').length === 2, `neither: ${none.missing}`);
+});
+
+test('a shared demo snapshot: one snapshot, found from each of its apps\' folders (web/node/prebuilt.mjs, ADR 0052 2026-12-03)', async () => {
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const key = 'b'.repeat(32);
+  eq(snapshotApps('minesweeper,flowit'), { apps: ['minesweeper', 'flowit'], front: 'flowit' }, 'the last one opened is in front');
+  eq(snapshotApps('flowit'), { apps: ['flowit'], front: 'flowit' }, 'one app');
+  for (const bad of ['', 'a,,b', 'Mines', 'a,b,a', '../x']) {
+    let threw = false;
+    try {
+      snapshotApps(bad);
+    } catch {
+      threw = true;
+    }
+    check(threw, `refused: ${JSON.stringify(bad)}`);
+  }
+  const shared = { format: PREBUILT_FORMAT, version: 1, key, size: 1, sha256: 's', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } };
+  const copies = sharedPrebuiltInfos(shared, 'demo');
+  eq(copies.map((c) => c.app), ['minesweeper', 'flowit'], 'one info file per app');
+  for (const c of copies) eq([c.info.base, c.info.sha256, c.info.chunks, c.info.meta], ['../../demo/', 's', ['x'], shared.meta], `${c.app}: the same snapshot, its folder named`);
+  eq(shared.base, undefined, 'the shared info itself is left alone');
+  for (const [info, folder] of [[shared, 'flowit'], [shared, '../x'], [{ ...shared, meta: { app: 'flowit' } }, 'demo'], [{ ...shared, meta: { app: 'other', apps: ['minesweeper', 'flowit'] } }, 'demo']]) {
+    let threw = false;
+    try {
+      sharedPrebuiltInfos(info, folder);
+    } catch {
+      threw = true;
+    }
+    check(threw, `not shared: ${folder} ${JSON.stringify(info.meta)}`);
+  }
+  // The page's lookup is unchanged: ?app=<id> asks for apps/<id>/ only, and
+  // the copy sends snapshot and prefetch list to apps/demo/.
+  const files = new Map(copies.map((c) => [`https://r2.example/aosp/v1/apps/${c.app}/snapshots/${key}.json`, c.info]));
+  files.set(`https://r2.example/aosp/v1/apps/demo/snapshots/${key}.json`, shared);
+  const asked = [];
+  const f = async (url) => {
+    asked.push(url);
+    return files.has(url) ? { ok: true, status: 200, json: async () => files.get(url) } : { ok: false, status: 404 };
+  };
+  for (const app of ['minesweeper', 'flowit']) {
+    asked.length = 0;
+    const found = await findPrebuiltIn([prebuiltAppBase(manifest, app), manifest], key, { fetch: f });
+    eq(asked, [`https://r2.example/aosp/v1/apps/${app}/snapshots/${key}.json`], `${app}: one request, as for a per-app snapshot`);
+    eq(found.base, 'https://r2.example/aosp/v1/apps/demo/', `${app}: the shared folder`);
+    eq(prebuiltSnapUrl(found.base, key), `https://r2.example/aosp/v1/apps/demo/snapshots/${key}.snap`, `${app}: one snapshot file for both`);
+    eq(prebuiltBlocksUrl(found.base, key), `https://r2.example/aosp/v1/apps/demo/snapshots/${key}.blocks.json`, `${app}: its prefetch list`);
+    eq(found.info.meta.app, 'flowit', `${app}: the front app is in the metadata (the launcher's isOpen)`);
+  }
+  // An app outside the shared snapshot keeps today's lookup.
+  asked.length = 0;
+  files.set(`https://r2.example/aosp/v1/snapshots/${key}.json`, { ...shared, meta: {} });
+  const other = await findPrebuiltIn([prebuiltAppBase(manifest, 'other'), manifest], key, { fetch: f });
+  eq([other.base, asked.length], [manifest, 2], 'another app: the image\'s snapshot');
+  // A base elsewhere, or not a folder, is refused.
+  files.set(`https://r2.example/aosp/v1/apps/evil/snapshots/${key}.json`, { ...copies[0].info, base: 'https://elsewhere.example/x/' });
+  const evil = await findPrebuilt(prebuiltAppBase(manifest, 'evil'), key, { fetch: f });
+  check(!evil.info && /another origin/.test(evil.missing), `cross-origin base: ${JSON.stringify(evil)}`);
+  check(prebuiltProblem({ ...copies[0].info, base: '../../demo' }, key) === 'bad base', 'a base that is not a folder');
+  check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
+});
+
+test('a shared demo snapshot: the requested app is brought forward, the front one left alone (web/app/embed.mjs, ADR 0052)', async () => {
+  // Restored from minesweeper+flowit with flowit in front; both installed.
+  const fake = () => ({
+    loaded: true,
+    entries: new Map([['minesweeper', { name: 'Minesweeper' }], ['flowit', { name: 'Flowit' }]]),
+    states: new Map([['minesweeper', { phase: 'installed' }], ['flowit', { phase: 'installed' }]]),
+    calls: [],
+    async install(id) { this.calls.push(`install ${id}`); return { phase: 'installed' }; },
+    async open(id) { this.calls.push(`open ${id}`); return { component: 'x/y' }; },
+  });
+  const front = 'flowit';
+  for (const [id, calls] of [['flowit', []], ['minesweeper', ['open minesweeper']]]) {
+    const c = fake();
+    eq(await appLauncher({ id, catalog: c, adbReady: () => true, progress: () => {}, isOpen: () => front === id })(), true, `${id}: ready`);
+    eq(c.calls, calls, `${id}: ${calls.length ? 'opened (brought forward), not installed' : 'nothing done'}`);
+  }
+  // Brought forward, not started again: the page and the generator start
+  // apps with the same intent.
+  eq(openAppCommand('a.b/.Main'), "am start -W -n 'a.b/.Main'", 'the open command');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  const tool = readFileSync(join(root, 'tools/aosp/prebuilt-chrome.mjs'), 'utf8');
+  check(/adb\.shell\(openAppCommand\(component\)\)/.test(worker), 'the page opens apps with openAppCommand');
+  check(/openAppCommand\(component\)/.test(tool) && !/am start -W -n/.test(tool), 'the snapshot generator too');
 });
 
 test('the embedded screen never scrolls the page around it (web/app/main.mjs, ADR 0052)', () => {
