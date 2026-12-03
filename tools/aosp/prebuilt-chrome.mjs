@@ -340,7 +340,12 @@ try {
     return out;
   })()`);
   if (files.length !== 1) throw new Error(`OPFS has ${files.length} snapshots, expected 1: ${files.map((f) => f.name).join(', ')}`);
-  const key = files[0].name.replace(/\.json$/, '');
+  // Kept under the page's storage key (the machine key, plus a source for a
+  // phone started from an app's prebuilt snapshot: ADR 0052, amendment of
+  // 2026-12-04); published under the machine key, the one the page looks up.
+  const stored = files[0].name.replace(/\.json$/, '');
+  const key = await ev('window.vetroState.snapshotKey?.key ?? null');
+  if (!key || (stored !== key && !stored.startsWith(`${key}-`))) throw new Error(`OPFS snapshot ${stored} is not the page's machine key ${key}`);
   const appMeta = JSON.parse(files[0].text);
   const size = appMeta.size;
   log(`key ${key}, ${size} bytes`);
@@ -348,7 +353,7 @@ try {
   // The JIT hint the page saved with the snapshot (ADR 0063, 0064).
   const hint = Buffer.from(await ev(`(async () => {
     const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
-    const h = await d.getFileHandle('${key}.jit').catch(() => null);
+    const h = await d.getFileHandle('${stored}.jit').catch(() => null);
     if (!h) return '';
     const b = new Uint8Array(await (await h.getFile()).arrayBuffer());
     let s = '';
@@ -372,7 +377,7 @@ try {
   for (let at = 0; at < size; at += STEP) {
     const b64 = await ev(`(async () => {
       const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
-      const f = await (await d.getFileHandle('${key}.snap')).getFile();
+      const f = await (await d.getFileHandle('${stored}.snap')).getFile();
       const b = new Uint8Array(await f.slice(${at}, ${Math.min(size, at + STEP)}).arrayBuffer());
       let s = '';
       for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));

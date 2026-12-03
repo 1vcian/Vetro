@@ -127,6 +127,13 @@ export function prebuiltProblem(info, key) {
  */
 export const prebuiltAppBase = (manifestUrl, app) => new URL(`apps/${app}/`, manifestUrl).href;
 
+/**
+ * The folder of the shared demo phone (ADR 0052, amendments of 2026-12-03
+ * and 2026-12-04): the catalog's demo apps installed and running, under
+ * `apps/demo/` next to the manifest; `?demo=1` asks for it.
+ */
+export const DEMO_PHONE = 'demo';
+
 /** A catalog app id (the catalog's own rule). */
 const APP_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
@@ -205,6 +212,91 @@ export async function findPrebuilt(manifestUrl, key, { fetch: f = (...a) => glob
   const base = new URL(info.base, url);
   if (base.origin !== new URL(url).origin) return { missing: `${url}: base on another origin` };
   return { info, url, base: base.href };
+}
+
+/**
+ * The visitor's saved phones (ADR 0052, amendment of 2026-12-04). Two
+ * ready-made phones have the same machine key (the plain home screen next to
+ * the image, the demo one with catalog apps under `apps/<folder>/`), so the
+ * phone kept in this browser is stored under the machine key plus where it
+ * started from: `key` for the plain phone, `key-<source>` for the others.
+ * Lookups and downloads on the server keep the machine key.
+ */
+export const savedPhoneKey = (key, source) => (source ? `${key}-${source}` : key);
+
+/**
+ * The source part of a saved phone's storage key for a prebuilt folder
+ * `base` (a manifest-like URL, see `findPrebuilt`): null for the image's own
+ * folder (the plain phone, or no `base`), the folder name for
+ * `apps/<folder>/` next to the manifest, `p` and 12 hex digits of the URL's
+ * SHA-256 for any other folder (`?prebuilt=URL`).
+ */
+export async function prebuiltSource(manifestUrl, base) {
+  if (!base) return null;
+  const at = (u) => new URL('snapshots/', u).href;
+  if (at(base) === at(manifestUrl)) return null;
+  const apps = new URL('apps/', manifestUrl).href;
+  const dir = new URL('..', at(base)).href;
+  if (dir.startsWith(apps)) {
+    const id = dir.slice(apps.length, -1);
+    if (APP_ID.test(id)) return id;
+  }
+  return `p${(await sha256Hex(new TextEncoder().encode(dir))).slice(0, 12)}`;
+}
+
+/**
+ * The phone a start resumes, from this browser only (no network): the one
+ * saved under `savedPhoneKey(key, source)`, else, for a start that asks for
+ * catalog app `app`, a phone of another source whose metadata lists that app
+ * (`meta.apps`, a shared demo snapshot: the one downloaded for Flowit serves
+ * Minesweeper too). Returns { key, source, meta } of a complete snapshot, or
+ * null. The plain phone (`source` null) is never taken for an app, nor an
+ * app's phone for a plain start.
+ */
+export async function findSavedPhone(store, key, { source = null, app = null } = {}) {
+  const own = savedPhoneKey(key, source);
+  const meta = await store.loadMeta(own);
+  if (meta) return { key: own, source, meta };
+  if (!source || !app) return null;
+  const prefix = `${key}-`;
+  const others = (await store.entries()).filter((e) => e.key.startsWith(prefix) && Array.isArray(e.meta?.apps) && e.meta.apps.includes(app));
+  for (const e of others.sort((a, b) => (a.key < b.key ? -1 : 1))) {
+    const m = await store.loadMeta(e.key);
+    if (m) return { key: e.key, source: e.key.slice(prefix.length), meta: m };
+  }
+  return null;
+}
+
+/**
+ * Which phone a start runs and where it is kept (ADR 0052, amendment of
+ * 2026-12-04). `key` is the machine key; `base` the requested prebuilt folder
+ * (`?prebuilt=` or the URL's app, null for the plain phone), `fallback` the
+ * image's own snapshot after it, `app` the catalog app asked for, `download`
+ * false for a cold boot. First a phone saved in `store` (`findSavedPhone`);
+ * otherwise the server's snapshot (`findPrebuiltIn`, with the machine key),
+ * saved under the source of the folder that served it, or, when that is the
+ * image's own (an app without a snapshot of its own: the plain phone, then
+ * the app installed), under the requested one: the next start with that app
+ * resumes the phone that has it, and the plain phone stays clean. Returns
+ * { key, source } plus `meta` (saved here: restore it), `found` (findPrebuiltIn's
+ * { info, base }: download it into `key`) or `missing` (the reason).
+ */
+export async function findPhone({ store, key, manifestUrl, base = null, fallback = false, app = null, download = true, fetch: f }) {
+  const wanted = await prebuiltSource(manifestUrl, base);
+  const saved = await findSavedPhone(store, key, { source: wanted, app });
+  if (saved) return saved;
+  const own = savedPhoneKey(key, wanted);
+  if (!download) return { key: own, source: wanted };
+  const bases = base ? [base, ...(fallback ? [manifestUrl] : [])] : [manifestUrl];
+  const found = await findPrebuiltIn(bases, key, f ? { fetch: f } : {});
+  if (!found.info) return { key: own, source: wanted, missing: found.missing };
+  const source = (await prebuiltSource(manifestUrl, found.base)) ?? wanted;
+  const k = savedPhoneKey(key, source);
+  // A phone already kept for that folder (its metadata without the app):
+  // resumed, never overwritten by a new download.
+  const meta = k === own ? null : await store.loadMeta(k);
+  if (meta) return { key: k, source, meta };
+  return { key: k, source, found };
 }
 
 /**

@@ -20,7 +20,7 @@ export const EMBED_PROFILE = 'phone-light';
 
 /**
  * The launch plan from the page's query string: `{ advanced, os, autostart,
- * cmdline, embed, app, profile }`. `os` is 'android' unless `os=linux`;
+ * cmdline, embed, app, demo, profile }`. `os` is 'android' unless `os=linux`;
  * `cmdline` is the Linux demo's command line when the page picks it (the
  * plain `?os=linux`), null when the form's or the URL's applies.
  *
@@ -28,6 +28,9 @@ export const EMBED_PROFILE = 'phone-light';
  * own aspect ratio, filling the page (an iframe on another site); it is
  * ignored with `advanced=1`. `app=<id>` installs that catalog app if needed
  * and opens it once the phone is ready (null if the id is not valid).
+ * `demo=1` (Android, ADR 0052 amendment of 2026-12-04) asks for the shared
+ * demo phone (`apps/demo/`: the catalog's demo apps installed and running)
+ * instead of the plain one, shown at the home screen when no app is named.
  * `profile` is the URL's, or the light phone when embedded with Android.
  */
 export function launchPlan(search) {
@@ -43,6 +46,7 @@ export function launchPlan(search) {
     cmdline: !advanced && os === 'linux' && !q.has('cmdline') ? LINUX_DEMO_CMDLINE : null,
     embed,
     app,
+    demo: os === 'android' && q.get('demo') === '1',
     profile: q.get('profile') ?? (embed && os === 'android' ? EMBED_PROFILE : null),
   };
 }

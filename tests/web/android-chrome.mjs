@@ -247,6 +247,13 @@ async function graphicsCapture(page) {
   console.log(`GL error checks: ${e.checks} getError for ${gpu.executor?.batches} batches, ${(e.checkMs / Math.max(1, e.checks) * 1000).toFixed(0)} us each ` +
     `(${e.checkMs.toFixed(0)} ms in all), ring ${(e.ringMs / Math.max(1, gpu.ring?.batches ?? 1) * 1000).toFixed(1)} us per batch, ` +
     `${((gpu.ring?.bytes ?? 0) / 2 ** 20).toFixed(1)} MiB through it; ${e.kinds.length} error kind(s)${e.kinds.length ? `: ${e.kinds.map((k) => `${k.key} ${k.args.join(' ')} x${k.count}`).join('; ')}` : ''}`);
+  // Texture swizzle (ADR 0072): the identity Skia sets never reaches WebGL2
+  // (which has no swizzle); a swizzle that is not the identity is logged by
+  // the decoder (it cannot be applied).
+  const swizzled = (gpu.log ?? []).filter((l) => l.startsWith('texture swizzle'));
+  console.log(`GL error checks: texture swizzles not applied: ${swizzled.length ? swizzled.join('; ') : 'none'}`);
+  const swizzleError = e.kinds.find((k) => /^TexParameter/.test(k.key) && Number(k.args[1]) >= 0x8e42 && Number(k.args[1]) <= 0x8e45);
+  check(!swizzleError, `a texture swizzle reached WebGL2: ${JSON.stringify(swizzleError)}`);
   if (gpu.errorCapture) console.log(`graphics capture after the first GL error: ${JSON.stringify(gpu.errorCapture)}`);
   const started = Date.now();
   const cap = page.eval(`window.vetroAndroid.glCapture({ save: false, bytes: true, frames: 3, ms: 30000 }).then((r) => { window.__glcap = r.bytes; return r.info; })`);

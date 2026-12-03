@@ -274,6 +274,11 @@ pub fn scene(gu: &mut Guest) -> Vec<u8> {
     s.extend(call(rc::rcBindTexture, &[V::S(8)]));
     s.extend(call(g::glTexParameteri, &[V::S(0x8D65), V::S(0x2801), V::S(0x2600)]));
     s.extend(call(g::glTexParameteri, &[V::S(0x8D65), V::S(0x2800), V::S(0x2600)]));
+    // Skia's first bind of a texture on GLES 3: the identity swizzle, which
+    // WebGL2 does not take (ADR 0072); the texture samples unchanged.
+    for (pname, v) in [(0x8E42, 0x1903), (0x8E43, 0x1904), (0x8E44, 0x1905), (0x8E45, 0x1906)] {
+        s.extend(call(g::glTexParameteri, &[V::S(0x8D65), V::S(pname), V::S(v)]));
+    }
     s.extend(call(g::glUseProgram, &[V::S(p)]));
     s.extend(call(g::glUniform1i, &[V::S(0), V::S(0)]));
     // Quad on the top-right quadrant (NDC 0..1), client-side array.

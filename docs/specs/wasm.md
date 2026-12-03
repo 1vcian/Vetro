@@ -803,7 +803,12 @@ R2; `tools/web-serve.mjs` also serves `target/aosp/out` at `/aosp/`) and
   snapshot format and configuration hash of the running vetro-wasm (ABI 13),
   RAM, screen, devices, image version, sha256 of the three boot images,
   bootloader parameters, sha256 and size of the disk map (not its URL). The
-  app's own Android snapshots in OPFS use the same key.
+  app's own Android snapshots in OPFS use the same key, plus the prebuilt
+  source for a phone started from an app's or the demo's folder
+  (`savedPhoneKey(key, source)`: `<key>` for the plain phone,
+  `<key>-<source>` otherwise; `prebuiltSource`, `findSavedPhone`,
+  `findPhone`; ADR 0052, amendment of 2026-12-04). Lookups and downloads on
+  the server always use the machine key.
 - On R2, next to the image: `aosp/<version>/snapshots/<key>.snap` (the
   snapshot, small level) and `<key>.json`: `{ format:
   'vetro-prebuilt-snapshot', version: 1, key, parts, size, sha256, chunk:

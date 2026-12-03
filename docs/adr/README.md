@@ -96,4 +96,6 @@ interface in `docs/specs/`.
 | [0067](0067-install-without-dex2oat.md) | App installs without dex2oat | accepted | M5, 2026-12-03 |
 | [0068](0068-jit-code-shared-by-parallel-cores.md) | JIT code shared by the cores in parallel | accepted | M4, 2026-12-03 |
 | [0069](0069-webgl-gpu-with-parallel-cores.md) | The WebGL-backed GPU with the cores in parallel | accepted | M4, 2026-12-03 |
+| [0070](0070-no-compaction-of-cached-apps.md) | No compaction of cached apps | accepted | M5, 2026-12-03 |
 | [0071](0071-graphics-diagnostics-and-captures.md) | Graphics diagnostics: GL errors and captures for bug reports | accepted | M10, 2026-12-03 |
+| [0072](0072-texture-swizzle-on-webgl2.md) | Texture swizzle on WebGL2 | accepted | M10, 2026-12-03 |

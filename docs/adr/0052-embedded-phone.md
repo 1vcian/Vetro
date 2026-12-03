@@ -128,3 +128,71 @@ apps instead.
   with the next image (ADR 0066) on the live page; the old
   `apps/minesweeper/` and `apps/flowit/` snapshots belong to the current
   image's key and go away with it.
+
+## Amendment of 2026-12-04: the visitor's phones kept apart
+
+The phone a visitor's browser keeps (OPFS, `SnapshotStore`) was stored
+under the machine's snapshot key alone. The plain home-screen phone (next to
+the image) and the shared demo phone (`apps/demo/`) have the same key for
+the same profile, so whichever came first was reused for the other: after a
+home-screen start, Flowit was installed from scratch (its first-run
+tutorial); after a demo start, a plain start showed Flowit in front. The
+owner chose to keep them apart rather than merge the two phones.
+
+- **Storage key.** `savedPhoneKey(key, source)` (`web/node/prebuilt.mjs`):
+  the machine key for the plain phone, `<key>-<source>` for the others.
+  The source is the folder that served the prebuilt snapshot, after
+  following `base` (`apps/demo/` gives `demo`, an app's own folder its id,
+  any other `?prebuilt=` folder `p` and 12 hex digits of its URL's
+  SHA-256); when the image's own snapshot served an app start (the app has
+  no snapshot of its own: the plain phone downloaded, the app then
+  installed) or nothing was downloaded (cold boot, nothing published), it
+  is the requested folder's (`prebuiltSource`). So an app without a
+  ready-made phone (a third party's) gets a phone of its own under its id,
+  the next visit resumes it with the app, and the plain phone stays clean
+  of it.
+- **Lookup, local first.** `findPhone`: the phone saved under the requested
+  source (`?app=<id>` gives `apps/<id>/`, none for a plain start); for an
+  app start, else a saved phone whose metadata lists the app (`meta.apps`:
+  the demo phone downloaded for Flowit serves Minesweeper with no request);
+  only then the server, with the machine key as before, and the download
+  goes into the storage key of the folder that served it (a phone already
+  kept there is resumed, never overwritten). A plain start never takes an
+  app's phone, an app start never the plain one.
+- **What uses which key.** The server's files (info, snapshot, prefetch
+  list, JIT hint), the `snapshot-key` message for tools and the graphics
+  capture header keep the machine key. Every OPFS read and write of the
+  phone uses the storage key: restore, download target, foreground and
+  background saves, the JIT hint kept next to it, and `forgetRetired`'s
+  kept snapshot. The page gets it as `vetroState.savedPhone` (`key`,
+  `source`, `local`). `prebuilt-chrome.mjs` reads the snapshot from its
+  OPFS file and publishes it under the machine key.
+- **Saved metadata.** The worker's later saves keep `meta.apps` (how an
+  app start finds the demo phone) and `meta.from`, the folder that served
+  it (its prefetch list and JIT hint are there, also after a restore from
+  OPFS in a later visit).
+- **Existing visitors.** A phone saved before this change, under the bare
+  key, is the plain start's phone, as before: nothing is lost. If it was a
+  demo phone, a plain start still shows it (with Flowit), and the next app
+  start downloads the demo phone once into its own key.
+- **The live demo's home screen (`demo=1`).** The owner wants the live
+  page to start at Home with both demo apps already running, so its
+  buttons switch at once. `?demo=1` (`launchPlan`) asks for the demo
+  phone's folder (`apps/demo/`, `DEMO_PHONE`; `prebuiltRequest` in
+  `web/app/embed.mjs`) when no app is named, so its storage key is the
+  same `<key>-demo` as `app=minesweeper` or `app=flowit`: one saved demo
+  phone for all three, in any order across reloads. After a restore the
+  page presses Home once (`homeAfterRestore`: `demo=1`, no app, restored;
+  `vetroState.homeAfterRestore`), so the launcher is shown with the apps
+  in Recents. `web/site/live/` preselects Home screen and loads
+  `?embed=1&demo=1`; its snippet stays the plain `?embed=1` (or
+  `&app=<id>`), and a plain embed never gets the demo phone.
+- Verified by `tests/web/unit.mjs` (the owner's sequence: home screen,
+  Flowit, Minesweeper, home screen; the other order; a third-party app;
+  an old phone under the bare key; cold boot; a phone kept for the serving
+  folder not overwritten; the worker's uses of each key) and
+  `tests/web/browser-phones.mjs` (the same starts in Chrome's OPFS through
+  `downloadTarget`, the files left there); `demo=1` by `tests/web/unit.mjs`
+  (the lookup, Home after restore, one demo phone for Home, Minesweeper
+  and Flowit in both orders, the live page's markup) and
+  `tests/web/pages.mjs` (the live page's frame and snippet).

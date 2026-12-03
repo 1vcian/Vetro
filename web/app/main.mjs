@@ -64,7 +64,7 @@
 // mode and the counters.
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
-import { stepToward, wheelBeginsDrag, wheelScale } from './wheel.mjs';
+import { wheelDrag, wheelMotion } from './wheel.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
@@ -74,8 +74,7 @@ import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { browserIssues, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
-import { appLauncher, embedRequest } from './embed.mjs';
-import { prebuiltAppBase } from '../node/prebuilt.mjs';
+import { appLauncher, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -429,27 +428,19 @@ screen.addEventListener('contextmenu', (e) => e.preventDefault());
 // the view under the pointer without adding a mouse or changing guest drivers.
 // The contact goes down only once the motion is a drag (wheel.mjs): small
 // trackpad motion is added up first, so it never becomes a tap.
-let wheelTouch = null;
-let wheelPending = null;
-function endWheelTouch() {
-  wheelPending = null;
-  if (!wheelTouch) return;
-  cancelAnimationFrame(wheelTouch.frame);
-  send({ type: 'touch', slot: wheelTouch.slot, x: 0, y: 0, down: false });
-  slots.delete('wheel');
-  wheelTouch = null;
-}
-function moveWheelTouch(now) {
-  const touch = wheelTouch;
-  if (!touch) return;
-  // Bounded steps: a page-sized wheel tick must be a drag, not a single jump
-  // from down to up that Android can batch into a tap.
-  touch.x = stepToward(touch.x, touch.targetX);
-  touch.y = stepToward(touch.y, touch.targetY);
-  send({ type: 'touch', slot: touch.slot, x: absAxis(touch.x), y: absAxis(touch.y), down: true });
-  if (now - touch.last > 150 && touch.x === touch.targetX && touch.y === touch.targetY) endWheelTouch();
-  else touch.frame = requestAnimationFrame(moveWheelTouch);
-}
+const wheelTouch = wheelDrag({
+  down(x, y) {
+    const slot = slotFor('wheel');
+    if (slot === null) return false;
+    send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
+  },
+  move: (x, y) => send({ type: 'touch', slot: slots.get('wheel'), x: absAxis(x), y: absAxis(y), down: true }),
+  up() {
+    send({ type: 'touch', slot: slots.get('wheel'), x: 0, y: 0, down: false });
+    slots.delete('wheel');
+  },
+});
+const endWheelTouch = () => wheelTouch.end();
 screen.addEventListener('blur', endWheelTouch);
 screen.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -457,36 +448,10 @@ screen.addEventListener('wheel', (e) => {
     if (e.deltaY) send({ type: 'wheel', delta: e.deltaY < 0 ? 1 : -1 });
     return;
   }
-  if ((!e.deltaX && !e.deltaY) || (slots.size && !wheelTouch)) return;
+  if (slots.size && !wheelTouch.active) return;
   const r = screen.getBoundingClientRect();
-  const clamp = (n) => Math.max(0.08, Math.min(0.92, n));
-  const dx = (-e.deltaX * wheelScale(e.deltaMode, r.width)) / r.width;
-  const dy = (-e.deltaY * wheelScale(e.deltaMode, r.height)) / r.height;
-  // Lift at the edge before continuing a long trackpad scroll. A real pointer
-  // press or blur also releases the contact, preventing stuck fingers.
-  if (wheelTouch && ((dy < 0 && wheelTouch.y < 0.09) || (dy > 0 && wheelTouch.y > 0.91))) endWheelTouch();
-  if (!wheelTouch) {
-    // Add the motion up until it is a drag (a pause starts over).
-    const now = performance.now();
-    if (!wheelPending || now - wheelPending.t > 300) {
-      wheelPending = { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height), dx: 0, dy: 0, t: now };
-    }
-    wheelPending.dx += dx;
-    wheelPending.dy += dy;
-    wheelPending.t = now;
-    if (!wheelBeginsDrag(wheelPending.dx, wheelPending.dy)) return;
-    const { x, y } = wheelPending;
-    const slot = slotFor('wheel');
-    if (slot === null) return;
-    wheelTouch = { slot, x, y, targetX: clamp(x + wheelPending.dx), targetY: clamp(y + wheelPending.dy), last: now, frame: 0 };
-    wheelPending = null;
-    send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
-    wheelTouch.frame = requestAnimationFrame(moveWheelTouch);
-    return;
-  }
-  wheelTouch.targetX = clamp(wheelTouch.targetX + dx);
-  wheelTouch.targetY = clamp(wheelTouch.targetY + dy);
-  wheelTouch.last = performance.now();
+  const [dx, dy] = wheelMotion(e, r.width, r.height);
+  wheelTouch.wheel(dx, dy, (e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
 }, { passive: false });
 
 const power = $('power');
@@ -1110,16 +1075,13 @@ async function start() {
     android: android ? { manifest: new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, prebuilt: !el.coldBoot.checked,
       graphics: el.fullGraphics.checked ? 'full' : 'light',
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
-      // with snapshots/<key>.json): next to the image by default.
-      // `prebuilt=` names a snapshot folder; the URL's app (ADR 0052) has its
-      // own, with the app installed and open, if one was made for it, or a
-      // copy of a shared snapshot's info that points at its folder (several
-      // apps open, one in front: the launcher brings this one forward).
-      prebuiltBase: q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href
-        : plan.app ? prebuiltAppBase(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, plan.app) : null,
-      // An embedded phone never cold boots for a missing third-party snapshot
-      // (made for an older engine): the image's own one is better than 45 min.
-      prebuiltFallback: !q.has('prebuilt') || plan.embed } : null,
+      // with snapshots/<key>.json): next to the image by default; the URL's
+      // app (ADR 0052) or `demo=1` has its own folder (prebuiltRequest).
+      ...prebuiltRequest(plan, q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href : null,
+        new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href),
+      // The catalog app asked for: its phone saved in this browser is looked
+      // for first (ADR 0052, amendment of 2026-12-04).
+      app: plan.app ?? null } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
     // choice; `?net=offline` keeps the sinkhole (analysis), `?gateway=URL`
@@ -1198,6 +1160,11 @@ async function start() {
         break;
       case 'snapshot-key':
         vetroState.snapshotKey = { key: msg.key, parts: msg.parts };
+        break;
+      case 'saved-phone':
+        // Where this phone is kept in OPFS (the machine key, or the machine
+        // key and its prebuilt source: ADR 0052, amendment of 2026-12-04).
+        vetroState.savedPhone = { key: msg.key, source: msg.source, local: msg.local };
         break;
       case 'gpu':
         vetroState.gpu = { ...(vetroState.gpu ?? {}), mode: msg.mode, why: msg.why ?? null };
@@ -1279,6 +1246,12 @@ async function start() {
       }
       case 'started':
         if (!msg.restored && !android) progress('Ready: the shell is in the console');
+        // `demo=1` with no app (ADR 0052, amendment of 2026-12-04): the demo
+        // phone restored, its apps running behind the launcher.
+        if (homeAfterRestore({ demo: plan.demo, app: plan.app, restored: msg.restored })) {
+          vetroState.homeAfterRestore = true;
+          $('nav-home').click();
+        }
         if (!msg.restored) setStatus(`running (${renderer.name}, ${config.jit ? 'JIT' : 'interpreter'}${crossOriginIsolated ? ', isolated' : ''}${config.wasmUrl.includes('_threads') ? ', threads build' : ''}${config.cpus > 1 ? `, ${config.cpus} cores` : ''})`);
         consoleEl.focus();
         break;

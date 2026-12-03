@@ -3,6 +3,8 @@
 // app by itself. What can be tested without a page lives here
 // (tests/web/unit.mjs); the page wires it in main.mjs.
 
+import { DEMO_PHONE, prebuiltAppBase } from '../node/prebuilt.mjs';
+
 /**
  * Opens catalog app `id` once the phone can: `run()` is called whenever the
  * catalog's installed packages were read again (adb connected, or the catalog
@@ -60,3 +62,32 @@ export function embedRequest(data, appId) {
   if (data.type === 'vetro:open-app' && typeof data.app === 'string' && appId.test(data.app)) return { app: data.app };
   return null;
 }
+
+/**
+ * Where the page looks for the ready-made phone (ADR 0031, 0052): `{
+ * prebuiltBase, prebuiltFallback }` for the worker. `prebuilt` is the URL's
+ * `prebuilt=` as an absolute URL (null if absent), `plan` the launch plan, `manifestUrl` the
+ * image's manifest. `prebuilt=` names a snapshot folder; the URL's app has
+ * its own (or a copy of a shared snapshot's info that points at its folder);
+ * `demo=1` without an app asks for the shared demo phone's folder, so a
+ * home-screen start and an app start of the demo keep one saved phone (the
+ * storage key of `apps/demo/`). None of them: the image's own, plain phone.
+ * The image's snapshot is the fallback unless `prebuilt=` was given outside
+ * an embed (an embedded phone never cold boots for a missing one).
+ */
+export function prebuiltRequest(plan, prebuilt, manifestUrl) {
+  const prebuiltBase = prebuilt != null ? prebuilt
+    : plan.app ? prebuiltAppBase(manifestUrl, plan.app)
+      : plan.demo ? prebuiltAppBase(manifestUrl, DEMO_PHONE) : null;
+  return { prebuiltBase, prebuiltFallback: prebuilt == null || !!plan.embed };
+}
+
+/**
+ * Whether the page presses Home once the phone is restored (ADR 0052,
+ * amendment of 2026-12-04): a `demo=1` start with no app restores the demo
+ * phone with one of its apps in front (or as the visitor left it), and is
+ * meant to show the launcher with the apps running behind it. A start with
+ * an app brings that app forward instead (`appLauncher`); a cold boot ends
+ * at the launcher anyway.
+ */
+export const homeAfterRestore = ({ demo, app, restored }) => !!(demo && !app && restored);

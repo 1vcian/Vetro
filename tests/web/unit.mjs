@@ -11,7 +11,8 @@
 // (web/node/disk.mjs, android.mjs, apk.mjs, M5/M6), the resource table and
 // icon of an APK, the app catalog's parsing, minimum image version, SHA-256
 // check, download and install states (web/node/catalog.mjs, ADR 0033), the
-// zero-choice launch plan and the browser check (web/app/launch.mjs, M10).
+// zero-choice launch plan and the browser check (web/app/launch.mjs, M10),
+// the address of Connect's local display (relay/py/vetro_connect/viewer).
 //
 //   node tests/web/unit.mjs
 
@@ -21,7 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -41,16 +42,17 @@ import {
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
-import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
+import { appLauncher, embedRequest, homeAfterRestore, prebuiltRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
+import { displayUrl } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
-import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
+import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findPrebuilt, findPrebuiltIn, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps,
+  downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  DEMO_PHONE, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, savedPhoneKey, sharedPrebuiltInfos, snapshotApps,
 } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -783,9 +785,15 @@ test('Android image versions and app colours (ADR 0032)', () => {
   check(!colorSeen(null, blue) && !colorSeen([0x15, 0x65, 0xd0], blue), 'no pixel, or too far');
 });
 
+test('Connect\'s local display goes through the gateway\'s own port (viewer/display-url.js)', () => {
+  // One `ssh -L 8787:127.0.0.1:8787` is enough: no second, random port.
+  eq(displayUrl(new URL('http://127.0.0.1:8787/machine/'), 'k3y_-x'), 'ws://127.0.0.1:8787/machine/display?key=k3y_-x', 'site or Connect page');
+  eq(displayUrl('http://127.0.0.1:41234/machine/', 'a b'), 'ws://127.0.0.1:41234/machine/display?key=a+b', 'another port, escaped key');
+});
+
 test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
   const plan = (s) => launchPlan(new URLSearchParams(s));
-  const none = { embed: false, app: null, profile: null };
+  const none = { embed: false, app: null, demo: false, profile: null };
   eq(plan(''), { advanced: false, os: 'android', autostart: true, cmdline: null, ...none }, 'app/: the phone starts at once, nothing to choose');
   eq(plan('?os=android'), plan(''), 'os=android is the default');
   eq(plan('?os=linux'), { advanced: false, os: 'linux', autostart: true, cmdline: LINUX_DEMO_CMDLINE, ...none }, 'the Linux demo: straight to the shell');
@@ -807,6 +815,7 @@ test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
   eq(plan('?app=minesweeper').app, 'minesweeper', 'app= works without embed= too');
   for (const bad of ['', 'Mine', '../x', 'a b', 'x'.repeat(41), 'com.example.app']) eq(plan(`?app=${encodeURIComponent(bad)}`).app, null, `not a catalog id: ${JSON.stringify(bad)}`);
   eq(plan('?os=linux&app=minesweeper').app, null, 'no catalog on Linux');
+  eq([plan('?embed=1&demo=1').demo, plan('?demo=1').demo, plan('?embed=1').demo, plan('?os=linux&demo=1').demo], [true, true, false, false], 'demo=1: the shared demo phone (Android only)');
 });
 
 test('embedded phone: the URL\'s app installed once and opened (web/app/embed.mjs, ADR 0052)', async () => {
@@ -989,6 +998,166 @@ test('a shared demo snapshot: one snapshot, found from each of its apps\' folder
   check(!evil.info && /another origin/.test(evil.missing), `cross-origin base: ${JSON.stringify(evil)}`);
   check(prebuiltProblem({ ...copies[0].info, base: '../../demo' }, key) === 'bad base', 'a base that is not a folder');
   check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
+});
+
+test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-04)', async () => {
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const key = 'c'.repeat(32);
+  const app = (id) => prebuiltAppBase(manifest, id);
+  // Storage keys: the machine key for the plain phone, a suffix for the others.
+  eq(savedPhoneKey(key, null), key, 'plain phone: the machine key (phones saved before the change stay usable)');
+  eq(savedPhoneKey(key, 'demo'), `${key}-demo`, 'demo phone');
+  eq(await prebuiltSource(manifest, null), null, 'no folder: plain');
+  eq(await prebuiltSource(manifest, manifest), null, 'the image\'s own folder: plain');
+  eq(await prebuiltSource(manifest, 'https://r2.example/aosp/v1/'), null, 'the image\'s folder named directly: plain');
+  eq(await prebuiltSource(manifest, app('demo')), 'demo', 'apps/demo/');
+  eq(await prebuiltSource(manifest, app('flowit')), 'flowit', 'apps/flowit/');
+  const own = await prebuiltSource(manifest, 'https://author.example/snaps/');
+  check(/^p[0-9a-f]{12}$/.test(own) && own !== await prebuiltSource(manifest, 'https://author.example/other/'), `?prebuilt=URL: a hash of the folder (${own})`);
+  check(!/[.]/.test(savedPhoneKey(key, own)), 'no dot in a storage key (SnapshotStore.entries splits `.part.json`)');
+
+  // The server: the plain phone next to the image, the shared demo phone in
+  // apps/demo/, found from apps/minesweeper/ and apps/flowit/ (copies with base).
+  const plainInfo = { format: PREBUILT_FORMAT, version: 1, key, size: 4, sha256: 'p', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { why: 'prebuilt', prebuilt: true } };
+  const demoInfo = { ...plainInfo, sha256: 'd', meta: { why: 'prebuilt', prebuilt: true, app: 'flowit', apps: ['minesweeper', 'flowit'] } };
+  const files = new Map([[`https://r2.example/aosp/v1/snapshots/${key}.json`, plainInfo], [`${app('demo')}snapshots/${key}.json`, demoInfo]]);
+  for (const c of sharedPrebuiltInfos(demoInfo, 'demo')) files.set(`${app(c.app)}snapshots/${key}.json`, c.info);
+  const asked = [];
+  const f = async (url) => {
+    asked.push(url);
+    return files.has(url) ? { ok: true, status: 200, json: async () => files.get(url) } : { ok: false, status: 404 };
+  };
+  const store = SnapshotStore.memory();
+  // One start as the worker makes it: the phone found, downloaded into its
+  // storage key if it is not saved here, then saved by the visitor.
+  const start = async (id, { download = true } = {}) => {
+    asked.length = 0;
+    const phone = await findPhone({ store, key, manifestUrl: manifest, base: id ? app(id) : null, fallback: true, app: id, download, fetch: f });
+    for (const u of asked) check(u.endsWith(`/snapshots/${key}.json`), `the server is asked with the machine key: ${u}`);
+    if (phone.found) {
+      const bytes = new TextEncoder().encode(phone.found.info.sha256.padEnd(4, '.'));
+      await store.save(phone.key, { ...phone.found.info.meta, from: phone.found.base }, bytes);
+    }
+    const meta = phone.meta ?? (await store.loadMeta(phone.key));
+    return { ...phone, what: meta ? new TextDecoder().decode((await store.load(phone.key)).bytes)[0] : null, downloaded: !!phone.found, meta };
+  };
+  // The owner's report: a home-screen start first, then Flowit.
+  let s = await start(null);
+  eq([s.key, s.what, s.downloaded], [key, 'p', true], 'home screen: the plain phone, under the machine key');
+  s = await start('flowit');
+  eq([s.key, s.what, s.downloaded, s.source], [`${key}-demo`, 'd', true, 'demo'], 'Flowit after it: the demo phone downloaded, not the plain one reused');
+  check(s.meta.apps.includes('flowit') && s.meta.from === app('demo'), 'its metadata: the apps and the folder that served it');
+  s = await start('minesweeper');
+  eq([s.key, s.what, s.downloaded, asked.length], [`${key}-demo`, 'd', false, 0], 'Minesweeper: the same demo phone, from this browser, no request');
+  s = await start(null);
+  eq([s.key, s.what, s.downloaded, asked.length], [key, 'p', false, 0], 'home screen again: the plain phone, without Flowit');
+  // The demo phone as the visitor left it (saved later: apps carried by the worker).
+  await store.save(`${key}-demo`, { why: 'request', apps: ['minesweeper', 'flowit'] }, new TextEncoder().encode('dUSR'));
+  s = await start('flowit');
+  eq([s.key, s.what, s.downloaded], [`${key}-demo`, 'd', false], 'the visitor\'s own demo phone is resumed');
+
+  // The other order (a demo start first, then home screen), in a new browser.
+  const fresh = SnapshotStore.memory();
+  const p1 = await findPhone({ store: fresh, key, manifestUrl: manifest, base: app('flowit'), fallback: true, app: 'flowit', fetch: f });
+  await fresh.save(p1.key, { ...p1.found.info.meta }, new Uint8Array(4));
+  const p2 = await findPhone({ store: fresh, key, manifestUrl: manifest, base: null, app: null, fetch: f });
+  eq([p2.key, !!p2.found, p2.found?.base], [key, true, manifest], 'home screen after a demo start: the plain phone downloaded');
+
+  // A third-party app without a snapshot of its own: the plain phone is
+  // downloaded, kept under the app's key (the app is installed on it), and
+  // the visitor's plain phone stays clean.
+  s = await start('third');
+  eq([s.key, s.what, s.downloaded, s.source], [`${key}-third`, 'p', true, 'third'], 'an app without a snapshot: the plain phone, kept as that app\'s');
+  s = await start('third');
+  eq([s.key, s.downloaded], [`${key}-third`, false], 'its next start resumes it');
+  eq((await findSavedPhone(store, key, { source: 'third', app: 'third' })).key, `${key}-third`, 'found by its own key');
+  eq(await findSavedPhone(store, key, { source: 'other', app: 'other' }), null, 'another app: nothing saved');
+
+  // A phone saved before the change under the machine key (a demo one, say):
+  // still the plain start's; an app start downloads its own once.
+  const old = SnapshotStore.memory();
+  await old.save(key, { why: 'home', app: 'flowit', apps: ['minesweeper', 'flowit'] }, new Uint8Array(4));
+  const o1 = await findPhone({ store: old, key, manifestUrl: manifest, base: null, fetch: f });
+  eq([o1.key, !!o1.meta], [key, true], 'existing visitors: the phone under the machine key resumes a plain start');
+  const o2 = await findPhone({ store: old, key, manifestUrl: manifest, base: app('minesweeper'), fallback: true, app: 'minesweeper', fetch: f });
+  eq([o2.key, o2.found?.base], [`${key}-demo`, app('demo')], 'existing visitors: an app start downloads the demo phone once');
+
+  // A cold boot asked for: nothing downloaded, the phone kept by its source.
+  const c = await findPhone({ store: SnapshotStore.memory(), key, manifestUrl: manifest, base: app('flowit'), fallback: true, app: 'flowit', download: false, fetch: f });
+  eq([c.key, c.found, c.missing], [`${key}-flowit`, undefined, undefined], 'cold boot: no lookup, the requested source');
+  // Nothing on the server: cold boot, the reason given.
+  const m = await findPhone({ store: SnapshotStore.memory(), key: 'd'.repeat(32), manifestUrl: manifest, base: app('flowit'), fallback: true, app: 'flowit', fetch: f });
+  check(m.key === `${'d'.repeat(32)}-flowit` && /no prebuilt/.test(m.missing), `nothing published: ${JSON.stringify(m)}`);
+  // A phone already kept for the serving folder (its metadata without apps)
+  // is resumed, never overwritten by a download.
+  const kept = SnapshotStore.memory();
+  await kept.save(`${key}-demo`, { why: 'request' }, new Uint8Array(4));
+  const k = await findPhone({ store: kept, key, manifestUrl: manifest, base: app('minesweeper'), fallback: true, app: 'minesweeper', fetch: f });
+  eq([k.key, !!k.meta, k.found], [`${key}-demo`, true, undefined], 'the demo phone kept here is not downloaded again');
+});
+
+test('the live demo\'s home screen: the demo phone, its apps behind the launcher (web/app/embed.mjs, ADR 0052 2026-12-04)', async () => {
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const plan = (s) => launchPlan(new URLSearchParams(s));
+  const req = (s, prebuilt = null) => prebuiltRequest(plan(s), prebuilt, manifest);
+  const demo = prebuiltAppBase(manifest, DEMO_PHONE);
+  eq(demo, 'https://r2.example/aosp/v1/apps/demo/', 'the demo phone\'s folder');
+  eq(req('?embed=1&demo=1'), { prebuiltBase: demo, prebuiltFallback: true }, 'demo=1: the demo phone\'s folder, the plain one if it is missing');
+  eq(req('?embed=1'), { prebuiltBase: null, prebuiltFallback: true }, 'plain embed (other sites): the plain phone, never the demo');
+  eq(req('?embed=1&app=flowit&demo=1').prebuiltBase, prebuiltAppBase(manifest, 'flowit'), 'an app named: its own lookup');
+  eq(req('?embed=1&app=minesweeper').prebuiltBase, prebuiltAppBase(manifest, 'minesweeper'), 'app= as before');
+  eq(req('?demo=1', 'https://author.example/s/'), { prebuiltBase: 'https://author.example/s/', prebuiltFallback: false }, 'prebuilt= wins, no fallback outside an embed');
+  eq(req('?embed=1', 'https://author.example/s/').prebuiltFallback, true, 'an embed always falls back');
+  // Home pressed once after the restore only for demo=1 without an app.
+  eq(homeAfterRestore({ demo: true, app: null, restored: true }), true, 'demo=1, restored: Home');
+  eq(homeAfterRestore({ demo: true, app: null, restored: false }), false, 'a cold boot ends at the launcher anyway');
+  eq(homeAfterRestore({ demo: true, app: 'flowit', restored: true }), false, 'an app named: brought forward instead');
+  eq(homeAfterRestore({ demo: false, app: null, restored: true }), false, 'a plain phone is resumed as it was left');
+  // One saved demo phone for Home, Minesweeper and Flowit, in any order.
+  const key = 'f'.repeat(32);
+  const demoInfo = { format: PREBUILT_FORMAT, version: 1, key, size: 4, sha256: 'd', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } };
+  const plainInfo = { ...demoInfo, sha256: 'p', meta: {} };
+  const files = new Map([[`https://r2.example/aosp/v1/snapshots/${key}.json`, plainInfo], [`${demo}snapshots/${key}.json`, demoInfo]]);
+  for (const c of sharedPrebuiltInfos(demoInfo, DEMO_PHONE)) files.set(`${prebuiltAppBase(manifest, c.app)}snapshots/${key}.json`, c.info);
+  const f = async (url) => (files.has(url) ? { ok: true, status: 200, json: async () => files.get(url) } : { ok: false, status: 404 });
+  for (const order of [['?embed=1&demo=1', '?embed=1&app=flowit', '?embed=1&app=minesweeper', '?embed=1&demo=1'], ['?embed=1&app=minesweeper', '?embed=1&demo=1', '?embed=1&app=flowit']]) {
+    const store = SnapshotStore.memory();
+    const keys = [];
+    let downloads = 0;
+    for (const s of order) {
+      const r = req(s);
+      const phone = await findPhone({ store, key, manifestUrl: manifest, base: r.prebuiltBase, fallback: r.prebuiltFallback, app: plan(s).app, fetch: f });
+      if (phone.found) {
+        downloads++;
+        check(phone.found.info.sha256 === 'd', `${s}: the demo phone downloaded`);
+        await store.save(phone.key, { ...phone.found.info.meta, from: phone.found.base }, new Uint8Array(4));
+      }
+      keys.push(phone.key);
+    }
+    eq([new Set(keys).size, keys[0], downloads], [1, `${key}-demo`, 1], `${order.join(' → ')}: one saved demo phone, downloaded once`);
+    const plain = await findPhone({ store, key, manifestUrl: manifest, ...{ base: req('?embed=1').prebuiltBase, fallback: true }, app: null, fetch: f });
+    eq([plain.key, plain.found?.info.sha256], [key, 'p'], 'a plain embed afterwards: the plain phone, kept apart');
+  }
+  // The live page: Home preselected, the demo phone asked for, the snippet plain.
+  const live = readFileSync(join(root, 'web/site/live/index.html'), 'utf8');
+  check(/data-app="" aria-pressed="true"/.test(live) && !/data-app="[a-z]+" aria-pressed="true"/.test(live), 'live demo: Home screen preselected');
+  check(/let app = '';/.test(live), 'live demo: the frame starts with Home');
+  check(/'app\/\?embed=1' \+ \(app \? '&app=' \+ app : '&demo=1'\)/.test(live), 'live demo: the frame asks for the demo phone');
+  check(/publicUrl = \(app\) => 'https:\/\/1vcian\.me\/Vetro\/app\/\?embed=1' \+ \(app \? '&app=' \+ app : ''\)/.test(live), 'live demo: the snippet stays plain');
+});
+
+test('saved phones: the worker keeps the machine key for the server and the storage key for OPFS (web/app/worker.mjs, ADR 0052 2026-12-04)', () => {
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  for (const call of ['loadMeta', 'openReader', 'downloadTarget', 'saveStream', 'saveJitHot']) {
+    const uses = [...w.matchAll(new RegExp(`store\\.${call}\\(([a-zA-Z]+)`, 'g'))].map((x) => x[1]);
+    check(uses.length > 0 && uses.every((k) => k === 'phoneKey'), `store.${call} with the storage key: ${uses}`);
+  }
+  check(/new BackgroundSave\(m, .*, phoneKey, meta\);/.test(w), 'the background save writes the storage key');
+  check(/jitHintForRestore\(\{ store, key: phoneKey,/.test(w), 'the JIT hint kept next to the saved phone');
+  check(/forgetRetired\(\{ store, keep: phoneKey,/.test(w), 'the running phone is never deleted');
+  check(/post\(\{ type: 'snapshot-key', key: k\.key,/.test(w), 'tools get the machine key (publishing)');
+  check(/prebuiltSnapUrl\(base, snapKey\)/.test(w) && /prebuiltBlocksUrl\(base, snapKey\)/.test(w) && /prebuiltJitUrl\([^;]*, snapKey\)/.test(w), 'the server\'s files by the machine key');
+  check(/findPhone\(\{\s*store, key: snapKey,/.test(w), 'the lookup with the machine key');
 });
 
 test('a shared demo snapshot: the requested app is brought forward, the front one left alone (web/app/embed.mjs, ADR 0052)', async () => {
@@ -1571,6 +1740,20 @@ test('adb setup: the page and the prebuilt snapshot run the same commands (ADR 0
   check(setupMark(adbSetupCommands('full', light)) !== setupMark(adbSetupCommands('light', light)), 'full graphics: another mark');
 });
 
+test('guest tuning: no compaction of cached apps, once per guest, outside the setup mark (ADR 0070)', () => {
+  check(ANDROID_TUNING.includes('device_config put activity_manager use_compaction false'), 'compaction of cached apps off');
+  const cmd = tuningCommand();
+  check(cmd.includes(`getprop ${TUNING_PROP}`) && cmd.includes(`setprop ${TUNING_PROP} ${setupMark(ANDROID_TUNING)}`), 'guarded by its own mark');
+  check(cmd.indexOf('use_compaction false') < cmd.indexOf('setprop'), 'the mark after the settings');
+  check(tuningCommand(['x']) !== cmd, 'a changed tuning runs again');
+  check(TUNING_PROP.startsWith('debug.') && TUNING_PROP !== SETUP_PROP, 'its own property, one adb\'s shell may set');
+  const light = profileAdbCommands(parseProfile(readFileSync(join(root, 'web/app/profiles/light.json'), 'utf8')));
+  check(!adbSetupCommands('light', light).some((c) => c.includes('use_compaction')), 'the setup and its mark unchanged (no rerun after a prebuilt restore)');
+  // The page runs it after every adb connection, the prebuilt tool before its snapshot.
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('${tuningCommand()}'), 'the page applies it');
+  check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
+});
+
 test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel.mjs)', () => {
   // A trackpad's first events (a pixel or two on a 680-pixel screen) do not
   // put the contact down: down and up within Android's touch slop is a tap
@@ -1594,6 +1777,71 @@ test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel
     }
     check(x === to && n <= Math.ceil(Math.abs(to - from) / WHEEL_STEP) + 1, `from ${from} to ${to}: ${n} steps, at ${x}`);
   }
+});
+
+test('wheel scrolling: the contact\'s life (wheelDrag, shared with Vetro Connect\'s local Android)', () => {
+  // A fake clock: frames run when the test says.
+  let t = 1000;
+  let frames = [];
+  const clock = { now: () => t, frame: (f) => frames.push(f), cancel: () => { frames = []; } };
+  const tick = (ms = 16) => {
+    t += ms;
+    const run = frames;
+    frames = [];
+    for (const f of run) f(t);
+  };
+  const log = [];
+  let free = true;
+  const drag = wheelDrag({
+    down: (x, y) => (free ? void log.push(['down', x, y]) : false),
+    move: (x, y) => log.push(['move', x, y]),
+    up: () => log.push(['up']),
+  }, clock);
+  // Small trackpad motion is only added up: nothing touches the screen.
+  drag.wheel(0, -0.005, 0.5, 0.5);
+  drag.wheel(0, 0, 0.5, 0.5);
+  eq(log, [], 'below the threshold: no contact');
+  check(!drag.active, 'not down yet');
+  // A pause starts over: the earlier motion is forgotten.
+  t += 400;
+  drag.wheel(0, -0.02, 0.5, 0.5);
+  eq(log, [], 'after a pause the motion starts over');
+  // No free contact: the drag waits, the motion is kept.
+  free = false;
+  drag.wheel(0, -0.01, 0.5, 0.5);
+  eq(log, [], 'no slot: no contact');
+  free = true;
+  // Enough motion: down under the pointer, then bounded steps to the target.
+  drag.wheel(0, -0.1, 0.5, 0.5);
+  eq(log, [['down', 0.5, 0.5]], 'down where the pointer is');
+  check(drag.active, 'down');
+  const target = 0.5 - 0.13;
+  for (let i = 0; i < 5; i++) tick();
+  const moves = log.filter((e) => e[0] === 'move');
+  check(moves.length >= Math.ceil(0.13 / WHEEL_STEP), `a drag of several steps (${moves.length})`);
+  check(moves.every((m, i) => Math.abs(m[2] - (i ? moves[i - 1][2] : 0.5)) <= WHEEL_STEP + 1e-12), 'bounded steps');
+  check(Math.abs(moves.at(-1)[2] - target) < 1e-12 && moves.at(-1)[1] === 0.5, `arrives at ${target}: ${moves.at(-1)}`);
+  check(log.at(-1)[0] === 'move', 'still down right after the motion');
+  // 150 ms after the last motion, arrived: up.
+  for (let i = 0; i < 12; i++) tick();
+  eq(log.at(-1), ['up'], 'lifted after the motion stops');
+  check(!drag.active && frames.length === 0, 'no frame left');
+  // The pointer's position and the target stay away from the edges.
+  log.length = 0;
+  drag.wheel(0, 0.5, 0.99, 0.01);
+  eq(log, [['down', 0.92, 0.08]], 'down inside the edge band');
+  tick();
+  eq(log.at(-1), ['move', 0.92, 0.08 + WHEEL_STEP], 'one step towards the target');
+  // A real press (or a blur) lifts it at once.
+  drag.end();
+  eq(log.at(-1), ['up'], 'end() lifts the contact');
+  check(frames.length === 0, 'and stops its frames');
+  drag.end();
+  eq(log.filter((e) => e[0] === 'up').length, 1, 'a second end() does nothing');
+  // wheelMotion: the finger moves against the wheel, in fractions of the screen.
+  eq(wheelMotion({ deltaX: 0, deltaY: 100, deltaMode: 0 }, 400, 800), [-0, -0.125], 'pixels');
+  eq(wheelMotion({ deltaX: -2, deltaY: 0, deltaMode: 1 }, 320, 800), [0.1, -0], 'lines');
+  eq(wheelMotion({ deltaX: 0, deltaY: 1, deltaMode: 2 }, 400, 800), [-0, -1], 'pages');
 });
 
 test('adb install: ART\'s install-time dexopt skipped before pm install (ADR 0067)', async () => {

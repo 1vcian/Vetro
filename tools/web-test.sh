@@ -78,6 +78,9 @@
 #  18b. the saved data of retired Android images (snapshots, boot images,
 #      block cache) deleted from Chrome's OPFS, the rest kept
 #      (tests/web/browser-retired.mjs);
+#  18c. the visitor's saved phones kept apart in Chrome's OPFS: the plain
+#      one under the machine key, the demo one and a third-party app's under
+#      their own (tests/web/browser-phones.mjs, ADR 0052 2026-12-04);
 #  19. the app online in headless Chrome (tests/web/browser-online.mjs, ADR
 #      0048): the Worker's gateway client with the browser's fetch and
 #      WebSocket against the Node gateway, DNS, a 600 KB GET, a refusal, a
@@ -89,6 +92,10 @@
 #      (tests/web/browser-speed.mjs, ADR 0051): at speed 1 a busy loop takes
 #      its instructions' worth of real time, with the automatic speed less,
 #      guest seconds stay real seconds, the snapshot carries the speed.
+#  21. Vetro Connect's local Android viewer in headless Chrome
+#      (relay/test/connect-viewer.mjs, M7): a fake Connect and VNC server;
+#      wheel scrolling as a one-finger drag, the embedded phone's layout and
+#      buttons.
 #
 #   tools/web-test.sh [--no-jit]
 #
@@ -198,6 +205,8 @@ node tests/web/browser-smp.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 node tests/web/browser-retired.mjs
+echo "==> the visitor's saved phones kept apart in OPFS in Chrome"
+node tests/web/browser-phones.mjs
 echo "==> cross-origin isolation without server headers and two cores in parallel under it (coi-serviceworker, ADR 0042)"
 node tests/web/browser-isolation.mjs
 
@@ -209,3 +218,6 @@ node tests/web/browser-speed.mjs
 
 echo "==> the app online through the Python gateway in Chrome (ADR 0050)"
 node relay/test/python-browser.mjs
+
+echo "==> Vetro Connect's local Android viewer in Chrome: wheel scrolling, the embedded phone's layout (M7)"
+node relay/test/connect-viewer.mjs

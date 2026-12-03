@@ -144,19 +144,23 @@ run(async () => {
       return { src: f.getAttribute('src'), frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
         snippet: document.getElementById('snippet').textContent }; })()`), 30_000);
     check(!before.src && !before.frame && before.poster, `live demo before Start: ${JSON.stringify(before)}`);
-    check(before.snippet.includes('src="https://1vcian.me/Vetro/app/?embed=1&app=minesweeper"'), `live demo snippet: ${before.snippet}`);
+    // Home screen preselected (ADR 0052, amendment of 2026-12-04): the frame
+    // asks for the demo phone, the snippet stays the plain phone for other sites.
+    check(before.snippet.includes('src="https://1vcian.me/Vetro/app/?embed=1"'), `live demo snippet: ${before.snippet}`);
     await page.eval("document.getElementById('start').click()");
     const after = await page.eval(`(() => { const f = document.getElementById('live'); const r = f.getBoundingClientRect();
       return { src: f.src, frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
         top: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === f }; })()`);
-    check(after.src === `${srv.url}/Vetro/app/?embed=1&app=minesweeper` && after.frame && !after.poster && after.top, `live demo after Start: ${JSON.stringify(after)}`);
+    check(after.src === `${srv.url}/Vetro/app/?embed=1&demo=1` && after.frame && !after.poster && after.top, `live demo after Start: ${JSON.stringify(after)}`);
     // Another app: asked of the running phone, not a reload (a reload restored
     // the saved phone with the previous app and started over).
     await page.waitFor('the embedded phone started', () => page.eval("document.getElementById('live').contentWindow.vetroState?.progress ?? null"), 60_000);
-    await page.eval("document.querySelector('[data-app=\"\"]').click()");
-    const asked = await page.waitFor('the switch to the home screen', () => page.eval(`(() => { const f = document.getElementById('live');
+    await page.eval("document.querySelector('[data-app=\"flowit\"]').click()");
+    const asked = await page.waitFor('the switch to Flowit', () => page.eval(`(() => { const f = document.getElementById('live');
       const r = f.contentWindow.vetroState?.embedRequest; return r ? { r, src: f.src } : null; })()`), 10_000);
-    check(asked.r.home === true && asked.src === after.src, `live demo, home screen: ${JSON.stringify(asked)}`);
+    check(asked.r.app === 'flowit' && asked.src === after.src, `live demo, Flowit: ${JSON.stringify(asked)}`);
+    const snip = await page.eval("document.getElementById('snippet').textContent");
+    check(snip.includes('src="https://1vcian.me/Vetro/app/?embed=1&app=flowit"'), `live demo snippet for Flowit: ${snip}`);
     console.log('live demo: the phone starts on request, the frame on top, the snippet for the chosen app');
     // Embedded phone (ADR 0052): only the screen, the progress line on it,
     // the button bar with the link to Vetro, the light phone profile, and

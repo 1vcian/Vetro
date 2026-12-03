@@ -69,7 +69,7 @@ import { AdbClient } from '../../web/node/adb.mjs';
 import { DiskFeeder, LayoutSource, MemoryCache } from '../../web/node/disk.mjs';
 import {
   ANDROID_COMPACT, ANDROID_DISK, ANDROID_HOME_NS, ANDROID_MACHINE, ANDROID_PARAMS, ANDROID_WARMUP, adbSetupCommands, BootProgress, DEFAULT_MANIFEST,
-  gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, SETUP_PROP, setupMark,
+  gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, SETUP_PROP, setupMark, tuningCommand,
 } from '../../web/node/android.mjs';
 import { toBase64 } from '../../web/node/persist.mjs';
 import { androidSnapshotKey, JIT_HINT_ENTRY, PREBUILT_CHUNK, PREBUILT_FORMAT } from '../../web/node/prebuilt.mjs';
@@ -247,6 +247,8 @@ async function main() {
         const got = (await adb.shell(`getprop ${SETUP_PROP}`)).stdout.trim();
         if (got !== mark) st.error = new Error(`${SETUP_PROP} is ${JSON.stringify(got)}, not the setup's mark ${mark}`);
         measures.setupMark = mark;
+        // The page's guest tuning (ADR 0070), so a visitor's start skips it too.
+        await adb.shell(tuningCommand());
         st.ready = true;
         log('adb connected, screen kept on');
       }).catch(() => {
