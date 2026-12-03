@@ -1,39 +1,34 @@
 #!/usr/bin/env node
 // Cross-origin isolation where the host sends no COOP/COEP headers (GitHub
 // Pages, ADR 0042): the app's copy of coi-serviceworker must control the app
-// page and make it isolated when cores are asked for. Served from app/vendor/
-// its scope was app/vendor/, the page was never controlled and never
-// isolated (the live site always fell back to one core). A plain static
-// server of web/ stands in for Pages.
+// page and make it isolated when cores are asked for, and the cores must then
+// really run in parallel. The app's server (tools/web-serve.mjs) without its
+// isolation headers stands in for Pages.
 //
+//   1. `/app/?cpus=2`: the page is controlled by the service worker and
+//      cross-origin isolated. Served from app/vendor/ its scope was
+//      app/vendor/, the page was never controlled and never isolated (the
+//      live site always fell back to one core).
+//   2. `/app/?os=linux&cpus=2`: the M3 kernel boots with core 1 in a Worker of
+//      its own, the app says the two cores run in parallel, the guest sees two
+//      processors and two busy shells finish. The core Worker's script was
+//      web/node/core-worker.mjs, outside the service worker's scope app/: it
+//      arrived without COEP, Chrome refused it (ERR_BLOCKED_BY_RESPONSE,
+//      coep-frame-resource-needs-coep-header) and the machine waited for it
+//      forever with no console output (the live site with ?cpus=2).
+//
+// Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
 // VETRO_REQUIRE_BROWSER=1 an error).
+//
+//   node tests/web/browser-isolation.mjs
 
-import { createReadStream, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { extname, join, normalize } from 'node:path';
+import { join } from 'node:path';
+import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
-
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.svg': 'image/svg+xml' };
-
-/** A static server of web/ with no isolation headers, as GitHub Pages. */
-function plainServer() {
-  const web = join(root, 'web');
-  const srv = createServer((req, res) => {
-    let path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname));
-    if (path.endsWith('/')) path += 'index.html';
-    const file = join(web, path);
-    if (!file.startsWith(web) || !existsSync(file) || !statSync(file).isFile()) {
-      res.writeHead(404).end();
-      return;
-    }
-    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' });
-    createReadStream(file).pipe(res);
-  });
-  return new Promise((ok) => srv.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() })));
-}
 
 run(async () => {
   const chrome = findChrome();
@@ -42,11 +37,14 @@ run(async () => {
     console.log('SKIP: Chrome not found (VETRO_CHROME)');
     return;
   }
-  const srv = await plainServer();
+  const threads = join(root, 'target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm');
+  check(existsSync(threads), 'the threads build is missing: tools/wasm-threads.sh');
+  check(existsSync(join(root, 'target/guest-kernel/Image')), 'the guest kernel is missing: target/guest-kernel');
+  const srv = await serve({ mounts: appMounts(), isolation: false });
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-isolation-'));
   const { proc, cdp } = await launch(chrome, profile);
   try {
-    const { page } = await openPage(cdp, `${srv.url}/app/?cpus=2&autostart=0`);
+    const { page, targetId } = await openPage(cdp, `${srv.url}/app/?cpus=2&autostart=0`);
     // The service worker installs, then reloads the page once under it.
     const state = await page.waitFor('the page isolated', async () => {
       const s = await page.eval('({ iso: globalThis.crossOriginIsolated === true, ctrl: !!navigator.serviceWorker?.controller })').catch(() => null);
@@ -60,14 +58,50 @@ run(async () => {
     // The default (`cpus` absent: auto) isolates too, on a host with 4+ threads.
     const threads = await page.eval('navigator.hardwareConcurrency');
     if (threads >= 4) {
-      const { page: p2 } = await openPage(cdp, `${srv.url}/app/?autostart=0&fresh=1`);
+      const { page: p2, targetId: t2 } = await openPage(cdp, `${srv.url}/app/?autostart=0&fresh=1`);
       await p2.waitFor('the default page isolated', async () => ((await p2.eval('globalThis.crossOriginIsolated === true').catch(() => false)) || null), 30_000)
         .catch(() => { throw new Fail('the default page (cpus=auto) is not cross-origin isolated'); });
       console.log(`default page (auto, ${threads} threads): isolated`);
+      await cdp.send('Target.closeTarget', { targetId: t2 });
     }
+
+    // 2. Two cores in parallel under the service worker's isolation (one
+    // tab of the app at a time).
+    await cdp.send('Target.closeTarget', { targetId });
+    const blocked = [];
+    const q = new URLSearchParams({ os: 'linux', cpus: '2', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
+    const t0 = Date.now();
+    const { page: linux } = await openPage(cdp, `${srv.url}/app/?${q}`);
+    // Requests the page or its Workers could not load (the refused core
+    // Worker script among them), for the failure message.
+    const urls = new Map();
+    cdp.events.add((method, params, session) => {
+      if (method === 'Target.attachedToTarget') cdp.send('Network.enable', {}, params.sessionId).catch(() => {});
+      if (method === 'Network.requestWillBeSent') urls.set(params.requestId, params.request.url);
+      if (method === 'Network.loadingFailed') blocked.push(`${urls.get(params.requestId) ?? '?'}: ${params.errorText} ${params.blockedReason ?? ''}`);
+    });
+    await cdp.send('Network.enable', {}, linux.s);
+    await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, linux.s);
+    const failed = () => (blocked.length ? `; failed loads: ${blocked.join(', ')}` : '');
+    check(await linux.eval('crossOriginIsolated'), 'the Linux page is not cross-origin isolated');
+    check(await linux.eval('!!navigator.serviceWorker.controller'), 'the Linux page is not controlled by the service worker');
+    let at = await linux.until('# ').catch((e) => {
+      throw new Fail(`${e.message}${failed()}`);
+    });
+    console.log(`two cores, isolation from the service worker: prompt in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    await linux.waitFor('cores in parallel', async () => (await linux.state())?.stats?.parallelCores === 2 || null, 60_000)
+      .catch(async (e) => {
+        throw new Fail(`${e.message}: status "${await linux.eval("document.getElementById('status').textContent")}"${failed()}`);
+      });
+    await linux.type('echo VETRO-NPROC-$(nproc)');
+    at = await linux.until('VETRO-NPROC-2', at);
+    await linux.type('(i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done) & (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done) & wait; echo VETRO-PAR-OK');
+    await linux.until('VETRO-PAR-OK', at);
+    check((await linux.state())?.stats?.parallelCores === 2, 'the cores are no longer in parallel');
+    console.log('no server headers: two cores in parallel (core 1 in its Worker), the guest sees two processors, two busy shells finish');
   } finally {
     await closeChrome(proc, cdp, profile);
-    srv.close();
+    await srv.close();
     rmSync(profile, { recursive: true, force: true });
   }
 });

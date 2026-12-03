@@ -30,6 +30,12 @@ against QEMU, determinism as the default, standard browser mechanisms
   `coi-serviceworker` 0.1.7 (MIT, vendored unmodified) where the host cannot
   send headers (Pages). It registers only when the page asks for threads
   (`?threads=1` or `cpus` other than 1), so the default page is unchanged.
+  Its scope is `app/` (it is served from `web/app/`), and Chrome refuses a
+  Worker script that arrives without COEP under an isolated page: every
+  Worker the app starts must have its script in `app/`. The core Workers
+  start from `web/app/core-worker.mjs`, which only imports
+  `../node/core-worker.mjs` (from `node/` directly they hung the machine on
+  Pages: ERR_BLOCKED_BY_RESPONSE, coep-frame-resource-needs-coep-header).
 - Cost of the threads build with one core: guest kernel boot, JIT in V8, Mac:
   1754 against 1746 ms (5 interleaved runs, noise). Android in Node on the VM:
   same instructions in every phase.

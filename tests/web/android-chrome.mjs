@@ -232,6 +232,63 @@ async function wheelScroll(page, cdp) {
   check(afterWheel === before, `the wheel opened something instead of scrolling: ${afterWheel}`);
 }
 
+/**
+ * Graphics diagnostics (ADR 0071) on the live guest: the GL error checks'
+ * cost, then a capture taken while Settings scrolls (an adb swipe), replayed
+ * in the page on a fresh WebGL2 context: its last frame must be the one the
+ * page showed. The file goes to target/aosp/gl-capture.vglcap.gz (replay it
+ * with `node tests/web/gl.mjs --recording=FILE`).
+ */
+async function graphicsCapture(page) {
+  const gpu = await page.eval('window.vetroState.gpu ?? null');
+  check(gpu?.mode === 'webgl', `graphics mode ${gpu?.mode}: the capture needs gpu=webgl`);
+  const e = gpu.errors;
+  misure.gl_errors = e;
+  console.log(`GL error checks: ${e.checks} getError for ${gpu.executor?.batches} batches, ${(e.checkMs / Math.max(1, e.checks) * 1000).toFixed(0)} us each ` +
+    `(${e.checkMs.toFixed(0)} ms in all), ring ${(e.ringMs / Math.max(1, gpu.ring?.batches ?? 1) * 1000).toFixed(1)} us per batch, ` +
+    `${((gpu.ring?.bytes ?? 0) / 2 ** 20).toFixed(1)} MiB through it; ${e.kinds.length} error kind(s)${e.kinds.length ? `: ${e.kinds.map((k) => `${k.key} ${k.args.join(' ')} x${k.count}`).join('; ')}` : ''}`);
+  if (gpu.errorCapture) console.log(`graphics capture after the first GL error: ${JSON.stringify(gpu.errorCapture)}`);
+  const started = Date.now();
+  const cap = page.eval(`window.vetroAndroid.glCapture({ save: false, bytes: true, frames: 3, ms: 30000 }).then((r) => { window.__glcap = r.bytes; return r.info; })`);
+  await new Promise((ok) => setTimeout(ok, 500));
+  // Settings' list scrolled by a swipe in the middle of the screen, up then down.
+  const size = /(\d+)x(\d+)/.exec((await page.eval("window.vetroAndroid.shell('wm size')")).stdout ?? '');
+  const [w, h] = size ? [Number(size[1]), Number(size[2])] : [960, 600];
+  const x = w >> 1;
+  for (const [y0, y1] of [[h * 0.75, h * 0.3], [h * 0.3, h * 0.75]]) {
+    await page.eval(`window.vetroAndroid.shell('input swipe ${x} ${y0 | 0} ${x} ${y1 | 0} 300')`).catch(() => {});
+  }
+  const info = await cap;
+  misure.gl_capture = info;
+  console.log(`graphics capture: ${(info.size / 2 ** 20).toFixed(1)} MiB gzip (${(info.raw / 2 ** 20).toFixed(1)} MiB raw; keyframe ${(info.keyframeBytes / 2 ** 20).toFixed(1)} MiB ` +
+    `read back in ${info.keyframeMs} ms, gzip ${info.gzipMs} ms), ${info.batches} batches and ${info.frames} frames after it (stopped by ${info.stoppedBy}), ` +
+    `history ${info.history?.batches} batches over ${info.history?.ms} ms; ${Date.now() - started} ms in all`);
+  const r = await page.eval(`(async () => {
+    const { replayCapture } = await import('/app/gl.mjs');
+    const t0 = performance.now();
+    const r = await replayCapture(window.__glcap);
+    return { ms: performance.now() - t0, batches: r.batches, frames: r.frames, diff: r.diff, kinds: r.errors.kinds.map((k) => k.key), log: r.log.slice(0, 10),
+      sections: r.header.sections.map((x) => x.name + ':' + x.bytes), renderer: r.header.device?.unmaskedRenderer ?? r.header.device?.renderer };
+  })()`);
+  misure.gl_replay = r;
+  console.log(`graphics capture replayed in the page in ${r.ms.toFixed(0)} ms: ${r.batches} batches, ${r.frames} frames, last frame against the page's: ` +
+    `${r.diff ? `${r.diff.pixels} of ${r.diff.total} pixels differ` : 'no frame to compare'}; sections ${r.sections.join(', ')}; ${r.renderer}`);
+  // The file, for the artifacts and an outside replay.
+  const n = await page.eval('window.__glcap.length');
+  const parts = [];
+  for (let p = 0; p < n; p += 4 << 20) {
+    parts.push(Buffer.from(await page.eval(`(() => { const b = window.__glcap.subarray(${p}, ${p + (4 << 20)}); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); })()`), 'base64'));
+  }
+  writeFileSync(join(out, 'gl-capture.vglcap.gz'), Buffer.concat(parts));
+  console.log(`graphics capture: target/aosp/gl-capture.vglcap.gz (${n} bytes)`);
+  // The replay may meet the live session's GL errors again (it reproduces
+  // them outside the page), not new ones.
+  const live = new Set((await page.eval('window.vetroState.gpu.errors.kinds')).map((k) => k.key));
+  check(r.log.length === 0 && r.kinds.every((k) => live.has(k)), `the replay of the capture: executor errors ${JSON.stringify(r.log)}, GL errors ${r.kinds} (live: ${[...live]})`);
+  if (r.kinds.length) console.log(`graphics capture: the replay reproduces the page's GL error(s) ${r.kinds.join(', ')}`);
+  check(r.diff?.size && r.diff.pixels === 0, `the replay's last frame differs from the page's: ${JSON.stringify(r.diff)}`);
+}
+
 async function session(chrome, profile, url, kind) {
   const { proc, cdp } = await launch(chrome, profile);
   try {
@@ -354,6 +411,7 @@ async function session(chrome, profile, url, kind) {
       await navigationKeys(page);
       await webPage(page);
       await wheelScroll(page, cdp);
+      await graphicsCapture(page);
       return;
     }
     const apk = join(root, 'target/apps/tocco.apk');

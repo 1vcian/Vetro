@@ -572,6 +572,45 @@ impl Gfxstream {
         }
         Ok(())
     }
+
+    /// The keyframe of a graphics capture (ADR 0071): the batches that
+    /// rebuild every object of the renderer, with the contents read back
+    /// now, on a fresh executor, in the `Recorder` format; the last one also
+    /// presents scanout 0, so the keyframe alone shows the current screen.
+    /// It is a snapshot saved and restored into a scratch renderer, so it
+    /// has a snapshot's limits (depth and stencil contents, renderbuffers,
+    /// float textures are not kept: docs/specs/gfxstream.md).
+    ///
+    /// The keyframe ends with the ops that bring the rebuilt context from
+    /// the default state to the one the live executor has (the decoder's
+    /// `applied`: capabilities, bindings, program, pixel store...), so the
+    /// batches that follow, appended to it, replay as they ran; the live
+    /// renderer is not changed (only read back). None if the contents to
+    /// read back exceed `max_bytes`.
+    pub fn capture_keyframe(&mut self, max_bytes: usize) -> Option<Vec<u8>> {
+        if self.save_bytes() > max_bytes {
+            return None;
+        }
+        let mut w = Writer::new();
+        self.save(&mut w);
+        let bytes = w.into_bytes();
+        let rec = Box::new(crate::Recorder::new(crate::NullExecutor::default()));
+        let mut scratch = Gfxstream::new(rec, self.gl.display);
+        // A save restores into a new renderer (the snapshot test does it);
+        // failing here would be a snapshot bug, not a capture's.
+        if let Err(e) = scratch.restore(&mut Reader::new(&bytes)) {
+            self.gl.warn(format!("graphics capture: the keyframe does not restore: {e}"));
+            return None;
+        }
+        if let Some(&(res, _)) = scratch.scanouts.get(&0) {
+            scratch.gl.present(res);
+        }
+        state::transition(&mut scratch.gl.ops.buf(), &GlState::default(), &self.gl.applied);
+        scratch.gl.flush();
+        let exec = scratch.gl.set_executor(Box::new(crate::NullExecutor::default()));
+        let any: Box<dyn core::any::Any> = exec;
+        Some(any.downcast::<crate::Recorder<crate::NullExecutor>>().ok()?.log)
+    }
 }
 
 fn save_gl(gl: &Gl, w: &mut Writer) {

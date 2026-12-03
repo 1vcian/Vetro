@@ -252,6 +252,34 @@ run(async () => {
   if (!existsSync(wasmPath)) throw new Fail(`${wasmPath} missing: tools/wasm-threads.sh`);
   const { exports: x } = await instantiate(readFileSync(wasmPath));
   const N = 4000;
+  // A core Worker whose script does not load (in the browser: refused for
+  // want of the isolation headers): `startParallel` rejects with the reason
+  // instead of waiting forever, the cores are back in turns, and with the
+  // right script they go parallel again and run the program to the end.
+  {
+    const m = new Machine(x, { ramSize: 1n << 20n, devices: 0, cpus: 2 });
+    try {
+      check(m.loadRaw(R, new Uint8Array(new Uint32Array(SB).buffer), BigInt(R)), 'program outside RAM');
+      check(m.loadRaw(R + 0x800, new Uint8Array(new BigUint64Array([100n]).buffer)), 'N outside RAM');
+      const bad = new URL('./no-such-core-worker.mjs', import.meta.url);
+      const err = await Promise.race([
+        m.startParallel({ workerUrl: bad }).then(() => 'started', (e) => e),
+        new Promise((ok) => setTimeout(() => ok('no answer in 30 s'), 30_000)),
+      ]);
+      check(err instanceof Error, `startParallel with a core Worker that does not load: ${err}`);
+      check(!m.parallel, 'the cores still parallel after the failed start');
+      await m.startParallel();
+      let stop;
+      for (let i = 0; (stop = m.run(1 << 20)) === 'Budget' || stop === 'Idle'; i++) {
+        if (i > 200_000) throw new Fail('the program did not finish');
+      }
+      await m.stopParallel();
+      check(stop === 'PowerOff', `stop ${stop} after the failed start`);
+      console.log(`a core Worker that does not load: startParallel rejects (${err.message.split('\n')[0].slice(0, 120)}), the cores go parallel again afterwards`);
+    } finally {
+      m.free();
+    }
+  }
   for (const jit of [false, true]) {
     const tag = jit ? 'JIT' : 'interpreter';
     // SB+dmbs.

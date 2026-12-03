@@ -70,7 +70,8 @@
 #      Retry after a tampered APK, Update, hidden without a catalog.
 #  17. litmus tests of the parallel cores in V8 (tests/web/litmus.mjs, ADR 0042):
 #      SB+dmbs, MP+dmbs, MP+rel+acq, the exclusive counter, with the cores in
-#      Workers, interpreter and JIT (the software TLB's fast paths);
+#      Workers, interpreter and JIT (the software TLB's fast paths); a core
+#      Worker that does not load makes startParallel fail, not hang;
 #  18. two guest cores in parallel in the app in Chrome (tests/web/browser-smp.mjs,
 #      ADR 0042): threads build, core 1 in a Worker, two processors seen, the
 #      snapshot with the cores in turns, restored with the cores parallel again.
@@ -197,7 +198,7 @@ node tests/web/browser-smp.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 node tests/web/browser-retired.mjs
-echo "==> cross-origin isolation without server headers (coi-serviceworker, ADR 0042)"
+echo "==> cross-origin isolation without server headers and two cores in parallel under it (coi-serviceworker, ADR 0042)"
 node tests/web/browser-isolation.mjs
 
 echo "==> the app online through the gateway in Chrome (ADR 0048)"

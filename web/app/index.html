@@ -196,6 +196,9 @@
         <div id="tools-bar">
           <button id="save" type="button" title="Save the machine snapshot and the disks now (OPFS)">Save state</button>
           <button id="forget" type="button" title="Stops the machine and deletes snapshots, persistent disks, the block cache and recordings from this browser (OPFS)">Delete saved data</button>
+          <button id="gl-capture" type="button" hidden title="Records the graphics of the next frames (a keyframe of every GPU object, then the guest's WebGL batches) into a file that replays them outside the page, with the GPU and the GL errors: attach it to a bug report">Capture graphics</button>
+          <button id="gl-error-capture" type="button" hidden>Download error capture</button>
+          <span id="gl-diag" class="dim"></span>
           <span id="snapinfo"></span>
           <span id="stats"></span>
         </div>

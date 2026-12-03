@@ -97,6 +97,34 @@ the phone gets two emulated cores in parallel, otherwise one.
 - Click the screen and press a key: if the display went to sleep, it wakes
   up. The **Power** button turns it on too.
 
+## Something is drawn wrong
+
+Missing pieces, wrong colors, garbage or a frozen picture while the phone
+still answers are graphics bugs. With the browser's GPU (`gpu=webgl`, the
+default) the page watches for them:
+
+- **Tools** shows "GL errors" when the browser's WebGL refused a drawing
+  command, with the command's name (for example `GL errors: 1 kind
+  (DrawElements INVALID_OPERATION)`). The status line says so the first
+  time, and the browser console has a `vetro-gl:` line with the details.
+- After the first such error the page records the graphics by itself: a
+  **Download error capture** button appears under **Tools**.
+- Whenever the picture looks wrong, even with no error, press **Capture
+  graphics** under **Tools** while the problem is on screen. The page
+  records the next few frames (up to 3 seconds; touching the screen so the
+  phone redraws helps) and downloads a `vetro-gl-….vglcap.gz` file.
+
+Attach the file to the issue. It holds the GPU's contents at that moment
+(the screen, app windows, images and text drawn on them), the drawing
+commands of those frames, the browser's GPU name and limits, the errors
+seen, and the page's address and profile: whatever was on screen can be
+seen in it, so capture a screen without private information. Developers
+replay it with `node tests/web/gl.mjs --recording=FILE` (ADR 0071).
+
+To check whether the browser's GPU is the cause, start once with
+`?gpu=swiftshader` in the address (the phone draws in the guest instead;
+the first start is a cold boot).
+
 ## Keys or clicks do nothing
 
 - A white ripple shows where you touched: the press arrived. The phone can
@@ -138,4 +166,5 @@ The error from the installer is shown under the drop box. The usual ones:
 Open an issue on [GitHub](https://github.com/1vcian/Vetro/issues) with the
 browser and its version, your computer's memory, the device profile, the
 text of the progress line (and of the notice, if there is one), and the
-last lines of the console.
+last lines of the console. For a drawing problem, add a graphics capture
+(see [Something is drawn wrong](#something-is-drawn-wrong)).

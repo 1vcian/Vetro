@@ -21,7 +21,7 @@ the address, joined with `&`, for example
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 45 minutes). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
-| `cpus=<n>`, `cpus=auto` | The number of virtual cores (default `auto`: 2 on a computer with at least 4 threads, where a ready-made snapshot for 2 cores exists, otherwise 1). With more than one they run in parallel, each in its own thread; the page reloads once on the first visit to become cross-origin isolated, which they need. An embedded phone uses 2 only if the embedding page is cross-origin isolated. `cpus=1` keeps one core. |
+| `cpus=<n>`, `cpus=auto` | The number of virtual cores (default `auto`: half of this computer's threads, at most 4 — 2 from 4 threads, 4 from 8 — taking the most cores for which a ready-made snapshot exists, otherwise 1). With more than one they run in parallel, each in its own thread; the page reloads once on the first visit to become cross-origin isolated, which they need. An embedded phone uses 2 only if the embedding page is cross-origin isolated. `cpus=1` keeps one core. |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
 
 ## For developers
@@ -36,6 +36,7 @@ the address, joined with `&`, for example
 | `files=<a,b>` | The folders the file manager shows first; `nofiles=1` turns the file manager off. |
 | `threads=1` | The shared-memory engine even with one core (needs a cross-origin isolated page). |
 | `webgpu=1` | Draws the screen with WebGPU instead of a 2D canvas, if the browser has it. |
+| `gldiag=0`, `gldiag=ops` | Graphics diagnostics (ADR 0071, on by default with `gpu=webgl`): `0` turns off the GL error checks, the ring of recent drawing commands and the capture after the first error; `ops` checks after every command instead of once per batch (slow: names every failing command at once). |
 
 ## For measurements only
 
