@@ -1,6 +1,7 @@
 # ADR 0047 — The browser's GPU draws Android's UI: gfxstream on WebGL2 by default
 
-- Status: accepted (M5, 2026-10-02). Builds on ADR 0037 (gfxstream GLES over
+- Status: accepted (M5, 2026-10-02; amended 2026-12-03: ready-made
+  snapshots for WebGL2 only). Builds on ADR 0037 (gfxstream GLES over
   virtio-gpu 3D, WebGL2 executor), 0031 (prebuilt snapshot), 0043 (image
   f08b79e), 0044 (prefetch list, warmed prebuilt). Details:
   `docs/specs/gfxstream.md`; measurements: `docs/progress/M5.md`
@@ -83,3 +84,15 @@ and its prefetch list on R2).
   contents. Since then they are deferred too, with that memory asked for
   first and the foreground save as the fallback (ADR 0046, "With accelerated
   graphics").
+
+## Amendment (2026-12-03): ready-made snapshots for WebGL2 only
+The owner decided that ready-made snapshots are published for the
+accelerated path only. The SwiftShader ones (`light`, key `4bee1aaf…`,
+from the October default; `phone-light`, key `9bb4cd4c…`, made on
+2026-12-01 for Flowit before ADR 0053 drew OpenGL ES 1.x on WebGL2) are not
+rebuilt for the next image (ADR 0066) and are deleted from R2 with
+f08b79e's files: about 1.26 GB for the few browsers without WebGL2 in the
+Worker. Those browsers keep working on SwiftShader by themselves (point 3
+above, `tests/web/gl.mjs`), with a cold boot on the first start.
+SwiftShader stays in the image: it is the guest's own renderer under Vetro
+Connect (QEMU), `vetro boot` and for guest Vulkan.

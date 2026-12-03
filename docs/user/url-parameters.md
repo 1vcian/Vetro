@@ -16,7 +16,7 @@ the address, joined with `&`, for example
 | `embed=1` | Shows only the phone's screen, filling the page: for an iframe on another site ([Put a live phone on your site](embedding.md)). |
 | `gateway=<url>` | Real internet through that network gateway instead of looking for Vetro Connect on this computer ([Internet for the phone](internet.md)). |
 | `net=offline` | No internet: the phone's traffic stays inside the browser (useful for analysis). |
-| `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default). |
+| `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default); its first start is a cold boot. |
 | `graphics=full` | Android's own animations and blurs (slower to draw); light graphics are the default. |
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 45 minutes). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
