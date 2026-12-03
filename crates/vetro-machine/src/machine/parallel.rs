@@ -754,6 +754,9 @@ impl Machine {
             self.switch_to(0);
         }
         let n = self.ncpu;
+        // In parallel the clock is shared by the cores that run
+        // (`share`), counted against all of them.
+        self.set_time_cores(n);
         let board = self.board.clone();
         let cores = &board.cores;
         let smp = self.smp.as_ref().expect("several cores");
@@ -872,6 +875,9 @@ impl Machine {
         }
         smp.cur = 0;
         smp.turn_end = self.steps.saturating_add(smp::QUANTUM);
+        // In turns guest time is shared by the cores that are on (ADR 0073).
+        let k = self.cores_on();
+        self.set_time_cores(k);
         cores.parallel.store(false, Ordering::SeqCst);
         cores.stop.store(false, Ordering::SeqCst);
         board.ram().set_consumers(1);
@@ -969,7 +975,7 @@ impl Machine {
 
 #[cfg(test)]
 mod tests {
-    use super::super::smp::tests_support::{machine, to_power_off, word};
+    use super::super::smp::tests_support::{HOTPLUG, PACE, machine, to_power_off, with_code, word};
     use super::*;
 
     /// Runs `m` with its cores in parallel on threads (interpreter) up to the
@@ -1274,6 +1280,28 @@ mod tests {
             assert_eq!(word(&m, 0x848), 0x8000_0001, "MPIDR_EL1 of core 1");
             // Back in turns, the machine goes on deterministically.
             let _ = to_power_off;
+        }
+    }
+
+    /// CPU hotplug with the cores in parallel (ADR 0073, proposed): core 1
+    /// powers itself off, core 0 times a loop meanwhile and starts it again.
+    /// The parked core costs no guest time (the loop takes the one-core
+    /// time, give or take core 1's few instructions), CPU_ON works again
+    /// after CPU_OFF, and back in turns guest time is shared by the cores
+    /// that are on.
+    #[test]
+    fn cpu_off_then_on_in_parallel() {
+        let mut one = with_code(1, &PACE);
+        to_power_off(&mut one, 1 << 20);
+        let ticks = word(&one, 0x900);
+        for _ in 0..10 {
+            let mut m = with_code(2, &HOTPLUG);
+            assert_eq!(run_parallel(&mut m), Stop::PowerOff);
+            assert_eq!(word(&m, 0x910) as i64, 0, "CPU_ON: SUCCESS");
+            assert_eq!(word(&m, 0x918) as i64, 0, "CPU_ON again after CPU_OFF: SUCCESS");
+            let t = word(&m, 0x900);
+            assert!(t.abs_diff(ticks) < ticks / 50, "{t} ticks against {ticks} with one core");
+            assert_eq!(u64::from(m.time_cores()), (0..2).filter(|&i| m.cpu_on(i)).count().max(1) as u64);
         }
     }
 }

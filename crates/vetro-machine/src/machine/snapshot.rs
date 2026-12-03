@@ -262,6 +262,12 @@ impl Machine {
                 w.u64(self.bias as u64);
             });
         }
+        // The cores guest time is shared by (ADR 0073, proposed): only when
+        // some are off (CPU hotplug), so every other snapshot is the file it
+        // always was, and snapshots made before read as all cores.
+        if self.tcores != self.ncpu {
+            w.section(b"TCOR", |w| w.u64(self.tcores));
+        }
         w.section(b"CPU ", |w| w.put(&self.cpu));
         if let Some(s) = &self.smp {
             w.section(b"SMP ", |w| s.save(w));
@@ -325,6 +331,16 @@ impl Machine {
             }
             self.speed = speed;
             self.bias = s.u64()? as i64;
+            s.finish()?;
+        }
+        self.tcores = self.ncpu;
+        if r.peek_tag() == Some(*b"TCOR") {
+            let mut s = r.section(b"TCOR")?;
+            let k = s.u64()?;
+            if k == 0 || k > self.ncpu {
+                return Err(vetro_snapshot::Error::invalid(format!("guest time shared by {k} cores")));
+            }
+            self.tcores = k;
             s.finish()?;
         }
         let mut s = r.section(b"CPU ")?;

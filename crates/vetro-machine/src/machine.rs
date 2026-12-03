@@ -173,8 +173,15 @@ pub struct Machine {
     /// The other cores and their round robin, with more than one core
     /// (ADR 0042); `cpu`, `interp` and `wfi_pending` are the running core's.
     smp: Option<Box<smp::Smp>>,
-    /// Cores (`cfg.cpus`): the counter advances once every `ncpu` steps.
+    /// Cores (`cfg.cpus`).
     ncpu: u64,
+    /// The cores guest time is shared by: the counter advances once every
+    /// `tcores * speed` steps of the clock. In turns, the cores that are on
+    /// (PSCI), so a core parked with CPU_OFF (Linux CPU hotplug) costs no
+    /// guest time: with one core on of four, guest time runs as on a one-core
+    /// machine (ADR 0073, proposed). `ncpu` with the cores in parallel, which
+    /// share the clock by the cores that run (`parallel::share`).
+    tcores: u64,
     /// Guest CPU speed (ADR 0051): instructions per core in a nominal one
     /// (10 ns of guest time), 1 by default. The counter advances once every
     /// `ncpu * speed` steps of the clock.
@@ -274,6 +281,14 @@ impl GuestClock {
         self.speed = speed;
         self.bias = (i128::from(nominal) * i128::from(self.rate()) - i128::from(steps)) as i64;
     }
+
+    /// The cores guest time is shared by change at instruction count
+    /// `steps` (ADR 0073, proposed), as [`GuestClock::set_speed`].
+    pub fn set_cores(&mut self, steps: u64, cores: u64) {
+        let nominal = self.nominal(steps);
+        self.cores = cores.max(1);
+        self.bias = (i128::from(nominal) * i128::from(self.rate()) - i128::from(steps)) as i64;
+    }
 }
 
 /// CNTPCT after `steps` nominal steps: 62.5 MHz over a nominal 100 MHz.
@@ -360,6 +375,8 @@ impl Machine {
             perf: Perf::default(),
             smp: (cfg.cpus > 1).then(|| Box::new(smp::Smp::new(cfg.cpus as usize))),
             ncpu: u64::from(cfg.cpus),
+            // Only core 0 is on at first.
+            tcores: 1,
             speed: 1,
             bias: 0,
             waits: Vec::new(),
@@ -408,7 +425,29 @@ impl Machine {
     /// Clock steps per nominal step (10 ns of guest time): one per core and
     /// per unit of speed.
     pub(crate) fn rate(&self) -> u64 {
-        self.ncpu * self.speed
+        self.tcores * self.speed
+    }
+
+    /// The cores that are on (PSCI), at least one.
+    fn cores_on(&self) -> u64 {
+        self.smp.as_ref().map_or(1, |s| s.vcpus.iter().filter(|v| v.on).count().max(1) as u64)
+    }
+
+    /// Shares guest time among `k` cores from this instruction on (ADR
+    /// 0073, proposed): like a change of speed, the counter goes on from
+    /// where it was, and from here a nominal step is `k * speed` steps.
+    pub(crate) fn set_time_cores(&mut self, k: u64) {
+        if k == self.tcores {
+            return;
+        }
+        let mut c = self.guest_clock();
+        c.set_cores(self.steps, k);
+        (self.tcores, self.bias) = (c.cores, c.bias);
+    }
+
+    /// The cores guest time is shared by now (see `tcores`).
+    pub fn time_cores(&self) -> u32 {
+        self.tcores as u32
     }
 
     /// The instruction count at clock value `clock` (the inverse of
@@ -430,7 +469,7 @@ impl Machine {
 
     /// How this machine's instructions become guest time now (ADR 0051).
     pub fn guest_clock(&self) -> GuestClock {
-        GuestClock { cores: self.ncpu, speed: self.speed, bias: self.bias }
+        GuestClock { cores: self.tcores, speed: self.speed, bias: self.bias }
     }
 
     /// Guest CPU speed (ADR 0051): how many instructions per core make 10 ns
@@ -772,6 +811,7 @@ impl Machine {
             self.board.borrow_mut().virt.set_current_cpu(0);
             self.wfi_pending = false;
             self.interp = Next::Jit;
+            self.set_time_cores(1);
         }
         self.cpu.reset_system(SysConfig::default());
         self.cpu.pc = e.pc;
@@ -949,6 +989,8 @@ impl Machine {
                     let s = self.smp.as_mut().expect("several cores");
                     s.vcpus[s.cur].on = false;
                     self.end_turn();
+                    let k = self.cores_on();
+                    self.set_time_cores(k);
                 }
                 Exit::Stop(other) => return other,
             }
@@ -1005,6 +1047,8 @@ impl Machine {
         v.cpu.x[0] = context;
         v.on = true;
         s.vcpus[i] = v;
+        let k = self.cores_on();
+        self.set_time_cores(k);
         psci::RET_SUCCESS
     }
 
