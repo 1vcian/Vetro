@@ -1,7 +1,9 @@
 # ADR 0052 — Embedded phones: one app's live demo on another site
 
 - Status: accepted (M10, 2026-11-30; amended 2026-12-03: one shared demo
-  snapshot instead of one per app). Extends ADR 0031 (prebuilt
+  snapshot instead of one per app; amended again 2026-12-03: the visitor's
+  saved phones kept apart per ready-made phone, and the live demo,
+  `demo=1`, starting at Home with the demo phone). Extends ADR 0031 (prebuilt
   snapshots), 0035 (device profiles), 0039 (the light profile) and the
   zero-choice page (`web/app/launch.mjs`). Interfaces:
   `docs/specs/device-profiles.md` (a new starter), the page's URL
@@ -129,7 +131,7 @@ apps instead.
   `apps/minesweeper/` and `apps/flowit/` snapshots belong to the current
   image's key and go away with it.
 
-## Amendment of 2026-12-04: the visitor's phones kept apart
+## Amendment of 2026-12-03: the visitor's phones kept apart
 
 The phone a visitor's browser keeps (OPFS, `SnapshotStore`) was stored
 under the machine's snapshot key alone. The plain home-screen phone (next to

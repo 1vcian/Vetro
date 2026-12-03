@@ -20,7 +20,8 @@ address (`app/?profile=phone`), or open the full setup form with
 | **Tablet** | 1280 x 800, landscape | 213 dpi | 2 GiB | wide enough (600 dp) for apps to use their tablet layouts |
 
 With a profile other than the light ones and full resolution, the
-**first start is a cold boot** of about 45 minutes, because ready-made
+**first start is a cold boot** of about 15 minutes (less with more
+cores, more on a slower computer), because ready-made
 snapshots are published only for those three. From then on that profile resumes in seconds like any
 other: each profile keeps its own saved phone (see
 [Snapshots and saved data](snapshots-and-data.md)).

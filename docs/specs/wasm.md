@@ -39,7 +39,7 @@ linear memory (two 1 GiB machines) they come out negative.
 
 ## Exports
 
-Version: `vetro_abi_version() -> u32`, currently **21**. It changes with every
+Version: `vetro_abi_version() -> u32`, currently **22**. It changes with every
 incompatible change to the signatures or codes below; the JS loader
 (`web/node/vetro.mjs`) checks it.
 
@@ -807,7 +807,7 @@ R2; `tools/web-serve.mjs` also serves `target/aosp/out` at `/aosp/`) and
   source for a phone started from an app's or the demo's folder
   (`savedPhoneKey(key, source)`: `<key>` for the plain phone,
   `<key>-<source>` otherwise; `prebuiltSource`, `findSavedPhone`,
-  `findPhone`; ADR 0052, amendment of 2026-12-04). Lookups and downloads on
+  `findPhone`; ADR 0052, amendment of 2026-12-03). Lookups and downloads on
   the server always use the machine key.
 - On R2, next to the image: `aosp/<version>/snapshots/<key>.snap` (the
   snapshot, small level) and `<key>.json`: `{ format:

@@ -13,6 +13,10 @@ own connection.
 ## Get Vetro Connect
 
 Choose your operating system and CPU on the project's [releases page](https://github.com/1vcian/Vetro/releases).
+The latest stable release, 0.1.0, is enough for internet in the browser.
+**Run Android on this computer** (below) and the Raspberry Pi need
+[0.1.1-rc.4](https://github.com/1vcian/Vetro/releases/tag/connect-v0.1.1-rc.4),
+a prerelease: GitHub lists it above 0.1.0, marked "Pre-release".
 Windows packages are EXE files. On macOS, unzip the app. Linux packages
 for glibc systems (built on Ubuntu 22.04) are tar.gz archives containing
 the executable `vetro-connect`. Choose `arm64` for Apple silicon or other
@@ -108,7 +112,9 @@ To keep the phone offline on purpose, do not start Vetro Connect, or add
 
 ## Run Android on this computer
 
-In Vetro Connect select **Run Android on this computer**. Connect opens a
+This needs Vetro Connect 0.1.1-rc.4 or later (see
+[Get Vetro Connect](#get-vetro-connect)). In Vetro Connect select **Run
+Android on this computer**. Connect opens a
 local browser display. Install QEMU on the host first, including
 `qemu-system-aarch64` with VNC/WebSocket and virtio multitouch support,
 and `qemu-img`. On Apple silicon the Homebrew `qemu` package provides

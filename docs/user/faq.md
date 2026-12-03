@@ -23,8 +23,9 @@ the original Play Services) will not work.
 ## Why is it slower than my phone?
 
 Every instruction of the emulated processor is translated and executed by
-your browser, in WebAssembly (on one core by default; `?cpus=2` runs two in
-parallel, see [URL parameters](url-parameters.md)). Vetro favours doing exactly what
+your browser, in WebAssembly (on one core by default; `?cpus=2` or
+`?cpus=4` runs two or four in parallel, each on its own thread, see
+[Address options](url-parameters.md)). Vetro favours doing exactly what
 a real processor does over speed. Snapshots avoid the slowest part (the
 boot), and the JIT keeps the rest usable. See
 [Troubleshooting](troubleshooting.md#the-phone-is-slow).
@@ -86,8 +87,10 @@ Yes. Vetro is open source under the GNU AGPL-3.0: any use is free,
 commercial included; if you distribute Vetro or let people use a
 modified version over a network, you must offer them its source under the
 same licence. For a closed product, ask the author for a commercial licence. The system image contains open-source
-components under their own licences (the Linux kernel's sources are
-published with every image).
+components under their own licences (the Linux kernel's sources, and those
+of the other GPL and LGPL parts, are published with every image: for the
+current one, fc198d7, see its
+[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/sources/README)).
 
 ## How do I report a bug?
 
