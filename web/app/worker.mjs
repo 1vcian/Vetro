@@ -1604,7 +1604,9 @@ async function loop() {
     if (!cfg.speed && mode === 'live' && !m.parallel && ran >= SPEED_MIN_STEPS && w.runMs >= SPEED_MIN_MS) {
       // Instructions per ms the host ran, against the 100 000 per core that
       // speed 1 allows.
-      const fits = (SPEED_FILL * ran) / w.runMs / (STEPS_PER_MS * (cfg.cpus ?? 1));
+      // Per core that shares guest time: in turns the cores that are on, so
+      // the cores parked with CPU hotplug do not count (ADR 0073).
+      const fits = (SPEED_FILL * ran) / w.runMs / (STEPS_PER_MS * (m.timeCores ?? cfg.cpus ?? 1));
       const target = Math.min(SPEED_MAX, 2 ** Math.max(0, Math.ceil(Math.log2(fits))));
       if (target >= speed) w.lower = 0;
       if (target > speed || (target < speed && ++w.lower >= SPEED_PATIENCE)) {
@@ -1766,6 +1768,8 @@ async function loop() {
         inputs: inputLog.length,
         // Guest cores running in parallel now (ADR 0042), 1 in turns.
         parallelCores: m.parallel ? (cfg.cpus ?? 1) : 1,
+        // The cores guest time is shared by (ADR 0073): in turns the cores on.
+        timeCores: m.timeCores,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

@@ -375,6 +375,18 @@ async function guestLog() {
   save();
 }
 
+/** adb shell commands from FILE (one per line), outputs in <out>/<visit>-<label>.txt. */
+async function probe(file, label) {
+  const { readFileSync } = await import('node:fs');
+  let text = '';
+  for (const cmd of readFileSync(file, 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#'))) {
+    const tc = Date.now();
+    text += `### ${cmd}\n${await sh(cmd, 300_000)}\n### (${Date.now() - tc} ms)\n`;
+  }
+  writeFileSync(join(OUT, `${VISIT}-${label}.txt`), text);
+  log(`${label}: ${join(OUT, `${VISIT}-${label}.txt`)}`);
+}
+
 async function guestLoad(label) {
   const ts = Date.now();
   const load = (await sh('cat /proc/loadavg; top -b -d 10 -n 2 -m 12 -s 9 | tail -n 18')).trim();
@@ -415,19 +427,23 @@ try {
   const H = Number((await ev("document.getElementById('screen').height")));
   result.screen = { W, H };
   await guestLoad('after ready');
-  // --setup CMD: an adb shell command before the path (an A/B of a guest setting).
-  if (arg('setup', null)) log(`setup: ${arg('setup')}: ${(await sh(arg('setup'))).trim()}`);
+  // The JIT hint seeded at the restore and saved since (ADR 0063, 0064).
+  result.jitHint = await ev('window.vetroState.stats?.jitHint ?? null');
+  log(`JIT hint: ${JSON.stringify(result.jitHint)}`);
+  // --setup CMD: an adb shell command before the path (an A/B of a guest
+  // setting, or guest cores parked or brought online, ADR 0073), then
+  // --setup-settle S seconds before the path starts.
+  if (arg('setup', null)) {
+    const ts = Date.now();
+    const out = (await sh(arg('setup'))).trim();
+    result.setup = { cmd: arg('setup'), out, ms: Date.now() - ts, afterStartMs: Date.now() - tStart };
+    log(`setup (${result.setup.ms} ms, ${(result.setup.afterStartMs / 1000).toFixed(1)} s after Start): ${arg('setup')}: ${out}`);
+    await sleep(Number(arg('setup-settle', 0)) * 1000);
+  }
   if (arg('cpu-profile', null)) await profileWorker('idle-home', Number(arg('cpu-profile')));
   // --probe FILE: adb shell commands (one per line) run now, outputs in <out>/<visit>-probe.txt.
   if (arg('probe', null)) {
-    const { readFileSync } = await import('node:fs');
-    let text = '';
-    for (const cmd of readFileSync(arg('probe'), 'utf8').split('\n').filter((l) => l.trim() && !l.startsWith('#'))) {
-      const tc = Date.now();
-      text += `### ${cmd}\n${await sh(cmd, 300_000)}\n### (${Date.now() - tc} ms)\n`;
-    }
-    writeFileSync(join(OUT, `${VISIT}-probe.txt`), text);
-    log(`probe: ${join(OUT, `${VISIT}-probe.txt`)}`);
+    await probe(arg('probe'), 'probe');
     if (process.argv.includes('--probe-only')) throw Object.assign(new Error('probe only'), { done: true });
   }
   log(`focus: ${await focus()}`);
@@ -490,6 +506,8 @@ try {
     await timed(`idle tap ${++k}`, () => tap(W * 0.5, H * 0.45), { minChange: 0, stillMs: 1000, limitMs: 15_000 });
   }
   await guestLoad('end');
+  // --after FILE: adb shell commands at the end of the session (<out>/<visit>-after.txt).
+  if (arg('after', null)) await probe(arg('after'), 'after');
   result.stats = await ev('window.vetroState.stats');
   // The snapshots saved in this session (why, size, ms on the machine's thread
   // and in the saver, ADR 0046).

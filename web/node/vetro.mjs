@@ -1302,6 +1302,15 @@ export class Machine {
   }
 
   /**
+   * The cores guest time is shared by (ADR 0073, proposed): in turns the
+   * cores that are on, so a core parked with CPU hotplug does not count;
+   * null with a vetro-wasm that does not say.
+   */
+  get timeCores() {
+    return this.#x.vetro_time_cores ? this.#x.vetro_time_cores(this.#vm) >>> 0 : null;
+  }
+
+  /**
    * Changes the guest CPU speed from this instruction on: the guest's clock
    * goes on from its value. An input, recorded for replay. False if refused
    * (out of 1..64, the cores in parallel, a replay in progress).
