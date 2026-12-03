@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// The network gateway in Node (ADR 0048): the same protocol, policy, ledger
-// and lane logic as the Cloudflare Worker, with `node:net` sockets and the
+// The network gateway in Node (ADR 0048, ADR 0065): the protocol, policy,
+// ledger and lane logic of relay/src/*.mjs with `node:net` sockets and the
 // `ws` WebSocket server, the ledger in memory. For the tests, the build VM
-// and self-hosting.
+// and self-hosting, directly or as the Docker container (relay/Dockerfile,
+// relay/compose.yaml).
 //
 //   TOKEN_SECRET=... ALLOWED_ORIGINS=http://127.0.0.1:8080 node relay/src/node.mjs [--port=8787] [--host=127.0.0.1]
 //
-// The same variables as the Worker (GATEWAY_ENABLED, ALLOWED_ORIGINS,
-// TOKEN_SECRET, LANE_CONNS, LIMIT_*, DOH_URL), from the environment.
+// Variables, from the environment: GATEWAY_ENABLED ("0" = kill switch:
+// every session, lane, connection, byte grant and DNS query refused),
+// ALLOWED_ORIGINS (comma separated), TOKEN_SECRET (required), LANE_CONNS,
+// LIMIT_* (relay/src/ledger.mjs), DOH_URL.
 
 import { createServer } from 'node:http';
 import { connect as netConnect } from 'node:net';
@@ -18,7 +21,7 @@ import { Lane } from './lane.mjs';
 import { Ledger, limitsFrom } from './ledger.mjs';
 import { DEFAULT_DOH, dohResolver } from './dns.mjs';
 
-/** A `node:net` socket in Cloudflare's shape: { opened, readable, writable, close, reset }. */
+/** A `node:net` socket as streams: { opened, readable, writable, close, reset }. */
 export function nodeSocket({ hostname, port }) {
   const sock = netConnect({ host: hostname, port, allowHalfOpen: true });
   sock.setNoDelay(true);

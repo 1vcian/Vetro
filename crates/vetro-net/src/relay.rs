@@ -3,9 +3,10 @@
 //! machine and the gateway (`relay/`), which opens the real connections.
 //!
 //! Browsers cannot open raw sockets, so the page's Worker forwards these
-//! frames over a WebSocket; the gateway is a Cloudflare Worker or the Node
-//! implementation of the same protocol. This module has only the frames and
-//! their encoding; the state that uses them is [`Uplink`](crate::Uplink).
+//! frames over a WebSocket; the gateway is Vetro Connect (Python, `relay/py`)
+//! or the Node implementation (`relay/src/node.mjs`, also as a Docker
+//! container). This module has only the frames and their encoding; the
+//! state that uses them is [`Uplink`](crate::Uplink).
 //!
 //! One frame = one WebSocket binary message: `op` (1 byte), `id` (u32 big
 //! endian), payload. The same bytes are what `Machine::input` records for
@@ -39,7 +40,7 @@ pub enum Refusal {
     Address = 3,
     /// A session limit (connections, bytes) was reached.
     Limit = 4,
-    /// The platform refused the socket (e.g. Cloudflare's own ranges).
+    /// The gateway's host refused the socket (no current gateway sends it).
     Platform = 5,
     /// The name did not resolve.
     Resolve = 6,

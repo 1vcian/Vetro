@@ -39,7 +39,7 @@ linear memory (two 1 GiB machines) they come out negative.
 
 ## Exports
 
-Version: `vetro_abi_version() -> u32`, currently **16**. It changes with every
+Version: `vetro_abi_version() -> u32`, currently **21**. It changes with every
 incompatible change to the signatures or codes below; the JS loader
 (`web/node/vetro.mjs`) checks it.
 
@@ -89,6 +89,9 @@ incompatible change to the signatures or codes below; the JS loader
 - 19 (M4): the guest CPU speed (ADR 0051): `vetro_speed`, `vetro_speed_set`.
 - 20 (M10): the JIT's hot region starts (ADR 0063): `vetro_jit_hot`,
   `vetro_jit_seed`.
+- 21 (M10): import `vetro_jit.ready` removed with background JIT
+  compilation (ADR 0038, measured without gain in ADR 0063): every module is
+  ready when `vetro_jit.compile` returns.
 
 ### Memory
 
@@ -487,7 +490,6 @@ JS provides them at instantiation (`web/node/vetro.mjs`):
 | `vetro_jit.entry` | `(module: i32, index: u32) -> u32` | puts the module's export `b<index>` in a new entry of `__indirect_function_table` and returns it: `JsEngine::run` calls it as a function pointer, without going through JS |
 | `vetro_jit.place` | `(module: i32, count: u32, base: u32)` | puts the module's `b0..b<count-1>` in the block table (the dispatcher's `env.tbl`) starting at entry `base` |
 | `vetro_jit.reset` | `()` | discards all instances and recreates the block table |
-| `vetro_jit.ready` | `(module: i32) -> u32` | ABI 14: 1 if the module can run, 0 while a Worker still compiles it (ADR 0038: `JitEngine.startBackground()`; the regions of a module that is not ready run in the interpreter and the module is placed in the block table when it arrives) |
 | `vetro_jit.drop` | `(module: i32)` | frees the module (vetro-jit evicted it or reset, ADR 0041): its block table entries are cleared, so nothing keeps it alive, and its bytes no longer count against the code budget |
 | `vetro_jit.shared` | `() -> u32` | ABI 18: 1 if the engine shares a table's dispatch data among the instances that import it, so every region module imports the block table and chains to any region with a tail call (ADR 0049, `JitEngine.sharedTables()`); 0: chaining within the module and through the dispatcher |
 

@@ -1,7 +1,7 @@
 // Session tokens of the network gateway (ADR 0048): short-lived, signed,
 // bound to the Vetro site's origin. `payload.signature`, both base64url;
 // the signature is HMAC-SHA-256 with the gateway's secret over the payload
-// text. WebCrypto only (the same in Cloudflare Workers and Node).
+// text. WebCrypto only (`crypto.subtle`, built into Node).
 
 /** Token lifetime (s): lanes can be opened while it is valid. */
 export const TOKEN_TTL_S = 10 * 60;

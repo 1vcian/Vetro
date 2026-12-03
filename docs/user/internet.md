@@ -133,3 +133,21 @@ x64 hosts translate the same ARM64 image using QEMU TCG. The local display
 shows the backend actually running. Untick local execution to stop the VM.
 For a terminal launch use `python3 relay/py/connect.py --local-compute`;
 add `--offline` to start with external guest networking disabled.
+
+## A gateway on a server
+
+Vetro Connect is meant for your own computer. To give the phone internet
+from a server instead (for a group, or a machine without a desktop), run
+the same gateway in Node, most simply as a Docker container:
+
+```sh
+cd relay
+echo "TOKEN_SECRET=$(openssl rand -hex 32)" > .env
+docker compose up -d
+```
+
+Then open the site with `?gateway=https://your-host` (put the gateway
+behind HTTPS, for example a reverse proxy). `ALLOWED_ORIGINS` in `.env`
+lists the pages allowed to use it; `GATEWAY_ENABLED=0` refuses everything
+until it is set back to `1` (run `docker compose up -d` after a change).
+The gateway only carries the phone's connections; it does not run Android.

@@ -1,9 +1,10 @@
-# Spec — network gateway protocol (`relay/`, ADR 0048)
+# Spec — network gateway protocol (`relay/`, ADR 0048, ADR 0065)
 
 ## Scope
 The guest's TCP connections and DNS queries leave the browser through a
-gateway, because a page cannot open raw sockets: one we operate (ADR 0048),
-or the Python one on the user's own computer (ADR 0050). The guest's
+gateway, because a page cannot open raw sockets: the Node one on a server
+(ADR 0048; also as a Docker container, and with no Cloudflare Worker since
+ADR 0065), or the Python one on the user's own computer (ADR 0050). The guest's
 TCP/IP is still terminated in `vetro-net` (`docs/specs/net.md`): the gateway
 carries byte streams per connection, never packets. Decisions and
 safeguards in ADR 0048.
@@ -16,8 +17,8 @@ safeguards in ADR 0048.
 | WASM | `vetro_relay_take`, `vetro_relay_push`, `vetro_relay_state` (ABI 17, `docs/specs/wasm.md`) |
 | Page client | `web/node/relay.mjs` (`GatewayClient`, `DEFAULT_GATEWAY`, `online`, `down`) |
 | Gateway core | `relay/src/` (`protocol`, `policy`, `token`, `ledger`, `dns`, `lane`, `gateway`) |
-| Cloudflare | `relay/src/worker.mjs`, `relay/wrangler.toml`, `relay/deploy.sh`, `relay/kill.sh` |
 | Node | `relay/src/node.mjs` (`startGateway`, `nodeSocket`) |
+| Docker | `relay/Dockerfile`, `relay/compose.yaml` (the Node gateway, locked down; CI job `gateway-docker`) |
 | Python (the user's own computer, ADR 0050) | `relay/py/` (`connect.py`, package `vetro_connect`), section "Python gateway" below |
 
 ## Frames
@@ -36,7 +37,7 @@ endian. Text messages carry JSON control (below).
 | `0x07` | `DNS` | machine → gateway | a raw DNS query (12–4096 bytes) |
 | `0x87` | `DNS` answer | gateway → machine | the raw answer, with the query's id |
 | `0x81` | `CONNECTED` | gateway → machine | none |
-| `0x82` | `REFUSED` | gateway → machine | u8 reason: 1 unreachable, 2 port, 3 address, 4 limit, 5 platform, 6 resolve, 7 down |
+| `0x82` | `REFUSED` | gateway → machine | u8 reason: 1 unreachable, 2 port, 3 address, 4 limit, 5 platform (the host refused the socket; kept in the protocol, sent by no current gateway), 6 resolve, 7 down |
 | `0xf0` | `ONLINE` | host → machine (never on a lane) | u8 on; id 0 |
 | `0xf1` | `DOWN` | host → machine (never on a lane) | none; id 0 |
 
@@ -116,10 +117,9 @@ first; `{"type":"bye","reason":…}` before closing (`expired`, `limit-bytes`,
 `window` differ.
 
 ## Lanes (page side)
-A guest connection lives on the first lane with room (`laneConns`: 5 on
-Cloudflare, where an invocation holds at most six connections; 32 in Node
-and in Python),
-else on a new lane up to the session's `lanes` (8). DNS goes on any open
+A guest connection lives on the first lane with room (`laneConns`, from
+the session: 32 in Node and in Python by default; the page assumes 5 until
+the session answers), else on a new lane up to the session's `lanes` (8). DNS goes on any open
 lane. Lane `k` > 0 closes after 2 min without connections. When a lane
 closes, the page resets its connections for the guest itself (`REFUSED`
 `down` while connecting, `CLOSE` reset once open). If the gateway cannot be
@@ -135,15 +135,16 @@ reserved); per-session ledger (`relay/src/ledger.mjs`, defaults:
 burst of 100; `LIMIT_*` variables) consulted before every byte (grants of
 64 KiB); idle connections 10 min; lane life 1 h; only counters logged
 (`lane-end`: duration, connections, refusals by reason, bytes each way, DNS
-queries); kill switch `GATEWAY_ENABLED=0` (`relay/kill.sh`).
+queries); kill switch `GATEWAY_ENABLED=0` (read at start: restart the Node
+gateway, or `docker compose up -d` after changing `relay/.env`).
 
 ## Configuration
 | Variable | Meaning |
 |---|---|
-| `TOKEN_SECRET` | secret (≥ 32 characters), Cloudflare secret / environment |
+| `TOKEN_SECRET` | secret (≥ 32 characters), from the environment (`relay/.env` for Docker) |
 | `ALLOWED_ORIGINS` | comma separated origins of the Vetro site |
-| `GATEWAY_ENABLED` | `0` = everything refused |
-| `LANE_CONNS` | connections per lane (Node; the Worker uses 5) |
+| `GATEWAY_ENABLED` | `0` = everything refused (`/health` answers `enabled: false`) |
+| `LANE_CONNS` | connections per lane (default 32) |
 | `LIMIT_CONNS`, `LIMIT_LANES`, `LIMIT_RATE`, `LIMIT_BURST`, `LIMIT_BYTES`, `LIMIT_DNS_RATE`, `LIMIT_DNS_BURST` | ledger limits |
 | `DOH_URL` | the DNS-over-HTTPS resolver |
 
@@ -243,8 +244,9 @@ Packaging: `.github/workflows/connect.yml` (pinned PyInstaller,
 - `node relay/test/python-browser.mjs`: the app in headless Chrome online
   through the Python gateway (the first part of
   `tests/web/browser-online.mjs`).
-- `node relay/test/workerd.mjs` (internet): the Cloudflare Worker under
-  `wrangler dev` (workerd): session, DNS, refusals, a real page by name.
+- CI job `gateway-docker` (`.github/workflows/ci.yml`): the container built
+  and started with `relay/compose.yaml`'s settings, `/health`, a session
+  from an allowed origin, a refused origin.
 - `cargo test -p vetro-net --test relay`: the `Uplink` and the vectors.
 - `cargo test --release -p vetro-boot-tests --test relay`: BusyBox online
   through the protocol, recorded and replayed identically.

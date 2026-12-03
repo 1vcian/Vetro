@@ -1,6 +1,6 @@
 # ADR 0025 — Selective CI based on changed files
 
-Status: accepted (2026-09-26)
+- Status: accepted (2026-09-26).
 
 ## Context
 The full CI run takes about 50 minutes: full LTP twice (interpreter and

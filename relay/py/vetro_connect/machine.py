@@ -35,6 +35,54 @@ def accelerators(available):
     return ["tcg"]
 
 
+CRYPTO = {"aes", "pmull", "sha1", "sha2"}
+"""The ARMv8 crypto instructions Vetro's Android image is built with
+(Cortex-A53 with crypto, ADR 0005): under KVM the guest runs on the host's
+own CPU, so the host must have them."""
+
+
+def missing_crypto(cpuinfo):
+    """The crypto features /proc/cpuinfo's text does not list (a Raspberry Pi
+    4's BCM2711 has none: its Android would reboot in a loop on SIGILL)."""
+    features = set()
+    for line in cpuinfo.splitlines():
+        if line.startswith("Features"):
+            features |= set(line.partition(":")[2].split())
+    return sorted(CRYPTO - features)
+
+
+def machine_option(accel):
+    """QEMU's machine for the accelerator. KVM uses the host's own interrupt
+    controller: a Raspberry Pi 4 (GIC-400) only has GICv2, and KVM cannot
+    emulate a GICv3 on it; HVF, WHPX and TCG keep GICv3."""
+    return "virt,gic-version=host,its=off" if accel == "kvm" else "virt,gic-version=3,its=off"
+
+
+GUEST_MIB = 3072
+"""Android's memory where the computer has room for it."""
+HOST_RESERVE_MIB = 512
+"""Left to the computer itself (its system, QEMU, Connect) on a small one."""
+GUEST_MIN_MIB = 1024
+
+
+def host_memory_mib():
+    """The computer's memory in MiB, or None where the OS does not say (Windows)."""
+    try:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") >> 20
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def guest_memory_mib(host_mib):
+    """Android's memory: GUEST_MIB, or what a small computer (a 2 GB
+    Raspberry Pi) has left after HOST_RESERVE_MIB, in steps of 64 MiB and
+    never under GUEST_MIN_MIB."""
+    if host_mib is None:
+        return GUEST_MIB
+    fits = (host_mib - HOST_RESERVE_MIB) // 64 * 64
+    return max(GUEST_MIN_MIB, min(GUEST_MIB, fits))
+
+
 class LocalMachine:
     def __init__(self, gateway, directory=None):
         self.gateway = gateway
@@ -108,8 +156,9 @@ class LocalMachine:
             ws_port = reservation.getsockname()[1]
         directory = self.directory
         args = [qemu, "-no-user-config", "-nodefaults", "-S",
-                "-machine", "virt,gic-version=3,its=off", "-accel", accel,
-                "-cpu", "cortex-a53" if accel == "tcg" else "host", "-smp", "2", "-m", "3072",
+                "-machine", machine_option(accel), "-accel", accel,
+                "-cpu", "cortex-a53" if accel == "tcg" else "host", "-smp", "2",
+                "-m", str(guest_memory_mib(host_memory_mib())),
                 "-global", "virtio-mmio.force-legacy=false", "-kernel", "base/Image",
                 "-initrd", "base/initrd", "-append", (directory/"base/cmdline").read_text().strip(),
                 "-vnc", f"127.0.0.1:0,to=99,websocket=127.0.0.1:{ws_port},password=on",
@@ -158,6 +207,12 @@ class LocalMachine:
                 finally:
                     new.unlink(missing_ok=True)
             choices = accelerators(await command(qemu, "-accel", "help"))
+            if choices[0] == "kvm":
+                missing = missing_crypto(Path("/proc/cpuinfo").read_text(errors="replace"))
+                if missing:
+                    raise RuntimeError("This computer's CPU lacks the ARMv8 crypto instructions (%s) that Vetro's "
+                                       "Android image needs (a Raspberry Pi 4 has none): it cannot run here."
+                                       % ", ".join(missing))
             for accel in choices:
                 if self.stop_flag.is_set():
                     return

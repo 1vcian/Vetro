@@ -1,14 +1,15 @@
-// The network gateway's HTTP side (ADR 0048, docs/specs/relay.md), shared by
-// the Cloudflare Worker and the Node gateway: Fetch API Request/Response.
+// The network gateway's HTTP side (ADR 0048, docs/specs/relay.md), used by the
+// Node gateway (relay/src/node.mjs): Fetch API Request/Response, so it is
+// unit-tested without a server.
 //
 //   POST /session      a token for an allowed Origin (renewal with { renew })
 //   GET  /lane?token=…&lane=k   WebSocket upgrade (checked here, accepted by
-//                      the platform)
+//                      node.mjs)
 //   GET  /health       { ok, enabled }
 
 import { issue, newSessionId, SESSION_MAX_S, TOKEN_TTL_S, verify } from './token.mjs';
 
-/** Configuration from string variables (Cloudflare `env`, Node options). */
+/** Configuration from string variables (the environment, or node.mjs's `vars`). */
 export function configFrom(vars) {
   return {
     enabled: String(vars.GATEWAY_ENABLED ?? '1') !== '0',

@@ -7,16 +7,14 @@
 // everything goes well.
 //
 //   node web/node/boot.mjs [--wasm FILE] [--kernel DIR] [--expect-steps N]
-//                          [--jit [--jit-threshold N] [--jit-batch N] [--jit-background]]
+//                          [--jit [--jit-threshold N] [--jit-batch N]]
 //                          [--jit-hot-out FILE] [--jit-hot-in FILE]
 //                          [--speed N]
 //                          [--cpus N]
 //
 // With --jit it runs with the system-mode JIT (ADR 0013, modules compiled
 // by V8): instructions and log must be the same as the interpreter's, and the
-// log goes to target/guest-kernel/node-boot-jit.log. --jit-background
-// compiles the modules in a Worker (ADR 0038): still the same instructions
-// and log; the loop then yields to the event loop after every quantum.
+// log goes to target/guest-kernel/node-boot-jit.log.
 // --jit-hot-out writes the JIT's hot region starts at the end (ADR 0063);
 // --jit-hot-in seeds them before the first instruction: still the same
 // instructions and log, only which tier runs them changes.
@@ -57,13 +55,10 @@ const jit = args.includes('--jit');
 const jitThreshold = Number(opt('--jit-threshold', '64'));
 const jitBatch = Number(opt('--jit-batch', '16'));
 const speed = Number(opt('--speed', '1'));
-const background = jit && args.includes('--jit-background');
 /** ADR 0042: guest cores, in turns on this thread (deterministic). */
 const cpus = Number(opt('--cpus', '1'));
 /** ADR 0042: cores 1..n in Workers of their own (threads build). */
 const parallel = args.includes('--parallel');
-/** After each quantum with --jit-background: lets the Worker's modules arrive. */
-const tick = background ? () => new Promise((ok) => setImmediate(ok)) : () => null;
 
 class Fail extends Error {}
 
@@ -79,7 +74,6 @@ async function main() {
   const initrd = readFileSync(join(kernelDir, 'initramfs.cpio.gz'));
   const m = new Machine(exports, { cpus });
   m.loadLinux(image, initrd, CMDLINE);
-  if (background) await engine.startBackground();
   if (jit) m.setJit(jitThreshold, jitBatch);
   // ADR 0063: region starts hot from the first instruction.
   if (jit && opt('--jit-hot-in', null)) m.jitSeed(readFileSync(opt('--jit-hot-in')));
@@ -103,7 +97,6 @@ async function main() {
       if (m.steps >= limit) throw new Fail(`${JSON.stringify(needle)} did not arrive within ${PHASE_BUDGET} instructions`);
       const stop = m.run(QUANTUM);
       pull();
-      await tick();
       if (stop === 'Idle') throw new Fail(`guest idle while waiting for ${JSON.stringify(needle)}`);
       if (stop !== 'Budget') throw new Fail(`${stop} while waiting for ${JSON.stringify(needle)}`);
     }
@@ -128,7 +121,6 @@ async function main() {
   for (;;) {
     stop = m.run(QUANTUM);
     pull();
-    await tick();
     if (stop !== 'Budget' || m.steps >= limit) break;
   }
   if (stop !== 'PowerOff') throw new Fail(`poweroff -f did not turn the machine off: ${stop}`);

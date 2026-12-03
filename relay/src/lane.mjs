@@ -2,8 +2,7 @@
 // the guest's TCP connections and DNS queries carried by one WebSocket, and
 // the real sockets behind them. Platform-free: the socket factory, the DNS
 // resolver, the session ledger and the WebSocket are injected, so the same
-// code runs in the Cloudflare Worker, in the Node gateway and in the unit
-// tests.
+// code runs in the Node gateway (relay/src/node.mjs) and in the unit tests.
 //
 // Safeguards enforced here: the destination policy (ports 80/443, public
 // addresses only, checked after resolution), per-lane connections, the
@@ -30,15 +29,19 @@ function withTimeout(p, ms) {
   return Promise.race([p, new Promise((_, no) => (t = setTimeout(() => no(Object.assign(new Error('timeout'), { code: 'TIMEOUT' })), ms)))]).finally(() => clearTimeout(t));
 }
 
-/** Cloudflare refuses sockets to its own ranges with this kind of message. */
-export const isPlatformError = (e) => e?.code === 'PLATFORM' || /proxy request failed|cannot connect to the specified address|TCP Loop detected/i.test(String(e?.message ?? ''));
+/**
+ * A socket the host itself refused (refusal reason 5, `platform`): a socket
+ * factory signals it with `code: 'PLATFORM'`. `node:net` never does; the
+ * reason stays in the protocol (docs/specs/relay.md).
+ */
+export const isPlatformError = (e) => e?.code === 'PLATFORM';
 
 export class Lane {
   /**
    * - `send(data)`: sends a WebSocket message (Uint8Array or string);
    * - `close(code, reason)`: closes the WebSocket;
    * - `connect({ hostname, port })`: a socket { opened, readable, writable,
-   *   close(), reset?() } (Cloudflare's `connect` shape);
+   *   close(), reset?() } (streams; see `nodeSocket` in node.mjs);
    * - `resolver(query) -> answer`: raw DNS (DoH);
    * - `ledger`: the session's (methods may be async);
    * - `lane`: index; `laneConns`: connections per lane; `limits`: shown in hello.

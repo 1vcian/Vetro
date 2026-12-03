@@ -8,6 +8,9 @@
 # put the gateway behind HTTPS (a reverse proxy, Cloudflare Tunnel) and use
 # ?gateway=https://your-host. GATEWAY_BIND=0.0.0.0 exposes the port beyond
 # this computer; ALLOWED_ORIGINS lists the pages allowed to use it.
+# Kill switch: GATEWAY_ENABLED=0 in .env, then `docker compose up -d` again
+# (every session, lane, connection and DNS query refused; /health still
+# answers, with enabled: false). `docker compose down` stops it altogether.
 services:
   gateway:
     build: .
@@ -15,6 +18,7 @@ services:
     environment:
       TOKEN_SECRET: ${TOKEN_SECRET:?set TOKEN_SECRET in relay/.env (openssl rand -hex 32)}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-https://1vcian.me}
+      GATEWAY_ENABLED: ${GATEWAY_ENABLED:-1}
     ports:
       - ${GATEWAY_BIND:-127.0.0.1}:${GATEWAY_PORT:-8787}:8787
     read_only: true

@@ -1,7 +1,8 @@
 # ADR 0063 — The JIT's compilation cost on the user's path in Chrome
 
 - Status: accepted (M10, 2026-12-01). Background compilation (ADR 0038)
-  re-measured in Chrome: no gain beyond the spread, stays behind `?jitbg=1`.
+  re-measured in Chrome: no gain beyond the spread; removed on 2026-12-02
+  (`?jitbg=1` and its code).
   The JIT's hot region starts kept next to a saved snapshot and seeded at
   restore: taken, on by default (`?jithot=0` turns it off). Wasm code
   caching for the JIT's modules: not available in Chrome for modules a page
@@ -143,7 +144,10 @@ already cover with thresholds of 0, 1 and 2 (translated at the first entry).
 - vetro-wasm ABI 20 (`vetro_jit_hot`, `vetro_jit_seed`), `docs/specs/wasm.md`;
   `SysJit::hot_starts`/`seed_hot` and `SysJitDyn`, `docs/specs/jit.md`.
 - OPFS: `vetro-snapshots/<key>.jit` next to each saved snapshot.
-- `?jithot=0` turns the hint off (measurements); `?jitbg=1` unchanged.
+- `?jithot=0` turns the hint off (measurements). `?jitbg=1` was kept at
+  first; on 2026-12-02 background compilation was deleted (its Worker,
+  `Engine::ready` and the import `vetro_jit.ready`, vetro-wasm ABI 21): two
+  Chrome measurements without gain did not pay for its code.
 
 ## What remains
 - The first visit: a hint published with the prebuilt snapshot (made by

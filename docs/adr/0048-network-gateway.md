@@ -1,10 +1,15 @@
 # ADR 0048 — Network gateway: real internet for the guest, with safeguards
 
-- Status: accepted (M7, 2026-10-02). Builds on ADR 0007 (network stack),
+- Status: accepted (M7, 2026-10-02); superseded in part by ADR 0065. Builds on ADR 0007 (network stack),
   ADR 0016 (network analysis), ADR 0019 (record & replay: every host input
   goes through `Machine::input`) and ADR 0029 (TLS hooks).
 - Number: drafted as 0046 on its branch; 0048 since the merge into main
   (2026-11-15), where 0046 is deferred snapshots and 0047 the gfxstream default.
+- **Superseded in part** by ADR 0065 (2026-12-02): the Cloudflare Worker form
+  (`relay/src/worker.mjs`, `wrangler.toml`, `deploy.sh`, `kill.sh`, the
+  Durable Object ledger) is removed; the gateway is the Node one (also as a
+  Docker container) and Vetro Connect (ADR 0050). The protocol, safeguards
+  and HTTP surface below stay. The text below is kept as decided.
 
 ## Context
 Until now the guest's traffic ended in the sinkhole (`vetro-net`): DNS

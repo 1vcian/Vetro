@@ -98,7 +98,9 @@ use display::WebDisplay;
 /// 19: the guest CPU speed (ADR 0051): `vetro_speed`, `vetro_speed_set`.
 /// 20: the JIT's hot region starts (ADR 0063): `vetro_jit_hot`,
 /// `vetro_jit_seed`.
-pub const ABI_VERSION: u32 = 20;
+/// 21: import `vetro_jit.ready` removed (background JIT compilation deleted,
+/// ADR 0038 and 0063).
+pub const ABI_VERSION: u32 = 21;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;

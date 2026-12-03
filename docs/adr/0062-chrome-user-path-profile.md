@@ -1,6 +1,6 @@
 # ADR 0062 — Where the time goes in Chrome on the user's path
 
-- Status: accepted as a record (M10, 2026-12-01). The profile is the
+- Status: record (M10, 2026-12-01). The profile is the
   result; the one change tried for it (a warm-up Worker) was measured and is
   not taken: its code is in the history (e8e445a, reverted by 3a57ae2).
   Follows ADR 0038 (background JIT compilation), 0057, 0059, 0060 and 0061
