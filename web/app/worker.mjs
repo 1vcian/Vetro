@@ -412,7 +412,7 @@ async function pauseCores() {
  * WebGL context, by core 0 (ADR 0069): the other cores leave it to it.
  */
 async function resumeCores() {
-  if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module) return;
+  if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module || cfg.cpuTurns) return;
   if (m.rrStatus?.().state === 'Recording') return;
   try {
     const n = await m.startParallel({ jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null });

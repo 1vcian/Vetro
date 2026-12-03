@@ -966,12 +966,19 @@ export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
 function chosenCpus() {
   const v = form.elements.cpus.value;
   const n = v === 'auto' ? autoCpus() : Number(v) || 1;
-  if (n > 1 && !isolated()) {
+  if (n > 1 && !isolated() && !cpuTurns()) {
     setStatus(`${n} cores need cross-origin isolation (reload with ?cpus=${v}): starting with one`);
     return 1;
   }
   return n;
 }
+
+/**
+ * Measurements only (`?cputurns=1`): a machine of several cores kept in turns
+ * on one thread with the build without threads, as a page without
+ * cross-origin isolation would run it, even where the page is isolated.
+ */
+const cpuTurns = () => q.get('cputurns') === '1';
 
 /** The graphics mode asked for by the address, or the default. */
 function gpuMode() {
@@ -993,8 +1000,9 @@ async function start() {
   const config = {
     // ADR 0042: the threads build (shared memory) for parallel cores or when
     // asked for (`?threads=1`); it needs cross-origin isolation.
-    wasmUrl: new URL(isolated() && (cpus > 1 || q.get('threads') === '1') ? '../wasm/vetro_wasm_threads.wasm' : '../wasm/vetro_wasm.wasm', location.href).href,
+    wasmUrl: new URL(isolated() && !cpuTurns() && (cpus > 1 || q.get('threads') === '1') ? '../wasm/vetro_wasm_threads.wasm' : '../wasm/vetro_wasm.wasm', location.href).href,
     cpus,
+    cpuTurns: cpuTurns(),
     kernel,
     initrd: source('initrdUrl', 'initrdFile'),
     disks: disk ? [{ ...disk, blockSize: Number(el.blockKiB.value) << 10, readOnly: false }] : [],

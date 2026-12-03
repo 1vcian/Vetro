@@ -53,6 +53,10 @@
 //   --cpus=N        guest cores (ADR 0042; default 1), in parallel in the page
 //                   (`cpus=N`: cross-origin isolation through the app's
 //                   service worker); the snapshot's key changes with N
+//   --cputurns      with --cpus=N: the cores in turns on one thread (`cputurns=1`,
+//                   as on a page without cross-origin isolation); measurements
+//   --measure-only  stops after the home screen (and --probe): no compaction,
+//                   no saved snapshot, nothing written (measurements)
 //   --probe         after adb: Settings opened (`am start -W`), then the frames
 //                   presented and the screen's colors over 20 s, and Home
 //                   (the accelerated graphics still drawing, e.g. with the
@@ -95,6 +99,8 @@ const compact = !flag('no-compact');
 const cpus = String(Number(arg('cpus', 1)));
 const keepProfile = arg('chrome-profile', null);
 const probe = flag('probe');
+const cputurns = flag('cputurns');
+const measureOnly = flag('measure-only');
 const appArg = arg('app', null);
 const appSettleMs = Number(arg('app-settle', 60)) * 1000;
 /** The catalog apps in the order they are opened (the last one in front). */
@@ -124,6 +130,7 @@ const query = new URLSearchParams({ os: 'android', cold: '1', cpus, profile: pro
 // Always explicit: the app's default is webgl since ADR 0047, so leaving the
 // parameter out for swiftshader made a webgl snapshot.
 query.set('gpu', gpu);
+if (cputurns) query.set('cputurns', '1');
 const url = site ? new URL(`app/?${query}`, site).href : `${srv.url}/app/?${query}`;
 log(`page ${url}`);
 const chrome = findChrome();
@@ -163,9 +170,9 @@ try {
   measures.home = { wallSecs: (Date.now() - t0) / 1000, snapshot: first };
   log(`home screen snapshot (${first.why}, ${(first.size / 2 ** 20).toFixed(0)} MiB) after ${measures.home.wallSecs.toFixed(0)} s`);
   // The cores in parallel and the frames drawn (ADR 0069: with gpu=webgl too).
-  const run = await ev('({ parallel: window.vetroState.stats?.parallelCores ?? null, steps: window.vetroState.stats?.steps ?? null, home: window.vetroAndroid?.state().home ?? null, gl: window.vetroState.gpu?.stats ?? null })');
+  const run = await ev('({ parallel: window.vetroState.stats?.parallelCores ?? null, steps: window.vetroState.stats?.steps ?? null, guestSecs: window.vetroState.stats?.guestSecs ?? null, jitCompileMs: window.vetroState.stats?.jitHost?.compileMs ?? null, jitModules: window.vetroState.stats?.jit?.modules ?? null, home: window.vetroAndroid?.state().home ?? null, gl: window.vetroState.gpu?.stats ?? null })');
   measures.home.run = run;
-  log(`cores in parallel: ${run.parallel}, steps ${run.steps}, home ${JSON.stringify(run.home)}, gl ${JSON.stringify(run.gl)}`);
+  log(`cores in parallel: ${run.parallel}, steps ${run.steps}, guest ${run.guestSecs?.toFixed(0)} s, JIT compile (this thread) ${run.jitCompileMs === null ? '?' : (run.jitCompileMs / 1000).toFixed(0)} s, modules ${run.jitModules}, home ${JSON.stringify(run.home)}, gl ${JSON.stringify(run.gl)}`);
   await until('adb', "window.vetroAndroid.state().adb.state === 'ready'", 2000);
   if (probe) {
     // Distinct colors on a 16x16 grid of the page's screen canvas.
@@ -195,158 +202,162 @@ try {
     log(`probe: home ${c0} colors; Settings in ${ms} ms (${out}); 20 s later ${c1} colors, presents +${(g1?.presents ?? 0) - (g0?.presents ?? 0)}, gl ${JSON.stringify(g1)}, cores in parallel ${measures.probe.parallel}`);
     await sh('input keyevent KEYCODE_HOME');
   }
-  if (settleMs) {
-    const ts = Date.now();
-    for (;;) {
-      const out = await sh('cat /proc/loadavg; top -b -n 1 -m 6 | tail -n 6');
-      const load = Number(out.split(' ')[0]);
-      (measures.settle ??= []).push({ wallSecs: (Date.now() - t0) / 1000, load });
-      log(`settling: load ${load}: ${out.split('\n').slice(1).map((l) => l.trim().split(/\s+/).slice(-1)[0]).filter(Boolean).join(' ')}`);
-      if (load < settleLoad || Date.now() - ts > settleMs) break;
-      await sleep(30_000);
-    }
-  }
-  if (warm) {
-    const tw = Date.now();
-    const { width, height } = await ev('({ width: document.getElementById("screen").width, height: document.getElementById("screen").height })');
-    for (const c of ANDROID_WARMUP(width, height)) log(`warm-up: ${c}: ${(await sh(c)).trim().split('\n').slice(-1)[0] ?? ''}`);
-    measures.warmup = { ms: Date.now() - tw };
-  }
-  let target = null;
-  /** The packages of the apps opened before the front one (a shared snapshot). */
-  const behind = [];
-  if (appId || apkArg) {
-    const ta = Date.now();
-    if (appId) {
-      const cat = await until('the app catalog', '(() => { const c = window.vetroCatalog?.state(); return c && (c.loaded || c.error) ? c : null; })()', 2000);
-      if (!cat.loaded) throw new Error(`the app catalog did not load: ${cat.error}`);
-      for (const one of appIds) {
-        const entry = cat.apps.find((a) => a.id === one);
-        if (!entry) throw new Error(`no app ${one} in the catalog for this image`);
-        const state = await ev(`window.vetroCatalog.install(${JSON.stringify(one)})`);
-        if (state.phase !== 'installed') throw new Error(`${one} not installed: ${state.error}`);
-        if (one === appId) target = { package: entry.package };
-        else behind.push(entry.package);
+  if (measureOnly) {
+    log(`measure-only: done (${JSON.stringify(measures)})`);
+  } else {
+    if (settleMs) {
+      const ts = Date.now();
+      for (;;) {
+        const out = await sh('cat /proc/loadavg; top -b -n 1 -m 6 | tail -n 6');
+        const load = Number(out.split(' ')[0]);
+        (measures.settle ??= []).push({ wallSecs: (Date.now() - t0) / 1000, load });
+        log(`settling: load ${load}: ${out.split('\n').slice(1).map((l) => l.trim().split(/\s+/).slice(-1)[0]).filter(Boolean).join(' ')}`);
+        if (load < settleLoad || Date.now() - ts > settleMs) break;
+        await sleep(30_000);
       }
-    } else {
-      const bytes = /^https:\/\//.test(apkArg) ? Buffer.from(await (await fetch(apkArg)).arrayBuffer()) : readFileSync(apkArg);
-      // Into the page in pieces (the protocol's messages stay small).
-      await ev('window.__apk = []');
-      for (let at = 0; at < bytes.length; at += 4 << 20) {
-        await ev(`window.__apk.push(Uint8Array.from(atob(${JSON.stringify(bytes.subarray(at, at + (4 << 20)).toString('base64'))}), (c) => c.charCodeAt(0)))`);
-      }
-      const r = await ev(`(async () => {
-        const parts = window.__apk; delete window.__apk;
-        const b = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-        let o = 0; for (const p of parts) { b.set(p, o); o += p.length; }
-        await window.vetroAndroid.install(b, 'app.apk');
-        const e = window.vetroAndroid.state().installs.at(-1);
-        return { package: e?.info?.package ?? null, error: e?.error ?? null };
-      })()`);
-      if (!r.package) throw new Error(`the APK was not installed: ${r.error}`);
-      target = { package: r.package };
     }
-    measures.app = { id: appId, apk: apkArg ? basename(apkArg) : null, package: target.package, installMs: Date.now() - ta, appOnly, ...(behind.length ? { ids: appIds, behind } : {}) };
-    log(`app${behind.length ? 's' : ''} ${[...behind, target.package].join(', ')} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
-    await sh('input keyevent KEYCODE_HOME');
-  }
-  if (appOnly) {
-    const listed = await sh('cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER');
-    const others = [...new Set([...listed.matchAll(/^\s+([\w.]+)\//gm)].map((m) => m[1]))].filter((p) => p !== target.package && !APP_ONLY_KEEP.includes(p));
-    for (const p of others) log(`disabled ${p}: ${(await sh(`pm disable-user --user 0 ${p}`)).trim()}`);
-    await sh('am force-stop com.android.settings; am kill-all');
-    measures.app.disabled = others;
-  }
-  if (compact) {
-    const tc = Date.now();
-    const out = (await sh(ANDROID_COMPACT)).trim();
-    measures.compaction = { ms: Date.now() - tc, output: out };
-    log(`compaction in ${((Date.now() - tc) / 1000).toFixed(0)} s: ${out.split('\n').join(' | ')}`);
-  }
-  if (target) {
-    // After the compaction: filling the free memory could stop the app.
-    const ta = Date.now();
-    // A shared snapshot opens the others first: they stay in Recents, the
-    // last one opened in front.
-    for (const pkg of [...behind, target.package]) {
-      const component = (await sh(`cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${pkg}`)).trim().split('\n').pop();
-      if (!/^[\w.]+\/[\w.$]+$/.test(component)) throw new Error(`no launcher activity for ${pkg}: ${component}`);
-      log(`opening ${component}: ${(await sh(`${openAppCommand(component)} | tail -n 2`)).trim().split('\n').join(' | ')}`);
-      await sleep(appSettleMs);
+    if (warm) {
+      const tw = Date.now();
+      const { width, height } = await ev('({ width: document.getElementById("screen").width, height: document.getElementById("screen").height })');
+      for (const c of ANDROID_WARMUP(width, height)) log(`warm-up: ${c}: ${(await sh(c)).trim().split('\n').slice(-1)[0] ?? ''}`);
+      measures.warmup = { ms: Date.now() - tw };
+    }
+    let target = null;
+    /** The packages of the apps opened before the front one (a shared snapshot). */
+    const behind = [];
+    if (appId || apkArg) {
+      const ta = Date.now();
+      if (appId) {
+        const cat = await until('the app catalog', '(() => { const c = window.vetroCatalog?.state(); return c && (c.loaded || c.error) ? c : null; })()', 2000);
+        if (!cat.loaded) throw new Error(`the app catalog did not load: ${cat.error}`);
+        for (const one of appIds) {
+          const entry = cat.apps.find((a) => a.id === one);
+          if (!entry) throw new Error(`no app ${one} in the catalog for this image`);
+          const state = await ev(`window.vetroCatalog.install(${JSON.stringify(one)})`);
+          if (state.phase !== 'installed') throw new Error(`${one} not installed: ${state.error}`);
+          if (one === appId) target = { package: entry.package };
+          else behind.push(entry.package);
+        }
+      } else {
+        const bytes = /^https:\/\//.test(apkArg) ? Buffer.from(await (await fetch(apkArg)).arrayBuffer()) : readFileSync(apkArg);
+        // Into the page in pieces (the protocol's messages stay small).
+        await ev('window.__apk = []');
+        for (let at = 0; at < bytes.length; at += 4 << 20) {
+          await ev(`window.__apk.push(Uint8Array.from(atob(${JSON.stringify(bytes.subarray(at, at + (4 << 20)).toString('base64'))}), (c) => c.charCodeAt(0)))`);
+        }
+        const r = await ev(`(async () => {
+          const parts = window.__apk; delete window.__apk;
+          const b = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+          let o = 0; for (const p of parts) { b.set(p, o); o += p.length; }
+          await window.vetroAndroid.install(b, 'app.apk');
+          const e = window.vetroAndroid.state().installs.at(-1);
+          return { package: e?.info?.package ?? null, error: e?.error ?? null };
+        })()`);
+        if (!r.package) throw new Error(`the APK was not installed: ${r.error}`);
+        target = { package: r.package };
+      }
+      measures.app = { id: appId, apk: apkArg ? basename(apkArg) : null, package: target.package, installMs: Date.now() - ta, appOnly, ...(behind.length ? { ids: appIds, behind } : {}) };
+      log(`app${behind.length ? 's' : ''} ${[...behind, target.package].join(', ')} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
+      await sh('input keyevent KEYCODE_HOME');
     }
     if (appOnly) {
-      const task = /Task\{\w+ #(\d+) type=standard A=\d+:([\w.]+)/.exec(await sh(`dumpsys activity activities | grep -m1 'type=standard A=.*:${target.package}'`));
-      if (!task) throw new Error(`no task for ${target.package}`);
-      await sh(`am task lock ${task[1]}`);
-      await sleep(5000);
-      const mode = (await sh('dumpsys activity activities | grep mLockTaskModeState')).trim();
-      if (!mode.includes('PINNED')) throw new Error(`${target.package} not pinned: ${mode}`);
-      log(`pinned task ${task[1]}: ${mode}`);
-      // The pinning toast goes away before the snapshot.
-      await sleep(10_000);
+      const listed = await sh('cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER');
+      const others = [...new Set([...listed.matchAll(/^\s+([\w.]+)\//gm)].map((m) => m[1]))].filter((p) => p !== target.package && !APP_ONLY_KEEP.includes(p));
+      for (const p of others) log(`disabled ${p}: ${(await sh(`pm disable-user --user 0 ${p}`)).trim()}`);
+      await sh('am force-stop com.android.settings; am kill-all');
+      measures.app.disabled = others;
     }
-    const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
-    if (!focus.includes(target.package)) throw new Error(`${target.package} is not in the foreground: ${focus}`);
-    // The ones behind must still run (in Recents, a process alive): brought
-    // to the front on the page, not started again.
-    for (const pkg of behind) {
-      const task = (await sh(`dumpsys activity activities | grep -m1 'type=standard A=.*:${pkg}'`)).trim();
-      const pid = (await sh(`pidof ${pkg}`)).trim();
-      if (!task || !pid) throw new Error(`${pkg} is not running behind ${target.package} (task: ${task || 'none'}, pid: ${pid || 'none'})`);
-      log(`behind: ${pkg} (pid ${pid})`);
+    if (compact) {
+      const tc = Date.now();
+      const out = (await sh(ANDROID_COMPACT)).trim();
+      measures.compaction = { ms: Date.now() - tc, output: out };
+      log(`compaction in ${((Date.now() - tc) / 1000).toFixed(0)} s: ${out.split('\n').join(' | ')}`);
     }
-    Object.assign(measures.app, { openMs: Date.now() - ta, focus });
-    log(`app open: ${focus}`);
-  }
-  const n = await ev('window.vetroState.snapshots.length');
-  await ev("document.getElementById('save').click()");
-  await until('the requested snapshot', `window.vetroState.snapshots.length > ${n}`, 2000);
-  const saved = await ev(`window.vetroState.snapshots[${n}]`);
-  measures.saveMs = saved.saveMs;
-  log(`snapshot saved (${(saved.size / 2 ** 20).toFixed(0)} MiB, ${(saved.saveMs / 1000).toFixed(1)} s)`);
-  await sleep(2000);
+    if (target) {
+      // After the compaction: filling the free memory could stop the app.
+      const ta = Date.now();
+      // A shared snapshot opens the others first: they stay in Recents, the
+      // last one opened in front.
+      for (const pkg of [...behind, target.package]) {
+        const component = (await sh(`cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${pkg}`)).trim().split('\n').pop();
+        if (!/^[\w.]+\/[\w.$]+$/.test(component)) throw new Error(`no launcher activity for ${pkg}: ${component}`);
+        log(`opening ${component}: ${(await sh(`${openAppCommand(component)} | tail -n 2`)).trim().split('\n').join(' | ')}`);
+        await sleep(appSettleMs);
+      }
+      if (appOnly) {
+        const task = /Task\{\w+ #(\d+) type=standard A=\d+:([\w.]+)/.exec(await sh(`dumpsys activity activities | grep -m1 'type=standard A=.*:${target.package}'`));
+        if (!task) throw new Error(`no task for ${target.package}`);
+        await sh(`am task lock ${task[1]}`);
+        await sleep(5000);
+        const mode = (await sh('dumpsys activity activities | grep mLockTaskModeState')).trim();
+        if (!mode.includes('PINNED')) throw new Error(`${target.package} not pinned: ${mode}`);
+        log(`pinned task ${task[1]}: ${mode}`);
+        // The pinning toast goes away before the snapshot.
+        await sleep(10_000);
+      }
+      const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+      if (!focus.includes(target.package)) throw new Error(`${target.package} is not in the foreground: ${focus}`);
+      // The ones behind must still run (in Recents, a process alive): brought
+      // to the front on the page, not started again.
+      for (const pkg of behind) {
+        const task = (await sh(`dumpsys activity activities | grep -m1 'type=standard A=.*:${pkg}'`)).trim();
+        const pid = (await sh(`pidof ${pkg}`)).trim();
+        if (!task || !pid) throw new Error(`${pkg} is not running behind ${target.package} (task: ${task || 'none'}, pid: ${pid || 'none'})`);
+        log(`behind: ${pkg} (pid ${pid})`);
+      }
+      Object.assign(measures.app, { openMs: Date.now() - ta, focus });
+      log(`app open: ${focus}`);
+    }
+    const n = await ev('window.vetroState.snapshots.length');
+    await ev("document.getElementById('save').click()");
+    await until('the requested snapshot', `window.vetroState.snapshots.length > ${n}`, 2000);
+    const saved = await ev(`window.vetroState.snapshots[${n}]`);
+    measures.saveMs = saved.saveMs;
+    log(`snapshot saved (${(saved.size / 2 ** 20).toFixed(0)} MiB, ${(saved.saveMs / 1000).toFixed(1)} s)`);
+    await sleep(2000);
 
-  // The snapshot out of OPFS: <key>.json (the app's metadata) and <key>.snap.
-  const files = await ev(`(async () => {
-    const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
-    const out = [];
-    for await (const [name, h] of d.entries()) if (name.endsWith('.json')) out.push({ name, text: await (await h.getFile()).text() });
-    return out;
-  })()`);
-  if (files.length !== 1) throw new Error(`OPFS has ${files.length} snapshots, expected 1: ${files.map((f) => f.name).join(', ')}`);
-  const key = files[0].name.replace(/\.json$/, '');
-  const appMeta = JSON.parse(files[0].text);
-  const size = appMeta.size;
-  log(`key ${key}, ${size} bytes`);
-  mkdirSync(outDir, { recursive: true });
-  const parts = [];
-  const STEP = 8 << 20;
-  for (let at = 0; at < size; at += STEP) {
-    const b64 = await ev(`(async () => {
+    // The snapshot out of OPFS: <key>.json (the app's metadata) and <key>.snap.
+    const files = await ev(`(async () => {
       const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
-      const f = await (await d.getFileHandle('${key}.snap')).getFile();
-      const b = new Uint8Array(await f.slice(${at}, ${Math.min(size, at + STEP)}).arrayBuffer());
-      let s = '';
-      for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
-      return btoa(s);
+      const out = [];
+      for await (const [name, h] of d.entries()) if (name.endsWith('.json')) out.push({ name, text: await (await h.getFile()).text() });
+      return out;
     })()`);
-    parts.push(Buffer.from(b64, 'base64'));
+    if (files.length !== 1) throw new Error(`OPFS has ${files.length} snapshots, expected 1: ${files.map((f) => f.name).join(', ')}`);
+    const key = files[0].name.replace(/\.json$/, '');
+    const appMeta = JSON.parse(files[0].text);
+    const size = appMeta.size;
+    log(`key ${key}, ${size} bytes`);
+    mkdirSync(outDir, { recursive: true });
+    const parts = [];
+    const STEP = 8 << 20;
+    for (let at = 0; at < size; at += STEP) {
+      const b64 = await ev(`(async () => {
+        const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
+        const f = await (await d.getFileHandle('${key}.snap')).getFile();
+        const b = new Uint8Array(await f.slice(${at}, ${Math.min(size, at + STEP)}).arrayBuffer());
+        let s = '';
+        for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+        return btoa(s);
+      })()`);
+      parts.push(Buffer.from(b64, 'base64'));
+    }
+    const bytes = Buffer.concat(parts);
+    if (bytes.length !== size) throw new Error(`read ${bytes.length} bytes of ${size}`);
+    writeFileSync(join(outDir, `${key}.snap`), bytes);
+    const chunks = [];
+    for (let at = 0; at < size; at += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(bytes.subarray(at, Math.min(size, at + PREBUILT_CHUNK))).digest('hex'));
+    const { size: _s, ...rest } = appMeta;
+    const meta = { ...rest, why: target ? `prebuilt (${behind.length ? appIds.join(', ') : appId ?? target.package} open${appOnly ? ', only app' : ''})` : 'prebuilt (home screen)', prebuilt: true,
+      ...(appId ? { app: appId } : {}), ...(behind.length ? { apps: appIds } : {}), ...(target ? { package: target.package, appOnly } : {}) };
+    // The key's parts as the page computed them (androidKeyParts, in the Worker).
+    const keyParts = await ev('window.vetroState.snapshotKey ?? null');
+    const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };
+    writeFileSync(join(outDir, `${key}.json`), `${JSON.stringify(info, null, 1)}\n`);
+    const shot = await ev("document.getElementById('screen').toDataURL('image/png')");
+    writeFileSync(join(outDir, `${key}.png`), Buffer.from(shot.split(',')[1], 'base64'));
+    log(`written ${join(outDir, `${key}.snap`)} and .json (sha256 ${info.sha256.slice(0, 12)}…)`);
   }
-  const bytes = Buffer.concat(parts);
-  if (bytes.length !== size) throw new Error(`read ${bytes.length} bytes of ${size}`);
-  writeFileSync(join(outDir, `${key}.snap`), bytes);
-  const chunks = [];
-  for (let at = 0; at < size; at += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(bytes.subarray(at, Math.min(size, at + PREBUILT_CHUNK))).digest('hex'));
-  const { size: _s, ...rest } = appMeta;
-  const meta = { ...rest, why: target ? `prebuilt (${behind.length ? appIds.join(', ') : appId ?? target.package} open${appOnly ? ', only app' : ''})` : 'prebuilt (home screen)', prebuilt: true,
-    ...(appId ? { app: appId } : {}), ...(behind.length ? { apps: appIds } : {}), ...(target ? { package: target.package, appOnly } : {}) };
-  // The key's parts as the page computed them (androidKeyParts, in the Worker).
-  const keyParts = await ev('window.vetroState.snapshotKey ?? null');
-  const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };
-  writeFileSync(join(outDir, `${key}.json`), `${JSON.stringify(info, null, 1)}\n`);
-  const shot = await ev("document.getElementById('screen').toDataURL('image/png')");
-  writeFileSync(join(outDir, `${key}.png`), Buffer.from(shot.split(',')[1], 'base64'));
-  log(`written ${join(outDir, `${key}.snap`)} and .json (sha256 ${info.sha256.slice(0, 12)}…)`);
 } finally {
   // closeChrome deletes the profile it is given: not the one to keep.
   await closeChrome(proc, cdp, keepProfile ? mkdtempSync(join(tmpdir(), 'vetro-prebuilt-keep-')) : profileDir);

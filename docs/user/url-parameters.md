@@ -47,5 +47,6 @@ and the ADRs named). They are not meant for normal use and may be removed.
 | `speed=<n>` | A fixed guest CPU speed (1 = the reference 100 MHz) instead of the automatic one (ADR 0051). |
 | `jitthreshold=<n>`, `jitbatch=<n>`, `jitbudget=<MiB>` | When a block is compiled, blocks per module, memory for compiled code (ADR 0041). |
 | `jitprofile=1`, `jitcount=1` | Extra counters in the page's statistics (ADR 0049). |
+| `cputurns=1` | With `cpus=<n>` above 1: the cores in turns on one thread with the engine without threads, as on a page that is not cross-origin isolated (ADR 0042). |
 | `jithot=0` | Turns off the saved hot-code hint (ADR 0063). |
 | `installdexopt=guest`, `installdexopt=<filter>` | ART's compiler filter for app installs: the guest's own default, or another filter, instead of skipping dex2oat (ADR 0067). |

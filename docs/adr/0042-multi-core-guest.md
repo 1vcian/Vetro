@@ -171,3 +171,46 @@ therefore needs a host thread for itself and about one more for V8:
 `autoCpus` gives half the logical cores, at most four. Sharing the JIT's
 compiled code between the cores (one translation, instantiated per Worker)
 is the next lever, not done.
+
+## Amendment (2026-12-03): the core count in Chrome, and cores in turns
+
+Measured on the build VM (8 host threads, 64 GB, no GPU: Chrome 154 headless
+with WebGL2 on SwiftShader), image fc198d7, `gpu=webgl`, the JIT code shared
+by the cores (ADR 0068) and the GPU on core 0's thread (ADR 0069); runs one
+at a time, variants interleaved (`tools/aosp/prebuilt-chrome.mjs --probe`).
+Cold boot, wall seconds from the page's start to the home screen detected:
+
+| | 1 core | 2 cores in parallel | 4 cores in parallel | 2 cores in turns (`cputurns=1`) |
+|---|---|---|---|---|
+| to the home screen (s) | 1709, 1679 | 1097, 1003, 993 | 800, 816 | 1504, 1432 |
+| guest seconds at the home screen | 463, 466 | 245, 241, 239 | 186, 183 | 248, 245 |
+| Settings, `am start -W` TotalTime right after (s) | 15.2, 18.8 | 5.7, 6.9, 6.8 | 6.9, 4.7 | 5.5, 6.0 |
+
+On this host 4 cores reach the home screen 2.1 times sooner than 1 and 1.28
+times sooner than 2: with the JIT's code shared, four cores no longer lose
+to two (the 4-thread runners of the first amendment did). `autoCpus` (half
+the logical cores, at most four) stands.
+
+Cores in turns (one thread, the build without threads: what a page without
+cross-origin isolation, or a recording, runs) boot 13% sooner than one core
+(Android's boot has parallel work and two guest cores schedule it better),
+but after a restore each guest core gets half of one thread. The same user
+path (`tools/aosp/live-path.mjs`: taps, the app drawer, Settings, a catalog
+app installed and opened, Home), Settings stopped and Home pressed first so
+both start alike, two runs each:
+
+| from a snapshot of | 1 core | 2 cores in turns |
+|---|---|---|
+| guest seconds per wall second over the path | 0.33, 0.32 | 0.14, 0.14 |
+| MIPS over the path | 33.0, 32.3 | 27.9, 27.0 |
+| catalog app installed (s) | 37.6, 37.7 | 58.8, 71.8 |
+| catalog app opened (s) | 21.7, 20.7 | 41.7, 43.3 |
+| Settings from `am start` (s) | 71.6, 72.2 | 128.3, 41.2 |
+| path length (wall s) | 571, 591 | 856, 816 |
+
+So a two-core snapshot run in turns is about half as fast for what a user
+does after the restore. Pages that cannot run the cores in parallel keep
+starting one core (`chosenCpus` unchanged) and need one-core snapshots;
+two-core snapshots are an addition for isolated pages, not a replacement.
+`?cputurns=1` (measurements only, `docs/user/url-parameters.md`) keeps a
+machine of several cores in turns on an isolated page.
