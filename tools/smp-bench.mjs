@@ -61,7 +61,6 @@ const t0 = performance.now();
 let at = until(PROMPT, 0);
 const variant = `${cpus} core${cpus > 1 ? 's' : ''} ${cpus > 1 ? (parallel ? 'parallel' : 'turns') : ''} ${jit ? 'JIT' : 'interpreter'}`.replace(/ +/g, ' ');
 console.log(`${variant}: boot to the prompt ${((performance.now() - t0) / 1000).toFixed(2)} s, ${m.steps} instructions`);
-at = until(PROMPT, at - 1); // settle
 
 /** Runs `k` copies of `cmd` at once; { s, steps }. */
 function timed(cmd, k) {
