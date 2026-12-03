@@ -281,8 +281,13 @@ fn counter(steps: u64) -> u64 {
     steps / 8 * 5 + steps % 8 * 5 / 8
 }
 
-/// First instruction count at which CNTPCT is at least `c`.
+/// First instruction count at which CNTPCT is at least `c`; `u64::MAX` if
+/// there is none (a deadline the guest set beyond the counter of `u64::MAX`
+/// steps: `c / 5 * 8` overflowed there, and the loop below never ended).
 fn steps_for(c: u64) -> u64 {
+    if c > counter(u64::MAX) {
+        return u64::MAX;
+    }
     let mut s = c / 5 * 8;
     while counter(s) < c {
         s += 1;
@@ -1905,12 +1910,48 @@ mod tests {
     }
 
     #[test]
-    fn orologio_a_62_5_mhz() {
+    fn counter_at_62_5_mhz() {
         assert_eq!(counter(8), 5);
         assert_eq!(counter(100_000_000), 62_500_000);
-        for c in [0, 1, 4, 5, 6, 999, 62_500_000] {
+        let top = counter(u64::MAX);
+        for c in [0, 1, 4, 5, 6, 999, 62_500_000, top - 1, top] {
             let s = steps_for(c);
             assert!(counter(s) >= c && (s == 0 || counter(s - 1) < c), "c = {c}");
         }
+        // Beyond the counter of u64::MAX steps there is no such count.
+        // Red before the clamp: `c / 5 * 8` overflowed (a panic in debug, a
+        // loop without end in release).
+        for c in [top + 1, 0xf000_0000_0000_0000, u64::MAX] {
+            assert_eq!(steps_for(c), u64::MAX, "c = {c:#x}");
+        }
+    }
+
+    /// A guest that arms its timer with a deadline near the end of the
+    /// counter (any value of CNTP_CVAL_EL0 is valid) is just never woken by
+    /// it: its WFI waits to the end of every quantum. Red without the clamp in `steps_for`: a
+    /// panic in debug, the host's thread stuck forever in release.
+    #[test]
+    fn a_timer_deadline_at_the_end_of_the_counter() {
+        // From tools/a64asm.sh.
+        let code = [
+            0xd2fe0000u32, // mov x0, #0xf000000000000000
+            0xd51be240,    // msr CNTP_CVAL_EL0, x0
+            0xd2800020,    // mov x0, #0x1
+            0xd51be220,    // msr CNTP_CTL_EL0, x0
+            0xd503207f,    // wfi
+            0x17ffffff,    // b .-4
+        ];
+        let mut m = Machine::new(&MachineConfig { ram_size: 1 << 20, ..MachineConfig::default() });
+        {
+            let b = m.board.borrow_mut();
+            for (i, w) in code.iter().enumerate() {
+                assert!(b.ram.write(map::RAM_BASE + 4 * i as u64, &w.to_le_bytes()));
+            }
+        }
+        m.cpu.pc = map::RAM_BASE;
+        for _ in 0..4 {
+            assert_eq!(m.run(10_000), Stop::Budget);
+        }
+        assert_eq!(m.steps, 40_000);
     }
 }

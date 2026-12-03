@@ -447,10 +447,12 @@ constants `TIMELINE_INPUT`, `TIMELINE_EFFECT`, `RR_STATE`, `REPLAY_START`;
 | `vetro_parallel_request_stop` | `(vm)` | asks the cores to stop: their `vetro_core_run` returns soon |
 | `vetro_parallel_stop` | `(vm)` | once every Worker has finished: the cores back in turns (deterministic, savable) |
 | `vetro_parallel_active` | `(vm) -> u32` | 1 while the cores run in parallel |
+| `vetro_parallel_lost` | `(vm) -> u32` | the core whose Worker died while the cores ran in parallel (`vetro_core_fail`), 0 if none: the machine cannot go on |
 | `vetro_core_set_jit` | `(core, hot_threshold: u32, batch: u32)` | on the core's Worker: its JIT on that Worker's JS engine (0 = interpreter) |
 | `vetro_core_run` | `(core, budget: u64) -> u32` | up to `budget` instructions of the core: a `vetro_run` code |
 | `vetro_core_stopped` | `(core) -> u32` | 1 once the cores must stop (asked, or the machine powered off or reset) |
 | `vetro_core_drop_jit` | `(core)` | drops the core's JIT on its Worker before the Worker ends |
+| `vetro_core_fail` | `(core)` | on the core's Worker after its code trapped or threw: the core is lost, the cores are asked to stop (atomics only); its JIT is leaked when the cores are taken back |
 | `vetro_core_executed` | `(core) -> u64` | instructions the core executed in parallel |
 | `vetro_load_raw` | `(vm, pa: u64, src, len, pc: u64) -> u32` | bare-metal programs (tests): bytes into RAM, the running core at `pc` if not 0 |
 
@@ -462,7 +464,14 @@ board's lock. In JS: `Machine.startParallel({ jit, budget, workerUrl })` starts
 Worker in Node: it instantiates the module again on the same memory, sets its
 stack (2 MiB from `vetro_alloc`) and thread-local storage, creates its own
 `JitEngine` and loops on `vetro_core_run`); `Machine.stopParallel()` asks them
-to stop, waits for their reports and calls `vetro_parallel_stop`.
+to stop, waits for their reports and calls `vetro_parallel_stop`. A core
+Worker that does not answer `ready` within `readyMs` (default 60 s) is
+terminated and `startParallel` rejects. A core Worker that fails after
+`ready` (a trap or exception in its core, an `error` or `messageerror` event,
+an exit without its report) stops the machine: `Machine.run` throws
+`core N stopped: …` from then on (also after `stopParallel`, which still
+takes the cores back; the lost core's JIT is leaked, never dropped on another
+Worker's engine). See ADR 0042, amendment of 2026-12-03 (second part).
 
 ### JIT bridge
 

@@ -1,7 +1,8 @@
 # ADR 0042 — Multi-core guest: deterministic cores in turns, parallel cores in Workers
 
 - Status: accepted (M4, 2026-10-02); amended 2026-12-03 (guest time with
-  the cores in parallel, the clock's cache line: see "Amendment"). Carries out the three steps of ADR 0038
+  the cores in parallel, the clock's cache line: see "Amendment"; then the
+  review's fixes and a core Worker that dies: "Amendment, second part"). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
   0024, 0036 (JIT), 0019 (record & replay), 0028 (Android in the browser).
   Measurements: `docs/progress/M4.md` (2026-10-02).
@@ -139,8 +140,9 @@ two changes:
   slots shared cache lines with it: every core wrote the line every core
   reads on every step. Now an interpreter step adds nothing; its steps go to
   the clock at a timer or GIC register access (so a counter read is never
-  behind one made before on another core), at the next flush after 256
-  steps, or at the end of a stretch. The clock and each slot are on 128-byte
+  behind one made before on another core), or once 256 of its steps are
+  pending (corrected in the second part: the text said "or at the end of a
+  stretch", which the code never did). The clock and each slot are on 128-byte
   lines of their own. Two jobs on two parallel cores with the interpreter:
   1.06–1.76x the work of one job in the same time before, 1.96–2.0x after.
 - **Guest time at the pace of the running cores.** CNTPCT is the counter of

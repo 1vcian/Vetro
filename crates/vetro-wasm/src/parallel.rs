@@ -101,6 +101,17 @@ pub unsafe extern "C" fn vetro_parallel_stop(vm: *mut Vm) {
     vm.m.stop_parallel(cores);
 }
 
+/// The core whose Worker died while the cores ran in parallel
+/// (`vetro_core_fail`), 0 if none: the machine cannot go on.
+///
+/// # Safety
+/// `vm` comes from `vetro_machine_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_parallel_lost(vm: *mut Vm) -> u32 {
+    // SAFETY: see above.
+    unsafe { &*vm }.m.lost_core().map_or(0, |i| i as u32)
+}
+
 /// 1 while the cores run in parallel.
 ///
 /// # Safety
@@ -141,6 +152,20 @@ pub unsafe extern "C" fn vetro_core_run(core: *mut Core, budget: u64) -> u32 {
 pub unsafe extern "C" fn vetro_core_stopped(core: *mut Core) -> u32 {
     // SAFETY: see above.
     u32::from(unsafe { &*core }.stopped())
+}
+
+/// On the core's Worker, after its code trapped or threw (a panic, an
+/// exception of the JS engine): the core is lost and the cores are asked to
+/// stop, so that none waits for it. Atomics only: safe to call after a trap.
+/// Its JIT is not dropped (it may be in any state); taking the cores back
+/// leaks it.
+///
+/// # Safety
+/// As [`vetro_core_set_jit`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_core_fail(core: *mut Core) {
+    // SAFETY: see above.
+    unsafe { &*core }.fail();
 }
 
 /// Drops the core's JIT, on its Worker, before the Worker finishes.

@@ -5,9 +5,11 @@
 // at once. With perfect scaling K jobs on K cores take the wall time of one.
 //
 //   node tools/smp-bench.mjs [--wasm FILE] [--kernel DIR] [--cpus N]
-//                            [--parallel] [--interp] [--jobs K]
+//                            [--parallel] [--interp] [--jobs K] [--host-ms MS]
 //
-// --jobs defaults to the core count. Prints one line per workload
+// --jobs defaults to the core count. --host-ms: after every `run` the host's
+// thread stays out of it for MS milliseconds, as the page's loop does with
+// its own work (a core 0 waiting in WFI is then at the host, ADR 0042). Prints one line per workload
 // (`SMP-BENCH {...}` JSON: wall seconds for 1 and K jobs, MIPS, throughput
 // = K * t1 / tK, pace = guest seconds per wall second) and a summary.
 // Needs target/guest-kernel (tools/guest-kernel/build.sh) and, with
@@ -33,6 +35,8 @@ const jit = !args.includes('--interp');
 const defWasm = `target/wasm32-unknown-unknown/release/${parallel ? 'vetro_wasm_threads' : 'vetro_wasm'}.wasm`;
 const wasmPath = opt('--wasm', join(root, defWasm));
 const kernelDir = opt('--kernel', join(root, 'target/guest-kernel'));
+const hostMs = Number(opt('--host-ms', '0'));
+const nap = new Int32Array(new SharedArrayBuffer(4));
 
 /** Each job's command (a few seconds of guest work each with the JIT). */
 const WORKLOADS = [
@@ -52,6 +56,7 @@ const until = (needle, from) => {
     const i = log.indexOf(needle, from);
     if (i >= 0) return i + needle.length;
     const stop = m.run(1_000_000);
+    if (hostMs > 0) Atomics.wait(nap, 0, 0, hostMs);
     const out = m.consoleRead();
     if (out.length) log += Buffer.from(out.buffer, out.byteOffset, out.length).toString('latin1');
     if (stop !== 'Budget' && stop !== 'Idle') throw new Error(`${stop} while waiting for ${JSON.stringify(needle)}\n${log.slice(-2000)}`);
@@ -59,7 +64,7 @@ const until = (needle, from) => {
 };
 const t0 = performance.now();
 let at = until(PROMPT, 0);
-const variant = `${cpus} core${cpus > 1 ? 's' : ''} ${cpus > 1 ? (parallel ? 'parallel' : 'turns') : ''} ${jit ? 'JIT' : 'interpreter'}`.replace(/ +/g, ' ');
+const variant = `${cpus} core${cpus > 1 ? 's' : ''} ${cpus > 1 ? (parallel ? 'parallel' : 'turns') : ''} ${jit ? 'JIT' : 'interpreter'}${hostMs > 0 ? ` host ${hostMs} ms` : ''}`.replace(/ +/g, ' ');
 console.log(`${variant}: boot to the prompt ${((performance.now() - t0) / 1000).toFixed(2)} s, ${m.steps} instructions`);
 
 /** Runs `k` copies of `cmd` at once; { s, steps }. */

@@ -57,9 +57,11 @@ export class JitEngine {
   #free = [];
   /**
    * Compiled modules, bytes and resets, for the benchmarks; modules posted to
-   * the other cores, received from them and instantiated from them (ADR 0068).
+   * the other cores, received from them and instantiated from them (ADR 0068);
+   * `stray`: drops of modules this engine does not have (after a `reset`,
+   * or a JIT of another thread dropped here, which must not happen: ADR 0042).
    */
-  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0, shared: 0, received: 0, adopted: 0 };
+  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0, stray: 0, shared: 0, received: 0, adopted: 0 };
 
   /** The other cores' engines (ADR 0068): MessagePorts. */
   #peers = [];
@@ -253,7 +255,10 @@ export class JitEngine {
   drop(id) {
     this.#instances.delete(id);
     const l = this.#live.get(id);
-    if (!l) return;
+    if (!l) {
+      this.stats.stray++;
+      return;
+    }
     this.#live.delete(id);
     // ADR 0068: the other engines stop offering it (those that adopted it
     // keep their instances).

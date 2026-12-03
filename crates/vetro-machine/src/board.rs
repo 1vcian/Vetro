@@ -907,6 +907,9 @@ pub(crate) struct Cores {
     /// serviced: core 0 services them on its thread at its next look
     /// (ADR 0069).
     pub host_due: AtomicBool,
+    /// A core whose host thread died (`Core::fail`): its index, 0 = none
+    /// (core 0 runs on the host's own thread).
+    pub lost: AtomicUsize,
 }
 
 /// A value on cache lines of its own (128 bytes: two 64-byte lines, as
@@ -1015,6 +1018,7 @@ impl Cores {
             horizon: AtomicU64::new(u64::MAX),
             skipped: AtomicU64::new(0),
             host_due: AtomicBool::new(false),
+            lost: AtomicUsize::new(0),
         }
     }
 

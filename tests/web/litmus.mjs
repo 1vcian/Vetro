@@ -280,6 +280,50 @@ run(async () => {
       m.free();
     }
   }
+  // A core Worker that dies after `ready` (a crash, a trap in its core): the
+  // machine stops with a clear error (`run` throws it) instead of freezing
+  // silently, the cores can be taken back, and the lost core's JIT is not
+  // dropped on core 0's engine (where its module indices are other modules).
+  // Red before: `run` went on answering 'Budget' with core 1's slot still on,
+  // and `stopParallel` sent the lost core's module drops to core 0's engine.
+  {
+    const m = new Machine(x, { ramSize: 1n << 20n, devices: 0, cpus: 2 });
+    try {
+      check(m.loadRaw(R, new Uint8Array(new Uint32Array(ATOM).buffer), BigInt(R)), 'program outside RAM');
+      check(m.loadRaw(R + 0x800, new Uint8Array(new BigUint64Array([1n << 40n]).buffer)), 'N outside RAM');
+      m.setJit(1, 1);
+      const dying = new URL('./dying-core-worker.mjs', import.meta.url);
+      await m.startParallel({ jit: { threshold: 1, batch: 1 }, workerUrl: dying });
+      let err = null;
+      const t0 = performance.now();
+      // Like the page's loop, which returns to its event loop between runs.
+      while (performance.now() - t0 < 30_000) {
+        try {
+          m.run(1 << 20);
+        } catch (e) {
+          err = e;
+          break;
+        }
+        await new Promise((ok) => setTimeout(ok, 0));
+      }
+      check(err instanceof Error && /^core 1 stopped/.test(err.message), `a core Worker that dies: run gave ${err ?? 'no error in 30 s'}`);
+      let again = null;
+      try {
+        m.run(1000);
+      } catch (e) {
+        again = e;
+      }
+      check(again === err, 'run goes on after a core Worker died');
+      const stray = x.jitEngine.stats.stray;
+      const back = await Promise.race([m.stopParallel().then(() => true), new Promise((ok) => setTimeout(() => ok(false), 30_000))]);
+      check(back, 'stopParallel after a core Worker died: no answer in 30 s');
+      check(!m.parallel, 'the cores still parallel after stopParallel');
+      check(x.jitEngine.stats.stray === stray, `core 0's engine got ${x.jitEngine.stats.stray - stray} drops of the lost core's modules`);
+      console.log(`a core Worker that dies after ready: the machine stops (${err.message.split('\n')[0].slice(0, 120)}) after ${(performance.now() - t0).toFixed(0)} ms, the cores are taken back`);
+    } finally {
+      m.free();
+    }
+  }
   for (const jit of [false, true]) {
     const tag = jit ? 'JIT' : 'interpreter';
     // SB+dmbs.
