@@ -5,8 +5,12 @@
 // the workspace module comes from that Connect, which checks the key.
 // Only a loopback gateway is accepted, so a link cannot load code from
 // another host into this origin.
+// The key leaves the address bar once the workspace has read it
+// (local-key.mjs); a reload finds it again in this tab.
+import { peekLocalKey } from './local-key.mjs';
+
 const gateway = new URLSearchParams(location.search).get('gateway');
-const local = /^#local=[\w-]{16,}$/.test(location.hash) && /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(gateway ?? '');
+const local = /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(gateway ?? '') && /^local=|^$/.test(location.hash.slice(1)) && peekLocalKey() !== '';
 if (!local) await import('./main.mjs');
 else {
   try {

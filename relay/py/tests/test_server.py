@@ -270,7 +270,7 @@ class Http(ServerCase):
             status, _, _ = await http(gw.port, raw)
             self.assertEqual(status, want, raw[:50])
         # A body up to the limit is read (and then judged as a session request).
-        ok = b"POST /session HTTP/1.1\r\nOrigin: " + ORIGIN.encode() + b"\r\nContent-Length: 4096\r\n\r\n" + b" " * 4096
+        ok = b"POST /session HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: " + ORIGIN.encode() + b"\r\nContent-Length: 4096\r\n\r\n" + b" " * 4096
         self.assertEqual((await http(gw.port, ok))[0], 400)
         # Half a request, then silence or the end: no answer, and the server lives.
         with mock.patch.object(server, "REQUEST_TIMEOUT", 0.05):
@@ -282,6 +282,43 @@ class Http(ServerCase):
         writer.close()
         self.assertEqual((await http(gw.port, request("GET", "/health")))[0], 200)
         self.assertEqual(gw.stats.errors, 0)
+
+
+class Hardening(ServerCase):
+    async def test_a_foreign_host_is_refused(self):
+        # DNS rebinding: a page of another site whose name now points at
+        # 127.0.0.1 sends its own name as the Host.
+        gw = await self.gateway()
+        for host in ("evil.example", "evil.example:%d" % gw.port, "127.0.0.1.evil.example", "", None):
+            lines = ["GET /health HTTP/1.1"] + ([] if host is None else ["Host: " + host])
+            self.assertEqual((await http(gw.port, ("\r\n".join(lines) + "\r\n\r\n").encode()))[0], 403, host)
+            raw = ("POST /session HTTP/1.1\r\n%sOrigin: %s\r\nContent-Length: 2\r\n\r\n{}" % ("" if host is None else "Host: %s\r\n" % host, ORIGIN)).encode()
+            self.assertEqual((await http(gw.port, raw))[0], 403, host)
+        reader, writer = await asyncio.open_connection("127.0.0.1", gw.port)
+        writer.write(("GET /lane?token=%s&lane=0 HTTP/1.1\r\nHost: evil.example\r\nOrigin: %s\r\nUpgrade: websocket\r\n"
+                      "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (self.token(), ORIGIN, KEY)).encode())
+        self.assertTrue((await asyncio.wait_for(reader.read(-1), 5)).startswith(b"HTTP/1.1 403"))
+        writer.close()
+        # Any loopback name and port (a tunnel may forward another port).
+        for host in ("127.0.0.1", "127.0.0.1:9000", "localhost:%d" % gw.port, "[::1]:8787", "LOCALHOST"):
+            raw = ("GET /health HTTP/1.1\r\nHost: %s\r\n\r\n" % host).encode()
+            self.assertEqual((await http(gw.port, raw))[0], 200, host)
+        self.assertEqual(gw.stats.errors, 0)
+
+    async def test_idle_sockets_do_not_starve_the_gateway(self):
+        # Hundreds of local connections that never send a request (rc.4:
+        # 300 of them made /health fail): the oldest waiting ones are closed.
+        gw = await self.gateway()
+        idle = []
+        for _ in range(server.MAX_WAITING + 10):
+            idle.append(await asyncio.open_connection("127.0.0.1", gw.port))
+        await asyncio.sleep(0.1)
+        self.assertEqual((await http(gw.port, request("GET", "/health")))[0], 200)
+        reader, writer = idle[0]
+        self.assertEqual(await asyncio.wait_for(reader.read(), 2), b"", "the oldest idle connection was closed")
+        self.assertLessEqual(len(gw._waiting), server.MAX_WAITING)
+        for _, writer in idle:
+            writer.close()
 
 
 class Upgrade(ServerCase):

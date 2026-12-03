@@ -1,6 +1,8 @@
 import { mountDisplay } from './display.js';
+import { takeLocalKey } from './app/local-key.mjs';
 
-const key = location.hash.slice(1);
+// The key, then out of the address bar and the history (local-key.mjs).
+const key = takeLocalKey();
 const status = document.querySelector('#status');
 const controls = [...document.querySelectorAll('#bar button')];
 const display = mountDisplay(document.querySelector('#screen'), {

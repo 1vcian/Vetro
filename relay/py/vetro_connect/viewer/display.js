@@ -1,5 +1,5 @@
 import RFB from './rfb.js';
-import { displayUrl } from './display-url.js';
+import { displayUrl, touchesAfterFailure } from './display-url.js';
 // The phone's own wheel scrolling (web/app/wheel.mjs, served by Connect as
 // /machine/app/wheel.mjs): the same code, not a copy.
 import { wheelDrag, wheelMotion } from './app/wheel.mjs';
@@ -54,15 +54,21 @@ export function mountDisplay(screen, {base, key, onStatus = () => {}, onReady = 
   let pointer, sending = false;
   const queue = [];
   async function flushTouches() {
-    if (sending) return;
+    if (sending || stopped) return;
     sending = true;
     try {
       while (queue.length) {
-        const r = await fetch(new URL('touch', base), {method: 'POST', headers: auth, body: JSON.stringify(queue.shift())});
+        // Taken off the queue only once Connect has it.
+        const r = await fetch(new URL('touch', base), {method: 'POST', headers: auth, body: JSON.stringify(queue[0])});
         if (!r.ok) throw Error('Touch input unavailable');
+        queue.shift();
       }
-    } catch (e) { queue.length = 0; onStatus(e.message); }
-    finally { sending = false; }
+    } catch (e) {
+      // A lifted finger is sent again until Connect takes it.
+      queue.splice(0, queue.length, ...touchesAfterFailure(queue));
+      onStatus(e.message);
+      if (queue.length) setTimeout(flushTouches, 500);
+    } finally { sending = false; }
   }
   // One finger: x and y are fractions of the picture.
   let last = [0, 0];
@@ -70,7 +76,8 @@ export function mountDisplay(screen, {base, key, onStatus = () => {}, onReady = 
     const scaled = v => Math.max(0, Math.min(32767, Math.round(v * 32767)));
     last = [x, y];
     const entry = [phase, scaled(x), scaled(y)];
-    if (phase === 'update' && queue.at(-1)?.[0] === 'update') queue.pop();
+    // Moves not sent yet are coalesced (never the one on its way: queue[0]).
+    if (phase === 'update' && queue.length > (sending ? 1 : 0) && queue.at(-1)?.[0] === 'update') queue.pop();
     queue.push(entry); flushTouches();
   }
   const wheel = wheelDrag({

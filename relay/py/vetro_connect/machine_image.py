@@ -5,11 +5,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 from threading import Event
 import urllib.request
 
@@ -31,6 +34,28 @@ def storage() -> Path:
     return base / "Vetro" / VERSION
 
 
+def on_path(binary: str) -> "str | None":
+    """`binary` in the PATH's folders, never in the current directory:
+    Windows' own search (and shutil.which there) looks in the current
+    directory first, so a packaged Connect started from Downloads would run a
+    `qemu-img.exe` planted next to it. Relative PATH entries (".", "") are
+    the current directory too, and are skipped."""
+    try:
+        here = os.path.normcase(os.path.realpath(os.getcwd()))
+    except OSError:
+        here = None
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        if here is not None and os.path.normcase(os.path.realpath(folder)) == here:
+            continue
+        candidate = os.path.join(folder, binary)
+        if os.path.isfile(candidate) and (os.name == "nt" or os.access(candidate, os.X_OK)):
+            return candidate
+    return None
+
+
 def executable(name: str) -> str:
     binary = name + (".exe" if os.name == "nt" else "")
     if name == "vetro-connect-host" and getattr(sys, "frozen", False):
@@ -38,16 +63,112 @@ def executable(name: str) -> str:
         if not bundled.is_file():
             raise FileNotFoundError("Vetro Connect's bundled machine helper is missing")
         return str(bundled)
-    found = shutil.which(binary)
+    found = on_path(binary)
     if found:
         return found
     for folder in (Path(__file__).parent, Path(getattr(sys, "_MEIPASS", Path(__file__).parent)),
                    Path(__file__).resolve().parents[3] / "target/release", Path("/opt/homebrew/bin"),
-                   Path("/usr/local/bin"), Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "qemu"):
+                   Path("/usr/local/bin"), Path("/usr/bin"), Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "qemu"):
         candidate = folder / binary
         if candidate.is_file():
             return str(candidate)
     raise FileNotFoundError(f"{name} is required. Install QEMU or build vetro-connect-host when running from source.")
+
+
+#: Files with the phone's data or about it: this user only.
+PRIVATE_FILES = ("userdata.qcow2", "qemu.log", "qemu.pid", "connect.lock")
+
+
+def secure_storage(directory: Path) -> None:
+    """The phone's directory readable by this user only (0700, its files
+    0600), also for an install made by an earlier Connect (0755, 0644): on a
+    shared computer other users must not read the phone's data. The folder
+    above it too when it is Connect's own ("Vetro"), which holds the older
+    versions' phones. Nothing to do on Windows (the per-user AppData)."""
+    if os.name == "nt":
+        return
+    directory = Path(directory)
+    folders = [directory] + ([directory.parent] if directory.parent.name == "Vetro" else [])
+    for folder in folders:
+        try:
+            if not folder.is_symlink() and folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) != 0o700:
+                folder.chmod(0o700)
+        except OSError:
+            pass
+    for name in PRIVATE_FILES:
+        path = directory / name
+        try:
+            if not path.is_symlink() and path.is_file() and stat.S_IMODE(path.stat().st_mode) & 0o077:
+                path.chmod(0o600)
+        except OSError:
+            pass
+
+
+#: Staging left by `prepare` (tempfile's "tmp…") and by the writable disk's
+#: creation ("new-….qcow2") when Connect stopped halfway.
+_STAGING = re.compile(r"tmp[a-z0-9_]{8}|new-[0-9a-f]{16}\.qcow2")
+STALE_S = 6 * 60 * 60
+
+
+def clean_staging(directory: Path, *, now: "float | None" = None, older_than: float = STALE_S) -> list:
+    """Removes what a crash during `prepare` left in the phone's directory
+    (each up to gigabytes), once older than `older_than` seconds, so that a
+    Connect preparing it right now is not disturbed. Only names of ours, only
+    inside this directory, never through a link. The names removed."""
+    now = time.time() if now is None else now
+    removed = []
+    try:
+        entries = list(Path(directory).iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        if not _STAGING.fullmatch(entry.name):
+            continue
+        try:
+            info = entry.lstat()
+            if stat.S_ISLNK(info.st_mode) or now - info.st_mtime < older_than:
+                continue
+            if stat.S_ISDIR(info.st_mode):
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+            removed.append(entry.name)
+        except OSError:
+            pass
+    return removed
+
+
+def disk_usage(path: Path) -> int:
+    """Bytes a folder takes on disk (its sparse files counted as stored)."""
+    total = 0
+    for root, _, files in os.walk(path):
+        for name in files:
+            try:
+                info = os.lstat(os.path.join(root, name))
+            except OSError:
+                continue
+            blocks = getattr(info, "st_blocks", None)
+            total += blocks * 512 if blocks is not None else info.st_size
+    return total
+
+
+def old_versions(directory: Path) -> list:
+    """The phones of earlier image versions next to this one, as (folder,
+    bytes): each one is a whole other phone (its own userdata.qcow2), left
+    where it is (never deleted for the user). Only in Connect's own folder
+    ("Vetro"), not in a folder given with --machine-dir."""
+    directory = Path(directory)
+    if directory.parent.name != "Vetro":
+        return []
+    found = []
+    try:
+        entries = sorted(directory.parent.iterdir())
+    except OSError:
+        return []
+    for entry in entries:
+        if entry.name != directory.name and entry.name.startswith("android-") and entry.is_dir() and not entry.is_symlink():
+            found.append((entry, disk_usage(entry)))
+    return found
 
 
 def check_stop(stop: Event) -> None:

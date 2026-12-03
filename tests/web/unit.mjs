@@ -48,7 +48,8 @@ import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
-import { displayUrl } from '../../relay/py/vetro_connect/viewer/display-url.js';
+import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
+import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
@@ -790,6 +791,48 @@ test('Connect\'s local display goes through the gateway\'s own port (viewer/disp
   // One `ssh -L 8787:127.0.0.1:8787` is enough: no second, random port.
   eq(displayUrl(new URL('http://127.0.0.1:8787/machine/'), 'k3y_-x'), 'ws://127.0.0.1:8787/machine/display?key=k3y_-x', 'site or Connect page');
   eq(displayUrl('http://127.0.0.1:41234/machine/', 'a b'), 'ws://127.0.0.1:41234/machine/display?key=a+b', 'another port, escaped key');
+});
+
+test('a failed touch POST never loses a lifted finger (viewer/display-url.js)', () => {
+  const b = ['begin', 1, 1], u = ['update', 2, 2], e = ['end', 3, 3], b2 = ['begin', 4, 4], u2 = ['update', 5, 5];
+  eq(touchesAfterFailure([b, u, e]), [e], 'the end is sent again');
+  eq(touchesAfterFailure([e]), [e], 'the end itself failed');
+  eq(touchesAfterFailure([u, e, b2, u2]), [e, b2, u2], 'and a touch begun after it');
+  eq(touchesAfterFailure([b, e, b2, e]), [e], 'the last end');
+  eq(touchesAfterFailure([b, u]), [], 'a finger still down: its own end comes later');
+  eq(touchesAfterFailure([]), [], 'nothing');
+});
+
+test('the local phone\'s key leaves the address bar and the history (web/app/local-key.mjs)', () => {
+  const env = (hash, navigation = 'navigate', stored = null) => {
+    const data = new Map(stored ? [[LOCAL_KEY, stored]] : []);
+    const replaced = [];
+    return {
+      replaced, data,
+      location: {hash, pathname: '/Vetro/app/', search: '?gateway=http://127.0.0.1:8787'},
+      history: {state: null, replaceState: (state, title, url) => replaced.push(url)},
+      storage: {getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v)},
+      navigation,
+    };
+  };
+  const key = 'Abcdefghijklmnop_-0123456789';
+  const site = env('#local=' + key);
+  eq(peekLocalKey(site), key, 'seen without a change');
+  eq(site.replaced, [], 'peek changes nothing');
+  eq(takeLocalKey(site), key, 'the site\'s form');
+  eq(site.replaced, ['/Vetro/app/?gateway=http://127.0.0.1:8787'], 'the fragment removed, the rest kept');
+  eq(site.data.get(LOCAL_KEY), key, 'kept for this tab');
+  const own = env('#' + key);
+  eq(takeLocalKey(own), key, 'Connect\'s own page');
+  eq(own.replaced.length, 1);
+  eq(takeLocalKey(env('', 'reload', key)), key, 'a reload finds it again');
+  eq(takeLocalKey(env('', 'back_forward', key)), key, 'and back or forward');
+  eq(takeLocalKey(env('', 'navigate', key)), '', 'a new visit in the same tab does not');
+  eq(takeLocalKey(env('#local=short')), '', 'not a key');
+  const blocked = env('#local=' + key);
+  blocked.storage = {getItem() { throw Error('blocked'); }, setItem() { throw Error('blocked'); }};
+  eq(takeLocalKey(blocked), key, 'storage blocked: the key still read');
+  eq(blocked.replaced.length, 1, 'and removed from the address');
 });
 
 test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
