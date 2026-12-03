@@ -561,7 +561,7 @@ function applyProfile() {
   const prebuilt = PREBUILT_PROFILES.includes(p.id);
   $('prebuilt-note').hidden = !prebuilt;
   $('profile-note').textContent = `${p.description || p.name} ` + (prebuilt ? ''
-    : 'Ready-made snapshots are published for the light and light phone profiles: with this one the first start is usually a cold boot ' +
+    : 'Ready-made snapshots are published for the light, full-resolution and light phone profiles: with this one the first start is usually a cold boot ' +
       '(about 45 minutes), then later starts resume in seconds from the snapshot saved in the browser.');
 }
 

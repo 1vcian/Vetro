@@ -96,3 +96,10 @@ Worker. Those browsers keep working on SwiftShader by themselves (point 3
 above, `tests/web/gl.mjs`), with a cold boot on the first start.
 SwiftShader stays in the image: it is the guest's own renderer under Vetro
 Connect (QEMU), `vetro boot` and for guest Vulkan.
+
+With image fc198d7 (2026-12-03) the published WebGL2 snapshots are `light`
+(key `273917ce…`), `default` (`09eebb91…`, full resolution, published again
+after it was missing for f08b79e) and `phone-light` (`fa689ac7…`), plus the
+shared demo snapshot of the catalog apps under `apps/demo/` (ADR 0052), each
+with its JIT hint (ADR 0064); all made by the android-snapshot job on hosted
+runners.
