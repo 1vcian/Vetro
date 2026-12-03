@@ -2,7 +2,7 @@
 // A compact text summary of a tools/aosp/live-path.mjs run, for CI notices
 // (a notice is the only part of a run that can be read without signing in).
 //
-//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|brief]
+//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|brief|guest]
 //
 // actions: one line per action (press to first frame, to the screen changed,
 // to the awaited outcome, to settled; guest MIPS; guest seconds in wall
@@ -14,6 +14,8 @@
 // open, Home 2: press to settled) and their sum, the install, the busy MIPS
 // (guest instructions per wall second over the 5 s samples where the JIT ran
 // more than half of them, ADR 0063) and the JIT modules compiled.
+// guest: with live-path's --guest-phases, the guest's CPU time per process
+// across the install and the opening, and the guest's log of both.
 // profiles: for each Worker CPU profile the self time by kind of code and
 // the 22 functions with the most.
 
@@ -24,7 +26,7 @@ const what = process.argv[3] ?? 'actions';
 const ms = (v) => (v === null || v === undefined ? '-' : `${(v / 1000).toFixed(1)}s`);
 const num = (v, d = 1) => (v === null || v === undefined ? '-' : v.toFixed(d));
 
-if (what === 'brief') {
+function brief() {
   const acts = r.actions ?? [];
   const pick = (re) => acts.filter((a) => re.test(a.name)).at(-1);
   const five = [/drawer/, /Settings/, /^home \((key|swipe up)\)$/, /^open (?!app)/, /^home .* 2$/].map(pick);
@@ -45,26 +47,43 @@ if (what === 'brief') {
   console.log(`${r.visit}${r.error ? ' ERROR' : ''}: ready ${ms(r.ready?.ms)}${r.ready?.prebuilt?.ms ? ` (download ${ms(r.ready.prebuilt.ms)})` : ''}, adb ${ms(r.adbMs)}, ` +
     `hint ${h ? `${h.seeded ?? '-'}${h.from ? ` ${h.from}` : ''}` : '-'}; ${five.map((a) => ms(a?.settledMs)).join(' + ')} = ${ms(sum)}; install ${ms(r.install?.ms)}; ` +
     `busy MIPS ${wall ? num(steps / wall / 1e6) : '-'}; ${modules ?? '-'} modules`);
+}
+
+/** Disk wait, HTTP reads and the host's JIT compile time of an action, if known. */
+const costLine = (a) => `${a.diskWaitS ? `, disk wait ${num(a.diskWaitS)}s (${a.httpReads} reads)` : ''}${typeof a.jitCompileS === 'number' ? `, JIT compile ${num(a.jitCompileS)}s` : ''}`;
+
+/** The JIT's counters of a busy action (or the install). */
+function jitLines(a) {
+  const j = a.jit;
+  if (!j) return;
+  const M = (v) => `${num((v ?? 0) / 1e6)}M`;
+  const k = (v) => `${num((v ?? 0) / 1e3, 0)}k`;
+  const per = (x, y) => (y ? num(x / y) : '-');
+  const exits = ['exitInPage', 'exitCallOut', 'exitOut', 'exitRet', 'exitBr', 'exitBlr', 'exitLimit'].filter((e) => j[e]).map((e) => `${e.slice(4)} ${M(j[e])}`).join(', ');
+  console.log(`  jit: ${M(a.steps)} instructions, ${num(100 * j.jitSteps / a.steps, 0)}% in regions; ${M(j.calls)} region calls (${per(j.jitSteps, j.calls)} instr each), ` +
+    `${M(j.runs)} runs, ${M(j.resolves)} resolves, ${M(j.jcProbes)} jump cache probes, ${M(j.memoHits)} memo hits; chains ${M(j.chains)}, CHAIN returns ${M(j.chainCalls)}, dispatches ${M(j.dispatches)}`);
+  console.log(`  jit: ${exits ? `NEXT exits: ${exits}; ` : ''}faults ${k(j.faults)}, svcs ${k(j.svcs)}, yields ${k(j.yields)}, stops ${k(j.stops)}; TLB fills ${k(j.tlbFills)}, host loads ${k(j.hostLds)}, host stores ${k(j.hostSts)}, ` +
+    `TLB flushes ${k(j.tlbFlushes)}, epochs ${k(j.epochs)} (regs ${k(j.epochsRegs)}, tlbi ${k(j.epochsTlbi)}, code ${k(j.epochsCode)}), regime switches ${k(j.regimeSwitches)}, base switches ${k(j.baseSwitches)}; ` +
+    `+${j.modules} modules, +${j.blocks} blocks, +${num((j.wasmBytes ?? 0) / 2 ** 20)} MiB wasm, ${j.reused} reused, ${j.invalidatedPages} pages invalidated, ${j.evictedModules} modules evicted`);
+}
+
+if (what === 'brief') {
+  brief();
 } else if (what === 'actions') {
   console.log(`url ${r.url}, ${r.visit} visit${r.error ? `, ERROR: ${String(r.error).split('\n')[0]}` : ''}`);
+  // The install first: a notice is cut after a few kilobytes, and the idle
+  // taps come before it in the list of actions.
+  if (r.install) {
+    const i = r.install;
+    console.log(`${i.app} installed in ${ms(i.ms)}${i.guestS !== undefined ? `: ${num(i.mips)} MIPS, guest ${num(i.guestS)}s${costLine(i)}` : ''}`);
+    if (i.steps > 2e8) jitLines(i);
+  }
   for (const a of r.actions ?? []) {
-    console.log(`${a.name}: frame ${ms(a.frameMs)}, changed ${ms(a.changedMs)}, done ${ms(a.doneMs)}, settled ${ms(a.settledMs)}, ${num(a.mips)} MIPS, guest ${num(a.guestS)}s in ${num(a.wallS)}s${a.speed > 1 ? `, speed ×${a.speed}` : ''}`);
+    console.log(`${a.name}: frame ${ms(a.frameMs)}, changed ${ms(a.changedMs)}, done ${ms(a.doneMs)}, settled ${ms(a.settledMs)}, ${num(a.mips)} MIPS, guest ${num(a.guestS)}s in ${num(a.wallS)}s${a.speed > 1 ? `, speed ×${a.speed}` : ''}${costLine(a)}`);
     // The JIT's counters for the actions that keep the guest busy (the
     // others are the idle loop's).
-    const j = a.jit;
-    if (j && a.steps > 2e8 && /drawer|Settings|open |start /.test(a.name)) {
-      const M = (v) => `${num((v ?? 0) / 1e6)}M`;
-      const k = (v) => `${num((v ?? 0) / 1e3, 0)}k`;
-      const per = (x, y) => (y ? num(x / y) : '-');
-      const exits = ['exitInPage', 'exitCallOut', 'exitOut', 'exitRet', 'exitBr', 'exitBlr', 'exitLimit'].filter((e) => j[e]).map((e) => `${e.slice(4)} ${M(j[e])}`).join(', ');
-      console.log(`  jit: ${M(a.steps)} instructions, ${num(100 * j.jitSteps / a.steps, 0)}% in regions; ${M(j.calls)} region calls (${per(j.jitSteps, j.calls)} instr each), ` +
-        `${M(j.runs)} runs, ${M(j.resolves)} resolves, ${M(j.jcProbes)} jump cache probes, ${M(j.memoHits)} memo hits; chains ${M(j.chains)}, CHAIN returns ${M(j.chainCalls)}, dispatches ${M(j.dispatches)}`);
-      console.log(`  jit: ${exits ? `NEXT exits: ${exits}; ` : ''}faults ${k(j.faults)}, svcs ${k(j.svcs)}, yields ${k(j.yields)}, stops ${k(j.stops)}; TLB fills ${k(j.tlbFills)}, host loads ${k(j.hostLds)}, host stores ${k(j.hostSts)}, ` +
-        `TLB flushes ${k(j.tlbFlushes)}, epochs ${k(j.epochs)} (regs ${k(j.epochsRegs)}, tlbi ${k(j.epochsTlbi)}, code ${k(j.epochsCode)}), regime switches ${k(j.regimeSwitches)}, base switches ${k(j.baseSwitches)}; ` +
-        `+${j.modules} modules, +${j.blocks} blocks, +${num((j.wasmBytes ?? 0) / 2 ** 20)} MiB wasm, ${j.reused} reused, ${j.invalidatedPages} pages invalidated, ${j.evictedModules} modules evicted`);
-    }
+    if (a.steps > 2e8 && /drawer|Settings|open |start /.test(a.name)) jitLines(a);
   }
-  if (r.install) console.log(`${r.install.app} installed in ${ms(r.install.ms)}`);
   const mips = (r.timeline ?? []).map((t) => t.mips).filter((v) => typeof v === 'number').sort((a, b) => a - b);
   if (mips.length) console.log(`timeline: ${mips.length} samples, MIPS median ${num(mips[mips.length >> 1])}, max ${num(mips.at(-1))}`);
   // The guest CPU speed over the session (ADR 0051): how long at each.
@@ -81,6 +100,30 @@ if (what === 'brief') {
     console.log(`snapshot "${s.why}": ${num((s.size ?? 0) / 2 ** 20, 0)} MiB, ${how}`);
   }
   if (r.gpu) console.log(`graphics: ${JSON.stringify(r.gpu).slice(0, 300)}`);
+} else if (what === 'guest') {
+  // --guest-phases: guest CPU seconds per process (own + waited-for
+  // children) and per system_server thread between consecutive reads, the
+  // busiest first, then the guest's log of the install and the opening.
+  const snaps = r.guestCpu ?? [];
+  const sec = (t) => (t / 100).toFixed(2);
+  for (let i = 1; i < snaps.length; i++) {
+    const a = snaps[i - 1];
+    const b = snaps[i];
+    const rows = [];
+    for (const [k, v] of Object.entries(b.procs)) {
+      const o = a.procs[k] ?? { own: 0, kids: 0 };
+      const d = v.own - o.own + v.kids - o.kids;
+      if (d > 0) rows.push([d, `${k}${v.kids - o.kids ? ` (children ${sec(v.kids - o.kids)})` : ''}${a.procs[k] ? '' : ' new'}`]);
+    }
+    rows.sort((x, y) => y[0] - x[0]);
+    const total = rows.reduce((n, [d]) => n + d, 0);
+    console.log(`${a.label} -> ${b.label}: guest uptime ${(b.uptime - a.uptime).toFixed(1)}s, ${sec(total)}s CPU in live processes`);
+    for (const [d, k] of rows.slice(0, 14)) console.log(`  ${sec(d)}s ${k}`);
+    const th = Object.entries(b.threads).map(([k, v]) => [v - (a.threads[k] ?? 0), k]).filter(([d]) => d > 0).sort((x, y) => y[0] - x[0]);
+    if (th.length) console.log(`  system_server threads: ${th.slice(0, 10).map(([d, k]) => `${k} ${sec(d)}s`).join(', ')}`);
+  }
+  if (snaps.length) console.log(`(uptime at the reads: ${snaps.map((x) => `${x.label} ${x.uptime}`).join(', ')})`);
+  for (const l of (r.guestLog ?? []).slice(-120)) console.log(l.slice(0, 220));
 } else {
   // Rust symbols (v0 mangling) are long: their identifiers are enough here.
   // Outside an identifier, `s…_` (a disambiguator) and `B…_` (a back

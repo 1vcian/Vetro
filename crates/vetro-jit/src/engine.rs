@@ -63,6 +63,23 @@ pub trait Engine {
     fn shared_table(&mut self) -> bool {
         false
     }
+    /// Publishes module `m` (just compiled) under the process-wide id `id`
+    /// to the engines of the other cores in parallel (ADR 0068), which may
+    /// then [`adopt`](Self::adopt) it. True if it was published; false (the
+    /// default) if this engine cannot share its modules. The engine stops
+    /// offering it when `m` is dropped.
+    fn share(&mut self, _m: &Self::Module, _id: u32) -> bool {
+        false
+    }
+    /// The module another core's engine published under `id`, instantiated
+    /// in this engine like a compiled one (ADR 0068), if it reached this
+    /// engine and is still offered. `regions`: how many regions the module
+    /// holds; this core takes them one by one, so an engine with a code
+    /// budget counts the module's bytes divided by it (the code itself is
+    /// shared with the publisher).
+    fn adopt(&mut self, _id: u32, _regions: u32) -> Option<Self::Module> {
+        None
+    }
 }
 
 /// Guest memory accesses on behalf of the blocks (`env.ld`,

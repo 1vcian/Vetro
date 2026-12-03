@@ -39,12 +39,16 @@ use vetro_jit::{Next, SysJitDyn};
 use vetro_mmu::{Mmu, MmuBus};
 
 use super::{Machine, PA_BITS, Stop, counter, smp, steps_for};
-use crate::board::{BoardCell, Cores, Env, Phys, Request};
+use crate::board::{BoardCell, Cores, Env, LazyClock, Phys, Request};
 use crate::psci::{self, Call};
 
 /// Most instructions of one JIT run or interpreter stretch before the core
 /// looks at its requests and the clock again.
 const SLICE: u64 = 1 << 15;
+
+/// Most interpreter steps a core keeps out of the shared clock (they are
+/// added at the latest then; any timer or GIC access adds them at once).
+const LAZY_FLUSH: u64 = 256;
 
 /// Longest a core waits in WFI on the host's own thread (core 0) before
 /// returning to the host, which must keep handling its inputs: this many
@@ -62,6 +66,12 @@ pub(crate) struct ParCore {
     pub wfi_pending: bool,
     /// Instructions executed and not yet added to the clock.
     pending: u64,
+    /// Instructions already added to the clock one for one (by the JIT's
+    /// regions and by counter reads in the interpreter), whose share of the
+    /// waiting cores' time ([`ParCore::flush`]) is still to be added.
+    unscaled: u64,
+    /// Remainder of the last share division (clock steps times cores).
+    share_rem: u64,
     /// Broadcasts posted by this core still to be acknowledged.
     waits: Vec<(usize, u64)>,
     /// The machine's cores.
@@ -80,6 +90,8 @@ pub(crate) struct ParCore {
 pub struct Core {
     board: Arc<BoardCell>,
     core: ParCore,
+    /// The JIT code the cores share (ADR 0068).
+    share: Arc<vetro_jit::CodeShare>,
 }
 
 // SAFETY: a `Core` is moved to its thread before its JIT exists (`set_jit`
@@ -123,6 +135,8 @@ impl ParCore {
             interp: Next::Jit,
             wfi_pending,
             pending: 0,
+            unscaled: 0,
+            share_rem: 0,
             waits: Vec::new(),
             n,
             cntvoff: 0,
@@ -132,14 +146,34 @@ impl ParCore {
 
     /// Adds the pending instructions to the clock and wakes the cores whose
     /// WFI deadline it reached; returns the clock.
+    ///
+    /// Guest time flows at the pace of the cores that run, not of the sum of
+    /// all cores (ADR 0042, amended 2026-12-03): CNTPCT is the counter of
+    /// `clock / cores`, so each running core adds its steps times
+    /// `cores / running`, the share of the cores waiting in WFI or off. With
+    /// every core busy that is one for one, as before; with one busy core of
+    /// four, time advances as on a one-core machine instead of four times
+    /// slower (timers, animations and timeouts took four times the wall
+    /// time, and four parallel cores were slower than one).
     fn flush(&mut self, cores: &Cores) -> u64 {
         let d = core::mem::take(&mut self.pending);
-        let c = if d > 0 {
-            cores.clock.fetch_add(d, Ordering::SeqCst) + d
+        let u = core::mem::take(&mut self.unscaled);
+        let add = if d + u > 0 {
+            let (n, running) = share(cores);
+            let total = (d + u) * n + self.share_rem;
+            self.share_rem = total % running;
+            // `u` of them are in the clock already; n >= running, so the
+            // share is at least `d + u`.
+            total / running - u
+        } else {
+            0
+        };
+        let c = if add > 0 {
+            cores.clock.fetch_add(add, Ordering::SeqCst) + add
         } else {
             cores.clock.load(Ordering::SeqCst)
         };
-        if d > 0 && cores.idle.load(Ordering::SeqCst) > 0 {
+        if add > 0 && cores.idle.load(Ordering::SeqCst) > 0 {
             wake_due(cores, c);
         }
         c
@@ -238,7 +272,9 @@ impl ParCore {
             if at <= now {
                 return None;
             }
-            limit = limit.min(at - now);
+            // Clock steps to this core's steps (its share, see `flush`).
+            let (n, running) = share(&cell.cores);
+            limit = limit.min(((at - now) * running).div_ceil(n));
         }
         Some(limit)
     }
@@ -276,17 +312,21 @@ impl ParCore {
                     steps: 0,
                     cntvoff: self.cntvoff,
                     div: self.n,
-                    shared: core::ptr::from_ref(&cores.clock).addr(),
+                    shared: core::ptr::from_ref(&*cores.clock).addr(),
                 });
                 let mut phys =
                     Phys { cell, core: self.idx, consumer: self.idx, waits: &mut self.waits, mmio: false };
                 let r = jit.run(&mut self.cpu, &mut self.mmu, &mut phys, limit);
                 done += r.steps;
-                // The regions already added `flushed` of them to the clock.
+                // The regions already added `flushed` of them to the clock,
+                // one for one: their share is added at the next flush.
                 self.pending += r.steps - r.flushed;
+                self.unscaled += r.flushed;
                 self.executed += r.steps;
                 self.interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
-                self.flush(cores);
+                if self.pending >= LAZY_FLUSH {
+                    self.flush(cores);
+                }
                 if !self.waits.is_empty() {
                     self.wait_acks(cores);
                 }
@@ -294,15 +334,27 @@ impl ParCore {
                     continue;
                 }
             }
-            // One instruction in the interpreter, on the current clock.
-            let c = self.flush(cores);
-            let now = self.counter(c);
+            // One instruction in the interpreter. Its steps reach the shared
+            // clock only when it reads a timer or GIC register (`Env::lazy`),
+            // at the next JIT run or at the end of the stretch: an atomic add
+            // on every instruction made every core write the one cache line
+            // all of them read, and two cores ran slower than one.
+            if self.pending >= LAZY_FLUSH {
+                self.flush(cores);
+            }
             let old_pc = self.cpu.pc;
             let ev = {
                 let mut phys =
                     Phys { cell, core: self.idx, consumer: self.idx, waits: &mut self.waits, mmio: false };
                 let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
-                let mut env = Env { cell, core: self.idx, now: Some(now), touched: false };
+                let lazy = LazyClock {
+                    clock: &cores.clock,
+                    pending: &mut self.pending,
+                    unscaled: &mut self.unscaled,
+                    div: self.n,
+                    counter,
+                };
+                let mut env = Env { cell, core: self.idx, now: None, lazy: Some(lazy), touched: false };
                 self.cpu.step_system(&mut bus, &mut env)
             };
             // The interpreter's accesses are ordered like the guest's
@@ -565,6 +617,15 @@ impl ParCore {
 }
 
 /// Wakes the waiting cores whose deadline the clock `c` reached.
+/// The machine's cores and how many of them run (on and not waiting in
+/// WFI, at least one): the clock's share factor ([`ParCore::flush`]).
+fn share(cores: &Cores) -> (u64, u64) {
+    let n = cores.slots.len() as u64;
+    let on = cores.slots.iter().filter(|s| s.on.load(Ordering::Relaxed)).count() as u64;
+    let running = on.saturating_sub(cores.idle.load(Ordering::Relaxed) as u64).clamp(1, n);
+    (n, running)
+}
+
 fn wake_due(cores: &Cores, c: u64) {
     for (i, s) in cores.slots.iter().enumerate() {
         let w = s.wait_until.load(Ordering::SeqCst);
@@ -616,6 +677,7 @@ impl Core {
         self.core.jit = jit.map(|mut j| {
             j.set_yields(false);
             j.set_parallel(true);
+            j.set_share(Some(self.share.clone()));
             j.set_abort(slot.abort.clone());
             slot.limit.store(j.limit_addr(), Ordering::SeqCst);
             j
@@ -705,9 +767,12 @@ impl Machine {
             b.cntpct = b.cntpct.max(counter(self.clock() / rate));
             b.update_irqs();
         }
+        // One registry of shared JIT code per parallel run (ADR 0068).
+        let share = Arc::new(vetro_jit::CodeShare::new());
         let others: Vec<Core> = (1..n as usize)
             .map(|i| Core {
                 board: board.clone(),
+                share: share.clone(),
                 core: ParCore::new(
                     i,
                     smp.vcpus[i].cpu.clone(),
@@ -728,6 +793,7 @@ impl Machine {
         core0.jit = self.jit.take().map(|mut j| {
             j.set_yields(false);
             j.set_parallel(true);
+            j.set_share(Some(share.clone()));
             j.set_abort(cores.slots[0].abort.clone());
             cores.slots[0].limit.store(j.limit_addr(), Ordering::SeqCst);
             j
@@ -762,6 +828,7 @@ impl Machine {
         self.interp = Next::Jit;
         self.wfi_pending = core0.wfi_pending;
         self.jit = core0.jit.map(|mut j| {
+            j.set_share(None);
             j.set_parallel(false);
             j.set_yields(true);
             j
@@ -1021,6 +1088,54 @@ mod tests {
         let jump = steps_for(4096) * 2;
         assert!(m.perf.wfi_steps >= jump / 2, "wfi_steps {} (jump of about {jump})", m.perf.wfi_steps);
         assert!(m.perf.wfi_steps <= m.steps, "wfi_steps {} > clock {}", m.perf.wfi_steps, m.steps);
+    }
+
+    /// Interpreter steps reach the shared clock lazily: a stretch of plain
+    /// instructions leaves the clock alone (every core used to add to it on
+    /// every interpreted instruction, writing the cache line all the cores
+    /// read: two cores ran slower than one), and a counter read adds them at
+    /// once, so the value read is the clock including this core's steps.
+    /// Red without `Env::lazy` and `LAZY_FLUSH`: the clock moves on every
+    /// NOP.
+    #[test]
+    fn interpreter_steps_reach_the_clock_lazily() {
+        let cfg = crate::MachineConfig { ram_size: 1 << 20, cpus: 2, ..crate::MachineConfig::default() };
+        let mut m = Machine::with_devices(&cfg, &crate::Devices::none());
+        // From tools/a64asm.sh: 100 x nop, mrs x0, CNTVCT_EL0, b .
+        let mut code = vec![0xd503201fu32; 100];
+        code.extend([0xd53be040, 0x14000000]);
+        {
+            let b = m.board.borrow_mut();
+            for (i, c) in code.iter().enumerate() {
+                assert!(b.ram.write(vetro_platform::map::RAM_BASE + 4 * i as u64, &c.to_le_bytes()));
+            }
+        }
+        m.cpu.pc = vetro_platform::map::RAM_BASE;
+        let others = m.start_parallel().expect("parallel");
+        let board = m.board.clone();
+        let cores = &board.cores;
+        let mut core0 = m.par.take().expect("core 0");
+        core0.jit = None;
+        let start = cores.clock.load(Ordering::SeqCst);
+        let (done, _) = core0.stretch(&board, 100);
+        assert_eq!(done, 100);
+        assert_eq!(cores.clock.load(Ordering::SeqCst), start, "100 NOPs: the clock is not written");
+        assert_eq!(core0.pending, 100);
+        let (done, _) = core0.stretch(&board, 1);
+        assert_eq!(done, 1);
+        let clock = cores.clock.load(Ordering::SeqCst);
+        assert_eq!(clock, start + 100, "the counter read adds the steps before it");
+        let cntvoff = board.borrow().virt.timers[0].cntvoff;
+        assert_eq!(core0.cpu.x[0], counter(clock / core0.n) - cntvoff, "CNTVCT of the clock with them");
+        // Time flows at the pace of the running cores (ADR 0042, amended
+        // 2026-12-03): core 1 is off, so core 0's 101 steps count for both
+        // cores, as on a one-core machine. Red without the share in `flush`:
+        // the clock was start + 101, guest time at half the pace.
+        let clock = core0.flush(cores);
+        assert_eq!(clock, start + 2 * 101, "one running core of two: its steps count twice");
+        m.par = Some(core0);
+        m.request_stop();
+        m.stop_parallel(others);
     }
 
     /// The two-core probe of `smp.rs` with the cores on two host threads:

@@ -48,6 +48,8 @@
 //   --parallel       with --cpus=N and the threads build (--wasm=...threads):
 //                    cores 1..N in worker_threads while booting, back in turns
 //                    (deterministic) for the snapshot
+//   --no-jit-share   with --parallel: every core compiles its own JIT code
+//                    (by default the cores share it, ADR 0068)
 //
 // Also writes <out>/<key>.png, the scanout at the home screen.
 //
@@ -145,7 +147,7 @@ async function main() {
     return { ...f, url: new URL(path, manifestUrl).href };
   };
   const images = ['boot.img', 'vendor_boot.img', 'init_boot.img'].map(file);
-  const { exports } = await instantiate(readFileSync(wasmPath));
+  const { exports, jit: jitEngine } = await instantiate(readFileSync(wasmPath));
   const M = machine;
   if (profile) log(`profile ${profile.id}: ${M.width}x${M.height} at ${profile.screen.density} dpi, ${M.ramMiB} MiB, parameters "${params}"`);
   const devices = machineDevices(DEV, M);
@@ -188,12 +190,19 @@ async function main() {
   m.setJit();
   // ADR 0042: --parallel (threads build): cores 1..N in worker_threads while
   // booting; back in turns (deterministic) for the snapshot.
-  if (flag('parallel')) log(`parallel: cores 1..${await m.startParallel({ jit: { threshold: 64, batch: 16 } })} in worker_threads`);
+  if (flag('parallel')) {
+    const shareJit = !flag('no-jit-share');
+    log(`parallel: cores 1..${await m.startParallel({ jit: { threshold: 64, batch: 16 }, shareJit })} in worker_threads, JIT code ${shareJit ? 'shared' : 'per core'}`);
+  }
 
   // The Worker's Android logic (web/app/worker.mjs, androidTick), sequential.
   const st = { bootedNs: restorePath ? m.guestNs : null, adb: null, ready: false, retryNs: 0n, focusNs: restorePath ? m.guestNs : null, homeNs: restorePath ? m.guestNs : null, pollNs: 0n, query: false, done: false, busy: false,
     calm: settleMax === 0n, settlePollNs: 0n };
   let lastReport = 0;
+  // With the cores in parallel this thread runs core 0: its event loop gets a
+  // turn every 50 ms, so its JIT engine receives the modules the other cores
+  // post (ADR 0068), as a core Worker's does.
+  let lastTurn = performance.now();
   const latin1 = new TextDecoder('latin1');
   for (;;) {
     const stop = m.run(1_000_000);
@@ -358,10 +367,17 @@ async function main() {
       });
     }
     if (st.error) throw st.error;
-    if (st.adb || st.query || st.busy) await new Promise((ok) => setImmediate(ok));
+    if (st.adb || st.query || st.busy || (m.parallel && performance.now() - lastTurn >= 50)) {
+      await new Promise((ok) => setImmediate(ok));
+      lastTurn = performance.now();
+    }
   }
 
-  if (m.parallel) await m.stopParallel();
+  if (m.parallel) {
+    // Per core Worker: its instructions and its JIT engine's work (ADR 0042).
+    for (const [i, r] of (await m.stopParallel()).entries()) log(`core ${i + 1}: ${r.executed} instructions, JIT ${JSON.stringify(r.jit)}`);
+  }
+  if (jitEngine) log(`core 0 JIT ${JSON.stringify(jitEngine.stats)}; ${JSON.stringify(m.jitStats?.() ?? null).slice(0, 600)}`);
   // Like the app: the adb connection stays in the snapshot (the next session
   // gets a new client and the old connection closes).
   mkdirSync(outDir, { recursive: true });

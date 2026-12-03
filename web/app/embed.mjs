@@ -11,7 +11,9 @@
  * app is never installed twice; later calls do nothing. Installs the app if
  * the phone does not have it, then opens it. `progress(text, fraction, kind)`
  * is the page's progress line (fraction null: busy; kind 'error'). `isOpen()`
- * says the app is on the screen already (restored from its own snapshot).
+ * says the app is on the screen already (restored from its own snapshot, or
+ * from a shared one with it in front; a shared snapshot's other apps are
+ * running in Recents, and opening one brings it to the front).
  * Resolves true once the app is open.
  */
 export function appLauncher({ id, catalog, adbReady, progress, isOpen = () => false }) {

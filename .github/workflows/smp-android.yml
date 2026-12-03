@@ -1,0 +1,101 @@
+name: smp-android
+
+# Android's cold boot to the home screen in Node with 2 and 4 guest cores in
+# parallel (ADR 0042), their JIT code shared or per core (ADR 0068), each
+# twice (hosted runners vary), and 1 core once for reference: wall time
+# to the launcher focused and the home screen drawn
+# (tools/aosp/prebuilt-snapshot.mjs, the snapshot it writes is not used). By
+# hand, or by pushing a branch named smp-android/<anything> (delete it
+# afterwards). The image is read from its public address.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["smp-android/**"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - run: tools/wasm-threads.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: wasm
+          path: |
+            target/wasm32-unknown-unknown/release/vetro_wasm.wasm
+            target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm
+
+  boot:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        # ADR 0068: the cores' JIT code shared or per core. Node 24 (V8 13):
+        # the regions chain through the shared table, which sharing needs
+        # (V8 12 gives every module its own table; nothing is shared there).
+        variant: ["--cpus=2 --parallel", "--cpus=2 --parallel --no-jit-share", "--cpus=4 --parallel", "--cpus=4 --parallel --no-jit-share"]
+        repeat: ["1", "2"]
+        include:
+          - variant: "--cpus=1"
+            repeat: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v6
+        with:
+          name: wasm
+          path: target/wasm32-unknown-unknown/release
+      - name: Cold boot to the home screen
+        run: |
+          set -o pipefail
+          v="${{ matrix.variant }}"
+          wasm=target/wasm32-unknown-unknown/release/vetro_wasm.wasm
+          case "$v" in *--parallel*) wasm=target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm ;; esac
+          prof=""
+          [ "${{ matrix.repeat }}" = prof ] && prof="--cpu-prof --cpu-prof-dir=prof"
+          [ "${{ matrix.repeat }}" = liftoff ] && prof="--no-wasm-tier-up"
+          node $prof --max-old-space-size=8192 tools/aosp/prebuilt-snapshot.mjs $v --wasm=$wasm --no-compact --out="$RUNNER_TEMP/prebuilt" 2>&1 \
+            | sed "s/^/[$v #${{ matrix.repeat }}] /" | tee boot.log
+      - if: always() && matrix.repeat == 'prof'
+        run: |
+          # Self time per category for each thread's profile (main thread and core Workers).
+          for f in prof/*.cpuprofile; do
+            echo "== $(basename "$f") $(du -h "$f" | cut -f1)"
+            node tools/aosp/perf-report.mjs "$f" --top=8 2>&1 | head -n 30
+          done > prof.txt || true
+          echo "::notice title=profiles ${{ matrix.variant }}::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' prof.txt | cut -c1-60000)"
+          grep -E 'core [0-9]|JIT' boot.log | cut -c1-1500 | sed 's/^/::notice title=jit ${{ matrix.variant }}::/' || true
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: boot-log-${{ strategy.job-index }}
+          path: boot.log
+          if-no-files-found: ignore
+
+  # Every job's milestones in one notice: one API call reads them all.
+  summary:
+    needs: boot
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: boot-log-*
+          path: logs
+      - run: |
+          # One notice per job (an annotation holds about 4 KB).
+          for f in logs/*/boot.log; do
+            grep -E 'boot finished|home screen drawn|core [0-9]' "$f" \
+              | sed -E 's/(instructions), JIT \{"modules":([0-9]+),.*"compileMs":([0-9]+)[^}]*"refused":([0-9]+).*"received":([0-9]+),"adopted":([0-9]+).*/\1, modules \2, compile \3 ms, refused \4, received \5, adopted \6/; s/(core 0 JIT) \{"modules":([0-9]+),.*"compileMs":([0-9]+)[^}]*"received":([0-9]+),"adopted":([0-9]+)\}.*"jitSteps":([0-9]+).*/\1 modules \2, compile \3 ms, received \4, adopted \5, jitSteps \6/; s/mCurrentFocus=.*//' > one.txt || true
+            echo "::notice title=smp android $(head -c 40 one.txt)::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' one.txt)"
+          done

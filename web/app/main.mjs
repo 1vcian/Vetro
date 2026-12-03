@@ -561,7 +561,7 @@ function applyProfile() {
   const prebuilt = PREBUILT_PROFILES.includes(p.id);
   $('prebuilt-note').hidden = !prebuilt;
   $('profile-note').textContent = `${p.description || p.name} ` + (prebuilt ? ''
-    : 'Ready-made snapshots are published for the light, full-resolution and light phone profiles: with this one the first start is usually a cold boot ' +
+    : 'Ready-made snapshots are published for the light and light phone profiles: with this one the first start is usually a cold boot ' +
       '(about 45 minutes), then later starts resume in seconds from the snapshot saved in the browser.');
 }
 
@@ -947,12 +947,15 @@ $('adb-shell').addEventListener('submit', async (e) => {
 const isolated = () => globalThis.crossOriginIsolated === true;
 
 /**
- * Guest cores for `auto` (ADR 0042): 4 on a host with at least 6 logical
- * cores, 2 with at least 3, otherwise 1 (each core is a Worker, and the page
- * and the machine's own Worker need host cores too).
+ * Guest cores for `auto` (ADR 0042, amended 2026-12-03): half the host's
+ * logical cores, at most 4: 4 with at least 8, 2 with at least 4, otherwise
+ * 1. Each guest core is a Worker that also compiles its own JIT code, and V8
+ * optimizes that code on threads of its own: on a 4-thread host, Android's
+ * cold boot took 1.3-1.7 times less wall time with 2 cores than with 1, and
+ * more with 4 than with 1.
  */
 export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
-  return logical >= 6 ? 4 : logical >= 3 ? 2 : 1;
+  return Math.max(1, Math.min(4, Math.floor(logical / 4) * 2));
 }
 
 /**
@@ -1025,6 +1028,9 @@ async function start() {
     jitThreshold: Number(q.get('jitthreshold')) || null,
     jitBatch: Number(q.get('jitbatch')) || null,
     jitBudget: Number(q.get('jitbudget')) ? Number(q.get('jitbudget')) << 20 : null,
+    // ART's dexopt filter for adb installs (ADR 0067): `skip` by default;
+    // ?installdexopt=guest keeps the guest's own, another value sets it.
+    installDexopt: q.get('installdexopt') === 'guest' ? null : (q.get('installdexopt') || undefined),
     realtime: el.realtime.checked,
     opfs: el.opfs.checked,
     snapshot: el.snapshot.checked,
@@ -1034,7 +1040,9 @@ async function start() {
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
       // with snapshots/<key>.json): next to the image by default.
       // `prebuilt=` names a snapshot folder; the URL's app (ADR 0052) has its
-      // own, with the app installed and open, if one was made for it.
+      // own, with the app installed and open, if one was made for it, or a
+      // copy of a shared snapshot's info that points at its folder (several
+      // apps open, one in front: the launcher brings this one forward).
       prebuiltBase: q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href
         : plan.app ? prebuiltAppBase(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, plan.app) : null,
       // An embedded phone never cold boots for a missing third-party snapshot
@@ -1294,7 +1302,8 @@ if (plan.embed) {
 let launchApp = plan.app
   ? appLauncher({
     id: plan.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress,
-    // Restored from the app's own snapshot (ADR 0052): it is on the screen already.
+    // Restored from the app's own snapshot, or a shared one with this app in
+    // front (ADR 0052): it is on the screen already. Behind, in Recents: opened.
     isOpen: () => vetroState.boot?.app === plan.app,
   })
   : null;

@@ -538,13 +538,28 @@ fn run_jit_stops(cpu: Cpu, ram: &[u8], seed: u64, stops: &[u64]) -> (Trace, vetr
 
 /// Like [`run_jit_stops`] on any engine.
 fn run_jit_on<E: Engine>(
+    engine: E,
+    cpu: Cpu,
+    ram: &[u8],
+    seed: u64,
+    stops: &[u64],
+    resets_ok: bool,
+) -> (Trace, vetro_jit::SysJitStats, u64) {
+    let (t, s, hits, _) = run_jit_shared(engine, cpu, ram, seed, stops, resets_ok, None);
+    (t, s, hits)
+}
+
+/// Like [`run_jit_on`], with the JIT sharing its code through `share` (ADR
+/// 0068); returns the JIT too, so that the code it published stays offered.
+fn run_jit_shared<E: Engine>(
     mut engine: E,
     mut cpu: Cpu,
     ram: &[u8],
     seed: u64,
     stops: &[u64],
     resets_ok: bool,
-) -> (Trace, vetro_jit::SysJitStats, u64) {
+    share: Option<std::sync::Arc<vetro_jit::CodeShare>>,
+) -> (Trace, vetro_jit::SysJitStats, u64, SysJit<E>) {
     let mut rng = Rng(seed ^ 0xb0d9e7);
     vetro_jit::Engine::reserve(&mut engine, RAM_IN_ENGINE + RAM_LEN);
     let (hot_threshold, batch, names) =
@@ -557,6 +572,7 @@ fn run_jit_on<E: Engine>(
     // Every third seed: the code of a core in parallel (ADR 0042), the same
     // execution on one thread (fences, atomic LDAR/STLR, STXR interpreted).
     jit.set_parallel(seed % 3 == 2);
+    jit.set_share(share);
     let base = vetro_jit::Engine::memory(jit.engine())[RAM_IN_ENGINE..].as_mut_ptr();
     let mut phys = TestPhys { ram: base, watched: vec![false; RAM_LEN >> 12], dirty: Vec::new() };
     phys.bytes().copy_from_slice(ram);
@@ -604,7 +620,7 @@ fn run_jit_on<E: Engine>(
     // unless the engine keeps its store (`Budgeted`).
     assert!(resets_ok || stats.resets == 0, "RAM lives in the engine memory: no resets");
     let h = hash(phys.bytes());
-    (Trace { events, steps: n, cpu, ram_hash: h }, stats, hits)
+    (Trace { events, steps: n, cpu, ram_hash: h }, stats, hits, jit)
 }
 
 /// JIT stop points (ADR 0027, introspection hook
@@ -709,6 +725,60 @@ fn sistema_interprete_e_jit_identici() {
     assert!(total.tlb_fills > 0 && total.svcs > 0 && total.resolves > 0, "{total:?}");
     // MSR DAIF/DAIFClr that unmask (ADR 0024).
     assert!(total.yields > 0, "{total:?}");
+}
+
+/// ADR 0068: two cores' JITs sharing their code. The second runs the same
+/// program after the first, which is still alive: it instantiates the
+/// modules the first published instead of compiling the same regions again,
+/// and both execute exactly as the interpreter. Without the sharing (no
+/// `adopt` in `SysJit::install`/`compile_pending`) the second compiles as
+/// many modules as the first and adopts none. With a module's own table
+/// (`shared_table` false) nothing is shared: its code names the first core's
+/// table entries.
+#[test]
+fn a_second_core_reuses_the_modules_of_the_first() {
+    let mut adopted = 0;
+    let mut compiled = [0u64; 2];
+    for seed in 0..60u64 {
+        let (cpu, ram) = setup(seed);
+        DIV.set(1);
+        let want = run_interp(cpu.clone(), ram.clone());
+        let shared = seed % 5 != 0;
+        SHARED.set(Some(shared));
+        // The same settings for both cores (the threshold, the batch and the
+        // names are drawn from the seed).
+        let share = std::sync::Arc::new(vetro_jit::CodeShare::new());
+        let mk = || {
+            let mut e = NativeEngine::new();
+            e.set_shared_table(shared);
+            e
+        };
+        let (a, sa, _, first) =
+            run_jit_shared(mk(), cpu.clone(), &ram, seed, &[], false, Some(share.clone()));
+        let (b, sb, _, _) = run_jit_shared(mk(), cpu, &ram, seed, &[], false, Some(share.clone()));
+        assert_eq!(a, want, "seed {seed}: first core");
+        assert_eq!(b, want, "seed {seed}: second core");
+        if !shared {
+            assert_eq!((sa.published, sb.adopted), (0, 0), "seed {seed}: own tables share nothing");
+            continue;
+        }
+        assert_eq!(sa.adopted, 0, "seed {seed}: nothing to take before the first core compiled");
+        assert_eq!(sa.published, sa.modules, "seed {seed}: every module of the first core published");
+        adopted += sb.adopted;
+        compiled[0] += sa.modules;
+        compiled[1] += sb.modules;
+        drop(first);
+        assert!(share.is_empty(), "seed {seed}: the modules of a dropped JIT are withdrawn");
+    }
+    SHARED.set(None);
+    eprintln!(
+        "modules compiled: first core {}, second {}; regions adopted {adopted}",
+        compiled[0], compiled[1]
+    );
+    assert!(compiled[0] > 100 && adopted > 100, "test too weak: {compiled:?}, {adopted} adopted");
+    // The second core compiles only what the first did not publish (self-
+    // modified code, regions cut by a write), a small fraction.
+    assert!(compiled[1] * 4 < compiled[0], "the second core compiled {compiled:?}");
 }
 
 /// Unaligned-access TLB (ADR 0024): a Normal page filled by

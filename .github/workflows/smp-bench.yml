@@ -1,0 +1,93 @@
+name: smp-bench
+
+# Scaling of the guest's cores (ADR 0042): tools/smp-bench.mjs on the M3
+# guest kernel in Node, 1 core against 2 and 4 cores in parallel, each
+# variant twice (hosted runners vary). By hand, or by pushing a branch named
+# smp-run/<anything> (delete it afterwards). Results in the notices.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["smp-run/**"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      # The same cache entry as ci.yml's boot job.
+      - uses: actions/cache@v5
+        with:
+          path: target/guest-kernel
+          key: guest-kernel-${{ hashFiles('guest/kernel/config/**', 'guest/kernel/initramfs/**', 'guest/kernel/kselftest/**', 'tools/guest-kernel/**', 'tools/guest-bins/**') }}
+      - name: Guest kernel
+        run: test -f target/guest-kernel/Image || tools/guest-kernel/build.sh
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - run: tools/wasm-threads.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: smp-inputs
+          path: |
+            target/guest-kernel/Image
+            target/guest-kernel/initramfs.cpio.gz
+            target/wasm32-unknown-unknown/release/vetro_wasm.wasm
+            target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm
+
+  bench:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        # "pin2:" runs the bench on two host CPUs (taskset), like a browser
+        # whose other threads take part of the host.
+        variant: ["--cpus 1", "--cpus 2 --parallel", "--cpus 4 --parallel", "--cpus 1 --interp", "--cpus 4 --parallel --interp", "pin2: --cpus 4 --parallel"]
+        repeat: [1, 2]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v6
+        with:
+          name: smp-inputs
+          path: target
+      - name: Bench
+        run: |
+          set -o pipefail
+          nproc
+          v="${{ matrix.variant }}"
+          pre=""
+          case "$v" in pin2:*) pre="taskset -c 0,1"; v="${v#pin2:}" ;; esac
+          $pre node tools/smp-bench.mjs $v 2>&1 | sed "s/^SMP-BENCH /SMP-BENCH [${{ matrix.variant }} #${{ matrix.repeat }}] /" | tee smp.log
+      - if: always()
+        run: |
+          grep -E '^(SMP-BENCH|.*: boot to the prompt|cores 1)' smp.log | sed 's/^/::notice title=smp ${{ matrix.variant }} #${{ matrix.repeat }}::/' || true
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: smp-log-${{ strategy.job-index }}
+          path: smp.log
+          if-no-files-found: ignore
+      - if: failure()
+        run: |
+          [ -s smp.log ] && echo "::error title=smp.log::$(tail -n 40 smp.log | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+
+  # Every job's results in one notice: one API call reads them all.
+  summary:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: smp-log-*
+          path: logs
+      - run: |
+          for f in logs/*/smp.log; do grep -E '^SMP-BENCH|boot to the prompt|^cores 1' "$f"; done > all.txt || true
+          echo "::notice title=smp summary::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' all.txt)"

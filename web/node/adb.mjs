@@ -309,6 +309,29 @@ export class AdbStream {
 
 // ---- Client ------------------------------------------------------------------
 
+/**
+ * The compiler filter of ART's dexopt when an APK is installed with adb
+ * (ADR 0067): `skip`, no dex2oat at install. The guest's own default
+ * (`speed-profile`, without a profile `verify`) runs dex2oat on the emulated
+ * CPU, its code cold for the JIT after a restore: 12.9 s of guest CPU and
+ * two thirds of a catalog app's install in Chrome; the app's classes are
+ * verified when they are first used instead, and its opening is not slower.
+ */
+export const INSTALL_DEXOPT = 'skip';
+
+/**
+ * The shell command installing the APK at `path` (and removing it): with a
+ * `dexopt` filter, the package manager's install reasons (`install`, and
+ * `install-fast` for the shell's quick installs) are set to it first, in the
+ * guest's RAM (a permissive guest lets adb's shell set them; where it does
+ * not, the install goes on with the guest's default).
+ */
+export function installCommand(path, { args = '-r', dexopt = INSTALL_DEXOPT } = {}) {
+  if (dexopt && !/^[a-z-]+$/.test(dexopt)) throw new Error(`not a compiler filter: ${dexopt}`);
+  const set = dexopt ? `setprop pm.dexopt.install ${dexopt} 2>/dev/null; setprop pm.dexopt.install-fast ${dexopt} 2>/dev/null; ` : '';
+  return `${set}pm install ${args} ${path}; e=$?; rm -f ${path}; exit $e`;
+}
+
 /** The client: one device over one transport. */
 export class AdbClient {
   #t;
@@ -518,12 +541,13 @@ export class AdbClient {
   /**
    * Installs an APK: push to /data/local/tmp and `pm install -r`, then removes
    * the file. Returns pm's output; throws if it does not say Success.
-   * `onProgress(sent, total)`: see push.
+   * `onProgress(sent, total)`: see push. `dexopt`: the compiler filter of
+   * ART's install-time dexopt (installCommand; null keeps the guest's).
    */
-  async install(apk, { name = 'vetro-install.apk', args = '-r', onProgress = null } = {}) {
+  async install(apk, { name = 'vetro-install.apk', args = '-r', onProgress = null, dexopt = INSTALL_DEXOPT } = {}) {
     const tmp = `/data/local/tmp/${name.replace(/[^A-Za-z0-9._-]/g, '_')}`;
     await this.push(tmp, apk, { onProgress });
-    const r = await this.shell(`pm install ${args} ${tmp}; e=$?; rm -f ${tmp}; exit $e`);
+    const r = await this.shell(installCommand(tmp, { args, dexopt }));
     const text = `${r.stdout}${r.stderr}`.trim();
     if (!/\bSuccess\b/.test(text)) throw new Error(`adb install: ${text || `exit code ${r.exitCode}`}`);
     return text;

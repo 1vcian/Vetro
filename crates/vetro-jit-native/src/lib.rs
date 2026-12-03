@@ -8,7 +8,10 @@
 //! allows at most 10000: when `compile` fails the driver calls
 //! [`Engine::reset`], which starts again with a new store.
 
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::ptr::NonNull;
+use std::sync::{Mutex, OnceLock};
 
 use vetro_jit::engine::TABLE_SIZE;
 use vetro_jit::state::off;
@@ -37,6 +40,36 @@ pub struct NativeEngine {
 pub struct NativeModule {
     _instance: Instance,
     funcs: Vec<TypedFunc<i32, i32>>,
+    module: wasmtime::Module,
+    /// The id it is published under (ADR 0068), withdrawn when it is dropped.
+    published: Cell<Option<u32>>,
+}
+
+/// One wasmtime engine for the process: a module compiled by one core's
+/// engine can be instantiated in another core's store (ADR 0068).
+fn wasmtime_engine() -> &'static wasmtime::Engine {
+    static ENGINE: OnceLock<wasmtime::Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let mut config = wasmtime::Config::new();
+        config.cranelift_opt_level(wasmtime::OptLevel::Speed);
+        // Atomics and fences in the regions of cores in parallel (ADR 0042).
+        config.wasm_threads(true);
+        wasmtime::Engine::new(&config).expect("wasmtime configuration")
+    })
+}
+
+/// The modules published to the other cores' engines (ADR 0068), by id.
+fn published() -> std::sync::MutexGuard<'static, HashMap<u32, wasmtime::Module>> {
+    static PUBLISHED: OnceLock<Mutex<HashMap<u32, wasmtime::Module>>> = OnceLock::new();
+    PUBLISHED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drop for NativeModule {
+    fn drop(&mut self) {
+        if let Some(id) = self.published.get() {
+            published().remove(&id);
+        }
+    }
 }
 
 /// The `Host` of the current run.
@@ -58,12 +91,7 @@ fn set_detail(memory: Memory, caller: &mut Caller<'_, Ctx>, state: i32, code: u3
 
 impl NativeEngine {
     pub fn new() -> Self {
-        let mut config = wasmtime::Config::new();
-        config.cranelift_opt_level(wasmtime::OptLevel::Speed);
-        // Atomics and fences in the regions of cores in parallel (ADR 0042).
-        config.wasm_threads(true);
-        let engine = wasmtime::Engine::new(&config).expect("wasmtime configuration");
-        let (store, memory, table, linker) = Self::store(&engine);
+        let (store, memory, table, linker) = Self::store(wasmtime_engine());
         NativeEngine { store, memory, table, linker, runtime: None, shared_table: true }
     }
 
@@ -167,6 +195,16 @@ impl NativeEngine {
         self.shared_table = on;
     }
 
+    /// Instantiates a compiled module in the store.
+    fn instantiate(&mut self, module: wasmtime::Module) -> Result<NativeModule, String> {
+        let instance = self.linker.instantiate(&mut self.store, &module).map_err(|e| format!("{e:#}"))?;
+        let mut funcs = Vec::new();
+        while let Ok(f) = instance.get_typed_func::<i32, i32>(&mut self.store, &format!("b{}", funcs.len())) {
+            funcs.push(f);
+        }
+        Ok(NativeModule { _instance: instance, funcs, module, published: Cell::new(None) })
+    }
+
     /// Instantiates the runtime in the store and offers its exports as `rt.*`.
     fn link_runtime(&mut self) -> Result<(), String> {
         let Some(m) = &self.runtime else { return Ok(()) };
@@ -186,12 +224,20 @@ impl Engine for NativeEngine {
 
     fn compile(&mut self, wasm: &[u8]) -> Result<NativeModule, String> {
         let module = wasmtime::Module::new(self.store.engine(), wasm).map_err(|e| format!("{e:#}"))?;
-        let instance = self.linker.instantiate(&mut self.store, &module).map_err(|e| format!("{e:#}"))?;
-        let mut funcs = Vec::new();
-        while let Ok(f) = instance.get_typed_func::<i32, i32>(&mut self.store, &format!("b{}", funcs.len())) {
-            funcs.push(f);
-        }
-        Ok(NativeModule { _instance: instance, funcs })
+        self.instantiate(module)
+    }
+
+    /// Every engine of the process shares one wasmtime engine: the module is
+    /// offered as it is (ADR 0068).
+    fn share(&mut self, m: &NativeModule, id: u32) -> bool {
+        published().insert(id, m.module.clone());
+        m.published.set(Some(id));
+        true
+    }
+
+    fn adopt(&mut self, id: u32, _regions: u32) -> Option<NativeModule> {
+        let module = published().get(&id)?.clone();
+        self.instantiate(module).ok()
     }
 
     fn run(&mut self, m: &NativeModule, index: u32, state: u32, host: &mut dyn Host) -> u32 {

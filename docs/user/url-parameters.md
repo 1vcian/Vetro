@@ -12,11 +12,11 @@ the address, joined with `&`, for example
 |---|---|
 | `profile=<id>` | The device profile: `light` (default), `default`, `phone`, `phone-light`, `small-phone`, `tablet` ([Device profiles](device-profiles.md)); an embedded phone uses `phone-light` unless one is named. |
 | `profile=<url>` | A device profile from a JSON file at that address (relative or absolute; another site must allow it with CORS). It is checked exactly like a file chosen in the form. |
-| `app=<id>` | Installs that catalog app if needed and opens it once the phone is ready. |
+| `app=<id>` | Installs that catalog app if needed and opens it once the phone is ready. With a ready-made phone that already has it (the demo apps), it is only brought to the front. |
 | `embed=1` | Shows only the phone's screen, filling the page: for an iframe on another site ([Put a live phone on your site](embedding.md)). |
 | `gateway=<url>` | Real internet through that network gateway instead of looking for Vetro Connect on this computer ([Internet for the phone](internet.md)). |
 | `net=offline` | No internet: the phone's traffic stays inside the browser (useful for analysis). |
-| `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default). |
+| `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default); its first start is a cold boot. |
 | `graphics=full` | Android's own animations and blurs (slower to draw); light graphics are the default. |
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 45 minutes). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
@@ -48,3 +48,4 @@ and the ADRs named). They are not meant for normal use and may be removed.
 | `jitthreshold=<n>`, `jitbatch=<n>`, `jitbudget=<MiB>` | When a block is compiled, blocks per module, memory for compiled code (ADR 0041). |
 | `jitprofile=1`, `jitcount=1` | Extra counters in the page's statistics (ADR 0049). |
 | `jithot=0` | Turns off the saved hot-code hint (ADR 0063). |
+| `installdexopt=guest`, `installdexopt=<filter>` | ART's compiler filter for app installs: the guest's own default, or another filter, instead of skipping dex2oat (ADR 0067). |

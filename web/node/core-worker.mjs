@@ -4,8 +4,10 @@
 // one agent), running `vetro_core_run` until the cores stop. A browser module
 // Worker or a Node `worker_threads` Worker.
 //
-// Protocol: in { module, memory, core, stackTop, tls, jit, jitBudget, budget }
-// (jit: { threshold, batch } or null; jitBudget: its engine's code budget) -> out { type: 'ready' }, then once the cores
+// Protocol: in { module, memory, core, stackTop, tls, jit, jitBudget, budget, peers }
+// (jit: { threshold, batch } or null; jitBudget: its engine's code budget;
+// peers: MessagePorts to the other cores' JIT engines, ADR 0068, possibly
+// none) -> out { type: 'ready' }, then once the cores
 // stop (`vetro_parallel_request_stop` or the machine powered off)
 // { type: 'done', stop, executed, jit } or { type: 'error', error }. In
 // { type: 'ping' } at any time -> out { type: 'pong' } from the event loop.
@@ -34,8 +36,9 @@ function turn() {
   });
 }
 
-async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget }, post) {
+async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget, peers = [] }, post) {
   const engine = new JitEngine(jitBudget ? { budget: jitBudget } : {});
+  for (const p of peers) engine.connect(p);
   let x = null;
   const imports = {
     env: { memory },
@@ -83,6 +86,7 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
   }
   const executed = Number(x.vetro_core_executed(core));
   x.vetro_core_drop_jit(core);
+  engine.disconnect();
   post({ type: 'done', stop, executed, jit: engine.stats });
 }
 

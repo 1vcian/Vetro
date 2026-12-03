@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, openAppCommand, PHASES, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -43,11 +43,13 @@ import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/v
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findPrebuilt, findPrebuiltIn, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  prebuiltProblem, prebuiltSnapUrl,
+  downloadPrebuilt, fetchJitHint, findPrebuilt, findPrebuiltIn, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps,
 } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -502,6 +504,61 @@ test('non-UTF-8 names and SQL arguments (vetro.mjs)', () => {
   eq([...sqlValue(['b', '00ab'])], [0, 0xab], 'BLOB');
 });
 
+test('JIT engines of parallel cores share their modules (ADR 0068)', async () => {
+  // (module (func (export "b0") (param i32) (result i32) local.get 0 i32.const 1 i32.add))
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f, 3, 2, 1, 0,
+    7, 6, 1, 2, 0x62, 0x30, 0, 0, 10, 9, 1, 7, 0, 0x20, 0, 0x41, 1, 0x6a, 0x0b]);
+  const vetro = { memory: new WebAssembly.Memory({ initial: 1 }), vetro_jit_ld: () => 0n, vetro_jit_st: () => 0, vetro_jit_resolve: () => 0 };
+  const turn = () => new Promise((ok) => setTimeout(ok, 20));
+  const mk = () => {
+    const e = new JitEngine({ sharedTable: true });
+    e.attach(vetro);
+    return e;
+  };
+  const [a, b] = [mk(), mk()];
+  const alone = mk();
+  eq(alone.share(alone.compile(bytes), 5), 0, 'not connected: nothing posted');
+  const ch = new MessageChannel();
+  a.connect(ch.port1);
+  b.connect(ch.port2);
+  const id = a.compile(bytes);
+  eq(b.adopt(7), -1, 'nothing posted yet');
+  eq(a.share(id, 7), 1, 'posted');
+  await turn();
+  const got = b.adopt(7);
+  check(got >= 0, `adopted: ${got}`);
+  eq(b.run(got, 0, 41), 42, 'the adopted module runs');
+  eq([b.stats.modules, b.stats.received, b.stats.adopted], [0, 1, 1], 'nothing compiled by the second engine');
+  // The budget counts an adopted module's share per region: a module of 16
+  // regions fits where its whole size would not.
+  const d = new JitEngine({ sharedTable: true, budget: bytes.length + 4 });
+  d.attach(vetro);
+  const ch3 = new MessageChannel();
+  a.connect(ch3.port1);
+  d.connect(ch3.port2);
+  d.compile(bytes);
+  eq(a.share(a.compile(bytes), 8), 1, 'posted to both');
+  await turn();
+  eq(d.adopt(8, 1), -1, 'the whole module does not fit');
+  check(d.adopt(8, 16) >= 0, 'one region of sixteen fits');
+  d.disconnect();
+  // The publisher drops it: the other engine stops offering it, its instance stays.
+  a.drop(id);
+  await turn();
+  eq(b.adopt(7), -1, 'withdrawn');
+  eq(b.run(got, 0, 1), 2, 'the instance taken before still runs');
+  // Own tables (V8 before 13): the code names table entries, nothing is posted.
+  const c = new JitEngine({ sharedTable: false });
+  c.attach(vetro);
+  const ch2 = new MessageChannel();
+  c.connect(ch2.port1);
+  eq(c.share(c.compile(bytes), 9), 0, 'own tables share nothing');
+  a.disconnect();
+  b.disconnect();
+  c.disconnect();
+  ch2.port2.close();
+});
+
 test('file manager: viewers', () => {
   const enc = new TextEncoder();
   const bytes = new Uint8Array(40).map((_, i) => (i * 37) & 0xff);
@@ -852,6 +909,90 @@ test('app snapshots: looked up first, the image\'s snapshot after (web/node/preb
   eq([generic.base, asked.length], [manifest, 2], 'no app snapshot: the image\'s');
   const none = await findPrebuiltIn([app, manifest], key, { fetch: fetchWith([]) });
   check(!none.info && none.missing.split('; ').length === 2, `neither: ${none.missing}`);
+});
+
+test('a shared demo snapshot: one snapshot, found from each of its apps\' folders (web/node/prebuilt.mjs, ADR 0052 2026-12-03)', async () => {
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const key = 'b'.repeat(32);
+  eq(snapshotApps('minesweeper,flowit'), { apps: ['minesweeper', 'flowit'], front: 'flowit' }, 'the last one opened is in front');
+  eq(snapshotApps('flowit'), { apps: ['flowit'], front: 'flowit' }, 'one app');
+  for (const bad of ['', 'a,,b', 'Mines', 'a,b,a', '../x']) {
+    let threw = false;
+    try {
+      snapshotApps(bad);
+    } catch {
+      threw = true;
+    }
+    check(threw, `refused: ${JSON.stringify(bad)}`);
+  }
+  const shared = { format: PREBUILT_FORMAT, version: 1, key, size: 1, sha256: 's', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } };
+  const copies = sharedPrebuiltInfos(shared, 'demo');
+  eq(copies.map((c) => c.app), ['minesweeper', 'flowit'], 'one info file per app');
+  for (const c of copies) eq([c.info.base, c.info.sha256, c.info.chunks, c.info.meta], ['../../demo/', 's', ['x'], shared.meta], `${c.app}: the same snapshot, its folder named`);
+  eq(shared.base, undefined, 'the shared info itself is left alone');
+  for (const [info, folder] of [[shared, 'flowit'], [shared, '../x'], [{ ...shared, meta: { app: 'flowit' } }, 'demo'], [{ ...shared, meta: { app: 'other', apps: ['minesweeper', 'flowit'] } }, 'demo']]) {
+    let threw = false;
+    try {
+      sharedPrebuiltInfos(info, folder);
+    } catch {
+      threw = true;
+    }
+    check(threw, `not shared: ${folder} ${JSON.stringify(info.meta)}`);
+  }
+  // The page's lookup is unchanged: ?app=<id> asks for apps/<id>/ only, and
+  // the copy sends snapshot and prefetch list to apps/demo/.
+  const files = new Map(copies.map((c) => [`https://r2.example/aosp/v1/apps/${c.app}/snapshots/${key}.json`, c.info]));
+  files.set(`https://r2.example/aosp/v1/apps/demo/snapshots/${key}.json`, shared);
+  const asked = [];
+  const f = async (url) => {
+    asked.push(url);
+    return files.has(url) ? { ok: true, status: 200, json: async () => files.get(url) } : { ok: false, status: 404 };
+  };
+  for (const app of ['minesweeper', 'flowit']) {
+    asked.length = 0;
+    const found = await findPrebuiltIn([prebuiltAppBase(manifest, app), manifest], key, { fetch: f });
+    eq(asked, [`https://r2.example/aosp/v1/apps/${app}/snapshots/${key}.json`], `${app}: one request, as for a per-app snapshot`);
+    eq(found.base, 'https://r2.example/aosp/v1/apps/demo/', `${app}: the shared folder`);
+    eq(prebuiltSnapUrl(found.base, key), `https://r2.example/aosp/v1/apps/demo/snapshots/${key}.snap`, `${app}: one snapshot file for both`);
+    eq(prebuiltBlocksUrl(found.base, key), `https://r2.example/aosp/v1/apps/demo/snapshots/${key}.blocks.json`, `${app}: its prefetch list`);
+    eq(found.info.meta.app, 'flowit', `${app}: the front app is in the metadata (the launcher's isOpen)`);
+  }
+  // An app outside the shared snapshot keeps today's lookup.
+  asked.length = 0;
+  files.set(`https://r2.example/aosp/v1/snapshots/${key}.json`, { ...shared, meta: {} });
+  const other = await findPrebuiltIn([prebuiltAppBase(manifest, 'other'), manifest], key, { fetch: f });
+  eq([other.base, asked.length], [manifest, 2], 'another app: the image\'s snapshot');
+  // A base elsewhere, or not a folder, is refused.
+  files.set(`https://r2.example/aosp/v1/apps/evil/snapshots/${key}.json`, { ...copies[0].info, base: 'https://elsewhere.example/x/' });
+  const evil = await findPrebuilt(prebuiltAppBase(manifest, 'evil'), key, { fetch: f });
+  check(!evil.info && /another origin/.test(evil.missing), `cross-origin base: ${JSON.stringify(evil)}`);
+  check(prebuiltProblem({ ...copies[0].info, base: '../../demo' }, key) === 'bad base', 'a base that is not a folder');
+  check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
+});
+
+test('a shared demo snapshot: the requested app is brought forward, the front one left alone (web/app/embed.mjs, ADR 0052)', async () => {
+  // Restored from minesweeper+flowit with flowit in front; both installed.
+  const fake = () => ({
+    loaded: true,
+    entries: new Map([['minesweeper', { name: 'Minesweeper' }], ['flowit', { name: 'Flowit' }]]),
+    states: new Map([['minesweeper', { phase: 'installed' }], ['flowit', { phase: 'installed' }]]),
+    calls: [],
+    async install(id) { this.calls.push(`install ${id}`); return { phase: 'installed' }; },
+    async open(id) { this.calls.push(`open ${id}`); return { component: 'x/y' }; },
+  });
+  const front = 'flowit';
+  for (const [id, calls] of [['flowit', []], ['minesweeper', ['open minesweeper']]]) {
+    const c = fake();
+    eq(await appLauncher({ id, catalog: c, adbReady: () => true, progress: () => {}, isOpen: () => front === id })(), true, `${id}: ready`);
+    eq(c.calls, calls, `${id}: ${calls.length ? 'opened (brought forward), not installed' : 'nothing done'}`);
+  }
+  // Brought forward, not started again: the page and the generator start
+  // apps with the same intent.
+  eq(openAppCommand('a.b/.Main'), "am start -W -n 'a.b/.Main'", 'the open command');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  const tool = readFileSync(join(root, 'tools/aosp/prebuilt-chrome.mjs'), 'utf8');
+  check(/adb\.shell\(openAppCommand\(component\)\)/.test(worker), 'the page opens apps with openAppCommand');
+  check(/openAppCommand\(component\)/.test(tool) && !/am start -W -n/.test(tool), 'the snapshot generator too');
 });
 
 test('the embedded screen never scrolls the page around it (web/app/main.mjs, ADR 0052)', () => {
@@ -1432,6 +1573,24 @@ test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel
     }
     check(x === to && n <= Math.ceil(Math.abs(to - from) / WHEEL_STEP) + 1, `from ${from} to ${to}: ${n} steps, at ${x}`);
   }
+});
+
+test('adb install: ART\'s install-time dexopt skipped before pm install (ADR 0067)', async () => {
+  eq(INSTALL_DEXOPT, 'skip', 'the page skips dex2oat at install');
+  const cmd = installCommand('/data/local/tmp/a.apk');
+  const at = (s) => cmd.indexOf(s);
+  check(at('setprop pm.dexopt.install skip') >= 0 && at('setprop pm.dexopt.install-fast skip') >= 0, `both install reasons set: ${cmd}`);
+  check(at('setprop pm.dexopt.install skip') < at('pm install -r /data/local/tmp/a.apk'), 'set before pm install');
+  check(/rm -f \/data\/local\/tmp\/a\.apk; exit \$e$/.test(cmd), 'the APK removed, pm\'s exit code kept');
+  eq(installCommand('/x.apk', { dexopt: null }), 'pm install -r /x.apk; e=$?; rm -f /x.apk; exit $e', 'null keeps the guest\'s default');
+  let bad = null;
+  try { installCommand('/x.apk', { dexopt: 'skip; reboot' }); } catch (e) { bad = e; }
+  check(/not a compiler filter/.test(bad?.message), 'a filter from the URL cannot add commands');
+  // AdbClient.install sends that command after the push.
+  const sent = [];
+  const fake = { push: async (p) => sent.push(`push ${p}`), shell: async (c) => (sent.push(c), { stdout: 'Success\n', stderr: '', exitCode: 0 }) };
+  eq(await AdbClient.prototype.install.call(fake, new Uint8Array(4), { name: 'org.x.apk' }), 'Success', 'pm said Success');
+  eq(sent, ['push /data/local/tmp/org.x.apk', installCommand('/data/local/tmp/org.x.apk')], 'push, then the install command');
 });
 
 test('snapshot cache: metadata and reading into a given buffer', async () => {

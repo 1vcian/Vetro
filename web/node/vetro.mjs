@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 21;
+export const ABI_VERSION = 22;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
 
@@ -1313,10 +1313,11 @@ export class Machine {
    * Runs cores 1..n each in a Worker of its own (`core-worker.mjs`) on the
    * shared memory of the threads build; core 0 keeps running in `run`. Not
    * deterministic: stop with `stopParallel` before saving or recording.
-   * `jit`: { threshold, batch } for every core's JIT, or null. Resolves with
-   * the number of Workers once they all run.
+   * `jit`: { threshold, batch } for every core's JIT, or null. `shareJit`
+   * (default true): the cores' JIT engines share the modules they compile
+   * (ADR 0068). Resolves with the number of Workers once they all run.
    */
-  async startParallel({ jit = null, budget = 1_000_000, workerUrl = new URL('./core-worker.mjs', import.meta.url) } = {}) {
+  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url) } = {}) {
     const x = this.#x;
     if (this.#par) throw new Error('the cores already run in parallel');
     if (!x.module || typeof SharedArrayBuffer === 'undefined' || !(x.memory.buffer instanceof SharedArrayBuffer)) {
@@ -1332,6 +1333,20 @@ export class Machine {
     const total = x.jitEngine?.budget ?? CODE_BUDGET;
     const jitBudget = Math.floor(total / (n + 1));
     if (x.jitEngine) x.jitEngine.budget = jitBudget;
+    // ADR 0068: every pair of engines (this thread's is 0, core i's Worker
+    // is i) connected by a MessageChannel, over which each posts the modules
+    // it compiles.
+    const peers = Array.from({ length: n + 1 }, () => []);
+    if (jit && shareJit && x.jitEngine) {
+      for (let i = 0; i <= n; i++) {
+        for (let j = i + 1; j <= n; j++) {
+          const ch = new MessageChannel();
+          peers[i].push(ch.port1);
+          peers[j].push(ch.port2);
+        }
+      }
+      for (const p of peers[0]) x.jitEngine.connect(p);
+    }
     const workers = [];
     const allocs = [];
     for (let i = 1; i <= n; i++) {
@@ -1340,7 +1355,7 @@ export class Machine {
       const tls = x.vetro_alloc(Math.max(tlsSize, 16)) >>> 0;
       if (!stack || !tls) throw new Error('vetro_alloc failed for a core Worker');
       allocs.push([stack, CORE_STACK], [tls, Math.max(tlsSize, 16)]);
-      workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget }));
+      workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget, peers: peers[i] }, peers[i]));
     }
     await Promise.all(workers.map((w) => w.ready));
     this.#par = { workers, allocs, total };
@@ -1367,6 +1382,7 @@ export class Machine {
     x.vetro_parallel_request_stop(this.#vm);
     const reports = await Promise.all(p.workers.map((w) => w.done));
     x.vetro_parallel_stop(this.#vm);
+    x.jitEngine?.disconnect();
     for (const w of p.workers) w.terminate();
     for (const [ptr, len] of p.allocs) x.vetro_free(ptr, len);
     if (x.jitEngine) x.jitEngine.budget = p.total;
@@ -1382,7 +1398,7 @@ const CORE_STACK = 2 << 20;
  * Starts a core Worker: { ready, done, terminate }, `ready` resolving when the
  * core runs, `done` with its final report.
  */
-async function spawnCore(url, msg) {
+async function spawnCore(url, msg, transfer = []) {
   let ready, done, fail;
   const pReady = new Promise((ok, ko) => {
     ready = ok;
@@ -1403,7 +1419,7 @@ async function spawnCore(url, msg) {
   if (typeof Worker === 'function' && typeof process === 'undefined') {
     const w = new Worker(url, { type: 'module' });
     w.onmessage = (e) => onMsg(e.data);
-    w.postMessage(msg);
+    w.postMessage(msg, transfer);
     const ping = () => new Promise((ok) => {
       pongs.push(ok);
       w.postMessage({ type: 'ping' });
@@ -1414,7 +1430,7 @@ async function spawnCore(url, msg) {
   const w = new NodeWorker(url);
   w.on('message', onMsg);
   w.on('error', (e) => onMsg({ type: 'error', error: String(e?.stack ?? e) }));
-  w.postMessage(msg);
+  w.postMessage(msg, transfer);
   const ping = () => new Promise((ok) => {
     pongs.push(ok);
     w.postMessage({ type: 'ping' });

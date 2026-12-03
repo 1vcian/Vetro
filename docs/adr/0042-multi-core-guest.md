@@ -1,6 +1,7 @@
 # ADR 0042 — Multi-core guest: deterministic cores in turns, parallel cores in Workers
 
-- Status: accepted (M4, 2026-10-02). Carries out the three steps of ADR 0038
+- Status: accepted (M4, 2026-10-02); amended 2026-12-03 (guest time with
+  the cores in parallel, the clock's cache line: see "Amendment"). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
   0024, 0036 (JIT), 0019 (record & replay), 0028 (Android in the browser).
   Measurements: `docs/progress/M4.md` (2026-10-02).
@@ -93,7 +94,9 @@ against QEMU, determinism as the default, standard browser mechanisms
   when its fence or the cmpxchg is removed.
 
 ### The web app
-`autoCpus(navigator.hardwareConcurrency)`: 4 with at least 6 logical cores, 2
+`autoCpus(navigator.hardwareConcurrency)` (rule changed 2026-12-03, see the
+amendment: now 4 with at least 8 logical cores, 2 with at least 4, else 1;
+originally): 4 with at least 6 logical cores, 2
 with 3–5, 1 below. Selector 1/2/4/auto; **1 stays the default** until the
 parallel mode is proven on Android. Without cross-origin isolation the app
 falls back to 1. Record & replay forces one deterministic turn order (the
@@ -115,3 +118,54 @@ cannot reach, so with `gpu=webgl` the cores stay in turns.
 - `prebuilt-snapshot.mjs --cpus N [--parallel]`, `android-perf.mjs --cpus N
   [--parallel]`, `boot.mjs --cpus N [--parallel]`, `vetro-cli --smp=N`.
 - Prebuilt snapshots exist per core count (the core count is part of the key).
+
+## Amendment (2026-12-03): guest time and the clock with the cores in parallel
+
+Measured with `tools/smp-bench.mjs` on hosted runners (the M3 guest kernel,
+`CONFIG_NR_CPUS=2`, so a machine with four cores runs two; workflow
+`smp-bench.yml`, runs 47026900359 before and 47026900407 after). Two causes,
+two changes:
+
+- **The clock's cache line.** Every interpreted instruction did an atomic
+  add on the shared clock, and the stop flags, the horizon and the cores'
+  slots shared cache lines with it: every core wrote the line every core
+  reads on every step. Now an interpreter step adds nothing; its steps go to
+  the clock at a timer or GIC register access (so a counter read is never
+  behind one made before on another core), at the next flush after 256
+  steps, or at the end of a stretch. The clock and each slot are on 128-byte
+  lines of their own. Two jobs on two parallel cores with the interpreter:
+  1.06–1.76x the work of one job in the same time before, 1.96–2.0x after.
+- **Guest time at the pace of the running cores.** CNTPCT is the counter of
+  `clock / cores` and the clock was the sum of the steps of the cores that
+  run: with one busy core of four, guest time ran at a quarter of the
+  one-core pace, and every timer, animation and timeout took four times the
+  wall time. A running core now adds its steps times `cores / running`
+  (cores on and not in WFI, at least one): with every core busy nothing
+  changes; with one busy, time advances as on a one-core machine. Guest
+  seconds per wall second, one shell loop, four cores (two of them on): 0.41
+  and 1.01 before, 3.8 and 3.9 after (one core: 4.2). The cores in turns
+  (deterministic) are unchanged; so are snapshots and replay.
+
+### Android, and the automatic core count
+
+Android's cold boot to the home screen in Node on hosted runners (4 host
+threads; workflow `smp-android.yml`, `tools/aosp/prebuilt-snapshot.mjs`, wall
+seconds to the home screen drawn):
+
+| | 1 core | 2 cores in parallel | 4 cores in parallel |
+|---|---|---|---|
+| before the changes above (run 47043998202) | 1342, 1306, 1304 | 884, 994, 859 | 1304, 1885 (run 47021745820) |
+| after (run 47043998568; 4 cores: 47037967888) | 1258, 1334, 1274 | 781, 896, 1013 | 1844, 2199 |
+| after, V8's optimizing tier off (`--no-wasm-tier-up`) | 1635 | | 1346 |
+
+The two changes are neutral here (boot is mostly busy cores); two cores
+reach the home screen 1.3-1.7 times sooner than one, and four are slower
+than one. With four, every core compiles its own JIT code (each engine about
+290,000 modules on the way to the home screen, as many as one core alone)
+and V8 optimizes all of it on background threads: the compile time per core
+went from about 75 s with two cores to 250-300 s with four, and with the
+optimizing tier off four cores were faster than with it. A guest core
+therefore needs a host thread for itself and about one more for V8:
+`autoCpus` gives half the logical cores, at most four. Sharing the JIT's
+compiled code between the cores (one translation, instantiated per Worker)
+is the next lever, not done.

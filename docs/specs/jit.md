@@ -1,4 +1,4 @@
-# JIT to WASM: ABI and interfaces (ADR 0012, ADR 0013, ADR 0024, ADR 0026, ADR 0036, ADR 0041, ADR 0045, ADR 0049)
+# JIT to WASM: ABI and interfaces (ADR 0012, ADR 0013, ADR 0024, ADR 0026, ADR 0036, ADR 0041, ADR 0045, ADR 0049, ADR 0068)
 
 ## Regions
 The unit of translation is the **region** (ADR 0024): the basic blocks of a
@@ -234,6 +234,16 @@ pub trait Engine {
     /// Address in `env.mem` of `len` host bytes from `p`, if the blocks can
     /// reach them (browser: always; wasmtime: if they are inside its memory).
     fn host_address(&mut self, p: *const u8, len: usize) -> Option<u32> { None }
+    /// ADR 0049: regions chain through the shared `env.tbl`. Default false.
+    fn shared_table(&mut self) -> bool { false }
+    /// ADR 0068: publishes `m` to the other cores' engines under the
+    /// process-wide `id`; true if published. Default false.
+    fn share(&mut self, m: &Self::Module, id: u32) -> bool { false }
+    /// ADR 0068: instantiates the module another core published under
+    /// `id`, if it reached this engine. Default `None`.
+    /// `regions`: the module's region count (an engine with a code budget
+    /// counts 1/`regions` of its bytes).
+    fn adopt(&mut self, id: u32, regions: u32) -> Option<Self::Module> { None }
 }
 
 pub trait Host {
@@ -309,6 +319,18 @@ entries of the software TLB (another core watched a page). `SysTarget` carries
 (`set_time`): MRS CNTPCT/CNTVCT exits to the interpreter (the counter is that
 of `steps / n`). Default threshold: 64 entries before translating. The machine
 calls `set_time` before every `run`.
+
+Code shared by the cores in parallel (ADR 0068): `set_share(Some(share))`
+with one `vetro_jit::CodeShare` (`Arc`) for every core's JIT, given by
+`Machine::start_parallel` (core 0) and `Core::set_jit` (the others), taken
+back by `stop_parallel`. Only with `shared_table()` (a module with its own
+table names this core's table entries). Every module a JIT compiles is
+published (`Engine::share`) and its regions recorded by (settings, `pc`,
+region parameters, instructions); a region about to be translated or
+compiled (`install`, `compile_pending`) that another core published is taken
+from that module (`Engine::adopt`, placed in a free chunk of this core's
+table) instead. A JIT that drops a published module withdraws its regions.
+`SysJitStats`: `published`, `adopted_modules`, `adopted`.
 
 ### User mode (`vetro_jit::JitCpu`)
 Like system mode since ADR 0026: regions in the engine's table

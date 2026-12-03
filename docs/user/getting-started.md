@@ -108,8 +108,9 @@ starts by itself with them, for example `?profile=phone`, `?cold=1`,
 
 The system's screen is drawn by your browser's graphics card (WebGL2). On a
 browser without WebGL2 the app draws it on the emulated processor instead,
-by itself; it is slower, but everything works. `?gpu=swiftshader` asks for
-that on purpose.
+by itself; it is slower, but everything works. Ready-made snapshots are
+published for WebGL2 only, so there the first start is a cold boot.
+`?gpu=swiftshader` asks for that on purpose.
 
 A **cold boot** boots the system from nothing instead of downloading the
 snapshot. It downloads only the boot images (about 136 MiB) and the disk
