@@ -21,7 +21,7 @@ the address, joined with `&`, for example
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 45 minutes). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
-| `cpus=<n>` | The number of virtual cores (default: picked from this computer's cores). |
+| `cpus=<n>`, `cpus=auto` | The number of virtual cores (default 1). With more than one they run in parallel, each in its own thread; the page reloads once to become cross-origin isolated, which they need. `auto` picks 2 on a computer with at least 4 threads. |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
 
 ## For developers
