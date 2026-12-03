@@ -216,7 +216,7 @@ run(async () => {
   const viaProxy = (u) => u.replace(new URL(DEFAULT_MANIFEST).origin, `${srv.url}/r2`);
   const manifest = viaProxy(process.env.VETRO_ANDROID_MANIFEST ?? DEFAULT_MANIFEST);
   const catalog = viaProxy(process.env.VETRO_CATALOG ?? CATALOG_URL);
-  const url = `${srv.url}/app/?os=android&autostart=1&manifest=${encodeURIComponent(manifest)}&catalog=${encodeURIComponent(catalog)}&gateway=${encodeURIComponent(gw.url)}`;
+  const url = `${srv.url}/app/?os=android&autostart=1&manifest=${encodeURIComponent(manifest)}&catalog=${encodeURIComponent(catalog)}&gateway=${encodeURIComponent(gw.url)}${process.env.VETRO_ONLINE_QUERY ?? ''}`;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-online-chrome-'));
   const { proc, cdp } = await launch(chrome, profile);
   let ok = false;
@@ -261,7 +261,19 @@ run(async () => {
     const seen = await page.waitFor('"Example Domain" on the screen', every(15_000, async () => {
       const x = await shell('uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; grep -o "Example Domain" /data/local/tmp/ui.xml | head -n 1');
       return x.includes('Example Domain') ? true : null;
-    }), 20 * 60_000);
+    }), 20 * 60_000).catch(async (e) => {
+      // What the guest shows and logged instead, for the next look.
+      await shot(page, 'online-browser.png').catch(() => {});
+      for (const [what, cmd] of [
+        ['screen text', `sed 's/></>\\n</g' /data/local/tmp/ui.xml | grep -oE '(text|content-desc)="[^"]+"' | head -n 30`],
+        ['focus', 'dumpsys window | grep -m1 mCurrentFocus; date'],
+        ['logcat', 'logcat -d -t 400 | grep -iE "chromium|cr_|webview|ssl|cert|x509|conscrypt|fatal|crash|sigill|tombstone" | tail -n 40'],
+      ]) {
+        const r = await shellWithin(cmd, 60_000).catch((x) => x.message);
+        for (const l of r.trim().split('\n')) console.log(`diag ${what}: ${l}`);
+      }
+      throw e;
+    });
     check(seen, 'page text');
     m.browser_ms = Date.now() - tb;
     await shot(page, 'online-browser.png');

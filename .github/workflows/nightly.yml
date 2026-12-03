@@ -141,6 +141,7 @@ jobs:
           [ -f target/aosp/online-measurements.json ] && echo "::notice title=Android online measurements (${{ matrix.gateway }})::$(tr -d '\n' < target/aosp/online-measurements.json | cut -c1-3000)" || true
           if [ -s android-online.log ]; then
             grep -E '^(ready|adb ready|browser:|gateway:|[a-z0-9-]+: (installed|HTTPS|no request))' android-online.log | head -n 10 | sed 's/^/::notice title=Android online (${{ matrix.gateway }})::/' || true
+            grep -q '^diag ' android-online.log && echo "::error title=What the guest showed (${{ matrix.gateway }})::$(grep '^diag ' android-online.log | head -n 90 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
           fi
       - if: failure() || cancelled()
         run: |
