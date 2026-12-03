@@ -947,12 +947,15 @@ $('adb-shell').addEventListener('submit', async (e) => {
 const isolated = () => globalThis.crossOriginIsolated === true;
 
 /**
- * Guest cores for `auto` (ADR 0042): 4 on a host with at least 6 logical
- * cores, 2 with at least 3, otherwise 1 (each core is a Worker, and the page
- * and the machine's own Worker need host cores too).
+ * Guest cores for `auto` (ADR 0042, amended 2026-12-03): half the host's
+ * logical cores, at most 4: 4 with at least 8, 2 with at least 4, otherwise
+ * 1. Each guest core is a Worker that also compiles its own JIT code, and V8
+ * optimizes that code on threads of its own: on a 4-thread host, Android's
+ * cold boot took 1.3-1.7 times less wall time with 2 cores than with 1, and
+ * more with 4 than with 1.
  */
 export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
-  return logical >= 6 ? 4 : logical >= 3 ? 2 : 1;
+  return Math.max(1, Math.min(4, Math.floor(logical / 4) * 2));
 }
 
 /**

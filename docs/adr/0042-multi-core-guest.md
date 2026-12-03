@@ -94,7 +94,9 @@ against QEMU, determinism as the default, standard browser mechanisms
   when its fence or the cmpxchg is removed.
 
 ### The web app
-`autoCpus(navigator.hardwareConcurrency)`: 4 with at least 6 logical cores, 2
+`autoCpus(navigator.hardwareConcurrency)` (rule changed 2026-12-03, see the
+amendment: now 4 with at least 8 logical cores, 2 with at least 4, else 1;
+originally): 4 with at least 6 logical cores, 2
 with 3–5, 1 below. Selector 1/2/4/auto; **1 stays the default** until the
 parallel mode is proven on Android. Without cross-origin isolation the app
 falls back to 1. Record & replay forces one deterministic turn order (the
@@ -143,3 +145,27 @@ two changes:
   seconds per wall second, one shell loop, four cores (two of them on): 0.41
   and 1.01 before, 3.8 and 3.9 after (one core: 4.2). The cores in turns
   (deterministic) are unchanged; so are snapshots and replay.
+
+### Android, and the automatic core count
+
+Android's cold boot to the home screen in Node on hosted runners (4 host
+threads; workflow `smp-android.yml`, `tools/aosp/prebuilt-snapshot.mjs`, wall
+seconds to the home screen drawn):
+
+| | 1 core | 2 cores in parallel | 4 cores in parallel |
+|---|---|---|---|
+| before the changes above (run 47043998202) | 1342, 1306, 1304 | 884, 994, 859 | 1304, 1885 (run 47021745820) |
+| after (run 47043998568; 4 cores: 47037967888) | 1258, 1334, 1274 | 781, 896, 1013 | 1844, 2199 |
+| after, V8's optimizing tier off (`--no-wasm-tier-up`) | 1635 | | 1346 |
+
+The two changes are neutral here (boot is mostly busy cores); two cores
+reach the home screen 1.3-1.7 times sooner than one, and four are slower
+than one. With four, every core compiles its own JIT code (each engine about
+290,000 modules on the way to the home screen, as many as one core alone)
+and V8 optimizes all of it on background threads: the compile time per core
+went from about 75 s with two cores to 250-300 s with four, and with the
+optimizing tier off four cores were faster than with it. A guest core
+therefore needs a host thread for itself and about one more for V8:
+`autoCpus` gives half the logical cores, at most four. Sharing the JIT's
+compiled code between the cores (one translation, instantiated per Worker)
+is the next lever, not done.

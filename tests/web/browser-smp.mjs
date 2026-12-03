@@ -10,7 +10,7 @@
 //   2. Second session, same profile: the machine resumes from that snapshot
 //      with its two cores in parallel again; the shell answers.
 //   3. `?cpus=auto` picks from navigator.hardwareConcurrency (the page's
-//      `autoCpus`, the rule 6+ logical cores → 4, 3+ → 2, else 1).
+//      `autoCpus`, the rule 8+ logical cores → 4, 4+ → 2, else 1).
 //
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
 // VETRO_REQUIRE_BROWSER=1 an error).
@@ -71,7 +71,7 @@ run(async () => {
 
     // The automatic choice.
     const auto = await page.eval("import('./main.mjs').then((m) => [1, 2, 3, 4, 6, 8, 16].map((n) => m.autoCpus(n)))");
-    check(JSON.stringify(auto) === '[1,1,2,2,4,4,4]', `autoCpus: ${JSON.stringify(auto)}`);
+    check(JSON.stringify(auto) === '[1,1,1,2,2,4,4]', `autoCpus: ${JSON.stringify(auto)}`);
     console.log(`auto: ${JSON.stringify(auto)} for 1, 2, 3, 4, 6, 8, 16 logical cores`);
   } finally {
     await closeChrome(proc, cdp, profile);
