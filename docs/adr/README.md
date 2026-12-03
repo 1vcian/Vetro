@@ -94,3 +94,4 @@ interface in `docs/specs/`.
 | [0065](0065-gateway-without-cloudflare.md) | The network gateway without Cloudflare Workers | accepted | M7, 2026-12-02 |
 | [0068](0068-jit-code-shared-by-parallel-cores.md) | JIT code shared by the cores in parallel | accepted | M4, 2026-12-03 |
 | [0069](0069-webgl-gpu-with-parallel-cores.md) | The WebGL-backed GPU with the cores in parallel | accepted | M4, 2026-12-03 |
+| [0070](0070-no-compaction-of-cached-apps.md) | No compaction of cached apps | accepted | M5, 2026-12-03 |

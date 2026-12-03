@@ -319,10 +319,11 @@ export function adbSetupCommands(graphics = 'light', profileSetup = []) {
  * prebuilt restore, ~33 s, until the prebuilt is made again):
  * - no compaction of cached apps (CachedAppOptimizer): an app that goes to
  *   the background had its memory pushed to zram, compressed by the emulated
- *   CPU (1-3 s of system_server CPU after an opening), and read back at its
- *   next opening (1200 pages swapped in, warm start 4.1-5.6 s against
- *   3.5-3.6 s without). The kernel still swaps under memory pressure, and
- *   the freezer still stops cached apps.
+ *   CPU (~1 s of system_server CPU per app, 10-15 s after it leaves the
+ *   screen), and read back at its next opening (~1200 pages). Measured: the
+ *   guest CPU saved, the openings' times unchanged within the spread. The
+ *   kernel still swaps under memory pressure, and the freezer still stops
+ *   cached apps.
  */
 export const ANDROID_TUNING = ['device_config put activity_manager use_compaction false'];
 export const TUNING_PROP = 'debug.vetro.tuning';
