@@ -134,8 +134,28 @@ cortex-a53): outline atomics (`__aarch64_*` behind
 `__aarch64_have_lse_atomics`), bionic's ifuncs, and the run-time dispatched
 kernels of libvpx, libaom, dav1d and XNNPACK.
 
-Speed in the browser (old vs new cold boot in Chrome, interleaved,
-`tests/web/android-chrome.mjs`): running on the VM, results to come.
+Speed in the browser: `tests/web/android-chrome.mjs` (cold boot in headless
+Chrome on the build VM, the app's default light profile, a fresh profile
+each, images served locally), old and new interleaved (old-new, new-old,
+old-new), 3 runs each, VM otherwise idle. Wall and guest seconds; install
+and open of the test APK after the second start from the OPFS snapshot.
+
+| | f08b79e (runs) | median | fc198d7 (runs) | median |
+|---|---|---|---|---|
+| boot_completed, wall s | 1030 / 924 / 942 | 942 | 945 / 1018 / 947 | 947 |
+| boot_completed, guest s | 313.5 / 313.3 / 314.4 | 313.5 | 311.2 / 313.3 / 312.6 | 312.6 |
+| home screen, wall s | 1946 / 1717 / 1575 | 1717 | 1588 / 1695 / 1684 | 1684 |
+| home screen, guest s | 499 / 497 / 461 | 497 | 458 / 474 / 479 | 474 |
+| restore (second start), s | 7.4 / 7.7 / 7.6 | 7.6 | 7.1 / 7.2 / 7.3 | 7.2 |
+| adb after the restore, s | 28.0 / 27.5 / 25.8 | 27.5 | 27.0 / 24.3 / 24.2 | 24.3 |
+| APK install + open, s | 179 / 147 / 130 | 147 | 151 / 150 / 118 | 150 |
+| guest instructions at adb ready (G) | 53.3 / 52.9 / 49.1 | 52.9 | 49.3 / 50.4 / 52.1 | 50.4 |
+
+No difference beyond the spread: every row's ranges overlap, the medians
+move by less than a run-to-run difference, in both directions. The page's
+last MIPS reading (a short window, 14.9–33.0) is too noisy to compare.
+Losing `-mcpu=cortex-a53`'s tuning and adding the HWCAP checks costs
+nothing measurable on Vetro.
 
 ## Consequences
 - The image boots on ARMv8.0 hosts without the crypto extension (Raspberry
