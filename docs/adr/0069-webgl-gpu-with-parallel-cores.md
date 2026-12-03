@@ -1,6 +1,7 @@
 # ADR 0069 — The WebGL-backed GPU with the cores in parallel
 
-- Status: accepted (M4, 2026-12-03). Amends ADR 0042 ("The web app": the
+- Status: accepted (M4, 2026-12-03); amended 2026-12-03 (the home-screen
+  check's read-backs). Amends ADR 0042 ("The web app": the
   cores no longer stay in turns with `gpu=webgl`). Builds on ADR 0037, 0047.
 
 ## Context
@@ -102,3 +103,39 @@ One difference not explained yet: before the home screen the one-core boot
 runs about 7,800 GL batches with 17 GB read back by the guest (about 2.2 MB
 each), the two-core boot 150-750 batches and 2 MB-1.4 GB. After the home
 screen both behave the same.
+
+## Amendment (2026-12-03): the read-backs were the page's home-screen check
+
+The difference above was not the guest. The page decides that the home
+screen is drawn by reading the scanout back and counting the colours on a
+grid (worker.mjs, `androidTick`), from the moment the launcher has the focus
+until it is drawn. With a 3D scanout every read is a 2.3 MB `ReadTexture`
+(720x800 RGBA) on the WebGL context plus a copy into the module, and it ran
+on every slice of the machine Worker. With one core the launcher is focused
+80-100 s of guest time before its first drawn frame (FallbackHome first);
+with two the two moments coincide. Run 47077270991: 17,503,488,000 bytes =
+7,597 reads of 2,304,000 bytes; the two-core boot read once.
+
+Decision: the check reads a 3D scanout only when the executor has presented
+a new frame since the last read (its pixels change only then), at most every
+250 ms of guest time, and every 5 s anyway (`ScanoutReads`,
+web/node/android.mjs). The 2D path, which reads no GL, is unchanged. Home
+detection is delayed by at most 250 ms of guest time; the `HOME_DRAW_NS`
+fallback is unchanged. Test: `the home-screen check reads a 3D scanout only
+after a new frame` (tests/web/unit.mjs).
+
+Measurements, `smp-webgl.yml`, one core, cold boot in headless Chrome:
+
+| | run | wall to home | read back | batches | scanout reads |
+|---|---|---|---|---|---|
+| before (main 9f1f8f3) | 47090819885 | 894 / 1104 s | 24.1 / 25.3 GB | 10,774 / 11,281 | about 10,500 / 11,000 |
+| after (67fe60e) | 47090813317 | 1014 / 833 s | 124 / 164 MB | 345 / 391 | 54 / 71 |
+
+Two cores in the after run: 598 / 652 s, 2 and 6 reads, 4.6 / 13.8 MB.
+The probe sees the same screen in every run (58 colours on the home screen,
+Settings opened, 65-71 frames in the next 20 s; one two-core run counted 3
+colours in Settings 20 s later, a frame of its transition). The wall time
+to home moves within the runners' spread (833-1104 s): the guest-time gap
+between focus and drawn home stays (81-98 s after, 97-105 s before), so the
+reads were not what delayed the launcher. What is gone is 99% of the GPU
+batches and of the read-back before the home screen.

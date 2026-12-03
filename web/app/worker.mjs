@@ -122,7 +122,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, SETUP_PROP, setupMark } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, machineDevices, openAppCommand, ScanoutReads, SETUP_PROP, setupMark } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -812,6 +812,8 @@ async function prepareAndroid(c, sources) {
     homeNs: null,
     focusNs: null,
     focusDetail: '',
+    homeReads: new ScanoutReads(),
+    homeColors: 0,
     homePollNs: 0n,
     homeQuery: false,
     savedBoot: false,
@@ -1007,12 +1009,17 @@ function androidTick() {
   // shows it (FallbackHome can stay for tens of seconds of guest time first).
   if (a.focusNs !== null && a.homeNs === null) {
     const size = m.displaySize();
-    const px = size && (m.displayIs3d() ? m.displayRead3d() : m.displayPixels());
-    const colors = px ? gridColors(px, size.width, size.height) : 0;
+    const is3d = size && m.displayIs3d();
+    // A 3D scanout is read back only after a new frame (ScanoutReads).
+    if (size && (!is3d || a.homeReads.due(m.guestNs, glExec?.stats.frames ?? 0))) {
+      const px = is3d ? m.displayRead3d() : m.displayPixels();
+      a.homeColors = px ? gridColors(px, size.width, size.height) : 0;
+    }
+    const colors = a.homeColors;
     if (colors >= HOME_MIN_COLORS || m.guestNs - a.focusNs >= HOME_DRAW_NS) {
       a.homeNs = m.guestNs;
       for (const ev of a.progress.mark('home', Number(m.guestNs) / 1e9)) {
-        post({ type: 'progress', ...ev, wallMs: performance.now() - startT0, detail: a.focusDetail, colors, focusGuestSecs: Number(a.focusNs) / 1e9 });
+        post({ type: 'progress', ...ev, wallMs: performance.now() - startT0, detail: a.focusDetail, colors, focusGuestSecs: Number(a.focusNs) / 1e9, scanoutReads: a.homeReads.reads });
       }
     }
   }

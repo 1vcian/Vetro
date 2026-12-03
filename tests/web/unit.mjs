@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -747,6 +747,26 @@ test('Android boot phases (BootProgress)', () => {
   eq(gridColors(img, 64, 32), 1, 'black screen: one colour');
   for (let i = 0; i < 64 * 32; i++) img.set([i & 255, (i >> 3) & 255, 7], i * 4);
   eq(gridColors(img, 64, 32), 8, '16-pixel grid: 4x2 samples');
+});
+
+test('the home-screen check reads a 3D scanout only after a new frame', () => {
+  // One-core cold boot, smp-webgl run 47077270991: 79 s of guest time from
+  // the launcher's focus to its first drawn frame, the check on every slice
+  // (here every 10 ms of guest time), 182 frames presented in all.
+  const r = new ScanoutReads();
+  let frames = 0;
+  for (let ns = 0n; ns < 79_000_000_000n; ns += 10_000_000n) {
+    if (ns % 1_000_000_000n === 0n) frames++;
+    r.due(ns, frames);
+  }
+  check(r.reads <= 79 + 79 / 5 + 1, `one read per new frame (and every 5 s), not per slice: ${r.reads}`);
+  check(r.reads >= 79, `every new frame is read: ${r.reads}`);
+  const s = new ScanoutReads();
+  eq(s.due(100n, 3), true, 'the first check reads');
+  eq(s.due(100n + HOME_READ_NS, 3), false, 'no new frame: no read');
+  eq(s.due(100n + HOME_READ_NS - 1n, 4), false, 'a new frame, too soon');
+  eq(s.due(100n + HOME_READ_NS, 4), true, 'a new frame: read');
+  eq(s.due(100n + HOME_READ_NS + HOME_REREAD_NS, 4), true, 'read anyway after HOME_REREAD_NS');
 });
 
 test('Android image versions and app colours (ADR 0032)', () => {
