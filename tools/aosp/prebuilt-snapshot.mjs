@@ -144,7 +144,7 @@ async function main() {
     return { ...f, url: new URL(path, manifestUrl).href };
   };
   const images = ['boot.img', 'vendor_boot.img', 'init_boot.img'].map(file);
-  const { exports } = await instantiate(readFileSync(wasmPath));
+  const { exports, jit: jitEngine } = await instantiate(readFileSync(wasmPath));
   const M = machine;
   if (profile) log(`profile ${profile.id}: ${M.width}x${M.height} at ${profile.screen.density} dpi, ${M.ramMiB} MiB, parameters "${params}"`);
   const devices = machineDevices(DEV, M);
@@ -360,7 +360,11 @@ async function main() {
     if (st.adb || st.query || st.busy) await new Promise((ok) => setImmediate(ok));
   }
 
-  if (m.parallel) await m.stopParallel();
+  if (m.parallel) {
+    // Per core Worker: its instructions and its JIT engine's work (ADR 0042).
+    for (const [i, r] of (await m.stopParallel()).entries()) log(`core ${i + 1}: ${r.executed} instructions, JIT ${JSON.stringify(r.jit)}`);
+  }
+  if (jitEngine) log(`core 0 JIT ${JSON.stringify(jitEngine.stats)}; ${JSON.stringify(m.jitStats?.() ?? null).slice(0, 600)}`);
   // Like the app: the adb connection stays in the snapshot (the next session
   // gets a new client and the old connection closes).
   mkdirSync(outDir, { recursive: true });

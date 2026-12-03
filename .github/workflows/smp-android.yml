@@ -39,6 +39,12 @@ jobs:
       matrix:
         variant: ["--cpus=1", "--cpus=4 --parallel"]
         repeat: [1, 2]
+        # A V8 CPU profile of every thread (one repeat): where the time goes.
+        include:
+          - variant: "--cpus=1"
+            repeat: prof
+          - variant: "--cpus=4 --parallel"
+            repeat: prof
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
@@ -54,8 +60,19 @@ jobs:
           v="${{ matrix.variant }}"
           wasm=target/wasm32-unknown-unknown/release/vetro_wasm.wasm
           case "$v" in *--parallel*) wasm=target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm ;; esac
-          node --max-old-space-size=8192 tools/aosp/prebuilt-snapshot.mjs $v --wasm=$wasm --no-compact --out="$RUNNER_TEMP/prebuilt" 2>&1 \
+          prof=""
+          [ "${{ matrix.repeat }}" = prof ] && prof="--cpu-prof --cpu-prof-dir=prof"
+          node $prof --max-old-space-size=8192 tools/aosp/prebuilt-snapshot.mjs $v --wasm=$wasm --no-compact --out="$RUNNER_TEMP/prebuilt" 2>&1 \
             | sed "s/^/[$v #${{ matrix.repeat }}] /" | tee boot.log
+      - if: always() && matrix.repeat == 'prof'
+        run: |
+          # Self time per category for each thread's profile (main thread and core Workers).
+          for f in prof/*.cpuprofile; do
+            echo "== $(basename "$f") $(du -h "$f" | cut -f1)"
+            node tools/aosp/perf-report.mjs "$f" --top=8 2>&1 | head -n 30
+          done > prof.txt || true
+          echo "::notice title=profiles ${{ matrix.variant }}::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' prof.txt | cut -c1-60000)"
+          grep -E 'core [0-9]|JIT' boot.log | cut -c1-1500 | sed 's/^/::notice title=jit ${{ matrix.variant }}::/' || true
       - if: always()
         uses: actions/upload-artifact@v6
         with:
