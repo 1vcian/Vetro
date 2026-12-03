@@ -1,10 +1,11 @@
 // The app catalog (M6, ADR 0033): suggested apps offered in the Android
 // mode of the web app, installed on request through the in-page ADB client
 // (the same path as a dropped APK). This module is the logic without the DOM,
-// shared by the page (web/app/catalog.mjs), the tests and the tool that adds
-// entries (tools/catalog): parsing and validation of `catalog/v1.json`, the
-// minimum image version, the verified download, the per-app install state and
-// the installed packages read from `pm list packages`. Uses no Node API.
+// shared by the page (web/app/catalog.mjs), the tests and the tools that add
+// and remove entries (tools/catalog): parsing and validation of
+// `catalog/v1.json`, the removal of an entry, the minimum image version, the
+// verified download, the per-app install state and the installed packages
+// read from `pm list packages`. Uses no Node API.
 //
 // catalog/v1.json on R2 (format 1):
 //   { "format": 1, "updated": ISO date,
@@ -118,6 +119,27 @@ export function parseCatalog(json, base) {
     }
   }
   return { format: c.format, updated: typeof c.updated === 'string' ? c.updated : null, apps, problems };
+}
+
+/**
+ * The raw catalog without the entry `id` (tools/catalog/remove.mjs):
+ * { catalog, removed, orphans }. `catalog` is a new object (the input is not
+ * changed): every other entry kept as it is and in its order, `updated` set to
+ * `now`. `removed` is the raw entry taken out; `orphans` the paths it named
+ * (`apk`, `icon`, relative to the catalog) that no remaining entry names: the
+ * objects a removal leaves behind on the host (the tool does not delete them).
+ * Throws if the catalog has no app list or no entry with that id.
+ */
+export function removeEntry(catalog, id, now = new Date().toISOString()) {
+  if (!catalog || typeof catalog !== 'object' || !Array.isArray(catalog.apps)) throw new Error('catalog: no app list');
+  const at = catalog.apps.findIndex((a) => a?.id === id);
+  if (at < 0) throw new Error(`catalog: no entry ${id} (entries: ${catalog.apps.map((a) => a?.id).join(', ') || 'none'})`);
+  if (catalog.apps.findIndex((a, i) => i > at && a?.id === id) >= 0) throw new Error(`catalog: entry ${id} appears more than once`);
+  const removed = catalog.apps[at];
+  const apps = catalog.apps.filter((_, i) => i !== at);
+  const named = new Set(apps.flatMap((a) => [a?.apk, a?.icon]).filter((v) => typeof v === 'string'));
+  const orphans = [removed.apk, removed.icon].filter((v) => typeof v === 'string' && !named.has(v));
+  return { catalog: { ...catalog, apps, updated: now }, removed, orphans };
 }
 
 /** Fetches and parses the catalog; throws if it can't be loaded or read. */

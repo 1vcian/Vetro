@@ -21,7 +21,8 @@ guest (and so in every snapshot the browser downloads or saves), boot time
 on one emulated CPU, and some idle CPU.
 
 The owner's goal: as slim as possible while ordinary apps keep working (the
-catalog: Jenny, Chromium, Flowit, Minesweeper; apps installed with adb).
+catalog: Jenny, Chromium, Flowit, Minesweeper; apps installed with adb;
+Jenny left the catalog on 2026-12-03, ADR 0033).
 
 ## Decision
 Remove with AOSP's own configuration, no source patches:

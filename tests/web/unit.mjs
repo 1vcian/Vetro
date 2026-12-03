@@ -26,7 +26,7 @@ import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryC
 import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
-  CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
+  CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
 } from '../../web/node/catalog.mjs';
 import {
   DEFAULT_PROFILE, parseProfile, parseProfileReport, PROFILE_REPORT, profileAdbCommands, profileAndroidParams, profileBootParams, ProfileError,
@@ -1743,6 +1743,38 @@ test('catalog: parsing and validation (ADR 0033)', () => {
       threw = true;
     }
     check(threw, `catalog without ${what} accepted`);
+  }
+});
+
+test('catalog: removing an entry (tools/catalog/remove.mjs)', () => {
+  const base = 'https://r2.example/catalog/v1.json';
+  const jenny = catalogEntry({ id: 'jenny', package: 'com.example.jenny', apk: 'apks/jenny/jenny-16.apk', icon: 'icons/jenny-16.svg' });
+  const mines = catalogEntry({ id: 'minesweeper', package: 'org.example.mines', apk: 'apks/minesweeper/m-100.apk', icon: 'icons/minesweeper-100.png' });
+  const chromium = catalogEntry({ id: 'chromium', package: 'org.chromium.chrome', advanced: true, icon: null, apk: 'apks/chromium/c.apk' });
+  const old = { format: CATALOG_FORMAT, apps: [jenny, catalogEntry(), mines, chromium], updated: '2026-11-30T18:44:48.820Z', extra: 'kept' };
+  const copy = JSON.stringify(old);
+  const { catalog, removed, orphans } = removeEntry(old, 'jenny', '2026-12-03T00:00:00.000Z');
+  eq(JSON.stringify(old), copy, 'the input catalog is not changed');
+  eq(removed, jenny, 'the removed entry');
+  eq(catalog.apps.map((a) => a.id), ['flowit', 'minesweeper', 'chromium'], 'the other entries, in order');
+  eq(JSON.stringify(catalog.apps), JSON.stringify([catalogEntry(), mines, chromium]), 'the other entries unchanged');
+  eq([catalog.format, catalog.updated, catalog.extra], [CATALOG_FORMAT, '2026-12-03T00:00:00.000Z', 'kept'], 'format and unknown fields kept, updated set');
+  eq(orphans, ['apks/jenny/jenny-16.apk', 'icons/jenny-16.svg'], 'APK and icon left behind');
+  const c = parseCatalog(catalog, base);
+  eq([c.apps.length, c.problems.length], [3, 0], 'the result passes the page parser');
+  // An icon still named by another entry is not an orphan; an entry without an icon has only the APK.
+  const shared = removeEntry({ format: 1, apps: [catalogEntry({ id: 'a', icon: 'icons/x.png' }), catalogEntry({ id: 'b', package: 'org.example.b', apk: 'apks/b/b.apk', icon: 'icons/x.png' })] }, 'a');
+  eq(shared.orphans, ['apks/flowit/flowit-403.apk'], 'shared icon kept out of the orphans');
+  eq(removeEntry(old, 'chromium').orphans, ['apks/chromium/c.apk'], 'no icon: only the APK');
+  eq(removeEntry({ format: 1, apps: [catalogEntry()] }, 'flowit').catalog.apps, [], 'the last entry: an empty list');
+  for (const [cat, what, msg] of [[old, 'nothing', 'no entry nothing'], [{ format: 1 }, 'x', 'no app list'], [{ format: 1, apps: [catalogEntry(), catalogEntry()] }, 'flowit', 'more than once']]) {
+    let err = null;
+    try {
+      removeEntry(cat, what);
+    } catch (e) {
+      err = e.message;
+    }
+    check(err?.includes(msg), `removeEntry(${what}): ${err}`);
   }
 });
 
