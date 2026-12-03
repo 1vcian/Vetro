@@ -265,6 +265,7 @@ jobs:
 
   # A prebuilt snapshot for a device profile (ADR 0031, 0052) made on a hosted
   # runner when the build VM is off: pushing android-snapshot/<profile> (or
+  # android-snapshot/<profile>+<N>c: N guest cores in parallel; or
   # android-snapshot/<profile>--<app>: that catalog app installed and open,
   # published with VETRO_SNAPSHOT_APP=<app>; or android-snapshot/<profile>--<a>,<b>:
   # a shared snapshot, those apps opened in that order, the last one in front,
@@ -290,15 +291,20 @@ jobs:
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      # The threads build, for the snapshots of several cores (ADR 0042).
+      - run: tools/wasm-threads.sh
       - name: Cold boot in Chrome and the snapshot
         run: |
           set -o pipefail
           name="${GITHUB_REF#refs/heads/android-snapshot/}"
           profile="${name%%--*}"
           app=""; [ "$name" != "$profile" ] && app="--app=${name#*--}"
+          # <profile>+<N>c: that profile with N guest cores in parallel.
+          cpus=1
+          case "$profile" in *+[0-9]c) cpus="${profile##*+}"; cpus="${cpus%c}"; profile="${profile%+*}" ;; esac
           # A branch-only commit can add options (--apk=URL --app-only --site=URL).
           extra=""; [ -f .github/android-snapshot.args ] && extra=$(cat .github/android-snapshot.args)
-          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" $app $extra --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
+          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" --cpus="$cpus" $app $extra --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
       - name: Prerelease with the snapshot
         env:
           GH_TOKEN: ${{ github.token }}

@@ -40,6 +40,11 @@ export const DEFAULT_PROFILE = 'light';
  * (ADR 0031, 0039, 0052), with accelerated graphics (ADR 0047).
  */
 export const PREBUILT_PROFILES = ['light', 'default', 'phone-light'];
+/**
+ * The guest cores the ready-made snapshots of each profile are published for
+ * (the key changes with them): `auto` picks among these (web/app/main.mjs).
+ */
+export const PREBUILT_CORES = { light: [1, 2], default: [1], 'phone-light': [1, 2] };
 
 /**
  * What the image says when the bootloader adds nothing (vendor_boot's

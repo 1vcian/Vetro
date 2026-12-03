@@ -76,7 +76,7 @@ import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { browserIssues, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
 import { appLauncher, embedRequest } from './embed.mjs';
 import { prebuiltAppBase } from '../node/prebuilt.mjs';
-import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
+import { DEFAULT_PROFILE, parseProfile, PREBUILT_CORES, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
 const form = $('setup');
@@ -947,15 +947,33 @@ $('adb-shell').addEventListener('submit', async (e) => {
 const isolated = () => globalThis.crossOriginIsolated === true;
 
 /**
- * Guest cores for `auto` (ADR 0042, amended 2026-12-03): half the host's
- * logical cores, at most 4: 4 with at least 8, 2 with at least 4, otherwise
- * 1. Each guest core is a Worker that also compiles its own JIT code, and V8
- * optimizes that code on threads of its own: on a 4-thread host, Android's
- * cold boot took 1.3-1.7 times less wall time with 2 cores than with 1, and
- * more with 4 than with 1.
+ * Guest cores for `auto`, the default (ADR 0042, amended 2026-12-03): 2 on
+ * a host with at least 4 logical cores, otherwise 1. Each guest core is a
+ * Worker, and V8 compiles and optimizes on threads of its own: on 4-thread
+ * hosts Android's cold boot to the home screen took about a third less wall
+ * time with 2 cores than with 1 (in Chrome with WebGL, ADR 0069), and more
+ * with 4 than with 2. 4 cores stay a choice of the form until measured on
+ * hosts with more threads.
  */
 export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
-  return Math.max(1, Math.min(4, Math.floor(logical / 4) * 2));
+  return logical >= 4 ? 2 : 1;
+}
+
+/**
+ * `auto` for this start: autoCpus(), but one core where the page is not
+ * cross-origin isolated (an embedding page that is not), and with Android
+ * the most cores up to that for which a ready-made snapshot of the profile
+ * is published (PREBUILT_CORES), so the first start downloads it instead of
+ * a cold boot; a catalog app's ready-made snapshot (`?app=`) is for one core.
+ */
+function autoChoice(android) {
+  if (!isolated()) return 1;
+  const n = autoCpus();
+  if (!android || form.elements.coldBoot.checked) return n;
+  if (q.has('app')) return 1;
+  const ready = PREBUILT_CORES[selectedProfile()?.id];
+  if (!ready) return n;
+  return Math.max(1, ...ready.filter((c) => c <= n));
 }
 
 /**
@@ -963,9 +981,10 @@ export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
  * where the cores can run in parallel (cross-origin isolation), otherwise one
  * (cores in turns on one thread would only be slower).
  */
-function chosenCpus() {
+function chosenCpus(android) {
   const v = form.elements.cpus.value;
-  const n = v === 'auto' ? autoCpus() : Number(v) || 1;
+  if (v === 'auto') return autoChoice(android);
+  const n = Number(v) || 1;
   if (n > 1 && !isolated()) {
     setStatus(`${n} cores need cross-origin isolation (reload with ?cpus=${v}): starting with one`);
     return 1;
@@ -989,7 +1008,7 @@ async function start() {
   const kernel = android ? null : source('kernelUrl', 'kernelFile');
   if (!kernel && !android) return setStatus('kernel missing');
   const disk = android ? null : source('diskUrl', 'diskFile');
-  const cpus = chosenCpus();
+  const cpus = chosenCpus(android);
   const config = {
     // ADR 0042: the threads build (shared memory) for parallel cores or when
     // asked for (`?threads=1`); it needs cross-origin isolation.
