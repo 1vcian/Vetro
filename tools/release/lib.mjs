@@ -264,14 +264,14 @@ export function releaseNotes(index, { repo = REPO } = {}) {
   if (verification) {
     L.push('### Verified');
     L.push('');
-    L.push(`Every phone was restored from these exact files before the release, ${verification.date.slice(0, 10)}, with Vetro ${verification.vetroCommit} (${verification.source}), in headless Chrome ${verification.chrome ?? ''} with WebGL2, the profile and core count matching: adb answered, Settings opened, frames drawn, no GL error${phones.some((p) => p.variant === 'demo') ? '; on the demo phone both apps are installed and running' : ''}.`);
+    L.push(`Every phone was restored from these exact files before the release, ${verification.date.slice(0, 10)}, with Vetro ${verification.vetroCommit} (${verification.source}), in headless Chrome ${(verification.chrome ?? '').replace(/^[^0-9]*/, '')} with WebGL2, the profile and core count matching: adb answered, Settings opened, frames drawn, no GL error other than the one known open item (one unnamed \`INVALID_OPERATION\` batch per session, ADR 0072), recorded below${phones.some((p) => p.variant === 'demo') ? '; on the demo phone both apps are installed and running' : ''}.`);
     L.push('');
-    L.push('| Phone | Result | Ready (restored, adb) | Settings opened | Frames | GL errors |');
-    L.push('|---|---|---|---|---|---|');
+    L.push('| Phone | Result | Restored | adb ready | Settings opened | Frames (15 s) | GL errors | Known GL item |');
+    L.push('|---|---|---|---|---|---|---|---|');
     for (const p of phones) {
       const r = p.verified;
-      if (!r) L.push(`| \`${p.name}\` | not checked | | | | |`);
-      else L.push(`| \`${p.name}\` | ${r.pass ? 'pass' : `FAIL: ${r.why}`} | ${r.readySecs?.toFixed(0) ?? '?'} s | ${r.settingsSecs?.toFixed(1) ?? '?'} s | ${r.frames ?? '?'} | ${r.glErrors ?? '?'} |`);
+      if (!r) L.push(`| \`${p.name}\` | not checked | | | | | | |`);
+      else L.push(`| \`${p.name}\` | ${r.pass ? 'pass' : `FAIL: ${r.why}`} | ${r.restoreSecs?.toFixed(0) ?? '?'} s | ${r.readySecs?.toFixed(0) ?? '?'} s | ${r.settingsSecs?.toFixed(1) ?? '?'} s | ${r.frames ?? '?'} | ${r.glErrors ?? '?'} | ${r.glKnown?.length ? r.glKnown.join(', ') : 'none'} |`);
     }
     L.push('');
   } else {

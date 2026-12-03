@@ -2463,7 +2463,7 @@ test('image release: names, plan, index, sums, notes, site data (tools/release, 
   eq(parseSums(sums).get('boot.img'), k('e').repeat(2), 'SHA256SUMS round trip');
   check(sums.split('\n').filter(Boolean).length === plan.assets.length, 'one line per asset');
   const notes = releaseNotes(index);
-  for (const s of ['AOSP 15', 'ready-light-2core-22222222', 'gpl-sources-fc198d7.tar', 'GPL-2.0', 'fetch-image.mjs --tag image-fc198d7', '?manifest=', 'sha256sum -c SHA256SUMS', 'the live site runs', '| `ready-light-2core-22222222` | pass | 30 s |']) check(notes.includes(s), `notes mention ${s}`);
+  for (const s of ['AOSP 15', 'ready-light-2core-22222222', 'gpl-sources-fc198d7.tar', 'GPL-2.0', 'fetch-image.mjs --tag image-fc198d7', '?manifest=', 'sha256sum -c SHA256SUMS', 'the live site runs', '| `ready-light-2core-22222222` | pass | ? s | 30 s |']) check(notes.includes(s), `notes mention ${s}`);
   check(!/Android image/i.test(notes), 'the notes do not call it an Android image');
   const cmd = ghCommand(index, '/s', { target: 'abc' });
   check(cmd.startsWith("gh release create 'image-fc198d7' --repo '1vcian/Vetro' --target 'abc'") && cmd.includes('--latest=false') && !cmd.includes('--prerelease') && cmd.endsWith("'/s/assets'/*"), cmd);

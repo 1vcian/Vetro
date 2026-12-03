@@ -4,8 +4,9 @@
 // release's own files laid out like the bucket (fetch-image.mjs), with its
 // profile and core count; then adb must answer, Settings must open and come
 // to the front, the screen must draw frames with more than a few colours,
-// and the graphics must report no GL error. On the demo phone both apps
-// must be installed and running.
+// and the graphics must report no GL error but the one known open item (one
+// unnamed `INVALID_OPERATION` batch per session, ADR 0072, docs/progress/M10.md),
+// which is recorded. On the demo phone both apps must be installed and running.
 //
 //   node tools/release/check-phones.mjs --assets DIR/assets --mirror MIRROR \
 //        [--out results.json] [--only NAME,...] [--port N] [--minutes N] [--shots DIR] [--commit SHA]
@@ -55,6 +56,13 @@ if (!commit) {
   }
 }
 if (shots) mkdirSync(shots, { recursive: true });
+
+/**
+ * GL error kinds known and tracked as an open item, with how many a session
+ * may have: the one batch with INVALID_OPERATION that the probe cannot name
+ * (ADR 0072, "what it hid"). Anything else, or more of it, fails the phone.
+ */
+const KNOWN_GL = new Map([['batch INVALID_OPERATION', 1]]);
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const t00 = Date.now();
@@ -146,8 +154,11 @@ async function checkPhone(phone, version) {
     r.frames = (await ev('window.vetroState.perf.frames')) - f0;
     r.colors = await ev(COLORS);
     const e = await ev('window.vetroState.gpu?.errors ?? null');
-    r.glErrors = e ? e.kinds.reduce((n, k) => n + k.count, 0) : 0;
-    r.glKinds = e ? e.kinds.map((k) => `${k.key} x${k.count}`) : [];
+    const kinds = e?.kinds ?? [];
+    const unknown = kinds.filter((k) => !(KNOWN_GL.has(k.key) && k.count <= KNOWN_GL.get(k.key)));
+    r.glErrors = unknown.reduce((n, k) => n + k.count, 0);
+    r.glKinds = unknown.map((k) => `${k.key} x${k.count}`);
+    r.glKnown = kinds.filter((k) => !unknown.includes(k)).map((k) => `${k.key} x${k.count}`);
     if (shots) {
       const png = await ev("document.getElementById('screen').toDataURL('image/png')");
       writeFileSync(join(shots, `${phone.name}-settings.png`), Buffer.from(png.split(',')[1], 'base64'));
@@ -157,7 +168,7 @@ async function checkPhone(phone, version) {
     if (r.colors < 4) throw new Error(`the screen has ${r.colors} colours`);
     if (r.glErrors) throw new Error(`GL errors: ${r.glKinds.join('; ')}`);
     r.pass = true;
-    log(`${phone.name}: PASS (Settings in ${r.settingsSecs.toFixed(1)} s, ${r.frames} frames, ${r.colors} colours, no GL error)`);
+    log(`${phone.name}: PASS (Settings in ${r.settingsSecs.toFixed(1)} s, ${r.frames} frames, ${r.colors} colours, no GL error${r.glKnown.length ? `; known: ${r.glKnown.join(', ')}` : ''})`);
   } catch (err) {
     r.why = err.message;
     log(`${phone.name}: FAIL: ${err.message}`);
