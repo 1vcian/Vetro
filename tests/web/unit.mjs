@@ -49,8 +49,8 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findPrebuilt, findPrebuiltIn, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  prebuiltProblem, prebuiltSnapUrl, sharedPrebuiltInfos, snapshotApps,
+  downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  prebuiltProblem, prebuiltSnapUrl, prebuiltSource, savedPhoneKey, sharedPrebuiltInfos, snapshotApps,
 } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -989,6 +989,116 @@ test('a shared demo snapshot: one snapshot, found from each of its apps\' folder
   check(!evil.info && /another origin/.test(evil.missing), `cross-origin base: ${JSON.stringify(evil)}`);
   check(prebuiltProblem({ ...copies[0].info, base: '../../demo' }, key) === 'bad base', 'a base that is not a folder');
   check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
+});
+
+test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-04)', async () => {
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const key = 'c'.repeat(32);
+  const app = (id) => prebuiltAppBase(manifest, id);
+  // Storage keys: the machine key for the plain phone, a suffix for the others.
+  eq(savedPhoneKey(key, null), key, 'plain phone: the machine key (phones saved before the change stay usable)');
+  eq(savedPhoneKey(key, 'demo'), `${key}-demo`, 'demo phone');
+  eq(await prebuiltSource(manifest, null), null, 'no folder: plain');
+  eq(await prebuiltSource(manifest, manifest), null, 'the image\'s own folder: plain');
+  eq(await prebuiltSource(manifest, 'https://r2.example/aosp/v1/'), null, 'the image\'s folder named directly: plain');
+  eq(await prebuiltSource(manifest, app('demo')), 'demo', 'apps/demo/');
+  eq(await prebuiltSource(manifest, app('flowit')), 'flowit', 'apps/flowit/');
+  const own = await prebuiltSource(manifest, 'https://author.example/snaps/');
+  check(/^p[0-9a-f]{12}$/.test(own) && own !== await prebuiltSource(manifest, 'https://author.example/other/'), `?prebuilt=URL: a hash of the folder (${own})`);
+  check(!/[.]/.test(savedPhoneKey(key, own)), 'no dot in a storage key (SnapshotStore.entries splits `.part.json`)');
+
+  // The server: the plain phone next to the image, the shared demo phone in
+  // apps/demo/, found from apps/minesweeper/ and apps/flowit/ (copies with base).
+  const plainInfo = { format: PREBUILT_FORMAT, version: 1, key, size: 4, sha256: 'p', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { why: 'prebuilt', prebuilt: true } };
+  const demoInfo = { ...plainInfo, sha256: 'd', meta: { why: 'prebuilt', prebuilt: true, app: 'flowit', apps: ['minesweeper', 'flowit'] } };
+  const files = new Map([[`https://r2.example/aosp/v1/snapshots/${key}.json`, plainInfo], [`${app('demo')}snapshots/${key}.json`, demoInfo]]);
+  for (const c of sharedPrebuiltInfos(demoInfo, 'demo')) files.set(`${app(c.app)}snapshots/${key}.json`, c.info);
+  const asked = [];
+  const f = async (url) => {
+    asked.push(url);
+    return files.has(url) ? { ok: true, status: 200, json: async () => files.get(url) } : { ok: false, status: 404 };
+  };
+  const store = SnapshotStore.memory();
+  // One start as the worker makes it: the phone found, downloaded into its
+  // storage key if it is not saved here, then saved by the visitor.
+  const start = async (id, { download = true } = {}) => {
+    asked.length = 0;
+    const phone = await findPhone({ store, key, manifestUrl: manifest, base: id ? app(id) : null, fallback: true, app: id, download, fetch: f });
+    for (const u of asked) check(u.endsWith(`/snapshots/${key}.json`), `the server is asked with the machine key: ${u}`);
+    if (phone.found) {
+      const bytes = new TextEncoder().encode(phone.found.info.sha256.padEnd(4, '.'));
+      await store.save(phone.key, { ...phone.found.info.meta, from: phone.found.base }, bytes);
+    }
+    const meta = phone.meta ?? (await store.loadMeta(phone.key));
+    return { ...phone, what: meta ? new TextDecoder().decode((await store.load(phone.key)).bytes)[0] : null, downloaded: !!phone.found, meta };
+  };
+  // The owner's report: a home-screen start first, then Flowit.
+  let s = await start(null);
+  eq([s.key, s.what, s.downloaded], [key, 'p', true], 'home screen: the plain phone, under the machine key');
+  s = await start('flowit');
+  eq([s.key, s.what, s.downloaded, s.source], [`${key}-demo`, 'd', true, 'demo'], 'Flowit after it: the demo phone downloaded, not the plain one reused');
+  check(s.meta.apps.includes('flowit') && s.meta.from === app('demo'), 'its metadata: the apps and the folder that served it');
+  s = await start('minesweeper');
+  eq([s.key, s.what, s.downloaded, asked.length], [`${key}-demo`, 'd', false, 0], 'Minesweeper: the same demo phone, from this browser, no request');
+  s = await start(null);
+  eq([s.key, s.what, s.downloaded, asked.length], [key, 'p', false, 0], 'home screen again: the plain phone, without Flowit');
+  // The demo phone as the visitor left it (saved later: apps carried by the worker).
+  await store.save(`${key}-demo`, { why: 'request', apps: ['minesweeper', 'flowit'] }, new TextEncoder().encode('dUSR'));
+  s = await start('flowit');
+  eq([s.key, s.what, s.downloaded], [`${key}-demo`, 'd', false], 'the visitor\'s own demo phone is resumed');
+
+  // The other order (a demo start first, then home screen), in a new browser.
+  const fresh = SnapshotStore.memory();
+  const p1 = await findPhone({ store: fresh, key, manifestUrl: manifest, base: app('flowit'), fallback: true, app: 'flowit', fetch: f });
+  await fresh.save(p1.key, { ...p1.found.info.meta }, new Uint8Array(4));
+  const p2 = await findPhone({ store: fresh, key, manifestUrl: manifest, base: null, app: null, fetch: f });
+  eq([p2.key, !!p2.found, p2.found?.base], [key, true, manifest], 'home screen after a demo start: the plain phone downloaded');
+
+  // A third-party app without a snapshot of its own: the plain phone is
+  // downloaded, kept under the app's key (the app is installed on it), and
+  // the visitor's plain phone stays clean.
+  s = await start('third');
+  eq([s.key, s.what, s.downloaded, s.source], [`${key}-third`, 'p', true, 'third'], 'an app without a snapshot: the plain phone, kept as that app\'s');
+  s = await start('third');
+  eq([s.key, s.downloaded], [`${key}-third`, false], 'its next start resumes it');
+  eq((await findSavedPhone(store, key, { source: 'third', app: 'third' })).key, `${key}-third`, 'found by its own key');
+  eq(await findSavedPhone(store, key, { source: 'other', app: 'other' }), null, 'another app: nothing saved');
+
+  // A phone saved before the change under the machine key (a demo one, say):
+  // still the plain start's; an app start downloads its own once.
+  const old = SnapshotStore.memory();
+  await old.save(key, { why: 'home', app: 'flowit', apps: ['minesweeper', 'flowit'] }, new Uint8Array(4));
+  const o1 = await findPhone({ store: old, key, manifestUrl: manifest, base: null, fetch: f });
+  eq([o1.key, !!o1.meta], [key, true], 'existing visitors: the phone under the machine key resumes a plain start');
+  const o2 = await findPhone({ store: old, key, manifestUrl: manifest, base: app('minesweeper'), fallback: true, app: 'minesweeper', fetch: f });
+  eq([o2.key, o2.found?.base], [`${key}-demo`, app('demo')], 'existing visitors: an app start downloads the demo phone once');
+
+  // A cold boot asked for: nothing downloaded, the phone kept by its source.
+  const c = await findPhone({ store: SnapshotStore.memory(), key, manifestUrl: manifest, base: app('flowit'), fallback: true, app: 'flowit', download: false, fetch: f });
+  eq([c.key, c.found, c.missing], [`${key}-flowit`, undefined, undefined], 'cold boot: no lookup, the requested source');
+  // Nothing on the server: cold boot, the reason given.
+  const m = await findPhone({ store: SnapshotStore.memory(), key: 'd'.repeat(32), manifestUrl: manifest, base: app('flowit'), fallback: true, app: 'flowit', fetch: f });
+  check(m.key === `${'d'.repeat(32)}-flowit` && /no prebuilt/.test(m.missing), `nothing published: ${JSON.stringify(m)}`);
+  // A phone already kept for the serving folder (its metadata without apps)
+  // is resumed, never overwritten by a download.
+  const kept = SnapshotStore.memory();
+  await kept.save(`${key}-demo`, { why: 'request' }, new Uint8Array(4));
+  const k = await findPhone({ store: kept, key, manifestUrl: manifest, base: app('minesweeper'), fallback: true, app: 'minesweeper', fetch: f });
+  eq([k.key, !!k.meta, k.found], [`${key}-demo`, true, undefined], 'the demo phone kept here is not downloaded again');
+});
+
+test('saved phones: the worker keeps the machine key for the server and the storage key for OPFS (web/app/worker.mjs, ADR 0052 2026-12-04)', () => {
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  for (const call of ['loadMeta', 'openReader', 'downloadTarget', 'saveStream', 'saveJitHot']) {
+    const uses = [...w.matchAll(new RegExp(`store\\.${call}\\(([a-zA-Z]+)`, 'g'))].map((x) => x[1]);
+    check(uses.length > 0 && uses.every((k) => k === 'phoneKey'), `store.${call} with the storage key: ${uses}`);
+  }
+  check(/new BackgroundSave\(m, .*, phoneKey, meta\);/.test(w), 'the background save writes the storage key');
+  check(/jitHintForRestore\(\{ store, key: phoneKey,/.test(w), 'the JIT hint kept next to the saved phone');
+  check(/forgetRetired\(\{ store, keep: phoneKey,/.test(w), 'the running phone is never deleted');
+  check(/post\(\{ type: 'snapshot-key', key: k\.key,/.test(w), 'tools get the machine key (publishing)');
+  check(/prebuiltSnapUrl\(base, snapKey\)/.test(w) && /prebuiltBlocksUrl\(base, snapKey\)/.test(w) && /prebuiltJitUrl\([^;]*, snapKey\)/.test(w), 'the server\'s files by the machine key');
+  check(/findPhone\(\{\s*store, key: snapKey,/.test(w), 'the lookup with the machine key');
 });
 
 test('a shared demo snapshot: the requested app is brought forward, the front one left alone (web/app/embed.mjs, ADR 0052)', async () => {

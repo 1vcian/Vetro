@@ -1119,7 +1119,10 @@ async function start() {
         : plan.app ? prebuiltAppBase(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, plan.app) : null,
       // An embedded phone never cold boots for a missing third-party snapshot
       // (made for an older engine): the image's own one is better than 45 min.
-      prebuiltFallback: !q.has('prebuilt') || plan.embed } : null,
+      prebuiltFallback: !q.has('prebuilt') || plan.embed,
+      // The catalog app asked for: its phone saved in this browser is looked
+      // for first (ADR 0052, amendment of 2026-12-04).
+      app: plan.app ?? null } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
     // choice; `?net=offline` keeps the sinkhole (analysis), `?gateway=URL`
@@ -1198,6 +1201,11 @@ async function start() {
         break;
       case 'snapshot-key':
         vetroState.snapshotKey = { key: msg.key, parts: msg.parts };
+        break;
+      case 'saved-phone':
+        // Where this phone is kept in OPFS (the machine key, or the machine
+        // key and its prebuilt source: ADR 0052, amendment of 2026-12-04).
+        vetroState.savedPhone = { key: msg.key, source: msg.source, local: msg.local };
         break;
       case 'gpu':
         vetroState.gpu = { ...(vetroState.gpu ?? {}), mode: msg.mode, why: msg.why ?? null };

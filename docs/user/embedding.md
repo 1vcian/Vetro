@@ -56,7 +56,11 @@ The app is installed first if the phone does not have it yet.
   on other browsers the frame explains what is missing.
 - The phone is saved in the visitor's browser, for your site only. The next
   visit resumes it in seconds, with the app installed and whatever they did
-  in it.
+  in it. Each ready-made phone is kept apart: the plain home-screen phone
+  (no `app=`), the demo phone (shared by Minesweeper and Flowit), and the
+  phone of an app without a ready-made phone of its own (the plain phone
+  with that app installed). So a frame without `app=` never shows the demo
+  apps, and your app's phone never has them.
 - The phone is offline unless the visitor runs
   [Vetro Connect](internet.md). An app that needs the internet should say
   so next to the frame.
