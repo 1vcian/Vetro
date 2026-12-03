@@ -74,7 +74,7 @@ import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { browserIssues, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
-import { appLauncher, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
+import { appLauncher, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -527,7 +527,7 @@ function applyProfile() {
   $('prebuilt-note').hidden = !prebuilt;
   $('profile-note').textContent = `${p.description || p.name} ` + (prebuilt ? ''
     : 'Ready-made snapshots are published for the light, full-resolution and light phone profiles: with this one the first start is usually a cold boot ' +
-      '(about 45 minutes), then later starts resume in seconds from the snapshot saved in the browser.');
+      '(about 15 minutes with one core, about 10 with two), then later starts resume in seconds from the snapshot saved in the browser.');
 }
 
 function addProfile(p, selected = false) {
@@ -849,8 +849,8 @@ function onPrebuilt(msg) {
   delete androidState.prebuilt.type;
   switch (msg.state) {
     case 'missing':
-      $('boot-info').textContent = `No ready-made snapshot for this version of Vetro and of the image (${msg.reason}): cold boot, about 45 minutes before the home screen.`;
-      progress('Starting the phone from scratch: the first start takes about 45 minutes, later ones a few seconds…', null);
+      $('boot-info').textContent = `No ready-made snapshot for this version of Vetro and of the image (${msg.reason}): cold boot, about 15 minutes with one core (about 10 with two) before the home screen.`;
+      progress('Starting the phone from scratch: the first start takes about 15 minutes with one core (about 10 with two), later ones a few seconds…', null);
       break;
     case 'downloading': {
       box.hidden = false;
@@ -898,7 +898,7 @@ function onAndroidMessage(msg) {
         progress('Ready');
       } else if (msg.phase !== 'booted') {
         setStatus(`boot: ${msg.label} (${msg.guestSecs.toFixed(0)} s of guest time)`);
-        progress(`Starting the phone from scratch (about 45 minutes the first time): ${msg.label}…`, null);
+        progress(`Starting the phone from scratch (about 15 minutes with one core, about 10 with two, the first time): ${msg.label}…`, null);
       }
       return true;
     case 'booted':
@@ -1080,7 +1080,7 @@ async function start() {
       ...prebuiltRequest(plan, q.has('prebuilt') ? new URL(q.get('prebuilt'), location.href).href : null,
         new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href),
       // The catalog app asked for: its phone saved in this browser is looked
-      // for first (ADR 0052, amendment of 2026-12-04).
+      // for first (ADR 0052, amendment of 2026-12-03).
       app: plan.app ?? null } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
@@ -1163,7 +1163,7 @@ async function start() {
         break;
       case 'saved-phone':
         // Where this phone is kept in OPFS (the machine key, or the machine
-        // key and its prebuilt source: ADR 0052, amendment of 2026-12-04).
+        // key and its prebuilt source: ADR 0052, amendment of 2026-12-03).
         vetroState.savedPhone = { key: msg.key, source: msg.source, local: msg.local };
         break;
       case 'gpu':
@@ -1246,7 +1246,7 @@ async function start() {
       }
       case 'started':
         if (!msg.restored && !android) progress('Ready: the shell is in the console');
-        // `demo=1` with no app (ADR 0052, amendment of 2026-12-04): the demo
+        // `demo=1` with no app (ADR 0052, amendment of 2026-12-03): the demo
         // phone restored, its apps running behind the launcher.
         if (homeAfterRestore({ demo: plan.demo, app: plan.app, restored: msg.restored })) {
           vetroState.homeAfterRestore = true;
@@ -1372,6 +1372,10 @@ if (plan.embed && plan.os === 'android') {
       launchApp();
     }
   });
+  // The embed protocol's handshake (docs/user/embedding.md): the embedding
+  // page may send its requests from now on (a phone not running yet keeps
+  // them until it can).
+  if (parent !== window) parent.postMessage(EMBED_READY, '*');
 }
 if (q.has('manifest')) {
   form.elements.manifestUrl.value = q.get('manifest');

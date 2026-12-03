@@ -50,6 +50,13 @@ export function appLauncher({ id, catalog, adbReady, progress, isOpen = () => fa
 
 
 /**
+ * The message the embedded phone posts to the page that embeds it once it
+ * takes requests (`embedRequest`): earlier ones may be lost (the frame still
+ * loading, or the app not listening yet).
+ */
+export const EMBED_READY = Object.freeze({ type: 'vetro:ready' });
+
+/**
  * A request from the page that embeds the phone (`postMessage` to the
  * iframe's window): `{ type: 'vetro:open-app', app: <catalog id> }` opens
  * that app (installed first if needed) in the running phone, without reloading
@@ -84,7 +91,7 @@ export function prebuiltRequest(plan, prebuilt, manifestUrl) {
 
 /**
  * Whether the page presses Home once the phone is restored (ADR 0052,
- * amendment of 2026-12-04): a `demo=1` start with no app restores the demo
+ * amendment of 2026-12-03): a `demo=1` start with no app restores the demo
  * phone with one of its apps in front (or as the visitor left it), and is
  * meant to show the launcher with the apps running behind it. A start with
  * an app brings that app forward instead (`appLauncher`); a cold boot ends

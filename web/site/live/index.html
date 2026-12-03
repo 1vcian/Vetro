@@ -174,17 +174,39 @@
     const publicUrl = (app) => 'https://1vcian.me/Vetro/app/?embed=1' + (app ? '&app=' + app : '');
     const frame = document.getElementById('live');
     let app = '';
+    // The embed protocol (docs/user/embedding.md): requests go to the phone
+    // once it said `vetro:ready`; until then only the last one is kept. An
+    // older app that never says it gets them shortly after the frame loaded.
+    let ready = false;
+    let pending = null;
+    function send(msg) {
+      if (ready) frame.contentWindow.postMessage(msg, site.origin);
+      else pending = msg;
+    }
+    function flush() {
+      ready = true;
+      if (pending) frame.contentWindow.postMessage(pending, site.origin);
+      pending = null;
+    }
+    addEventListener('message', (e) => {
+      if (e.source === frame.contentWindow && e.origin === site.origin && e.data?.type === 'vetro:ready') flush();
+    });
+    frame.addEventListener('load', () => {
+      if (frame.src) setTimeout(() => { if (!ready) flush(); }, 1000);
+    });
     function show() {
       document.getElementById('snippet').textContent =
         `<iframe src="${publicUrl(app)}"\n        title="Try the app" allow="fullscreen"\n        style="width: 360px; height: 680px; border: 0"></iframe>`;
       for (const b of document.querySelectorAll('#apps button')) b.setAttribute('aria-pressed', String(b.dataset.app === app));
       // The running phone switches apps itself (vetro:open-app): reloading
       // it would restore the saved phone and start over.
-      if (!frame.hidden) frame.contentWindow.postMessage(app ? { type: 'vetro:open-app', app } : { type: 'vetro:home' }, site.origin);
+      if (!frame.hidden) send(app ? { type: 'vetro:open-app', app } : { type: 'vetro:home' });
     }
     document.getElementById('start').onclick = () => {
       frame.hidden = false;
       document.getElementById('poster').hidden = true;
+      ready = false;
+      pending = null;
       frame.src = embedUrl(app);
       frame.focus();
     };

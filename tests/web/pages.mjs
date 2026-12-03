@@ -144,7 +144,7 @@ run(async () => {
       return { src: f.getAttribute('src'), frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
         snippet: document.getElementById('snippet').textContent }; })()`), 30_000);
     check(!before.src && !before.frame && before.poster, `live demo before Start: ${JSON.stringify(before)}`);
-    // Home screen preselected (ADR 0052, amendment of 2026-12-04): the frame
+    // Home screen preselected (ADR 0052, amendment of 2026-12-03): the frame
     // asks for the demo phone, the snippet stays the plain phone for other sites.
     check(before.snippet.includes('src="https://1vcian.me/Vetro/app/?embed=1"'), `live demo snippet: ${before.snippet}`);
     await page.eval("document.getElementById('start').click()");

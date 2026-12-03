@@ -50,6 +50,24 @@ phone.postMessage({ type: 'vetro:home' }, 'https://1vcian.me');
 
 The app is installed first if the phone does not have it yet.
 
+A message sent while the frame is still loading is lost. The phone posts
+`{ type: 'vetro:ready' }` to your page when it takes requests (the phone
+itself may still be starting: it keeps them until it can), so wait for it
+and keep the last request until then:
+
+```js
+let ready = false, pending = null;
+addEventListener('message', (e) => {
+  if (e.origin !== 'https://1vcian.me' || e.data?.type !== 'vetro:ready') return;
+  ready = true;
+  if (pending) phone.postMessage(pending, 'https://1vcian.me');
+});
+function ask(msg) {
+  if (ready) phone.postMessage(msg, 'https://1vcian.me');
+  else pending = msg;
+}
+```
+
 ## What visitors get
 
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then

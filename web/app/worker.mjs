@@ -127,7 +127,7 @@ import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forget
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, findPhone, JIT_HINT_ENTRY, jitHintForRestore, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -229,7 +229,7 @@ let snapKey = null;
 /**
  * Where this machine's phone is kept in OPFS: `snapKey`, or `snapKey-<source>`
  * for a phone that started from an app's or the demo's prebuilt snapshot
- * (`savedPhoneKey`, ADR 0052 amendment of 2026-12-04). Every local read and
+ * (`savedPhoneKey`, ADR 0052 amendment of 2026-12-03). Every local read and
  * write of the snapshot and its JIT hint uses it.
  */
 let phoneKey = null;
@@ -536,9 +536,10 @@ async function saveSnapshot(why) {
     // the next restore (`?jithot=0` turns it off).
     if (cfg.jit && cfg.jitHot) {
       const t = performance.now();
+      // An empty one (the cores in their own Workers) keeps the previous hint.
       const hot = m.jitHot();
-      await store.saveJitHot(phoneKey, hot).catch((e) => status(`JIT hint not saved: ${e.message ?? e}`));
-      jitHint.saved = { bytes: hot.length, ms: performance.now() - t };
+      const saved = await saveJitHint(store, phoneKey, hot).catch((e) => status(`JIT hint not saved: ${e.message ?? e}`));
+      jitHint.saved = { bytes: saved ? hot.length : 0, ms: performance.now() - t };
     }
     if (!(await saveSnapshotBackground(why))) await saveSnapshotNow(why);
   } finally {
@@ -631,7 +632,7 @@ function snapshotMeta(why) {
     meta.progress = android.progress.events;
     // The image it is for: snapshots of retired images are deleted.
     meta.image = android.manifest.version;
-    // Which saved phone it is (ADR 0052, amendment of 2026-12-04): the apps
+    // Which saved phone it is (ADR 0052, amendment of 2026-12-03): the apps
     // of its prebuilt snapshot (an app start finds it by them) and the folder
     // that served it (its prefetch list and JIT hint are there).
     if (phoneApps) meta.apps = phoneApps;
@@ -740,7 +741,7 @@ async function start(c) {
       let meta;
       if (android) {
         // The phone saved in this browser for this start, else the server's
-        // (ADR 0052, amendment of 2026-12-04): the plain phone and an app's or
+        // (ADR 0052, amendment of 2026-12-03): the plain phone and an app's or
         // the demo's are kept apart although their machine key is the same.
         const phone = await findPhone({
           store, key: snapKey, manifestUrl: android.manifestUrl, base: c.android.prebuiltBase ?? null,
@@ -751,8 +752,7 @@ async function start(c) {
         meta = phone.meta ?? null;
         times.read = performance.now() - t2;
         if (phone.meta) {
-          prebuiltFrom = phone.meta.from ?? null;
-          phoneApps = Array.isArray(phone.meta.apps) ? phone.meta.apps : null;
+          ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin(phone.meta));
         } else if (phone.found) {
           times.prebuiltLookup = times.read;
           meta = await fetchPrebuilt(times, phone.found);
@@ -768,7 +768,10 @@ async function start(c) {
         times.read = performance.now() - t2;
       }
       const stale = meta && staleReason(meta, overlays);
-      if (meta && stale) status(`snapshot not used: ${stale}`);
+      if (meta && stale) {
+        status(`snapshot not used: ${stale}`);
+        forgetPhoneOrigin();
+      }
       if (meta && !stale) {
         status(`restoring the snapshot (${(meta.size / 2 ** 20).toFixed(0)} MiB)`);
         const t3 = performance.now();
@@ -791,6 +794,7 @@ async function start(c) {
           restored = { meta, size: meta.size, prebuilt };
         } catch (e) {
           status(`snapshot not used: ${e.message}`);
+          forgetPhoneOrigin();
           // With 'Corrupt' the machine must be discarded: start over.
           if (e.code === 'Corrupt' || e.code === 'Memory') await build(c, sources);
         }
@@ -871,6 +875,15 @@ async function start(c) {
 }
 
 /**
+ * The phone was not restored (a stale or damaged snapshot): the machine
+ * cold boots, and its saves must not carry the apps and prebuilt folder of
+ * the snapshot that failed (`meta.apps`, `meta.from`).
+ */
+function forgetPhoneOrigin() {
+  ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin(null));
+}
+
+/**
  * Deletes what this browser keeps for Android images no longer published
  * (`forgetRetired`), once this machine started: only with one of the
  * published images (not a `?manifest=` of one's own), never its own files.
@@ -894,10 +907,14 @@ async function startPrefetch(layout) {
   const base = prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl;
   const url = prebuiltBlocksUrl(base, snapKey);
   try {
-    const res = await fetch(url, { cache: 'no-cache' });
-    if (!res.ok) return;
+    // Not awaited by the start; still bounded, like every small file.
+    const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {
+      const res = await fetch(url, { cache: 'no-cache', signal });
+      return res.ok ? res.json() : null;
+    });
+    if (!json) return;
     const d = feeder.disks[0];
-    const list = prefetchBlocks(await res.json(), { sha256: layout.sha256, blockSize: d.blockSize, blocks: d.blocks });
+    const list = prefetchBlocks(json, { sha256: layout.sha256, blockSize: d.blockSize, blocks: d.blocks });
     if (list.why) return status(`prefetch list not used: ${list.why}`);
     const t0 = performance.now();
     const n = await feeder.prefetch(0, list.blocks, { stop: () => !running });
@@ -917,13 +934,17 @@ async function prepareAndroid(c, sources) {
   const url = new URL(c.android.manifest, location.href).href;
   status(`Android image: ${url}`);
   const layout = new URL(c.android.layout ?? 'web/disk.json', url).href;
-  const [manifest, disk] = await Promise.all([
-    fetch(url).then((res) => {
+  // Both are needed: a server that does not answer stops the start with a
+  // message instead of a page waiting forever.
+  const [manifest, disk] = await withTimeout(FETCH_TIMEOUT_MS, 'the server of the phone\'s image', (signal) => Promise.all([
+    fetch(url, { signal }).then((res) => {
       if (!res.ok) throw new Error(`${url}: status ${res.status}`);
       return res.json();
     }),
     new LayoutSource(layout).open({ probeFiles: false }),
-  ]);
+  ])).catch((e) => {
+    throw e.timeout ? new Error(`${e.message}: check the connection and reload the page`) : e;
+  });
   sources[0] = disk;
   const file = (path) => {
     const f = manifest.files.find((x) => x.path === path);
@@ -968,9 +989,8 @@ async function fetchPrebuilt(times, found) {
   // Found by `findPhone` (with the machine key): `prebuilt=` or the URL's app
   // (ADR 0052) first, the image's own snapshot after it when the page allows
   // the fallback (an app's snapshot not made). It is kept under `phoneKey`.
-  prebuiltFrom = found.base;
   const { base, info } = found;
-  phoneApps = Array.isArray(info.meta?.apps) ? info.meta.apps : null;
+  ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   // ADR 0064 (`?jithint=`): its JIT hint, fetched while the snapshot downloads.
   if (cfg.jit && cfg.jitHot && cfg.jitPrebuiltHint) prebuiltHint = fetchJitHint(prebuiltHintUrl());
   const target = await store.downloadTarget(phoneKey);

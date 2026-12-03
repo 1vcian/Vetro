@@ -47,7 +47,15 @@ When a system image is retired (no longer offered, as image f08b79e on
 3 December 2026), the phone you had on it cannot start again. The next
 time the phone starts on the new image, Vetro deletes what your browser
 kept for the old one: its snapshots, its boot images and its disk pieces.
-Snapshots of other images and of the Linux demo are kept.
+Snapshots of other images and of the Linux demo are kept, and so are boot
+images that another image still uses.
+
+One limitation for developers: phones saved before 3 December 2026 do not
+record which image they are for, and Vetro takes them all for phones of the
+retired image. If you saved a phone of an image of your own
+(`?manifest=`) before that date, it is deleted the first time you start a
+published image in the same browser; phones saved since then record their
+image and are kept.
 
 ## Starting over
 

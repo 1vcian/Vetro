@@ -28,7 +28,7 @@ export const EMBED_PROFILE = 'phone-light';
  * own aspect ratio, filling the page (an iframe on another site); it is
  * ignored with `advanced=1`. `app=<id>` installs that catalog app if needed
  * and opens it once the phone is ready (null if the id is not valid).
- * `demo=1` (Android, ADR 0052 amendment of 2026-12-04) asks for the shared
+ * `demo=1` (Android, ADR 0052 amendment of 2026-12-03) asks for the shared
  * demo phone (`apps/demo/`: the catalog's demo apps installed and running)
  * instead of the plain one, shown at the home screen when no app is named.
  * `profile` is the URL's, or the light phone when embedded with Android.

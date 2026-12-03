@@ -80,7 +80,7 @@
 #      (tests/web/browser-retired.mjs);
 #  18c. the visitor's saved phones kept apart in Chrome's OPFS: the plain
 #      one under the machine key, the demo one and a third-party app's under
-#      their own (tests/web/browser-phones.mjs, ADR 0052 2026-12-04);
+#      their own (tests/web/browser-phones.mjs, ADR 0052 2026-12-03);
 #  19. the app online in headless Chrome (tests/web/browser-online.mjs, ADR
 #      0048): the Worker's gateway client with the browser's fetch and
 #      WebSocket against the Node gateway, DNS, a 600 KB GET, a refusal, a

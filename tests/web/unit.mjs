@@ -17,12 +17,13 @@
 //   node tests/web/unit.mjs
 
 import { execFileSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -42,7 +43,7 @@ import {
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
-import { appLauncher, embedRequest, homeAfterRestore, prebuiltRequest } from '../../web/app/embed.mjs';
+import { appLauncher, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
@@ -52,7 +53,7 @@ import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, savedPhoneKey, sharedPrebuiltInfos, snapshotApps,
+  DEMO_PHONE, phoneOrigin, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -1000,7 +1001,7 @@ test('a shared demo snapshot: one snapshot, found from each of its apps\' folder
   check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
 });
 
-test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-04)', async () => {
+test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-03)', async () => {
   const manifest = 'https://r2.example/aosp/v1/manifest.json';
   const key = 'c'.repeat(32);
   const app = (id) => prebuiltAppBase(manifest, id);
@@ -1096,7 +1097,7 @@ test('saved phones: the plain one and the demo one kept apart, the server asked 
   eq([k.key, !!k.meta, k.found], [`${key}-demo`, true, undefined], 'the demo phone kept here is not downloaded again');
 });
 
-test('the live demo\'s home screen: the demo phone, its apps behind the launcher (web/app/embed.mjs, ADR 0052 2026-12-04)', async () => {
+test('the live demo\'s home screen: the demo phone, its apps behind the launcher (web/app/embed.mjs, ADR 0052 2026-12-03)', async () => {
   const manifest = 'https://r2.example/aosp/v1/manifest.json';
   const plan = (s) => launchPlan(new URLSearchParams(s));
   const req = (s, prebuilt = null) => prebuiltRequest(plan(s), prebuilt, manifest);
@@ -1146,12 +1147,13 @@ test('the live demo\'s home screen: the demo phone, its apps behind the launcher
   check(/publicUrl = \(app\) => 'https:\/\/1vcian\.me\/Vetro\/app\/\?embed=1' \+ \(app \? '&app=' \+ app : ''\)/.test(live), 'live demo: the snippet stays plain');
 });
 
-test('saved phones: the worker keeps the machine key for the server and the storage key for OPFS (web/app/worker.mjs, ADR 0052 2026-12-04)', () => {
+test('saved phones: the worker keeps the machine key for the server and the storage key for OPFS (web/app/worker.mjs, ADR 0052 2026-12-03)', () => {
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  for (const call of ['loadMeta', 'openReader', 'downloadTarget', 'saveStream', 'saveJitHot']) {
+  for (const call of ['loadMeta', 'openReader', 'downloadTarget', 'saveStream']) {
     const uses = [...w.matchAll(new RegExp(`store\\.${call}\\(([a-zA-Z]+)`, 'g'))].map((x) => x[1]);
     check(uses.length > 0 && uses.every((k) => k === 'phoneKey'), `store.${call} with the storage key: ${uses}`);
   }
+  check(/saveJitHint\(store, phoneKey,/.test(w), 'the JIT hint saved with the storage key');
   check(/new BackgroundSave\(m, .*, phoneKey, meta\);/.test(w), 'the background save writes the storage key');
   check(/jitHintForRestore\(\{ store, key: phoneKey,/.test(w), 'the JIT hint kept next to the saved phone');
   check(/forgetRetired\(\{ store, keep: phoneKey,/.test(w), 'the running phone is never deleted');
@@ -2095,6 +2097,135 @@ test('prebuilt snapshot: its JIT hint fetched, checked, kept, never in the way (
   } finally {
     await srv.close();
   }
+});
+
+/** `p`, or a failure after `ms`: a test of a timeout must not hang when the timeout is missing. */
+const settlesWithin = (p, ms, what) => Promise.race([p, new Promise((_, fail) => setTimeout(() => fail(new Error(`${what}: still waiting after ${ms} ms`)), ms))]);
+
+test('the start never waits forever for the network: JIT hint, info file, prefetch list, manifest (web/node/prebuilt.mjs, web/app/worker.mjs)', async () => {
+  const never = () => new Promise(() => {});
+  let aborted = null;
+  const watching = (url, init) => {
+    init.signal.addEventListener('abort', () => { aborted = init.signal.reason; });
+    return never();
+  };
+  // The published JIT hint: a fetch that never answers is no hint.
+  eq(await settlesWithin(fetchJitHint('https://r2.example/x.jit', { fetch: watching, timeout: 50 }), 2000, 'fetchJitHint'), null, 'hanging hint fetch: no hint');
+  check(aborted?.timeout === true, 'the hanging fetch is aborted');
+  // A hint still on its way at restore (fetched while the snapshot downloaded): not waited for.
+  const store = SnapshotStore.memory();
+  const r = await settlesWithin(jitHintForRestore({ store, key: 'k'.repeat(32), prebuilt: true, url: 'https://r2.example/x.jit', pending: never(), wait: 50 }), 2000, 'jitHintForRestore');
+  eq([r.hot, r.from, await store.loadJitHot('k'.repeat(32))], [null, null, null], 'pending hint never settles: the phone starts without one');
+  // The info file lookup: no answer is a missing snapshot (cold boot), headers or body.
+  const noHeaders = await settlesWithin(findPrebuilt('https://r2.example/aosp/v1/manifest.json', 'k'.repeat(32), { fetch: never, timeout: 50 }), 2000, 'findPrebuilt');
+  check(!noHeaders.info && /no answer in/.test(noHeaders.missing), `no answer: ${JSON.stringify(noHeaders)}`);
+  const noBody = await settlesWithin(findPrebuiltIn(['https://r2.example/aosp/v1/manifest.json'], 'k'.repeat(32), { fetch: async () => ({ ok: true, status: 200, json: never }), timeout: 50 }), 2000, 'findPrebuiltIn');
+  check(!noBody.info && /no answer in/.test(noBody.missing), `body never ends: ${JSON.stringify(noBody)}`);
+  // withTimeout itself: the result in time, an error saying what did not answer otherwise.
+  eq(await withTimeout(1000, 'x', async () => 7), 7, 'in time');
+  let err = null;
+  await withTimeout(20, 'the server', never).catch((e) => { err = e; });
+  check(err?.timeout && /the server: no answer in/.test(err.message), `timeout error: ${err}`);
+  // The Worker bounds the image's manifest and disk map (required: a clear
+  // error) and the prefetch list (optional, not awaited by the start).
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/withTimeout\(FETCH_TIMEOUT_MS, 'the server of the phone\\'s image', \(signal\) => Promise\.all\(\[\n\s*fetch\(url, \{ signal \}\)/.test(w), 'the manifest and disk map are bounded');
+  check(/check the connection and reload the page/.test(w), 'a clear message when they do not answer');
+  check(/const json = await withTimeout\(FETCH_TIMEOUT_MS, url,/.test(w), 'the prefetch list is bounded');
+});
+
+test('an empty JIT hint is no hint: not taken over the published one, never saved (ADR 0063, 0064)', async () => {
+  const key = 'k'.repeat(32);
+  const hint = new Uint8Array(18).fill(3);
+  const store = SnapshotStore.memory();
+  await store.saveJitHot(key, new Uint8Array(0)); // as a save with the cores in parallel left it
+  const r = await jitHintForRestore({ store, key, prebuilt: true, url: 'https://r2.example/x.jit', pending: Promise.resolve(hint) });
+  eq([r.from, r.hot?.length], ['prebuilt', 18], 'the published hint, not the empty local file');
+  eq([...(await store.loadJitHot(key))], [...hint], 'and kept for the next restore');
+  eq(await saveJitHint(store, key, new Uint8Array(0)), false, 'an empty hint is not written');
+  eq((await store.loadJitHot(key)).length, 18, 'the previous hint stays');
+  eq(await saveJitHint(store, key, hint.subarray(0, 9)), true, 'a hint is written');
+  eq((await store.loadJitHot(key)).length, 9, 'replaced');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/await saveJitHint\(store, phoneKey, hot\)/.test(w) && !/store\.saveJitHot\(/.test(w), 'the page saves through saveJitHint');
+});
+
+test('a phone not restored forgets the failed snapshot\'s apps and folder (web/app/worker.mjs, ADR 0052)', () => {
+  eq(phoneOrigin({ apps: ['minesweeper', 'flowit'], from: 'https://r2.example/aosp/v1/apps/demo/' }), { apps: ['minesweeper', 'flowit'], from: 'https://r2.example/aosp/v1/apps/demo/' }, 'a demo phone');
+  eq(phoneOrigin({ apps: 'flowit' }), { apps: null, from: null }, 'not a list');
+  eq(phoneOrigin(null), { apps: null, from: null }, 'no snapshot: nothing');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  // Restoring failed (Corrupt, Memory, any error) or the snapshot is stale:
+  // the machine cold boots and its saves carry no meta.apps / meta.from.
+  check(/status\(`snapshot not used: \$\{e\.message\}`\);\n\s*forgetPhoneOrigin\(\);/.test(w), 'after a failed restore');
+  check(/status\(`snapshot not used: \$\{stale\}`\);\n\s*forgetPhoneOrigin\(\);/.test(w), 'after a stale snapshot');
+  check(/function forgetPhoneOrigin\(\) \{\n\s*\(\{ apps: phoneApps, from: prebuiltFrom \} = phoneOrigin\(null\)\);/.test(w), 'both reset');
+  check(/if \(phoneApps\) meta\.apps = phoneApps;/.test(w) && /if \(prebuiltFrom\) meta\.from = prebuiltFrom;/.test(w), 'the saves take them from there');
+});
+
+test('retired images: only their own boot images go, never one a published image uses (web/node/android.mjs)', () => {
+  const fc198d7 = ['802c8760fb05f0956756e528ffa7716ff7702d9e4e605426f9e744d40b59f21f', '44320cbaaef2dee61fa7f7a1cb0be0dd5cd08c7c6482282374a1948efd6d5f54', 'cba559afd4127511edc40288bbab7f666dbf40fee5e3af06a097169848e89f42'];
+  const names = retiredImageNames(fc198d7.map((sha256) => ({ sha256 })));
+  check(names.includes('ebd007876c1a255669e7385a097ec9e9da0c6e73f4a66d7e73f5d4291126d7cd.img'), 'f08b79e\'s vendor_boot.img goes');
+  check(!fc198d7.some((h) => names.includes(`${h}.img`)), 'none of the published image\'s (boot.img is shared)');
+  check(names.every((n) => /^[0-9a-f]{64}\.img$/.test(n)), 'names of vetro-images/');
+  eq(retiredImageNames([{ sha256: 'ebd007876c1a255669e7385a097ec9e9da0c6e73f4a66d7e73f5d4291126d7cd' }]).includes('ebd007876c1a255669e7385a097ec9e9da0c6e73f4a66d7e73f5d4291126d7cd.img'), false, 'never the running image\'s');
+  for (const r of RETIRED_ANDROID) check(!publishedAndroid(r.version), `${r.version} is not published`);
+  eq(retiredDiskKeys().length, RETIRED_ANDROID.filter((r) => r.disk).length, 'a block cache only for the disks known');
+  // Untagged Android snapshots are taken for the retired image's: the documented limitation.
+  check(retiredSnapshot({ key: 'x', meta: { progress: [] }, resume: null }), 'untagged Android snapshot');
+  check(readFileSync(join(root, 'docs/user/snapshots-and-data.md'), 'utf8').includes('do not\nrecord which image they are for'), 'the limitation is documented');
+});
+
+test('guest tuning: the mark only after every setting applied, as the shell user or as root (ADR 0070)', () => {
+  // The command in a real sh, with fake getprop, setprop, device_config, su.
+  const sh = (mode, prop = '') => {
+    const fakes = `prop='${prop}'; ran=''
+getprop() { echo "$prop"; }
+setprop() { prop=$2; }
+su() { shift; root=1; "$@"; r=$?; root=; return $r; }
+device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
+`;
+    return execFileSync('sh', ['-c', `${fakes}${tuningCommand()}\necho "prop=$prop ran=$ran"`], { encoding: 'utf8' }).trim();
+  };
+  const mark = setupMark(ANDROID_TUNING);
+  eq(sh('ok'), `prop=${mark} ran= device_config`, 'as the shell user');
+  eq(sh('root'), `prop=${mark} ran= device_config device_config(root)`, 'refused to the shell user: as root');
+  eq(sh('fail'), 'prop= ran= device_config device_config(root)', 'failed: no mark, tried again next time');
+  eq(sh('fail', mark), `prop=${mark} ran=`, 'applied already: nothing runs');
+});
+
+test('Vetro Connect\'s local phone never registers the isolation service worker (web/app/isolation.js)', () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  const decide = (url) => {
+    const u = new URL(url);
+    const window = {};
+    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams });
+    return window.coi.shouldRegister();
+  };
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2'), 'two cores: isolation');
+  check(!decide('https://1vcian.me/Vetro/app/'), 'one core: none');
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
+  check(!decide('https://1vcian.me/Vetro/app/?threads=1#local=abc'), 'Connect\'s local phone with threads: none');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2#other'), 'another fragment: isolation');
+});
+
+test('product strings: the cold boot\'s measured time, Vetro never presented as Android (web/app)', () => {
+  for (const f of ['web/app/main.mjs', 'web/app/index.html']) {
+    const t = readFileSync(join(root, f), 'utf8');
+    check(!/45 minutes/.test(t), `${f}: the old cold boot time`);
+    check(/about 15 minutes with one core,? \(?about 10 with two/.test(t), `${f}: the time measured (ADR 0069)`);
+  }
+  const html = readFileSync(join(root, 'web/app/index.html'), 'utf8');
+  check(!/faster Android/.test(html), 'the Connect guide does not sell "faster Android"');
+});
+
+test('embed protocol: the phone says when it takes requests (web/app/embed.mjs, docs/user/embedding.md)', () => {
+  eq(EMBED_READY, { type: 'vetro:ready' }, 'the ready message');
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/if \(parent !== window\) parent\.postMessage\(EMBED_READY, '\*'\);/.test(main), 'the embedded app posts it to its parent');
+  check(main.indexOf("addEventListener('message'") < main.indexOf('parent.postMessage(EMBED_READY'), 'after its listener is there');
+  check(readFileSync(join(root, 'docs/user/embedding.md'), 'utf8').includes("{ type: 'vetro:ready' }"), 'documented');
 });
 
 run(async () => {
