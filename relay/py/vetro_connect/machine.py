@@ -102,6 +102,10 @@ def command_line(pid):
         except OSError:
             return None
     if sys.platform == "win32":
+        try:
+            return _windows_command_line(pid)
+        except (OSError, AttributeError, ValueError):
+            pass  # PowerShell's CIM below (seconds, slower still on ARM)
         shell = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         args = [str(shell), "-NoProfile", "-NonInteractive", "-Command",
                 f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"]
@@ -113,6 +117,43 @@ def command_line(pid):
     except (OSError, subprocess.SubprocessError):
         return None
     return out.stdout.strip() or None
+
+
+def _windows_command_line(pid):
+    """Windows: process `pid`'s command line through NtQueryInformationProcess
+    (ProcessCommandLineInformation, Windows 8.1 and later), None if it has
+    ended or cannot be opened."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                ctypes.POINTER(wintypes.ULONG)]
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort), ("Buffer", ctypes.c_void_p)]
+
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return None
+        buffer = ctypes.create_string_buffer(1 << 16)
+        size = wintypes.ULONG()
+        if ntdll.NtQueryInformationProcess(handle, 60, buffer, len(buffer), ctypes.byref(size)) != 0:
+            raise OSError("NtQueryInformationProcess failed")
+        text = UnicodeString.from_buffer(buffer)
+        return ctypes.wstring_at(text.Buffer, text.Length // 2).strip() or None
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _terminate(pid, force):

@@ -458,6 +458,18 @@ class OrphanQemu(unittest.TestCase):
             self.assertFalse(pidfile.exists(), "a pidfile that is not ours any more goes")
             self.assertFalse(stop_stale_qemu(Path(tmp)), "no pidfile")
 
+    def test_a_process_s_command_line(self):
+        import time
+        from vetro_connect.machine import command_line
+        process = self.sleeper("qemu-system-aarch64", "-pidfile", "marker-1234")
+        started = time.monotonic()
+        line = command_line(process.pid)
+        self.assertIn("qemu-system-aarch64 -pidfile marker-1234", line or "")
+        self.assertLess(time.monotonic() - started, 10, "fast enough to poll")
+        process.kill()
+        process.wait()
+        self.assertIsNone(command_line(process.pid), "an ended process")
+
     def test_a_qemu_that_ignores_sigterm_is_killed(self):
         from vetro_connect.machine import PIDFILE, stop_stale_qemu
         line = ["qemu-system-aarch64 -pidfile /x/" + PIDFILE]
