@@ -99,3 +99,4 @@ interface in `docs/specs/`.
 | [0070](0070-no-compaction-of-cached-apps.md) | No compaction of cached apps | accepted | M5, 2026-12-03 |
 | [0071](0071-graphics-diagnostics-and-captures.md) | Graphics diagnostics: GL errors and captures for bug reports | accepted | M10, 2026-12-03 |
 | [0072](0072-texture-swizzle-on-webgl2.md) | Texture swizzle on WebGL2 | accepted | M10, 2026-12-03 |
+| [0073](0073-image-releases-on-github.md) | Phone image releases on GitHub, and the Downloads page | accepted | M10, 2026-12-03 |

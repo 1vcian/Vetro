@@ -23,6 +23,8 @@ program on your computer ([Internet for the phone](internet.md)).
    button, installing an APK by drag and drop, and the adb line.
 3. [Internet for the phone](internet.md): Vetro Connect, the small program
    on your own computer that puts the phone online.
+4. [Downloads](downloads.md): Vetro Connect, the phone image, its
+   ready-made phones and their sources, with checksums.
 
 ## Looking inside
 

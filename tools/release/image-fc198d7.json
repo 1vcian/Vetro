@@ -1,0 +1,16 @@
+{
+  "version": "android-15.0.0_r36-BP1A.250505.005.D1-fc198d7",
+  "revision": 1,
+  "phones": [
+    { "key": "273917ced71ab0d11b6498794483e19b", "folder": "snapshots", "jit": true },
+    { "key": "fa689ac7cab2a83a37602513d49d68c4", "folder": "snapshots", "jit": true },
+    { "key": "09eebb9102ba4ef82c54e4252d3f3f90", "folder": "snapshots", "jit": true },
+    { "key": "06e3996b033b7ff2850d621bfbf29ce6", "folder": "snapshots" },
+    { "key": "5f1796173f451df5e0c49f0f5a3fb1d2", "folder": "snapshots" },
+    { "key": "562c41b8c47383f2a1069c3d245fe107", "folder": "snapshots" },
+    {
+      "key": "fa689ac7cab2a83a37602513d49d68c4", "folder": "apps/demo/snapshots", "jit": true, "variant": "demo",
+      "aliases": ["apps/minesweeper/snapshots", "apps/flowit/snapshots"]
+    }
+  ]
+}

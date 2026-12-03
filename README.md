@@ -16,7 +16,7 @@
 [![Browser](https://img.shields.io/badge/Browser-Chrome_%7C_Edge_desktop-4285f4.svg)](docs/user/getting-started.md)
 [![Privacy](https://img.shields.io/badge/Telemetry-none-brightgreen.svg)](docs/user/privacy.md)
 
-**[Try it](https://1vcian.me/Vetro/)** · [User guide](docs/user/README.md) · [Embed a phone](docs/user/embedding.md) · [Vetro Connect](docs/user/internet.md) · [How it works](#how-it-works) · [Roadmap](#roadmap-and-status) · [Support](#support)
+**[Try it](https://1vcian.me/Vetro/)** · [Downloads](https://1vcian.me/Vetro/downloads/) · [User guide](docs/user/README.md) · [Embed a phone](docs/user/embedding.md) · [Vetro Connect](docs/user/internet.md) · [How it works](#how-it-works) · [Roadmap](#roadmap-and-status) · [Support](#support)
 
 </div>
 

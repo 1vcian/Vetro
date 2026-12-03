@@ -109,7 +109,9 @@ themselves.
 Host Vetro yourself (a fork of the repository, published with
 `tools/pages/build.sh` on your domain) and make the snapshot against your
 own deployment. Everything is served from your domain: no other site has
-to allow yours.
+to allow yours. To serve the phone image too, mirror its release with
+`tools/release/fetch-image.mjs` and point the page at it with `manifest=`
+([Downloads](downloads.md)).
 
 1. **Make the snapshot** (Node 22 and Chrome; no Rust build, it runs on
    the deployed site, so it fits the engine your visitors get):
