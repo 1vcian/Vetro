@@ -342,6 +342,23 @@ const GL_ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 const GL_RENDERBUFFER: u32 = 0x8D41;
 const GL_TEXTURE: u32 = 0x1702;
 const GL_VERTEX_SHADER: u32 = 0x8B31;
+const GL_TEXTURE_SWIZZLE_R: u32 = 0x8E42;
+const GL_TEXTURE_SWIZZLE_A: u32 = 0x8E45;
+const GL_RED: u32 = 0x1903;
+
+/// GLES 3.0's texture swizzle (`GL_TEXTURE_SWIZZLE_R/G/B/A`), which WebGL2
+/// does not have (ADR 0072): `None` for any other texture parameter, else
+/// whether the value is the identity (the component's own: `GL_RED` for
+/// `_R` ... `GL_ALPHA` for `_A`), the only swizzle WebGL2 samples with.
+/// The identity is all Android 15 sets: Skia sets it on a texture's first
+/// bind and applies its read swizzles in the shaders it generates.
+pub(crate) fn texture_swizzle(pname: u32, float: bool, v: u32) -> Option<bool> {
+    if !(GL_TEXTURE_SWIZZLE_R..=GL_TEXTURE_SWIZZLE_A).contains(&pname) {
+        return None;
+    }
+    let v = if float { f32::from_bits(v) as u32 } else { v };
+    Some(v == GL_RED + (pname - GL_TEXTURE_SWIZZLE_R))
+}
 
 impl Gl {
     pub fn new(exec: Box<dyn GlExecutor>, display: (u32, u32)) -> Self {
@@ -2298,16 +2315,12 @@ impl Gl {
             }
             g::glTexParameteri | g::glTexParameterf => {
                 let target = if a.u(0) == 0x8D65 { GL_TEXTURE_2D } else { a.u(0) };
-                let code = if op == g::glTexParameteri { Code::TexParameteri } else { Code::TexParameterf };
-                self.track_tex_param(t, target, a.u(1), op == g::glTexParameterf, a.u(2));
-                self.ops.op(code, &[target, a.u(1), a.u(2)]);
+                self.tex_param(t, target, a.u(1), op == g::glTexParameterf, a.u(2));
             }
             g::glTexParameteriv | g::glTexParameterfv => {
                 let target = if a.u(0) == 0x8D65 { GL_TEXTURE_2D } else { a.u(0) };
                 let v = a.u32s(2).first().copied().unwrap_or(0);
-                let code = if op == g::glTexParameteriv { Code::TexParameteri } else { Code::TexParameterf };
-                self.track_tex_param(t, target, a.u(1), op == g::glTexParameterfv, v);
-                self.ops.op(code, &[target, a.u(1), v]);
+                self.tex_param(t, target, a.u(1), op == g::glTexParameterfv, v);
             }
             g::glGenerateMipmap => {
                 if let Some(ti) = self.tex_info_mut(t, a.u(0)) {
@@ -2809,9 +2822,26 @@ impl Gl {
         }
     }
 
-    fn track_tex_param(&mut self, t: &Thread, target: u32, pname: u32, float: bool, v: u32) {
+    /// A texture parameter: recorded on the bound texture (snapshots set it
+    /// again), and set on WebGL unless it is a texture swizzle, which WebGL2
+    /// does not have (ADR 0072): the identity is what WebGL2 samples with
+    /// anyway; any other swizzle is not applied, and logged once.
+    fn tex_param(&mut self, t: &Thread, target: u32, pname: u32, float: bool, v: u32) {
         if let Some(ti) = self.tex_info_mut(t, target) {
             ti.params.insert(pname, (float, v));
+        }
+        match texture_swizzle(pname, float, v) {
+            None => {
+                let code = if float { Code::TexParameterf } else { Code::TexParameteri };
+                self.ops.op(code, &[target, pname, v]);
+            }
+            Some(true) => {}
+            Some(false) => {
+                let v = if float { f32::from_bits(v) as u32 } else { v };
+                self.warn(format!(
+                    "texture swizzle {pname:#x} = {v:#x} not applied (WebGL2 has no texture swizzle)"
+                ));
+            }
         }
     }
 
