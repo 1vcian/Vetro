@@ -2265,12 +2265,14 @@ device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok) 
   eq(sh('fail', mark), `prop=${mark} ran=`, 'applied already: nothing runs');
 });
 
-test('Vetro Connect\'s local phone never registers the isolation service worker (web/app/isolation.js)', () => {
+test('Vetro Connect\'s local phone never registers the isolation service worker (web/app/isolation.js)', async () => {
   const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
-  const decide = (url) => {
+  const decide = (url, { nav = 'navigate', stored = null, blocked = false } = {}) => {
     const u = new URL(url);
     const window = {};
-    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams });
+    const sessionStorage = { getItem: (k) => { if (blocked) throw new Error('blocked'); return k === 'vetro.local-key' ? stored : null; } };
+    const performance = { getEntriesByType: (t) => (t === 'navigation' ? [{ type: nav }] : []) };
+    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage, performance });
     return window.coi.shouldRegister();
   };
   check(decide('https://1vcian.me/Vetro/app/?cpus=2'), 'two cores: isolation');
@@ -2278,6 +2280,18 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
   check(!decide('https://1vcian.me/Vetro/app/?threads=1#local=abc'), 'Connect\'s local phone with threads: none');
   check(decide('https://1vcian.me/Vetro/app/?cpus=2#other'), 'another fragment: isolation');
+  // web/app/local-key.mjs (Connect 0.1.1-rc.5) moves the key to sessionStorage and drops the fragment.
+  const key = 'k'.repeat(32);
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787', { nav: 'reload', stored: key }), 'a reload of the local phone (key in sessionStorage): none');
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'back_forward', stored: key }), 'back/forward to it: none');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'navigate', stored: key }), 'a new visit in that tab: isolation');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'reload', stored: null }), 'a reload of another page: isolation');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'reload', blocked: true }), 'storage blocked: isolation as asked');
+  check(src.includes('local-key.mjs') && src.includes("'vetro.local-key'"), 'the same rule and key as web/app/local-key.mjs');
+  if (existsSync(join(root, 'web/app/local-key.mjs'))) {
+    const { LOCAL_KEY } = await import('../../web/app/local-key.mjs');
+    eq(LOCAL_KEY, 'vetro.local-key', 'local-key.mjs keeps the key under the name isolation.js reads');
+  }
 });
 
 test('product strings: the cold boot\'s measured time, Vetro never presented as Android (web/app)', () => {
