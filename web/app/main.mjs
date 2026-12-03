@@ -166,6 +166,24 @@ function progress(text, fraction = undefined, kind = '') {
   if (kind === 'error') $('screen-android').textContent = 'Vetro stopped: the line at the top of the page says why.';
 }
 
+/** The notes under the progress line, by kind ('profile', 'cold'), in order. */
+const progressNotes = new Map();
+/**
+ * A note under the progress line that stays while the line changes: why
+ * this start is not the usual one (`cold`: a cold boot and its reason;
+ * `profile`: a device profile that does not exist). Null removes it.
+ * Embedded, a note keeps the frame's note up longer (`embedNote`).
+ */
+function progressNote(kind, text) {
+  if (text) progressNotes.set(kind, text);
+  else progressNotes.delete(kind);
+  const all = [...progressNotes.values()].join(' ');
+  const n = $('progress-note');
+  n.textContent = all;
+  n.hidden = !all;
+  vetroState.progressNote = all || null;
+}
+
 // ---- Embedded phone (ADR 0052) ------------------------------------------------
 
 const embedded = () => document.documentElement.classList.contains('embed');
@@ -185,15 +203,19 @@ let drawnWhileCovered = null;
  * screen until the guest draws (`embed-ready`) and the app asked for is in
  * front (`cover`), then a pill at the top of the screen (clear of Android's
  * navigation bar) while something is going on, gone a moment after a final
- * message, kept for an error.
+ * message (longer with a `progressNote`, so it can be read), kept for an
+ * error.
  */
 function embedNote(text, fraction, kind) {
   if (!embedded()) return;
   clearTimeout(embedNoteTimer);
   const note = $('embed-note');
   note.hidden = !text && !cover;
-  if (text && !cover && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, 3000);
+  const linger = vetroState.progressNote ? EMBED_NOTE_LINGER_MS : 3000;
+  if (text && !cover && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, linger);
 }
+/** How long the frame's note stays after a final message when it carries a `progressNote`. */
+const EMBED_NOTE_LINGER_MS = 15_000;
 
 /** The requested app is in front (or will not be): the screen shows. */
 function uncover() {
@@ -787,7 +809,9 @@ function onGlErrors(errors, ring) {
     glAnnounced.add(k.key);
     const what = k.op ? `${k.error} in ${k.op}(${k.args.join(', ')})` : `${k.error}${k.note ? ` (${k.note})` : ''}`;
     console.warn(`vetro-gl: GL error ${what}, batch ${k.firstBatch}, frame ${k.frame}`);
-    if (glAnnounced.size <= 3) setStatus(`graphics: GL error ${k.op ? `${k.error} in ${k.op}` : k.error}; Tools > Capture graphics saves a file for a bug report`);
+    const where = k.op ? ` in ${k.op}` : '';
+    const when = k.phase === 'restore' ? ' while restoring the phone' : '';
+    if (glAnnounced.size <= 3) setStatus(`graphics: GL error ${k.error}${where}${when}; Tools > Capture graphics saves a file for a bug report`);
   }
   const n = errors.kinds.length;
   $('gl-diag').textContent = errors.checkEvery || errors.everyOp
@@ -898,6 +922,10 @@ function onPrebuilt(msg) {
       const why = coldBootReason({ reason: msg.reason, gpu: vetroState.gpu?.mode ?? gpuMode(), why: vetroState.gpu?.why ?? null });
       vetroState.coldBootReason = why;
       $('boot-info').textContent = `${why}: the phone starts from scratch, about 15 minutes with one core (about 10 with two) before the home screen.`;
+      // The line below changes with the boot's phases for 15 minutes: the
+      // reason stays under it (and in the status line, without jargon).
+      progressNote('cold', `${why}, so the phone starts from scratch.`);
+      setStatus(`${why}: starting the phone from scratch`);
       progress(`${why}. Starting the phone from scratch: the first start takes about 15 minutes with one core (about 10 with two), later ones a few seconds…`, null);
       break;
     }
@@ -946,6 +974,7 @@ function onAndroidMessage(msg) {
         androidState.home = { guestSecs: msg.guestSecs, wallMs: msg.wallMs, activity: msg.detail, colors: msg.colors, focusGuestSecs: msg.focusGuestSecs, scanoutReads: msg.scanoutReads };
         $('boot-info').textContent += ` · home screen at ${msg.guestSecs.toFixed(0)} s of guest time, ${(msg.wallMs / 60000).toFixed(1)} min wall`;
         setStatus('home screen up: the state is saved shortly (the next start resumes from here)');
+        progressNote('cold', null);
         progress('Ready');
       } else if (msg.phase !== 'booted') {
         setStatus(`boot: ${msg.label} (${msg.guestSecs.toFixed(0)} s of guest time)`);
@@ -1178,6 +1207,8 @@ async function start() {
     progress('Vetro is already running in another tab or window of this site. Close it, then reload this page.', undefined, 'error');
     return;
   }
+  // The profile warning stays under the line (it changes within seconds).
+  if (android && vetroState.profileWarning) progressNote('profile', `${vetroState.profileWarning}.`);
   progress(android ? (vetroState.profileWarning ? `${vetroState.profileWarning}. Starting the phone…` : 'Starting the phone…') : 'Starting Linux…', null);
   if (android) {
     renderPhases();

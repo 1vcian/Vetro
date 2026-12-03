@@ -207,7 +207,10 @@
     // Before the 0.7 GB download, not after it: a phone or tablet, or a
     // computer that reports less than 8 GB of memory, is told first.
     const fewGB = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory < 8;
-    const mobile = navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
+    // An iPad's Safari says "Macintosh" by default (desktop-class browsing):
+    // a Mac has no touch screen, an iPad has.
+    const ipad = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+    const mobile = (navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|iPad/.test(navigator.userAgent)) || ipad;
     if (mobile || fewGB) {
       const warn = document.getElementById('warn');
       warn.textContent = mobile

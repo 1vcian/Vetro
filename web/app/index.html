@@ -32,6 +32,9 @@
     <div id="progress-line" role="status" aria-live="polite">
       <span id="progress-text">Starting Vetro…</span>
       <progress id="progress-bar" max="1" hidden></progress>
+      <!-- Why this start is not the usual one (a cold boot, a missing device
+           profile): stays while the line above changes (progressNote). -->
+      <span id="progress-note" hidden></span>
     </div>
     <span id="status">ready</span>
     <nav class="header-links" aria-label="Vetro">

@@ -503,6 +503,25 @@ export function clockCommand(ms) {
   return `cmd alarm set-time ${t} >/dev/null 2>&1 || su 0 date -u @${Math.floor(t / 1000)}`;
 }
 
+/** An IANA time zone name as it may go into a shell command: letters, digits, `_`, `+`, `-`, up to three `/`. */
+const TIME_ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,3}$/;
+
+/**
+ * Sets the guest's time zone to the visitor's (`tz`, an IANA name such as
+ * `Europe/Rome`, from `Intl.DateTimeFormat().resolvedOptions().timeZone`),
+ * so the status bar shows the visitor's time and not UTC: through
+ * AlarmManager (`cmd alarm set-timezone`, allowed to adb's shell user on
+ * Android 15 and applied at once, with automatic time zone detection on),
+ * again as root if that fails. `tz` reaches a shell: anything but a plain
+ * zone name gives null (nothing to run). An unknown zone is ignored by
+ * Android (the zone stays as it was).
+ */
+export function timeZoneCommand(tz) {
+  if (typeof tz !== 'string' || tz.length > 64 || !TIME_ZONE.test(tz)) return null;
+  const c = `cmd alarm set-timezone ${tz} >/dev/null 2>&1`;
+  return `{ ${c} || su 0 ${c}; }`;
+}
+
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */
 export function setupMark(commands) {
   let h = 0x811c9dc5;

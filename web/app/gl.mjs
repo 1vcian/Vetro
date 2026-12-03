@@ -120,6 +120,7 @@ export class WebGlExecutor {
     this.diag = {
       checkEvery: 1, everyOp: false, checks: 0, checkMs: 0, ringMs: 0, batchErrors: 0, probes: 0, probeLeft: 0, probeAt: -Infinity,
       probeNamed: false, pending: null, kinds: new Map(), contextLost: false, version: 0, errorBatch: null,
+      restoring: false,
     };
     /** The last batches (BatchRing), or null. */
     this.ring = null;
@@ -505,8 +506,19 @@ export class WebGlExecutor {
           case O.SurfaceAttach: this.#surfaceAttach(...w.subarray(a, a + 5)); break;
           case O.Present: this.#present(w[a], w[a + 1], w[a + 2]); break;
           case O.SurfaceFlush: this.#surfaceFlush(...w.subarray(a, a + 5)); break;
-          case O.ResetAll: this.#resetAll(); break;
-          case O.ResetState: this.#resetState(); break;
+          case O.ResetAll: {
+            // A snapshot's restore replays every object from here to its
+            // ResetState: errors left before it belong to earlier batches.
+            const e = d.checkEvery && !d.contextLost ? gl.getError() : 0;
+            if (e) this.#batchError(e, w, blob, out);
+            this.#resetAll();
+            d.restoring = true;
+            break;
+          }
+          case O.ResetState:
+            if (d.restoring) this.#restoreChecked();
+            this.#resetState();
+            break;
           case O.ReadTextureLevel: {
             const [tex, image, level, wd, ht, len] = w.subarray(a, a + 6);
             this.#readLevel(tex, image, level, wd, ht, out.subarray(o, o + len));
@@ -567,6 +579,30 @@ export class WebGlExecutor {
     }
   }
 
+  /**
+   * The end of a snapshot restore's replay: an error it left is reported as
+   * the restore's now (the replay does not come back, so a probe of the next
+   * batches could not name it, and a later batch would get the blame).
+   */
+  #restoreChecked() {
+    const d = this.diag;
+    d.restoring = false;
+    if (!d.checkEvery && !d.everyOp) return;
+    const errors = [];
+    for (let k = 0, e; k < 8 && (e = this.gl.getError()); k++) errors.push(e);
+    if (!errors.length) return;
+    if (errors.includes(0x9242) || this.gl.isContextLost()) {
+      d.contextLost = true;
+      this.#kind('context lost', { op: null, error: 'CONTEXT_LOST_WEBGL', args: [] });
+      return;
+    }
+    const names = errors.map(errorName).join('+');
+    this.#kind(`restore ${names}`, {
+      op: null, error: names, args: [], phase: 'restore',
+      note: "left by the snapshot restore's replay of the graphics objects; ?gldiag=ops names the op",
+    });
+  }
+
   /** A batch left error flags set: read them all, then name the op in the next batches. */
   #batchError(first, w, blob, out) {
     const d = this.diag;
@@ -604,29 +640,32 @@ export class WebGlExecutor {
     const op = OP_NAMES[code] ?? `op${code}`;
     d.probeNamed = true;
     d.pending = null;
-    this.#kind(`${op} ${errorName(e)}`, { op, error: errorName(e), args: Array.from(args.subarray(0, 16), (x) => `0x${x.toString(16)}`) });
+    const info = { op, error: errorName(e), args: Array.from(args.subarray(0, 16), (x) => `0x${x.toString(16)}`) };
+    if (d.restoring) info.phase = 'restore';
+    this.#kind(`${op} ${errorName(e)}`, info);
   }
 
   /** A probe found nothing: the error did not come back while it was on. */
   #probeEnded() {
     const d = this.diag;
     if (d.pending && !d.probeNamed) {
-      this.#kind(`batch ${d.pending.errors.join('+')}`, { op: null, error: d.pending.errors.join('+'), args: [], note: 'op not identified: the error did not come back while every op was checked' });
+      // The batch that reported it, not the one where the probe ended.
+      this.#kind(`batch ${d.pending.errors.join('+')}`, { op: null, error: d.pending.errors.join('+'), args: [], note: 'op not identified: the error did not come back while every op was checked' }, d.pending.batch);
     }
     d.pending = null;
   }
 
-  /** Counts an error kind; a new one is reported (`diag.version` changes). */
-  #kind(key, info) {
+  /** Counts an error kind (seen in batch `batch`); a new one is reported (`diag.version` changes). */
+  #kind(key, info, batch = this.stats.batches) {
     const d = this.diag;
     const k = d.kinds.get(key);
     if (k) {
       k.count++;
-      k.lastBatch = this.stats.batches;
+      k.lastBatch = batch;
       return;
     }
     if (d.kinds.size >= MAX_KINDS) return;
-    d.kinds.set(key, { key, ...info, count: 1, firstBatch: this.stats.batches, lastBatch: this.stats.batches, frame: this.stats.frames, at: performance.now() });
+    d.kinds.set(key, { key, ...info, count: 1, firstBatch: batch, lastBatch: batch, frame: this.stats.frames, at: performance.now() });
     d.version++;
   }
 

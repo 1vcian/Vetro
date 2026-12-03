@@ -28,9 +28,11 @@ also writes the snippet for the app you pick.
   and running) instead of the plain one, at its home screen when no `app=`
   is given: the [live demo](https://1vcian.me/Vetro/live/) uses it, so its
   buttons switch between apps that are already running, with nothing to
-  install: about 3 to 7 seconds on a recent computer, the time the emulated
-  phone takes to bring the app back and redraw it. Leave it out to keep the
-  plain phone, with only your app on it.
+  install. Measured on a recent computer (2026-12-03): the first switch to
+  an app after the phone starts takes about 3 to 5 seconds for Flowit and 8
+  to 11 for Minesweeper; later switches about 1.5 to 5 seconds, the time
+  the emulated phone takes to bring the app back and redraw it. Leave it
+  out to keep the plain phone, with only your app on it.
 - The phone is the **Light phone** profile: 540 x 960 in portrait, the
   layout of a 5-inch phone (360 x 640 dp). Another
   [device profile](device-profiles.md) can be named with `&profile=`.
@@ -75,8 +77,12 @@ function ask(msg) {
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then
   the app; a progress line on the screen says what is happening. For the
   catalog's demo apps (Minesweeper and Flowit) the ready-made phone already
-  has both installed and running, so `app=` with either one shows it in
-  seconds after the download, and the other one is in Recents. A
+  has both installed and running, so `app=` with either one needs no
+  install: the app is in front about half a minute after the download
+  (measured on a recent computer: the phone resumes in about 3 seconds,
+  its connection for commands is ready about 12 seconds later, then the
+  app takes about 15 seconds to come to the front), and the other one is
+  in Recents. A
   desktop Chrome or Edge with 8 GB of memory is needed, as for Vetro itself;
   on other browsers the frame explains what is missing.
 - The phone is saved in the visitor's browser, for your site only. The next

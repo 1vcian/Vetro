@@ -4,6 +4,8 @@
 //!
 //!   cargo run -p vetro-gfxstream --example snapshot -- save DIR
 //!     DIR/snap-a.bin: the scene, then the snapshot's readback batch (last).
+//!     Every mode runs `scene_churn` after the scene: objects created and
+//!     deleted again, whose records a restore must not replay.
 //!   cargo run -p vetro-gfxstream --example snapshot -- restore DIR OUTS
 //!     the scene again, the snapshot saved with OUTS (what the browser read
 //!     back in phase A's last batch), restored into a new renderer, then the
@@ -16,7 +18,7 @@
 //!     redraw's batches, which on a fresh WebGL2 context must give
 //!     DIR/snap-expected.rgba; DIR/capture-key.bin the keyframe alone.
 
-use vetro_gfxstream::guest::{Guest, scene, scene_redraw, scene_redraw_expected};
+use vetro_gfxstream::guest::{Guest, scene, scene_churn, scene_redraw, scene_redraw_expected};
 use vetro_gfxstream::{GlExecutor, NullExecutor, Recorder};
 use vetro_platform::virtio::gpu::Renderer3d;
 
@@ -46,6 +48,7 @@ fn main() {
         Some("save") => {
             let mut gu = Guest::new(Box::new(Recorder::new(NullExecutor::default())));
             scene(&mut gu);
+            scene_churn(&mut gu);
             gu.gfx.flush_ops();
             let mut w = vetro_snapshot::Writer::new();
             gu.gfx.save_state(&mut w);
@@ -57,6 +60,7 @@ fn main() {
             let outs = std::fs::read(&args[3]).unwrap();
             let mut gu = Guest::new(Box::new(NullExecutor::default()));
             scene(&mut gu);
+            scene_churn(&mut gu);
             gu.gfx.flush_ops();
             gu.gfx.gl.set_executor(Box::new(Scripted(Some(outs))));
             let mut w = vetro_snapshot::Writer::new();
@@ -75,6 +79,7 @@ fn main() {
             let outs = std::fs::read(&args[3]).unwrap();
             let mut gu = Guest::new(Box::new(NullExecutor::default()));
             scene(&mut gu);
+            scene_churn(&mut gu);
             gu.gfx.flush_ops();
             gu.gfx.gl.set_executor(Box::new(Scripted(Some(outs))));
             let mut log = gu.gfx.capture_keyframe(usize::MAX).expect("the keyframe");

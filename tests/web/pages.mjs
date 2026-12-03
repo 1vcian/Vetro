@@ -48,6 +48,12 @@ run(async () => {
   for (const f of ['README', 'defconfig', 'vetro.config', 'VERSIONS', 'index.html']) check(files.includes(f), `sources/${f} missing`);
   check(files.some((f) => /^busybox-.*\.tar\.bz2$/.test(f)), 'sources/: BusyBox sources missing');
   console.log(`GPL sources: ${name} in ${parts.length} pieces (right sha256), BusyBox and Alpine's patches`);
+  // Every page of the site has the icon (without it the browser asks for
+  // /favicon.ico, outside the site: a 404 in the console).
+  for (const p of ['index.html', 'live/index.html', 'sources/index.html', 'docs/index.html']) {
+    const icon = /<link rel="icon"[^>]* href="([^"]+)"/.exec(readFileSync(join(site, p), 'utf8'))?.[1];
+    check(icon && existsSync(join(site, p, '..', icon)), `${p}: no site icon (${icon})`);
+  }
 
   // The user guide: every page of docs/user as HTML, linked from the landing page.
   const guide = join(site, 'docs');
@@ -193,6 +199,27 @@ run(async () => {
     // 360 wide: the 9:16 screen (640) and the 40-pixel bar fill the frame exactly.
     check(emb.box.every((x, i) => Math.abs(x - [0, 0, 360, 680][i]) < 1) && !emb.scrolls, `embedded: the phone's box ${emb.box} in 360 x 680, scrolls ${emb.scrolls}`);
     console.log(`embedded phone: light phone profile, only the screen and its bar in 360 x 680 ("${emb.progress}")`);
+    // Why this start is not the usual one stays in the frame while the boot's
+    // phases replace the line (it was gone within 2 s, for a 15-minute cold
+    // boot): a device profile that does not exist, and software graphics
+    // (no ready-made phone without WebGL2). The status line says the same
+    // without jargon. Needs R2 (the image's manifest): port 8080 only.
+    if (port === 8080) {
+      await page.eval(`location.href = ${JSON.stringify(`${srv.url}/Vetro/app/?embed=1&gpu=swiftshader&profile=nosuch`)}`);
+      const NOTE = `(() => window.vetroState && document.getElementById('progress-note') && { progress: window.vetroState.progress ?? '',
+        kind: document.getElementById('progress-line').dataset.kind, note: document.getElementById('progress-note').textContent,
+        noteShown: document.getElementById('progress-note').checkVisibility(), frame: document.getElementById('embed-note').checkVisibility(),
+        status: document.getElementById('status').textContent })()`;
+      const cold = await page.waitFor('a boot phase on the cold boot\'s line', async () => {
+        const r = await page.eval(NOTE);
+        if (r?.kind === 'error') throw new Fail(`the cold boot failed: ${JSON.stringify(r)}`);
+        return r && /^Starting the phone from scratch \(about 15 minutes/.test(r.progress) ? r : null;
+      }, 240_000);
+      check(cold.noteShown && cold.frame && cold.note.includes('There is no device profile "nosuch"') && cold.note.includes("Ready-made phones need the browser's WebGL2 graphics"),
+        `embedded cold boot: the reasons under the phases: ${JSON.stringify(cold)}`);
+      check(!/vetro-wasm|prebuilt/.test(cold.status), `embedded cold boot: jargon in the status line: ${cold.status}`);
+      console.log(`embedded cold boot (gpu=swiftshader, profile=nosuch): "${cold.progress}", under it "${cold.note}"`);
+    }
     await cdp.send('Emulation.clearDeviceMetricsOverride', {}, page.s);
     // The Linux demo link.
     const t0 = Date.now();

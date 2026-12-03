@@ -143,7 +143,8 @@ mkdir -p "$out/img" && cp "$root/web/site/img/"*.png "$out/img/"
 # The live demo (ADR 0052): the embedded phone and its snippet.
 mkdir -p "$out/live" && cp "$root/web/site/live/index.html" "$out/live/"
 {
-  echo '<!doctype html><meta charset="utf-8"><title>Vetro - sources</title><h1>GPL sources</h1><pre>'
+  # The site's icon, as on the other pages (else the browser asks for /favicon.ico: a 404).
+  echo '<!doctype html><meta charset="utf-8"><title>Vetro - sources</title><link rel="icon" type="image/png" sizes="32x32" href="../app/icons/icon-32.png"><h1>GPL sources</h1><pre>'
   sed 's/&/\&amp;/g; s/</\&lt;/g' "$src/README"
   echo '</pre><ul>'
   (cd "$src" && for f in *; do [ "$f" = index.html ] || echo "<li><a href=\"$f\">$f</a></li>"; done)

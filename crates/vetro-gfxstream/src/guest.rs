@@ -305,6 +305,74 @@ pub fn scene(gu: &mut Guest) -> Vec<u8> {
     gu.download(7, n, n, 4)
 }
 
+/// After [`scene`], on its render thread: objects an app creates and deletes
+/// again, as Android's UI does all the time (a framebuffer with a texture
+/// attached; a vertex array with a pointer into a buffer), plus a vertex
+/// array that stays with a pointer into a buffer deleted under it. Their
+/// records must not reach a snapshot's restore (each failed with
+/// INVALID_OPERATION on WebGL). The bindings are put back as the scene left
+/// them, so [`scene_redraw`] draws the same.
+pub fn scene_churn(gu: &mut Guest) {
+    let gen_ = |gu: &mut Guest, op: u32| {
+        gu.send(1, &call(op, &[V::S(1), V::O(4)]));
+        u64::from(gu.u32(1))
+    };
+    let del = |op: u32, name: u64| call(op, &[V::S(1), V::B(&(name as u32).to_le_bytes())]);
+    // The scene's ARRAY_BUFFER, by its guest name.
+    let array = {
+        let gl = &gu.gfx.gl;
+        let c = gl.ctxs.values().next().expect("the scene's context");
+        let id = c.state.buffers[crate::state::buffer_slot(0x8892).unwrap()];
+        u64::from(gl.shares[&c.share].buffers.guest_of(id))
+    };
+    let (tex, fb) = (gen_(gu, g::glGenTextures), gen_(gu, g::glGenFramebuffers));
+    let (va, vb) = (gen_(gu, g::glGenVertexArrays), gen_(gu, g::glGenVertexArrays));
+    let buf = gen_(gu, g::glGenBuffers);
+    let mut s = Vec::new();
+    // On a unit the scene does not use (WebGL has one binding for 2D and
+    // external textures).
+    s.extend(call(g::glActiveTexture, &[V::S(0x84C5)]));
+    s.extend(call(g::glBindTexture, &[V::S(0x0DE1), V::S(tex)]));
+    s.extend(call(
+        g::glTexImage2D,
+        &[
+            V::S(0x0DE1),
+            V::S(0),
+            V::S(0x1908),
+            V::S(4),
+            V::S(4),
+            V::S(0),
+            V::S(0x1908),
+            V::S(0x1401),
+            V::B(&[0; 64]),
+        ],
+    ));
+    s.extend(call(g::glBindTexture, &[V::S(0x0DE1), V::S(0)]));
+    s.extend(call(g::glActiveTexture, &[V::S(0x84C0)]));
+    s.extend(call(g::glBindFramebuffer, &[V::S(0x8D40), V::S(fb)]));
+    s.extend(call(
+        g::glFramebufferTexture2D,
+        &[V::S(0x8D40), V::S(0x8CE0), V::S(0x0DE1), V::S(tex), V::S(0)],
+    ));
+    s.extend(call(g::glBindFramebuffer, &[V::S(0x8D40), V::S(0)]));
+    s.extend(del(g::glDeleteFramebuffers, fb));
+    s.extend(del(g::glDeleteTextures, tex));
+    s.extend(call(g::glBindBuffer, &[V::S(0x8892), V::S(buf)]));
+    s.extend(call(g::glBufferData, &[V::S(0x8892), V::S(32), V::B(&[0; 32]), V::S(0x88E4)]));
+    for vao in [va, vb] {
+        s.extend(call(g::glBindVertexArray, &[V::S(vao)]));
+        s.extend(call(
+            g::glVertexAttribPointerOffset,
+            &[V::S(1), V::S(2), V::S(0x1406), V::S(0), V::S(8), V::S(0)],
+        ));
+    }
+    s.extend(call(g::glBindVertexArray, &[V::S(0)]));
+    s.extend(call(g::glBindBuffer, &[V::S(0x8892), V::S(array)]));
+    s.extend(del(g::glDeleteVertexArrays, vb));
+    s.extend(del(g::glDeleteBuffers, buf));
+    gu.send(1, &s);
+}
+
 /// The image [`scene`] must produce (texture row 0 first, RGBA): the
 /// quadrant colors, with the texture's quad sampling the buffer's left half
 /// (green) on the left of the quadrant and the right half (blue) on the

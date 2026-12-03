@@ -491,6 +491,25 @@ export class SnapshotStore {
     await this.#remove(`${key}.snap`);
     await this.#remove(`${key}.part.json`);
     await this.#remove(`${key}.jit`);
+    await this.#remove(`${key}.noprefetch`);
+  }
+
+  /**
+   * When the prefetch list of snapshot `key`'s prebuilt was found missing
+   * (an ISO time, `prefetchDue` in web/node/prebuilt.mjs), kept next to it
+   * like the JIT hint: a restore of a phone that was never saved again
+   * (the prebuilt snapshot as downloaded) does not ask for it every time.
+   * Null clears it.
+   */
+  async saveNoPrefetch(key, iso) {
+    if (iso) await this.#write(`${key}.noprefetch`, new TextEncoder().encode(iso));
+    else await this.#remove(`${key}.noprefetch`);
+  }
+
+  /** The time of `saveNoPrefetch`, or null. */
+  async loadNoPrefetch(key) {
+    const b = await this.#read(`${key}.noprefetch`);
+    return b ? new TextDecoder().decode(b) : null;
   }
 
   /**
