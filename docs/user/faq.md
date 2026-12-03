@@ -23,8 +23,8 @@ the original Play Services) will not work.
 ## Why is it slower than my phone?
 
 Every instruction of the emulated processor is translated and executed by
-your browser, in WebAssembly (on one core by default; `?cpus=2` runs two in
-parallel, see [URL parameters](url-parameters.md)). Vetro favours doing exactly what
+your browser, in WebAssembly (on two cores in parallel on a computer with at
+least 4 threads, otherwise one; see `cpus` in [URL parameters](url-parameters.md)). Vetro favours doing exactly what
 a real processor does over speed. Snapshots avoid the slowest part (the
 boot), and the JIT keeps the rest usable. See
 [Troubleshooting](troubleshooting.md#the-phone-is-slow).

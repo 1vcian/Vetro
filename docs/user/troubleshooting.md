@@ -69,16 +69,15 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
 ## The phone is slow
 
 Vetro emulates an ARM processor instruction by instruction, in WebAssembly;
-it is much slower than a real phone, and by default a single emulated
-processor does all the work.
+it is much slower than a real phone. On a computer with at least 4 threads
+the phone gets two emulated cores in parallel, otherwise one.
 
 - The JIT is always on in the normal page (only the developer form,
   `?advanced=1`, can turn it off): it translates the phone's code into
   WebAssembly and is several times faster.
-- With a computer of at least 4 threads, `?cpus=2` in the address gives the
-  phone two cores in parallel: its cold boot takes about a third less time.
-  The first start with two cores has no ready-made snapshot yet, so it is a
-  cold boot.
+- Two cores need the page to be cross-origin isolated: the first visit
+  reloads the page once for that. If the status line says the cores could
+  not run in parallel, the phone runs on one.
 - Keep the tab in the foreground: browsers slow down background tabs.
 - The first time an app opens, its files are still arriving: the second
   time is faster.
