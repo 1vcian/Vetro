@@ -192,6 +192,9 @@ node tests/web/litmus.mjs
 echo "==> two guest cores in parallel in the app in Chrome (ADR 0042)"
 node tests/web/browser-smp.mjs
 
+echo "==> cross-origin isolation without server headers (coi-serviceworker, ADR 0042)"
+node tests/web/browser-isolation.mjs
+
 echo "==> the app online through the gateway in Chrome (ADR 0048)"
 node tests/web/browser-online.mjs
 
