@@ -342,7 +342,7 @@ try {
   if (files.length !== 1) throw new Error(`OPFS has ${files.length} snapshots, expected 1: ${files.map((f) => f.name).join(', ')}`);
   // Kept under the page's storage key (the machine key, plus a source for a
   // phone started from an app's prebuilt snapshot: ADR 0052, amendment of
-  // 2026-12-04); published under the machine key, the one the page looks up.
+  // 2026-12-03); published under the machine key, the one the page looks up.
   const stored = files[0].name.replace(/\.json$/, '');
   const key = await ev('window.vetroState.snapshotKey?.key ?? null');
   if (!key || (stored !== key && !stored.startsWith(`${key}-`))) throw new Error(`OPFS snapshot ${stored} is not the page's machine key ${key}`);

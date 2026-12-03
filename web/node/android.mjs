@@ -45,12 +45,30 @@ export const ANDROID_VERSIONS = [
 /**
  * Images removed from R2: what a visitor's browser keeps for them (ready-made
  * or saved snapshots, boot images, the disk's block cache) can never be used
- * again, and the page deletes it (`retiredSnapshot`, `retiredDiskUrls`) when
- * it runs a published image. `disk` is the version's `web/disk.json`: its
- * size and the SHA-256 of its text, which name the block cache.
+ * again, and the page deletes it (`forgetRetired`) when it runs a published
+ * image. Everything is named explicitly, so that nothing another image
+ * still uses is deleted:
+ * - `disk` is the version's `web/disk.json`: its size and the SHA-256 of its
+ *   text, which name the block cache (optional: unknown for older images);
+ * - `images` the SHA-256 of its boot images (`vetro-images/<sha256>.img`)
+ *   that NO published image uses. Images are shared between versions (all of
+ *   them have the same boot.img, 802c8760…): when retiring a version, list
+ *   only those not in any manifest of ANDROID_VERSIONS.
+ * The sums come from the images' build outputs (SHA256SUMS next to
+ * build-info.txt, vetro_rev=f08b79e and bd09e2f, on the build machine); the
+ * manifests are no longer on R2.
  */
 export const RETIRED_ANDROID = [
-  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-f08b79e', disk: { size: 16177430528, sha256: 'f734ebd1dc8ffc7a104c4147141da0f0e9d6807029dd40482b81d37cd700fa39' } },
+  {
+    version: 'android-15.0.0_r36-BP1A.250505.005.D1-f08b79e',
+    disk: { size: 16177430528, sha256: 'f734ebd1dc8ffc7a104c4147141da0f0e9d6807029dd40482b81d37cd700fa39' },
+    // vendor_boot.img, init_boot.img (boot.img is fc198d7's too).
+    images: ['ebd007876c1a255669e7385a097ec9e9da0c6e73f4a66d7e73f5d4291126d7cd', '9d2eaf9768effe0a91b659b0c60bb7f59b0c9a05db0cf6c2e12ddc9d5904e277'],
+  },
+  {
+    version: 'android-15.0.0_r36-BP1A.250505.005.D1-bd09e2f',
+    images: ['fe6193cb1f9fd10ccfe2e718c2f81b36072073d8e9d23c2e3276c38c7a7b441e', '5ac0e0e9a716868651dc70dc4737919af95b163b6012467957d3fbf9232165e4'],
+  },
 ];
 
 /** Whether `version` is one of the images the app offers. */
@@ -60,9 +78,16 @@ export const publishedAndroid = (version) => ANDROID_VERSIONS.some((v) => v.vers
  * Whether a snapshot kept in the browser (`SnapshotStore.entries()`) is for a
  * retired image: an Android snapshot (its metadata has the boot progress) or
  * a partial ready-made download tagged with a retired version, or with no
- * tag at all (kept before the tag existed, 2026-12-03, when every image but
- * f08b79e was already gone and f08b79e was retired). Linux snapshots and the
- * snapshots of any other image are kept.
+ * tag at all (kept before the tag existed, 2026-12-03, when every published
+ * image but f08b79e was already gone and f08b79e was retired). Linux
+ * snapshots and the snapshots of any other image are kept.
+ *
+ * Limitation: an untagged snapshot says nothing else about its image (its
+ * metadata holds the steps, the overlays' generations, the console tail, the
+ * boot progress; its key is a digest that cannot be traced back), so a
+ * snapshot a developer saved before 2026-12-03 with an image of their own
+ * (`?manifest=`) is taken for a retired one too, and deleted the first time
+ * the page runs a published image (docs/user/snapshots-and-data.md).
  */
 export function retiredSnapshot(entry) {
   const retired = (image) => image === undefined || RETIRED_ANDROID.some((r) => r.version === image);
@@ -71,14 +96,24 @@ export function retiredSnapshot(entry) {
 }
 
 /** The block cache keys (`LayoutSource.key`) of the retired images' disks. */
-export const retiredDiskKeys = () => RETIRED_ANDROID.map((r) => layoutKey(`${R2_AOSP}/${r.version}/web/disk.json`, r.disk.size, r.disk.sha256));
+export const retiredDiskKeys = () => RETIRED_ANDROID.filter((r) => r.disk).map((r) => layoutKey(`${R2_AOSP}/${r.version}/web/disk.json`, r.disk.size, r.disk.sha256));
+
+/**
+ * The file names in `vetro-images/` of the retired images' boot images, but
+ * never one of `images` (the running image's, from its manifest).
+ */
+export function retiredImageNames(images = []) {
+  const own = new Set(images.map((f) => f.sha256));
+  return [...new Set(RETIRED_ANDROID.flatMap((r) => r.images ?? []))].filter((h) => !own.has(h)).map((h) => `${h}.img`);
+}
 
 /**
  * Deletes from the browser's OPFS what it keeps for the retired images: their
  * snapshots in `store` (saved, ready-made or partly downloaded; not `keep`),
- * the boot images in `vetro-images/` other than `images` (the running
- * image's, from its manifest) and the retired disks' block caches with this
- * block size. Returns { snapshots, files } deleted.
+ * their boot images in `vetro-images/` (`retiredImageNames`: only those
+ * listed, never the running image's `images`; a boot image of any other
+ * image stays) and the retired disks' block caches with this block size.
+ * Returns { snapshots, files } deleted.
  */
 export async function forgetRetired({ store, keep, images, blockSize }) {
   let snapshots = 0;
@@ -91,15 +126,9 @@ export async function forgetRetired({ store, keep, images, blockSize }) {
     }
   }
   const root = await navigator.storage.getDirectory();
-  const own = new Set(images.map((f) => `${f.sha256}.img`));
   const dir = await root.getDirectoryHandle('vetro-images').catch(() => null);
   if (dir) {
-    const names = [];
-    for await (const name of dir.keys()) names.push(name);
-    for (const name of names) {
-      if (own.has(name) || !/^[0-9a-f]{64}\.img$/.test(name)) continue;
-      await dir.removeEntry(name).then(() => files++, () => {});
-    }
+    for (const name of retiredImageNames(images)) await dir.removeEntry(name).then(() => files++, () => {});
   }
   for (const key of retiredDiskKeys()) files += await OpfsCache.remove(key, blockSize);
   return { snapshots, files };
@@ -280,7 +309,21 @@ export function colorSeen(px, rgb, tol = 8) {
  * the activity again on top, and a shared snapshot's app in Recents (ADR
  * 0052, amendment of 2026-12-03) would lose what the visitor sees.
  */
-export const openAppCommand = (component) => `am start -W -n '${component}'`;
+export const openAppCommand = (component) => `${OPEN_APP} '${component}'`;
+/**
+ * `am start -W -n` without the `am` script around it (Android 15's
+ * /system/bin/am is a shell script that runs `cmd activity`): one process
+ * less on the emulated CPU. `-W` returns once the app has drawn.
+ */
+export const OPEN_APP = 'cmd activity start-activity -W -n';
+
+/**
+ * Opens package `pkg`'s launcher activity when the page does not know it yet:
+ * resolved and started in one shell (one adb round trip less on the way to
+ * the app). The first line of its output is `component=<package/class>`.
+ */
+export const resolveAndOpenCommand = (pkg) =>
+  `c=$(cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${pkg} | tail -n 1) && case $c in */*) echo "component=$c" && ${OPEN_APP} "$c" ;; *) echo "no launcher: $c"; exit 1 ;; esac`;
 
 export const HOME_QUERY = 'dumpsys window | grep mCurrentFocus';
 export const isHome = (out) => /launcher/i.test(out);
@@ -435,11 +478,29 @@ export const TUNING_PROP = 'debug.vetro.tuning';
 /**
  * One shell command applying ANDROID_TUNING once: a property in the guest's
  * RAM (kept by its snapshots) holds the mark of the tuning applied, so after
- * a restore that has it the command is a getprop alone.
+ * a restore that has it the command is a getprop alone. Each command runs as
+ * adb's shell user, and again as root (`su 0`) if that fails; the mark is set
+ * only when all of them succeeded, so a failed tuning is tried again at the
+ * next adb connection. (`device_config put` works as the shell user: ADR
+ * 0070's runs measured no compaction with it.)
  */
 export function tuningCommand(commands = ANDROID_TUNING) {
   const mark = setupMark(commands);
-  return `[ "$(getprop ${TUNING_PROP})" = ${mark} ] || { ${commands.join('; ')}; setprop ${TUNING_PROP} ${mark}; }`;
+  const each = commands.map((c) => `{ ${c} || su 0 ${c}; }`);
+  return `[ "$(getprop ${TUNING_PROP})" = ${mark} ] || { ${[...each, `setprop ${TUNING_PROP} ${mark}`].join(' && ')}; }`;
+}
+
+/**
+ * Sets the guest's clock to `ms` (the visitor's time, milliseconds since the
+ * epoch) after a restore, so that TLS and expiring sessions work: through
+ * AlarmManager (`cmd alarm set-time`, allowed to adb's shell user), which
+ * also tells the system (TIME_SET: the status bar's clock changes at once,
+ * not at the next minute); `date` as root if that fails. The milliseconds
+ * are computed here: the guest shell's arithmetic is 32-bit.
+ */
+export function clockCommand(ms) {
+  const t = Math.floor(ms);
+  return `cmd alarm set-time ${t} >/dev/null 2>&1 || su 0 date -u @${Math.floor(t / 1000)}`;
 }
 
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */

@@ -1494,9 +1494,11 @@ html.embed #embed-note #progress-line {
 }
 html.embed #embed-note #progress-bar { width: 100%; }
 html.embed #embed-note #progress-line[data-kind='error'] { color: #ff9b9b; }
-/* Once the guest draws: a pill at the bottom of the screen that lets touches through. */
+html.embed #embed-note #blocked-help { color: #fff; text-decoration: underline; }
+/* Once the guest draws: a pill near the top of the screen (below the status
+   bar, clear of the navigation bar's buttons) that lets touches through. */
 html.embed-ready #embed-note {
-  inset: auto 12px 14px;
+  inset: 34px 12px auto;
   padding: 8px 14px;
   border-radius: 16px;
   background: rgb(0 0 0 / 0.72);

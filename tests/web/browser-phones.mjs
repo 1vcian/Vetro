@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The visitor's saved phones in Chrome's OPFS (web/node/prebuilt.mjs,
-// findPhone; ADR 0052, amendment of 2026-12-04): the plain home-screen phone
+// findPhone; ADR 0052, amendment of 2026-12-03): the plain home-screen phone
 // and the shared demo phone have the same machine key, and each is kept under
 // its own storage key. A Worker of the app's origin makes the starts the app
 // makes against a fake server (the plain phone next to the image, the demo one

@@ -28,7 +28,7 @@ export const EMBED_PROFILE = 'phone-light';
  * own aspect ratio, filling the page (an iframe on another site); it is
  * ignored with `advanced=1`. `app=<id>` installs that catalog app if needed
  * and opens it once the phone is ready (null if the id is not valid).
- * `demo=1` (Android, ADR 0052 amendment of 2026-12-04) asks for the shared
+ * `demo=1` (Android, ADR 0052 amendment of 2026-12-03) asks for the shared
  * demo phone (`apps/demo/`: the catalog's demo apps installed and running)
  * instead of the plain one, shown at the home screen when no app is named.
  * `profile` is the URL's, or the light phone when embedded with Android.
@@ -153,4 +153,46 @@ export function browserIssues(b, os = 'android') {
     warn('memory', `This computer reports about ${b.memoryGB} GB of memory; ${os === 'linux' ? 'the Linux demo' : 'the phone'} needs at least ${need} GB and may not start.`);
   }
   return issues;
+}
+
+/**
+ * Why a phone boots from scratch, in plain words, from the worker's
+ * `prebuilt` message (`reason`, from findPrebuiltIn) and the graphics it
+ * runs with (`gpu`: 'webgl' or not; `why`: the reason WebGL2 is not used, if
+ * any). The ready-made phones are made with the browser's WebGL2 graphics
+ * (ADR 0047): without them there is none to restore, whatever the server has.
+ */
+export function coldBootReason({ reason = '', gpu = 'webgl', why = null } = {}) {
+  if (gpu !== 'webgl') {
+    return why ? `Ready-made phones need the browser's WebGL2 graphics, which this browser cannot give Vetro (${why})`
+      : 'Ready-made phones need the browser\'s WebGL2 graphics, and this page asked for software graphics (gpu=swiftshader)';
+  }
+  if (/no prebuilt snapshot for this vetro-wasm and image/.test(reason)) return 'There is no ready-made phone for this version of Vetro yet';
+  return `The ready-made phone could not be reached (${reason})`;
+}
+
+/** Below these, a download's speed says nothing yet (the first chunk, the connection warming up). */
+export const ETA_MIN_MS = 3000;
+export const ETA_MIN_BYTES = 16 << 20;
+
+/**
+ * A download's rate in bytes per second (`loaded` of `total` since
+ * `resumedFrom`, `ms` milliseconds in), or null while it is too early to
+ * tell: no time estimate is shown from the first half second's bytes.
+ */
+export function downloadRate({ loaded, resumedFrom = 0, ms }) {
+  const got = loaded - resumedFrom;
+  if (!(ms >= ETA_MIN_MS) || !(got >= ETA_MIN_BYTES)) return null;
+  return (got / ms) * 1000;
+}
+
+/**
+ * The progress line when the browser cannot run Vetro (`browserIssues` has
+ * a fatal issue): the page shows the notice with every issue below it; an
+ * embedded phone has no room for it, so the line itself says the first
+ * reason (the page adds a link to the troubleshooting guide).
+ */
+export function blockedLine(issues, embedded) {
+  if (!embedded) return 'Vetro cannot run in this browser: see the notice below. Use a recent desktop Chrome or Edge.';
+  return issues.find((i) => i.fatal)?.text ?? 'Vetro cannot run in this browser. Use a recent desktop Chrome or Edge.';
 }

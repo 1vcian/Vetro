@@ -80,7 +80,10 @@
 #      (tests/web/browser-retired.mjs);
 #  18c. the visitor's saved phones kept apart in Chrome's OPFS: the plain
 #      one under the machine key, the demo one and a third-party app's under
-#      their own (tests/web/browser-phones.mjs, ADR 0052 2026-12-04);
+#      their own (tests/web/browser-phones.mjs, ADR 0052 2026-12-03);
+#  18d. the live demo page and the embed protocol: a button pressed while the
+#      frame loads is kept until the app posts vetro:ready
+#      (tests/web/browser-live.mjs);
 #  19. the app online in headless Chrome (tests/web/browser-online.mjs, ADR
 #      0048): the Worker's gateway client with the browser's fetch and
 #      WebSocket against the Node gateway, DNS, a 600 KB GET, a refusal, a
@@ -207,6 +210,8 @@ echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 node tests/web/browser-retired.mjs
 echo "==> the visitor's saved phones kept apart in OPFS in Chrome"
 node tests/web/browser-phones.mjs
+echo "==> the live demo page: requests kept until the embedded app is ready (Chrome)"
+node tests/web/browser-live.mjs
 echo "==> cross-origin isolation without server headers and two cores in parallel under it (coi-serviceworker, ADR 0042)"
 node tests/web/browser-isolation.mjs
 

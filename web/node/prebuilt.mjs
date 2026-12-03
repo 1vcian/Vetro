@@ -48,24 +48,60 @@ export const JIT_HINT_ENTRY = 9;
 /** The largest JIT hint taken (8 MiB, ~930 thousand starts; a real one is ~0.4 MiB). */
 export const JIT_HINT_MAX = 8 << 20;
 
+/** The longest a start waits for a small file on the server (an info file, a prefetch list, the image's manifest). */
+export const FETCH_TIMEOUT_MS = 20_000;
+/**
+ * The longest a fetch of a prebuilt snapshot's JIT hint may take: it runs
+ * while the snapshot downloads, sharing the connection with it.
+ */
+export const JIT_HINT_TIMEOUT_MS = 60_000;
+/** The longest a restore waits for a JIT hint still on its way: the phone starts without one. */
+export const JIT_HINT_WAIT_MS = 5_000;
+
+/**
+ * `run(signal)` given at most `ms` milliseconds: then `signal` is aborted
+ * and the returned promise rejects with an error saying that `what` did not
+ * answer (`timeout: true`), even if `run` ignores the signal (a fetch that
+ * never settles). Plain web APIs: the app's Worker and Node.
+ */
+export async function withTimeout(ms, what, run) {
+  const ctl = new AbortController();
+  let timer;
+  const expired = new Promise((_, fail) => {
+    timer = setTimeout(() => {
+      const e = Object.assign(new Error(`${what}: no answer in ${ms < 1000 ? `${ms} ms` : `${Math.round(ms / 1000)} s`}`), { timeout: true });
+      ctl.abort(e);
+      fail(e);
+    }, ms);
+  });
+  try {
+    return await Promise.race([run(ctl.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The JIT hint published next to a prebuilt snapshot (ADR 0064): its bytes,
  * or null when there is none or it is unusable (any HTTP error, a network
- * error, empty, larger than JIT_HINT_MAX, not a whole number of entries).
- * Never throws: a hint only changes when code is compiled.
+ * error, no answer within `timeout` ms, empty, larger than JIT_HINT_MAX, not
+ * a whole number of entries). Never throws: a hint only changes when code is
+ * compiled.
  */
-export async function fetchJitHint(url, { fetch: f = (...a) => globalThis.fetch(...a), max = JIT_HINT_MAX } = {}) {
+export async function fetchJitHint(url, { fetch: f = (...a) => globalThis.fetch(...a), max = JIT_HINT_MAX, timeout = JIT_HINT_TIMEOUT_MS } = {}) {
   try {
-    const res = await f(url, { cache: 'no-cache' });
-    if (!res.ok) return null;
-    const declared = Number(res.headers?.get?.('content-length') ?? NaN);
-    if (declared > max) {
-      await res.body?.cancel?.().catch(() => {});
-      return null;
-    }
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (!bytes.length || bytes.length > max || bytes.length % JIT_HINT_ENTRY) return null;
-    return bytes;
+    return await withTimeout(timeout, url, async (signal) => {
+      const res = await f(url, { cache: 'no-cache', signal });
+      if (!res.ok) return null;
+      const declared = Number(res.headers?.get?.('content-length') ?? NaN);
+      if (declared > max) {
+        await res.body?.cancel?.().catch(() => {});
+        return null;
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (!bytes.length || bytes.length > max || bytes.length % JIT_HINT_ENTRY) return null;
+      return bytes;
+    });
   } catch {
     return null;
   }
@@ -73,19 +109,32 @@ export async function fetchJitHint(url, { fetch: f = (...a) => globalThis.fetch(
 
 /**
  * The hint to seed after restoring snapshot `key` (ADR 0063, 0064): the one
- * kept next to it in `store` (SnapshotStore), else, for a prebuilt snapshot
- * (`prebuilt`), the one published next to it (`pending`, a fetchJitHint
- * already under way, or fetched from `url`), then kept in `store` for the
- * next restores. Returns { hot: bytes or null, from: 'local', 'prebuilt' or null }.
+ * kept next to it in `store` (SnapshotStore; an empty file counts as none),
+ * else, for a prebuilt snapshot (`prebuilt`), the one published next to it
+ * (`pending`, a fetchJitHint already under way, or fetched from `url`), then
+ * kept in `store` for the next restores. A published hint not there within
+ * `wait` ms is not waited for: the phone starts without one. Returns
+ * { hot: bytes or null, from: 'local', 'prebuilt' or null }.
  */
-export async function jitHintForRestore({ store, key, prebuilt, url, pending = null, fetch: f }) {
+export async function jitHintForRestore({ store, key, prebuilt, url, pending = null, fetch: f, wait = JIT_HINT_WAIT_MS }) {
   const local = await store.loadJitHot(key).catch(() => null);
-  if (local) return { hot: local, from: 'local' };
+  if (local?.length) return { hot: local, from: 'local' };
   if (!prebuilt) return { hot: null, from: null };
-  const hot = await (pending ?? fetchJitHint(url, f ? { fetch: f } : {}));
+  const hot = await withTimeout(wait, 'the JIT hint', () => pending ?? fetchJitHint(url, f ? { fetch: f } : {})).catch(() => null);
   if (!hot) return { hot: null, from: null };
-  await store.saveJitHot(key, hot).catch(() => {});
+  await saveJitHint(store, key, hot).catch(() => {});
   return { hot, from: 'prebuilt' };
+}
+
+/**
+ * Keeps JIT hint `hot` next to snapshot `key` (ADR 0063): an empty one (no
+ * region starts known, e.g. read while the cores run in their own Workers)
+ * is not written, so the previous hint stays. Returns whether it was written.
+ */
+export async function saveJitHint(store, key, hot) {
+  if (!hot?.length) return false;
+  await store.saveJitHot(key, hot);
+  return true;
 }
 
 /**
@@ -128,8 +177,8 @@ export function prebuiltProblem(info, key) {
 export const prebuiltAppBase = (manifestUrl, app) => new URL(`apps/${app}/`, manifestUrl).href;
 
 /**
- * The folder of the shared demo phone (ADR 0052, amendments of 2026-12-03
- * and 2026-12-04): the catalog's demo apps installed and running, under
+ * The folder of the shared demo phone (ADR 0052, both amendments
+ * of 2026-12-03): the catalog's demo apps installed and running, under
  * `apps/demo/` next to the manifest; `?demo=1` asks for it.
  */
 export const DEMO_PHONE = 'demo';
@@ -181,31 +230,39 @@ export async function findPrebuiltIn(bases, key, opts = {}) {
     if (found.info) return { base, ...found };
     reasons.push(found.missing);
   }
-  return { missing: reasons.join('; ') };
+  // The same reason from several folders is said once.
+  return { missing: [...new Set(reasons)].join('; ') };
 }
 
 /**
  * The info file for `key` next to the manifest: { info } if there is a usable
  * one, { missing: reason } otherwise (404 included: no prebuilt snapshot for
- * this vetro-wasm and image). An info file with `base` (a shared snapshot,
+ * this vetro-wasm and image; no answer within `timeout` ms too). An info file with `base` (a shared snapshot,
  * `sharedPrebuiltInfos`) says the snapshot's files are in that folder,
  * relative to the info file and on its origin: { info, url, base }.
  */
-export async function findPrebuilt(manifestUrl, key, { fetch: f = (...a) => globalThis.fetch(...a) } = {}) {
+export async function findPrebuilt(manifestUrl, key, { fetch: f = (...a) => globalThis.fetch(...a), timeout = FETCH_TIMEOUT_MS } = {}) {
   const url = prebuiltInfoUrl(manifestUrl, key);
-  let res;
+  // Within `timeout` ms, the body too: a server that does not answer is a
+  // missing snapshot (cold boot), never a start that waits forever.
+  let got;
   try {
-    res = await f(url, { cache: 'no-cache' });
+    got = await withTimeout(timeout, url, async (signal) => {
+      const res = await f(url, { cache: 'no-cache', signal });
+      if (!res.ok) return { status: res.status };
+      try {
+        return { info: await res.json() };
+      } catch (e) {
+        if (e?.timeout || signal.aborted) throw e;
+        return { notJson: true };
+      }
+    });
   } catch (e) {
-    return { missing: `${url}: ${e.message ?? e}` };
+    return { missing: e?.timeout ? e.message : `${url}: ${e.message ?? e}` };
   }
-  if (!res.ok) return { missing: res.status === 404 || res.status === 403 ? 'no prebuilt snapshot for this vetro-wasm and image' : `${url}: status ${res.status}` };
-  let info;
-  try {
-    info = await res.json();
-  } catch {
-    return { missing: `${url}: not JSON` };
-  }
+  if (got.status) return { missing: got.status === 404 || got.status === 403 ? 'no prebuilt snapshot for this vetro-wasm and image' : `${url}: status ${got.status}` };
+  if (got.notJson) return { missing: `${url}: not JSON` };
+  const { info } = got;
   const problem = prebuiltProblem(info, key);
   if (problem) return { missing: `${url}: ${problem}` };
   if (info.base === undefined) return { info, url };
@@ -215,7 +272,7 @@ export async function findPrebuilt(manifestUrl, key, { fetch: f = (...a) => glob
 }
 
 /**
- * The visitor's saved phones (ADR 0052, amendment of 2026-12-04). Two
+ * The visitor's saved phones (ADR 0052, amendment of 2026-12-03). Two
  * ready-made phones have the same machine key (the plain home screen next to
  * the image, the demo one with catalog apps under `apps/<folder>/`), so the
  * phone kept in this browser is stored under the machine key plus where it
@@ -269,7 +326,7 @@ export async function findSavedPhone(store, key, { source = null, app = null } =
 
 /**
  * Which phone a start runs and where it is kept (ADR 0052, amendment of
- * 2026-12-04). `key` is the machine key; `base` the requested prebuilt folder
+ * 2026-12-03). `key` is the machine key; `base` the requested prebuilt folder
  * (`?prebuilt=` or the URL's app, null for the plain phone), `fallback` the
  * image's own snapshot after it, `app` the catalog app asked for, `download`
  * false for a cold boot. First a phone saved in `store` (`findSavedPhone`);
@@ -297,6 +354,18 @@ export async function findPhone({ store, key, manifestUrl, base = null, fallback
   const meta = k === own ? null : await store.loadMeta(k);
   if (meta) return { key: k, source, meta };
   return { key: k, source, found };
+}
+
+/**
+ * Which saved phone a snapshot's metadata `meta` is (ADR 0052, amendment of
+ * 2026-12-03): { apps } of its prebuilt snapshot (`meta.apps`, an app start
+ * finds the phone by them) and { from } the folder that served it (its
+ * prefetch list and JIT hint are there), both kept in the phone's later
+ * saves; nulls without metadata (a phone that was not restored and cold
+ * boots carries neither).
+ */
+export function phoneOrigin(meta) {
+  return { apps: Array.isArray(meta?.apps) ? meta.apps : null, from: typeof meta?.from === 'string' ? meta.from : null };
 }
 
 /**

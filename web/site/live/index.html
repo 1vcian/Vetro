@@ -72,6 +72,7 @@
     }
     .poster img { border-radius: 14px; }
     .poster p { margin: 0; color: var(--muted); font-size: .9rem; }
+    .poster p.warn { color: #ffd479; font-weight: 600; }
 
     .kicker { color: var(--cyan); font-size: .76rem; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; }
     h1 { margin: 10px 0 0; font-size: clamp(2.1rem, 4.6vw, 3.3rem); font-weight: 820; letter-spacing: -1.2px; line-height: 1.06; }
@@ -120,6 +121,7 @@
         <iframe id="live" title="Live Android phone, emulated by Vetro" allow="fullscreen" hidden></iframe>
         <div class="poster" id="poster">
           <img src="../app/icons/icon-64.png" alt="" width="56" height="56">
+          <p class="warn" id="warn" role="alert" hidden></p>
           <button class="btn primary" id="start" type="button">Start the phone</button>
           <p>The first start downloads the phone once (about 0.7 GB). Desktop Chrome or Edge with 8 GB of memory.</p>
         </div>
@@ -174,17 +176,51 @@
     const publicUrl = (app) => 'https://1vcian.me/Vetro/app/?embed=1' + (app ? '&app=' + app : '');
     const frame = document.getElementById('live');
     let app = '';
+    // The embed protocol (docs/user/embedding.md): requests go to the phone
+    // once it said `vetro:ready`; until then only the last one is kept. An
+    // older app that never says it gets them shortly after the frame loaded.
+    let ready = false;
+    let pending = null;
+    function send(msg) {
+      if (ready) frame.contentWindow.postMessage(msg, site.origin);
+      else pending = msg;
+    }
+    function flush() {
+      ready = true;
+      if (pending) frame.contentWindow.postMessage(pending, site.origin);
+      pending = null;
+    }
+    addEventListener('message', (e) => {
+      if (e.source === frame.contentWindow && e.origin === site.origin && e.data?.type === 'vetro:ready') flush();
+    });
+    frame.addEventListener('load', () => {
+      if (frame.src) setTimeout(() => { if (!ready) flush(); }, 1000);
+    });
     function show() {
       document.getElementById('snippet').textContent =
         `<iframe src="${publicUrl(app)}"\n        title="Try the app" allow="fullscreen"\n        style="width: 360px; height: 680px; border: 0"></iframe>`;
       for (const b of document.querySelectorAll('#apps button')) b.setAttribute('aria-pressed', String(b.dataset.app === app));
       // The running phone switches apps itself (vetro:open-app): reloading
       // it would restore the saved phone and start over.
-      if (!frame.hidden) frame.contentWindow.postMessage(app ? { type: 'vetro:open-app', app } : { type: 'vetro:home' }, site.origin);
+      if (!frame.hidden) send(app ? { type: 'vetro:open-app', app } : { type: 'vetro:home' });
+    }
+    // Before the 0.7 GB download, not after it: a phone or tablet, or a
+    // computer that reports less than 8 GB of memory, is told first.
+    const fewGB = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory < 8;
+    const mobile = navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|iPad/.test(navigator.userAgent);
+    if (mobile || fewGB) {
+      const warn = document.getElementById('warn');
+      warn.textContent = mobile
+        ? 'Phones and tablets are not supported: the phone needs a desktop computer with Chrome or Edge and 8 GB of memory. Starting it here downloads about 0.7 GB and will probably fail.'
+        : `This computer reports about ${navigator.deviceMemory} GB of memory; the phone needs 8 GB and may not start. Starting it downloads about 0.7 GB.`;
+      warn.hidden = false;
+      document.getElementById('start').textContent = 'Start anyway';
     }
     document.getElementById('start').onclick = () => {
       frame.hidden = false;
       document.getElementById('poster').hidden = true;
+      ready = false;
+      pending = null;
       frame.src = embedUrl(app);
       frame.focus();
     };

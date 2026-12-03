@@ -130,7 +130,7 @@ run(async () => {
         if (port !== 8080 && r.progress.includes('Failed to fetch')) return { ...r, refused: true };
         throw new Fail(`the default page failed: ${JSON.stringify(r)}`);
       }
-      return r && /^(Downloading the phone|Starting the phone from scratch|Ready)/.test(r.progress) ? r : null;
+      return r && /^(Downloading the phone|Ready)|Starting the phone from scratch/.test(r.progress) ? r : null;
     }, 120_000);
     check(!phone.form && !phone.tools && JSON.stringify(phone.support) === '[]', `the default page: ${JSON.stringify(phone)}`);
     console.log(`Launch Vetro: the phone starts by itself ("${phone.progress}"), no form, Tools closed, no browser notice` +
@@ -144,7 +144,7 @@ run(async () => {
       return { src: f.getAttribute('src'), frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
         snippet: document.getElementById('snippet').textContent }; })()`), 30_000);
     check(!before.src && !before.frame && before.poster, `live demo before Start: ${JSON.stringify(before)}`);
-    // Home screen preselected (ADR 0052, amendment of 2026-12-04): the frame
+    // Home screen preselected (ADR 0052, amendment of 2026-12-03): the frame
     // asks for the demo phone, the snippet stays the plain phone for other sites.
     check(before.snippet.includes('src="https://1vcian.me/Vetro/app/?embed=1"'), `live demo snippet: ${before.snippet}`);
     await page.eval("document.getElementById('start').click()");
