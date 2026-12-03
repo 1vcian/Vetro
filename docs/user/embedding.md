@@ -27,7 +27,9 @@ also writes the snippet for the app you pick.
 - `demo=1` starts the shared demo phone (Minesweeper and Flowit installed
   and running) instead of the plain one, at its home screen when no `app=`
   is given: the [live demo](https://1vcian.me/Vetro/live/) uses it, so its
-  buttons switch between running apps at once. Leave it out to keep the
+  buttons switch between apps that are already running, with nothing to
+  install: about 3 to 7 seconds on a recent computer, the time the emulated
+  phone takes to bring the app back and redraw it. Leave it out to keep the
   plain phone, with only your app on it.
 - The phone is the **Light phone** profile: 540 x 960 in portrait, the
   layout of a 5-inch phone (360 x 640 dp). Another
