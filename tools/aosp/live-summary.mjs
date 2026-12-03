@@ -41,16 +41,18 @@ function jitLines(a) {
 
 if (what === 'actions') {
   console.log(`url ${r.url}, ${r.visit} visit${r.error ? `, ERROR: ${String(r.error).split('\n')[0]}` : ''}`);
+  // The install first: a notice is cut after a few kilobytes, and the idle
+  // taps come before it in the list of actions.
+  if (r.install) {
+    const i = r.install;
+    console.log(`${i.app} installed in ${ms(i.ms)}${i.guestS !== undefined ? `: ${num(i.mips)} MIPS, guest ${num(i.guestS)}s${costLine(i)}` : ''}`);
+    if (i.steps > 2e8) jitLines(i);
+  }
   for (const a of r.actions ?? []) {
     console.log(`${a.name}: frame ${ms(a.frameMs)}, changed ${ms(a.changedMs)}, done ${ms(a.doneMs)}, settled ${ms(a.settledMs)}, ${num(a.mips)} MIPS, guest ${num(a.guestS)}s in ${num(a.wallS)}s${a.speed > 1 ? `, speed ×${a.speed}` : ''}${costLine(a)}`);
     // The JIT's counters for the actions that keep the guest busy (the
     // others are the idle loop's).
     if (a.steps > 2e8 && /drawer|Settings|open |start /.test(a.name)) jitLines(a);
-  }
-  if (r.install) {
-    const i = r.install;
-    console.log(`${i.app} installed in ${ms(i.ms)}${i.guestS !== undefined ? `: ${num(i.mips)} MIPS, guest ${num(i.guestS)}s${costLine(i)}` : ''}`);
-    if (i.steps > 2e8) jitLines(i);
   }
   const mips = (r.timeline ?? []).map((t) => t.mips).filter((v) => typeof v === 'number').sort((a, b) => a - b);
   if (mips.length) console.log(`timeline: ${mips.length} samples, MIPS median ${num(mips[mips.length >> 1])}, max ${num(mips.at(-1))}`);
