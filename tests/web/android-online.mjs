@@ -11,8 +11,13 @@
 // 2. The browser app (Browser2, the WebView shell) opens
 //    https://example.com/: the DNS answer and an HTTPS connection to its
 //    address go through the gateway (bytes both ways, more than a TLS
-//    handshake), and the page's text "Example Domain" is on the screen
-//    (uiautomator). Screenshot target/aosp/online-browser.png.
+//    handshake), then the page itself (the handshake finished, the request
+//    out and the response in), and only then the page's text "Example
+//    Domain" is looked for on the screen (uiautomator, which must not compete
+//    with the handshake: see below). Screenshot target/aosp/online-browser.png.
+//    When the text does not come, what the guest shows instead (its screen
+//    text, focus, logcat) and each example.com connection's timeline are
+//    printed as `diag` lines (an annotation in CI).
 // 3. A catalog app (VETRO_ONLINE_APP, default `chromium`) installed from the
 //    catalog with the card's path and opened on https://www.wikipedia.org/:
 //    a real request through the gateway (DNS for the name, an HTTPS
@@ -35,7 +40,8 @@
 // the prebuilt snapshot and the catalog come from R2 through a same-origin
 // proxy at /r2/ (the manifest's base_url rewritten to it), so R2's CORS list
 // does not matter.
-// Measurements in target/aosp/online-measurements.json.
+// VETRO_ONLINE_QUERY is added to the app's address (measurement knobs such
+// as `&jithint=0`). Measurements in target/aosp/online-measurements.json.
 
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -73,11 +79,19 @@ const dnsSeen = [];
 
 function counted({ hostname, port }) {
   const s = nodeSocket({ hostname, port });
-  const rec = { ip: hostname, port, name: names.get(hostname) ?? null, toRemote: 0, toGuest: 0, at: Date.now() };
+  const rec = { ip: hostname, port, name: names.get(hostname) ?? null, toRemote: 0, toGuest: 0, at: Date.now(), events: [], remoteEnd: null };
   conns.push(rec);
-  const up = new TransformStream({ transform(c, ctl) { rec.toRemote += c.length; ctl.enqueue(c); } });
-  up.readable.pipeTo(s.writable).catch(() => {});
-  const readable = s.readable.pipeThrough(new TransformStream({ transform(c, ctl) { rec.toGuest += c.length; ctl.enqueue(c); } }));
+  // Timeline (ms after the connect, direction, bytes or how it ended), for a failure's report.
+  const ev = (what) => rec.events.length < 40 && rec.events.push(`${Date.now() - rec.at} ${what}`);
+  const up = new TransformStream({
+    transform(c, ctl) { rec.toRemote += c.length; ev(`>${c.length}`); ctl.enqueue(c); },
+    flush() { ev('guest end'); },
+  });
+  up.readable.pipeTo(s.writable).catch((e) => ev(`guest side: ${e?.message ?? e}`));
+  const readable = s.readable.pipeThrough(new TransformStream({
+    transform(c, ctl) { rec.toGuest += c.length; ev(`<${c.length}`); ctl.enqueue(c); },
+    flush() { ev('remote end'); rec.remoteEnd ??= { ms: Date.now() - rec.at, toRemote: rec.toRemote }; },
+  }));
   return { ...s, readable, writable: up.writable };
 }
 
@@ -188,13 +202,23 @@ async function startPython(origin) {
 
 /**
  * Python: an HTTPS-sized exchange since `before` (the totals then): new
- * connections, more than 500 bytes out and 3000 in.
+ * connections, more than `out` bytes out and `inBytes` in (default: a TLS
+ * client hello and the server's first flight).
  */
-async function pyExchange(gw, before) {
+async function pyExchange(gw, before, { out = 500, inBytes = 3000 } = {}) {
   const now = await gw.counters();
   const d = { conns: now.conns_total - before.conns_total, toRemote: now.bytes_to_remote - before.bytes_to_remote, toGuest: now.bytes_to_guest - before.bytes_to_guest, dns: now.dns - before.dns };
-  return d.conns > 0 && d.toGuest > 3000 && d.toRemote > 500 ? d : null;
+  return d.conns > 0 && d.toGuest > inBytes && d.toRemote > out ? d : null;
 }
+
+/**
+ * Bytes of a whole HTTPS page load of https://example.com/ (measured
+ * 2026-12-03: 1339 out, 5933 in): the client's handshake finish and request
+ * went out and the page came back. Only the hello and the server's first
+ * flight are 517 and about 3190.
+ */
+const PAGE_OUT = 1000;
+const PAGE_IN = 4500;
 
 const toName = (name, after) => conns.filter((c) => c.port === 443 && c.name === name && c.at >= after);
 const shot = async (page, file) => {
@@ -216,7 +240,7 @@ run(async () => {
   const viaProxy = (u) => u.replace(new URL(DEFAULT_MANIFEST).origin, `${srv.url}/r2`);
   const manifest = viaProxy(process.env.VETRO_ANDROID_MANIFEST ?? DEFAULT_MANIFEST);
   const catalog = viaProxy(process.env.VETRO_CATALOG ?? CATALOG_URL);
-  const url = `${srv.url}/app/?os=android&autostart=1&manifest=${encodeURIComponent(manifest)}&catalog=${encodeURIComponent(catalog)}&gateway=${encodeURIComponent(gw.url)}`;
+  const url = `${srv.url}/app/?os=android&autostart=1&manifest=${encodeURIComponent(manifest)}&catalog=${encodeURIComponent(catalog)}&gateway=${encodeURIComponent(gw.url)}${process.env.VETRO_ONLINE_QUERY ?? ''}`;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-online-chrome-'));
   const { proc, cdp } = await launch(chrome, profile);
   let ok = false;
@@ -258,10 +282,45 @@ run(async () => {
     }, 20 * 60_000);
     m.browser_https = { ...https, ms: Date.now() - tb };
     console.log(`browser: HTTPS to example.com (${https.ip ?? `${https.conns} new connections, ${https.dns} DNS questions`}): ${https.toRemote} bytes out, ${https.toGuest} in, after ${secs(Date.now() - tb)} s`);
+    // The page's bytes before the screen is read: uiautomator starts a Java
+    // process and turns on the WebView's accessibility tree, guest work that
+    // competed with the TLS handshake when it ran right after the server's
+    // first flight. Cloudflare (example.com) drops a client that has not
+    // finished its handshake 15 s after that flight, and on image fc198d7
+    // the handshake then took 16-21 s: "net::ERR_SOCKET_NOT_CONNECTED" on the
+    // screen, the test waiting its 20 minutes (2026-12-03).
+    const pageIn = await page.waitFor("example.com's page through the gateway (the guest's TLS handshake finished)", async () => {
+      if (py) return pyExchange(py, pyBefore, { out: PAGE_OUT, inBytes: PAGE_IN });
+      const cs = toName('example.com', tb);
+      const c = cs.find((x) => x.toGuest > PAGE_IN && x.toRemote > PAGE_OUT);
+      if (c) return { ...c };
+      const cut = cs.find((x) => x.remoteEnd && x.remoteEnd.toRemote <= PAGE_OUT);
+      if (cut && cs.every((x) => x.remoteEnd) && Date.now() - (cut.at + cut.remoteEnd.ms) > 30_000) {
+        throw new Fail(`example.com closed the connection ${secs(cut.remoteEnd.ms)} s after it opened, before the guest finished its TLS handshake (${cut.remoteEnd.toRemote} bytes out; timeline ${cut.events.join(', ')})`);
+      }
+      return null;
+    }, 10 * 60_000);
+    m.browser_page = { toRemote: pageIn.toRemote, toGuest: pageIn.toGuest, ms: Date.now() - tb };
+    console.log(`browser: example.com's page through the gateway: ${pageIn.toRemote} bytes out, ${pageIn.toGuest} in, after ${secs(Date.now() - tb)} s`);
     const seen = await page.waitFor('"Example Domain" on the screen', every(15_000, async () => {
       const x = await shell('uiautomator dump /data/local/tmp/ui.xml >/dev/null 2>&1; grep -o "Example Domain" /data/local/tmp/ui.xml | head -n 1');
       return x.includes('Example Domain') ? true : null;
-    }), 20 * 60_000);
+    }), 20 * 60_000).catch(async (e) => {
+      // What the guest shows and logged instead, for the next look.
+      await shot(page, 'online-browser.png').catch(() => {});
+      for (const c of conns.filter((x) => x.name === 'example.com').slice(0, 8)) {
+        console.log(`diag example.com: ${c.ip}:${c.port} ${c.at - tb} ms after the intent: ${c.events.join(', ')}`);
+      }
+      for (const [what, cmd] of [
+        ['screen text', `sed 's/></>\\n</g' /data/local/tmp/ui.xml | grep -oE '(text|content-desc)="[^"]+"' | head -n 30`],
+        ['focus', 'dumpsys window | grep -m1 mCurrentFocus; date'],
+        ['logcat', 'logcat -d -t 400 | grep -iE "chromium|cr_|webview|ssl|cert|x509|conscrypt|fatal|crash|sigill|tombstone" | grep -vE "nativeloader|ClassLoaderContext" | tail -n 40'],
+      ]) {
+        const r = await shellWithin(cmd, 60_000).catch((x) => x.message);
+        for (const l of r.trim().split('\n')) console.log(`diag ${what}: ${l}`);
+      }
+      throw e;
+    });
     check(seen, 'page text');
     m.browser_ms = Date.now() - tb;
     await shot(page, 'online-browser.png');
