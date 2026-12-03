@@ -37,16 +37,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: ["--cpus=1", "--cpus=2 --parallel", "--cpus=4 --parallel"]
-        repeat: ["1", "2"]
-        # One run each with V8's optimizing tier off (`--no-wasm-tier-up`):
-        # how much the background compilation of every core's JIT modules
-        # costs the cores. "prof": a V8 CPU profile of every thread.
-        include:
-          - variant: "--cpus=1"
-            repeat: "liftoff"
-          - variant: "--cpus=4 --parallel"
-            repeat: "liftoff"
+        variant: ["--cpus=1", "--cpus=2 --parallel"]
+        repeat: ["1", "2", "3"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
