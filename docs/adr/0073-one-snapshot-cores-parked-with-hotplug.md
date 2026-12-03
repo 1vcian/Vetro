@@ -90,7 +90,11 @@ SwiftShader), image fc198d7, the published 4-core `light` snapshot
   `parallel::tests::cpu_off_then_on_in_parallel`.
 - Snapshots with cores off: the power state is in the `SMP ` section (as
   before), the time share in `TCOR`; `smp::tests::snapshot_with_cores_off`
-  restores one and continues identically. In Chrome: SAVE-RESTORE
+  restores one and continues identically. In Chrome (prototype build, the
+  cores in parallel): cores 1–3 parked, the user's path, the page's "app
+  installed" snapshot saved; the next visit with the same profile restored
+  it from OPFS with `online` 0 and the cpusets' effective set 0, brought
+  1–3 online with one adb command (8.6 s on that restore) and they ran.
 
 ### Q2 and Q3. The user's path: parked cores against real machines
 
@@ -124,9 +128,21 @@ second matches `4c-par-4on`.
 - **Q2: a 4-core machine with cores 1–3 parked, in turns on one thread, is
   as fast as the real one-core machine** (here a little faster: 92–94 s
   against 107–117 s for the five actions, the same app opening, an install
-  4–7 s slower; busy MIPS 44.2/38.8 against 41.0/40.1/34.6). Without the
-  clock fix it could not be: guest time ran at a quarter of the pace (the
-  unit test; BASE-RUN).
+  4–7 s slower; busy MIPS 44.2/38.8 against 41.0/40.1/34.6), and its guest
+  time runs at the same pace (0.20–0.24 guest seconds per wall second
+  against 0.20–0.21).
+- **Without the clock fix** (main's engine with only the `cputurns` knob,
+  one run, `base-4c-turns-1on`): guest time ran at 0.089 guest seconds per
+  wall second, a quarter of the one-core pace, as the unit test predicts;
+  the guest's clock, timeouts, vsync (75 Hz of guest time, about 19 Hz of
+  wall time) and every animation were four times slower. The path was in
+  fact shorter (75.9 s; install 25.4 s): with a guest clock four times
+  slower the guest draws and wakes four times less often for the same
+  work, the effect of a guest CPU speed of 4 (ADR 0051). That is a
+  question for the automatic speed (whether a slower guest clock is worth
+  it on slow hosts, for every core count), not a reason to keep a clock
+  that depends on how many cores are parked: with the fix the parked
+  machine behaves as the one-core machine, which is the contract here.
 - **Q3: with 2 or 4 cores online in parallel and the rest parked, the
   machine is as fast as the real 2- and 4-core ones** (67–74 s against
   71–73 s; 53–54 s against 56 s), and a parked core's Worker costs about
@@ -174,7 +190,11 @@ restore; a fresh abort flag in turns), tested by
 save a hint with the cores parked (in turns, or after a parallel stretch),
 and the hint seeded at the restore is still there when the cores go
 parallel; only core 0 seeds it (the other cores adopt its modules, ADR
-0068). HINT-MEASURE
+0068). In Chrome with the fix: the page saved a 144 KB hint (16,049
+starts) with the cores in parallel and 1–3 parked, and the next restore
+seeded all of it (`jitHint.from: local`). Whether the hint shortens the
+path once the cores are online was not measured here; ADR 0064 measured
+it with one core on this VM (Settings −3.4 s, busy MIPS +10%).
 
 ### Q6. Android-side risks
 
