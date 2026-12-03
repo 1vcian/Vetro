@@ -92,7 +92,48 @@ SwiftShader), image fc198d7, the published 4-core `light` snapshot
   before), the time share in `TCOR`; `smp::tests::snapshot_with_cores_off`
   restores one and continues identically. In Chrome: SAVE-RESTORE
 
-MEASUREMENTS
+### Q2 and Q3. The user's path: parked cores against real machines
+
+`tools/aosp/hotplug-path.sh VARIANT` (live-path.mjs from a fresh Chrome
+profile, the snapshot downloaded from R2, Settings stopped and Home pressed
+first, the cores parked or brought back by adb, 10 s, then the path: three
+taps, the app drawer, Settings, Home, Minesweeper installed from the
+catalog and opened, Home), the JIT hint off for every variant (only the
+1-core snapshot publishes one). Two rounds, the variants interleaved, the
+second round in reverse order, one Chrome at a time under
+`flock ~/vm-measure.lock`; prototype build (the clock fix in). The five
+actions are press to settled, in seconds; "guest/wall" is guest seconds per
+wall second over the path and the install (time runs at the pace of the
+running cores in both modes, so it compares across them).
+
+| variant | five actions (sum) | Settings (`am start`) | app opened | install | guest/wall |
+|---|---|---|---|---|---|
+| 1 core, real (`1c`) | 113.7, 117.3 (106.7 *) | 65.6, 69.4 | 19.0, 21.4 | 25.6, 26.0 | 0.210, 0.198 |
+| 4 cores in turns, 1–3 parked (`4c-turns-1on`) | **93.9, 92.5** | 43.5, 49.8 | 20.5, 21.4 | 32.9, 30.4 | 0.238, 0.202 |
+| 2 cores in parallel, real (`2c`) | 71.2, 73.1 | 44.2, 44.8 | 13.6, 13.9 | 25.0, 25.6 | 0.235, 0.234 |
+| 4 cores in parallel, 1–3 parked then 1 back (`4c-par-2on`) | **73.5, 67.3** | 35.2, 36.1 | 14.8, 16.2 | 24.5, 26.2 | 0.229, 0.242 |
+| 4 cores in parallel, real (`4c`) | 55.7 (135.0 †) | 30.9 | 12.7 | 22.9 | 0.239 |
+| 4 cores in parallel, 1–3 parked then back (`4c-par-4on`) | **54.1, 53.3** | 30.0, 30.6 | 12.6, 11.1 | 24.0, 24.1 | 0.255, 0.269 |
+
+\* an extra first run before the schedule (an older build of the page's
+speed rule, same core count). † the first `4c` run was slow in every step
+(guest/wall 0.094, install 60 s) for no reason found in the run itself
+(another agent's measurements alternated with these under the lock); the
+second matches `4c-par-4on`.
+
+- **Q2: a 4-core machine with cores 1–3 parked, in turns on one thread, is
+  as fast as the real one-core machine** (here a little faster: 92–94 s
+  against 107–117 s for the five actions, the same app opening, an install
+  4–7 s slower; busy MIPS 44.2/38.8 against 41.0/40.1/34.6). Without the
+  clock fix it could not be: guest time ran at a quarter of the pace (the
+  unit test; BASE-RUN).
+- **Q3: with 2 or 4 cores online in parallel and the rest parked, the
+  machine is as fast as the real 2- and 4-core ones** (67–74 s against
+  71–73 s; 53–54 s against 56 s), and a parked core's Worker costs about
+  0.3% of a host thread.
+- The Settings icon tap misses in every run (the drawer's layout on this
+  snapshot), so Settings is the intent fallback in all variants; the
+  comparisons are like for like.
 
 ### Q4. Bringing the cores online after a restore
 
@@ -170,62 +211,104 @@ parallel; only core 0 seeds it (the other cores adopt its modules, ADR
 
 ## Decision (proposed)
 
-MEASUREMENTS-DECISION
+**Adopt**, on these conditions (all met by the prototype except the last
+two, which are the switch itself):
 
-## The final change, if adopted
+1. The turns clock shares guest time by the cores that are on (done, with
+   tests): without it a parked machine in turns runs guest time at a
+   quarter of the pace.
+2. The cores are parked **just before the save**, after a boot, settle,
+   warm-up and app installs with 4 cores online (`prebuilt-chrome.mjs
+   --park`), not from the boot.
+3. The page brings the cores online (or parks them) after adb connects, in
+   the root shell it already opens for the clock, and never on a page that
+   is not isolated, an embed, or `cputurns=1` (done, `?hotplug=1`).
+4. A phone a visitor saved with 1 or 2 cores is found and restored with
+   them before anything is downloaded (done).
+5. The JIT hint is saved and kept across the parallel switches (done).
+6. New `light`, `default`, `phone-light` and demo snapshots made with
+   `--cpus=4 --park` and published (revision r2 of the image's release),
+   then `?hotplug=1` becomes the default and `cpus=auto` with it; the 1-,
+   2- and 4-core snapshots are retired only after an explicit decision.
+7. The path re-measured from an `r2` snapshot (made parked, so the page
+   brings the cores online itself) on the VM and on a hosted runner.
 
-Nothing of this is on main; the prototype (this branch) only adds the
-clock fix, the knobs and the tools. Adopting it would change:
+Why: the measurements say the one snapshot loses nothing in any mode (Q2,
+Q3), the visitor's phone survives any change of the core count the page
+gets, R2 holds one file per profile instead of three, and the hint works
+again with several cores. The price: about 15 s after the phone shows
+before the extra cores run (Q4), `su` in the image (userdebug, already
+needed for the clock and the compaction), and a one-time rule for phones
+saved before the change.
 
-1. **The Android machine always has 4 cores** (`ANDROID_MACHINE.cpus = 4`,
-   `web/node/android.mjs`), whatever the host: the key (`androidKeyParts`,
-   the configuration hash with `cpus 4`) is the same for every visitor and
-   every isolation state. `PREBUILT_CORES` (branch `web/auto-cores-main`)
-   is not needed: `light`, `default`, `phone-light` and the demo phone get
-   one snapshot each; the 1- and 2-core ones on R2 can go when no page
-   asks for them (after the change below for existing visitors).
-   `tools/aosp/prebuilt-key.mjs`, `tests/web/pages.mjs` and the site's
-   `android-prebuilt.json` follow the constant.
-2. **The snapshot maker** (`prebuilt-chrome.mjs`, the `android-snapshot`
-   job): boots with 4 cores in parallel (2.1x faster than one to the home
-   screen on 8 threads, ADR 0042's amendment), settles, warms up and
-   installs the demo apps with 4 cores; then **parks cores 1–3** (`su 0`
-   and the sysfs writes, the cpuset check below), lets the guest settle
-   for a minute on one core, compacts and saves. The save stops the
-   parallel cores (it always did), so the snapshot is taken in turns with
-   one core on and carries `TCOR` = 1; the JIT hint is the one core's.
-3. **The page at start-up**: the machine is created with 4 cores, restored
-   from the one snapshot, and runs
-   - not isolated (or `cputurns=1`): in turns, cores 1–3 stay parked: the
-     guest is a one-core phone (Q2);
-   - isolated: the core Workers start as today (parked ones sleep on their
-     condition variable, Q1), and once adb is connected the page brings
-     `autoCpus() - 1` cores online with one adb command (`su 0 sh -c 'echo
-     1 > …/cpuN/online'`), folded into the adb setup it already runs
-     (`adbSetupCommands`), not as an extra round trip. The visitor uses the
-     phone on one core until then (Q4).
-   The automatic speed divides by the cores that share guest time
-   (`vetro_time_cores`, ABI 23 then).
-4. **Before a save the page does not need to park anything.** A visitor's
-   saved phone keeps the cores that were online; at the next start the
-   page brings the online set to what this host can run: more cores
-   online with the same adb command, fewer with the same command writing
-   0. A page that is not isolated restoring a phone saved with 4 online
-   runs it in turns until adb parks cores 1–3 (seconds: about half the
-   one-core speed meanwhile, ADR 0042's amendment on cores in turns).
-5. **Existing visitors' phones** (saved under the 1- or 2-core key): the
-   Worker computes the legacy key (the same parts with the configuration
-   hash of a machine of the old core count; vetro-wasm needs an export for
-   the hash of a given core count, or a throwaway machine) and, if a phone
-   is saved under it, restores it with that core count, as today: their
-   phone is never lost. A one-core phone cannot become a four-core one (the
-   device tree is fixed at boot), so it stays a one-core phone until the
-   visitor resets it; new phones are four-core. The page can say so in the
-   phone menu ("this phone was made with 1 core").
-6. **Specs and ADRs**: `docs/specs/snapshot.md` (`TCOR`, done here),
-   `platform.md` (the timer), `wasm.md` (`vetro_time_cores`), ADR 0042 and
-   0031/0052 amended, `docs/user/` (cores are brought online after start).
+## The change, and what is left to switch it on
+
+On this branch (`smp/one-snapshot`), off by default:
+
+1. **The clock** (`vetro-machine`): `Machine::tcores`, `set_time_cores`,
+   `TCOR`; `vetro_time_cores` for the page's automatic speed (to be ABI 23
+   with the next ABI bump; optional in the loader meanwhile).
+2. **The JIT across switches**: `Machine::keep_hot`/`reseed_hot`, the fresh
+   abort flag in `stop_parallel`.
+3. **The page** (`?hotplug=1`, `web/app/main.mjs`): the Android machine has
+   `ANDROID_CORES` = 4 cores (`web/node/android.mjs`); `online` is the
+   form's choice (`chosenCpus`: `auto` gives half the host threads, at most
+   4; 1 without cross-origin isolation, so embeds get 1) capped at 4, or 1
+   with `cputurns=1`; the threads build only when more than one will be
+   online; with one online the cores stay in turns. The Worker, once adb
+   connects, runs `coresOnlineCommand(online, { before: clock })` (one
+   `su 0` shell with the clock it already set: no extra round trip) and
+   reports `stats.coresOnline`. The same command parks cores when a saved
+   phone had more online than this page runs.
+4. **Phones saved before** (`findLegacyPhone`, `vetro_snapshot_config_hash_cpus`):
+   with `hotplug`, if no phone is saved under the 4-core key, the keys the
+   same start had with 1 and 2 cores are looked up in OPFS (no network);
+   a hit is restored on a machine rebuilt with that core count (and the
+   rest of the start as before, `snapshotKey.legacy` says so); otherwise the
+   new phone is downloaded. A phone saved with 4 cores under the old
+   `cpus=4` page is the same key: it is resumed and its cores set by the
+   page. Tests: `tests/web/unit.mjs` (ADR 0073 test),
+   `smp::tests::config_hash_for_other_core_counts`.
+5. **The snapshot maker**: `prebuilt-chrome.mjs --cpus=4 --park` (below).
+
+To switch it on (not done here): make `hotplug` the default for Android
+(`q.get('hotplug') !== '0'`), make `cpus=auto` the form's default, point
+`tools/aosp/prebuilt-key.mjs`, `tools/pages/build.sh`, `tests/web/pages.mjs`
+and the android-snapshot job at the 4-core key (`ANDROID_MACHINE` gets
+`cpus: ANDROID_CORES`), drop `PREBUILT_CORES` (branch `web/auto-cores-main`)
+if it lands first, amend ADR 0042/0031/0052/0064, and update
+`docs/user/` (the extra cores start shortly after the phone appears).
+
+The new phones, made on the build VM (one at a time, under the measuring
+lock; port 8080 for R2's CORS; then `upload-snapshot.sh` as usual for
+revision r2 of the image's release):
+
+```sh
+M=https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/manifest.json
+for p in light default phone-light; do
+  node tools/aosp/prebuilt-chrome.mjs --manifest=$M --profile=$p --cpus=4 --park \
+    --settle=600 --warm --port=8080 --out=target/aosp/prebuilt-r2/$p
+done
+node tools/aosp/prebuilt-chrome.mjs --manifest=$M --profile=phone-light --cpus=4 --park \
+  --app=minesweeper,flowit --settle=600 --warm --port=8080 --out=target/aosp/prebuilt-r2/demo
+```
+
+Each writes `<key>.snap`, `.json` and `.jit` under the 4-core key (the
+same key for every visitor with `?hotplug=1`); the run fails if a core is
+still online after the park or the hint is empty.
 
 ## Consequences
 
-CONSEQUENCES
+- One snapshot per profile (about 0.7 GB each), one cold boot per profile
+  to make it (the 4-core boot, the fastest).
+- The snapshot key of Android phones no longer depends on the host: the
+  same phone in every isolation state, embeds included.
+- A machine in turns with parked cores carries the `TCOR` section; the
+  snapshot format number does not change (old readers refuse such a file,
+  as they would any snapshot of a newer machine).
+- Hosts that cannot run cores in parallel get exactly a one-core phone;
+  hosts that can get 2 or 4 after adb connects; a phone saved with more
+  cores online than the next page runs starts in turns with them until
+  adb parks them (seconds).
+- Phones saved with 1 or 2 cores before the switch keep that core count
+  until the visitor resets them.
