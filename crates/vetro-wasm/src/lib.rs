@@ -1119,18 +1119,20 @@ pub unsafe extern "C" fn vetro_gl_enable(vm: *mut Vm) -> u32 {
 }
 
 /// gfxstream counters into `out` (u64): GLES calls, batches run, frames
-/// presented, bytes read back, unhandled calls. Returns how many were
-/// written (0 without a renderer).
+/// presented, bytes read back, unhandled calls, then the WebGL executor's
+/// batches from other threads: deferred, and with reads (ADR 0069, expected
+/// 0). Returns how many were written (0 without a renderer).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_gl_stats(vm: *const Vm, out: *mut u64, cap: usize) -> usize {
     // SAFETY: `vm` comes from `vetro_machine_new`; `out` holds `cap` values.
     let vm = unsafe { &*vm };
-    let Some(Some(s)) = vm.with_gpu(|g| {
-        g.renderer_as::<vetro_machine::vetro_gfxstream::Gfxstream>().map(|r| r.gl.stats.clone())
+    let Some(Some((s, (deferred, stray)))) = vm.with_gpu(|g| {
+        g.renderer_as::<vetro_machine::vetro_gfxstream::Gfxstream>()
+            .map(|r| (r.gl.stats.clone(), gl::thread_stats(&r.gl)))
     }) else {
         return 0;
     };
-    let v = [s.calls, s.batches, s.presents, s.readback_bytes, s.unhandled];
+    let v = [s.calls, s.batches, s.presents, s.readback_bytes, s.unhandled, deferred, stray];
     let n = v.len().min(cap);
     if n > 0 {
         // SAFETY: see above.

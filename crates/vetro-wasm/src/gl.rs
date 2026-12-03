@@ -64,14 +64,23 @@ std::thread_local! {
 pub struct ThreadBound<E> {
     inner: E,
     deferred: Vec<(Vec<u32>, Vec<u8>)>,
+    /// Batches deferred from another thread, in all.
+    pub deferred_total: u64,
     /// Batches with reads that reached another thread (expected 0).
     pub stray_reads: u64,
 }
 
 impl<E: GlExecutor> ThreadBound<E> {
     pub fn new(inner: E) -> Self {
-        ThreadBound { inner, deferred: Vec::new(), stray_reads: 0 }
+        ThreadBound { inner, deferred: Vec::new(), deferred_total: 0, stray_reads: 0 }
     }
+}
+
+/// The JS executor's batches from other threads: (deferred, with reads).
+pub fn thread_stats(gl: &vetro_machine::vetro_gfxstream::gl::Gl) -> (u64, u64) {
+    let e = gl.exec.borrow();
+    let any: &dyn core::any::Any = &**e;
+    any.downcast_ref::<ThreadBound<JsExecutor>>().map_or((0, 0), |t| (t.deferred_total, t.stray_reads))
 }
 
 impl<E: GlExecutor> GlExecutor for ThreadBound<E> {
@@ -79,6 +88,7 @@ impl<E: GlExecutor> GlExecutor for ThreadBound<E> {
         if !GL_THREAD.with(|t| t.get()) {
             if out.is_empty() {
                 self.deferred.push((words.to_vec(), blob.to_vec()));
+                self.deferred_total += 1;
             } else {
                 out.fill(0);
                 self.stray_reads += 1;
@@ -172,7 +182,7 @@ mod tests {
             .unwrap()
         });
         assert_eq!(*log.lock().unwrap(), [1], "nothing ran on the other thread");
-        assert_eq!(e.stray_reads, 1);
+        assert_eq!((e.deferred_total, e.stray_reads), (2, 1));
         let mut out = [0u8; 2];
         e.execute(&[5], &[], &mut out);
         assert_eq!(out, [7, 7]);

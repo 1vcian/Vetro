@@ -53,11 +53,11 @@ jobs:
       - name: Cold boot in Chrome with WebGL
         run: |
           set -o pipefail
-          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --cpus=${{ matrix.cpus }} --gpu=webgl --no-compact --minutes=330 \
+          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --cpus=${{ matrix.cpus }} --gpu=webgl --no-compact --probe --minutes=330 \
             --out="$RUNNER_TEMP/prebuilt" 2>&1 | sed "s/^/[cpus=${{ matrix.cpus }} #${{ matrix.repeat }}] /" | tee boot.log
       - if: always()
         run: |
-          grep -E 'graphics:|cores in parallel|cores in turns|home screen snapshot|Error|error' boot.log | grep -v 'vetro-gl' | head -n 40 > one.txt || true
+          grep -E 'graphics:|cores in parallel|cores in turns|home screen snapshot|probe:|Error|error' boot.log | grep -v 'vetro-gl' | head -n 40 > one.txt || true
           echo "::notice title=smp webgl cpus=${{ matrix.cpus }} #${{ matrix.repeat }}::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' one.txt | cut -c1-3500)"
       - if: always()
         uses: actions/upload-artifact@v6
