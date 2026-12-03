@@ -1,6 +1,6 @@
 # ADR 0069 — The WebGL-backed GPU with the cores in parallel
 
-- Status: proposed (M4, 2026-12-03). Amends ADR 0042 ("The web app": the
+- Status: accepted (M4, 2026-12-03). Amends ADR 0042 ("The web app": the
   cores no longer stay in turns with `gpu=webgl`). Builds on ADR 0037, 0047.
 
 ## Context
@@ -82,4 +82,23 @@ go parallel.
   the home screen.
 
 ## Measurements
-See the progress log (docs/progress/M4.md, 2026-12-03).
+Android's cold boot in headless Chrome on hosted runners (4 threads, WebGL2
+on Chrome's SwiftShader), `gpu=webgl`, `smp-webgl.yml` run 47077270991
+(commit e8ba032), wall time from the page's start to the home screen:
+
+| cores | run 1 | run 2 | guest time to home |
+|---|---|---|---|
+| 1 | 907 s | 937 s | 415 / 403 s |
+| 2, in parallel | 615 s | 584 s | 241 / 247 s |
+
+About 1.5x. Run 47072780510 (commit ba71308, without the probe): 1 core
+847/1078 s, 2 cores 807/691 s. After the home screen, the probe opens
+Settings: 9.5-10.0 s (`am start -W` TotalTime) with 2 cores against
+10.8-13.5 s with 1; 68-73 frames presented in the next 20 s on both, the
+same screen colors (57-58 on the home screen, 8-9 in Settings); no batch
+from another thread (`deferred` 0, `strayReads` 0).
+
+One difference not explained yet: before the home screen the one-core boot
+runs about 7,800 GL batches with 17 GB read back by the guest (about 2.2 MB
+each), the two-core boot 150-750 batches and 2 MB-1.4 GB. After the home
+screen both behave the same.
