@@ -212,6 +212,13 @@ try {
     const c1 = await colors();
     measures.probe = { before: { colors: c0, gl: g0 }, settings: { ms, out }, after: { colors: c1, gl: g1 }, parallel: await ev('window.vetroState.stats?.parallelCores ?? null') };
     log(`probe: home ${c0} colors; Settings in ${ms} ms (${out}); 20 s later ${c1} colors, presents +${(g1?.presents ?? 0) - (g0?.presents ?? 0)}, gl ${JSON.stringify(g1)}, cores in parallel ${measures.probe.parallel}`);
+    // Graphics diagnostics (ADR 0071): the GL error checks, their cost, the kinds found.
+    const e = await ev('window.vetroState.gpu?.errors ?? null');
+    measures.probe.glErrors = e;
+    if (e) {
+      log(`probe: GL errors: ${e.kinds.length} kind(s)${e.kinds.length ? ` (${e.kinds.map((k) => `${k.key} ${k.args.join(' ')} x${k.count}`).join('; ')})` : ''}, ` +
+        `${e.checks} checks in ${e.checkMs.toFixed(0)} ms (${(e.checkMs / Math.max(1, e.checks) * 1000).toFixed(0)} us each), ring ${e.ringMs.toFixed(0)} ms`);
+    }
     await sh('input keyevent KEYCODE_HOME');
   }
   if (settleMs) {

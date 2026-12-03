@@ -45,6 +45,7 @@ import { appLauncher, embedRequest } from '../../web/app/embed.mjs';
 import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelScale } from '../../web/app/wheel.mjs';
 import {
@@ -1756,6 +1757,41 @@ test('prebuilt snapshot: lookup, verified download, retries, resume, damage (ADR
   } finally {
     await srv.close();
   }
+});
+
+test('graphics capture: ring of recent batches, capture file (ADR 0071)', async () => {
+  const batch = (k, blobLen) => [new Uint32Array([(5 << 16) | 2, k]), new Uint8Array(blobLen).fill(k & 0xff), new Uint8Array(k % 3)];
+  // Recorder format: header, words, blob, out.
+  const one = copyBatch(...batch(7, 5));
+  eq(one.length, 12 + 8 + 5 + 1, 'batch bytes');
+  eq([...batchesOf(one)].map((b) => [Array.from(b.words), b.blob.length, b.out.length]), [[[(5 << 16) | 2, 7], 5, 1]], 'batch read back');
+  // The ring keeps the newest batches, in order, across wraps.
+  const ring = new BatchRing(1000);
+  for (let k = 0; k < 200; k++) ring.push(...batch(k, 10 + (k % 40)), k);
+  const snap = ring.snapshot();
+  const ks = [...batchesOf(snap.bytes)].map((b) => b.words[1]);
+  check(ks.length > 5 && ks.length === snap.batches, `ring batches: ${ks.length}`);
+  eq(ks, ks.map((_, i) => 200 - ks.length + i), 'the newest batches, in order');
+  check(snap.bytes.length <= 1000 && ring.held === snap.bytes.length, `held ${ring.held} of 1000`);
+  eq(snap.ms, ks.at(-1) - ks[0], 'time covered');
+  for (const b of batchesOf(snap.bytes)) check(b.blob.every((x) => x === (b.words[1] & 0xff)), 'contents intact');
+  // A batch over a quarter of the ring keeps its words only.
+  ring.push(...batch(999, 600), 999);
+  eq(ring.dropped, 1, 'dropped contents');
+  const last = [...batchesOf(ring.snapshot().bytes)].at(-1);
+  eq([last.words[1], last.blob.length, last.out.length], [999, 0, 0], 'words kept');
+  // The file: header, sections; gzip round trip.
+  const replay = new Uint8Array([...one, ...one]);
+  const file = encodeCapture({ format: 'vetro-gl-capture', device: { renderer: 'x' } }, [{ name: 'replay', bytes: replay, frames: 2 }, { name: 'history', bytes: snap.bytes }]);
+  check(isCapture(file) && !isCapture(replay), 'magic');
+  const d = decodeCapture(await gunzipMaybe(await gzip(file)));
+  eq(d.header.device.renderer, 'x', 'header');
+  eq(d.header.sections.map((x) => [x.name, x.bytes, x.frames ?? null]), [['replay', replay.length, 2], ['history', snap.bytes.length, null]], 'sections');
+  eq(Array.from(d.sections.get('replay')), Array.from(replay), 'replay section');
+  eq(await gunzipMaybe(replay), replay, 'not gzip: as it is');
+  let err = null;
+  try { decodeCapture(file.subarray(0, file.length - 1)); } catch (e) { err = e; }
+  check(/truncated/.test(err?.message), `truncated file: ${err?.message}`);
 });
 
 test('prebuilt snapshot: its JIT hint fetched, checked, kept, never in the way (ADR 0064)', async () => {

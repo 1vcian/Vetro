@@ -467,6 +467,18 @@ export class Machine {
     return { calls: Number(v[0]), batches: Number(v[1]), presents: Number(v[2]), readbackBytes: Number(v[3]), unhandled: Number(v[4]), deferred: Number(v[5] ?? 0n), strayReads: Number(v[6] ?? 0n) };
   }
 
+  /**
+   * The keyframe of a graphics capture (ADR 0071): `Recorder` batches that
+   * rebuild the renderer on a fresh WebGL2 context and set the live state,
+   * or null (no renderer, or contents over `maxBytes`). It reads the
+   * contents back through the executor: call it on the WebGL thread.
+   */
+  glCaptureKeyframe(maxBytes) {
+    if (!this.#x.vetro_gl_capture_keyframe) return null;
+    const n = this.#x.vetro_gl_capture_keyframe(this.#vm, BigInt(maxBytes));
+    return n ? this.#result(n) : null;
+  }
+
   /** New lines of the gfxstream decoder's log (unhandled calls…). */
   glTakeLog() {
     const n = this.#x.vetro_gl_take_log(this.#vm);
