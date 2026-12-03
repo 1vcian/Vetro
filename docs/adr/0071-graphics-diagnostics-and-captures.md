@@ -1,4 +1,4 @@
-# ADR 0070 — Graphics diagnostics: GL errors and captures for bug reports
+# ADR 0071 — Graphics diagnostics: GL errors and captures for bug reports
 
 - Status: accepted (M10, 2026-12-03). Builds on ADR 0037 (the gfxstream op
   stream on WebGL2), 0047 (WebGL by default), 0069 (the GPU on core 0's

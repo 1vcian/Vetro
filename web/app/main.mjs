@@ -780,7 +780,7 @@ async function installApk(bytes, name = 'app.apk') {
   }
 }
 
-// ---- Graphics diagnostics (ADR 0070) ------------------------------------------
+// ---- Graphics diagnostics (ADR 0071) ------------------------------------------
 
 /** Error kinds already announced (once each, a few in the status bar). */
 const glAnnounced = new Set();
@@ -846,7 +846,7 @@ for (const [id, which] of [['gl-capture', 'new'], ['gl-error-capture', 'error']]
 
 window.vetroAndroid = {
   state: () => androidState,
-  /** Graphics capture (ADR 0070): see glCapture; tools pass { save: false, bytes: true }. */
+  /** Graphics capture (ADR 0071): see glCapture; tools pass { save: false, bytes: true }. */
   glCapture,
   glErrors: () => vetroState.gpu?.errors ?? null,
   install: installApk,
@@ -1083,7 +1083,7 @@ async function start() {
     // counters of region calls, chains and exits, without the per-step class
     // profile (ADR 0049: that one costs ~15% of the Worker).
     jitCount: q.get('jitcount') === '1',
-    // Graphics diagnostics (ADR 0070): GL error checks, the ring of recent
+    // Graphics diagnostics (ADR 0071): GL error checks, the ring of recent
     // batches and the capture after the first error; ?gldiag=0 turns them
     // off, ?gldiag=ops checks after every op (slow: for developers).
     glDiag: q.get('gldiag') ?? '1',

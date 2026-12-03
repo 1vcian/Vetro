@@ -10,7 +10,7 @@
 // results that come from here are the readbacks (ReadPixels, ReadTexture,
 // GetBufferSubData, GetQueryResult).
 //
-// Diagnostics (ADR 0070): GLES failures set an error flag instead of
+// Diagnostics (ADR 0071): GLES failures set an error flag instead of
 // throwing. One getError() per batch finds them (the flags stay set until
 // read, so a check every `checkEvery` batches still sees them); a batch that
 // reports one turns on, for the next batches, a check after every op, which
@@ -116,7 +116,7 @@ export class WebGlExecutor {
     this.elementBuffers = new Map();
     this.stats = { batches: 0, ops: 0, frames: 0, errors: 0 };
     this.log = [];
-    /** GL errors (ADR 0070): `checkEvery` 0 turns the checks off; `everyOp` checks after every op. */
+    /** GL errors (ADR 0071): `checkEvery` 0 turns the checks off; `everyOp` checks after every op. */
     this.diag = {
       checkEvery: 1, everyOp: false, checks: 0, checkMs: 0, ringMs: 0, batchErrors: 0, probes: 0, probeLeft: 0, probeAt: -Infinity,
       probeNamed: false, pending: null, kinds: new Map(), contextLost: false, version: 0, errorBatch: null,

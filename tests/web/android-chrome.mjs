@@ -233,7 +233,7 @@ async function wheelScroll(page, cdp) {
 }
 
 /**
- * Graphics diagnostics (ADR 0070) on the live guest: the GL error checks'
+ * Graphics diagnostics (ADR 0071) on the live guest: the GL error checks'
  * cost, then a capture taken while Settings scrolls (an adb swipe), replayed
  * in the page on a fresh WebGL2 context: its last frame must be the one the
  * page showed. The file goes to target/aosp/gl-capture.vglcap.gz (replay it

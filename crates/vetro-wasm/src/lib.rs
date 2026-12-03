@@ -1155,7 +1155,7 @@ pub unsafe extern "C" fn vetro_gl_take_log(vm: *mut Vm) -> usize {
     vm.message.len()
 }
 
-/// The keyframe of a graphics capture (ADR 0070) into the result buffer
+/// The keyframe of a graphics capture (ADR 0071) into the result buffer
 /// (`vetro_result_ptr`): the gfxstream batches, in the `Recorder` format,
 /// that rebuild the renderer's objects with their contents read back now and
 /// then set the state the WebGL context has. Returns its length; 0 without a

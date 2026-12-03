@@ -350,7 +350,7 @@ const devicesOf = (c) => machineDevices(DEV, c);
 /** The WebGL2 executor of the accelerated path (ADR 0037), or null. */
 let glExec = null;
 let glStatsAt = 0;
-/** Graphics diagnostics (ADR 0070): bytes of the ring of recent batches. */
+/** Graphics diagnostics (ADR 0071): bytes of the ring of recent batches. */
 const GL_RING_BYTES = 16 << 20;
 /** Contents a capture's keyframe may read back (asked for, after an error). */
 const GL_KEYFRAME_MAX = 512 << 20;
@@ -369,7 +369,7 @@ function setGlDiag(exec, mode) {
 }
 
 /**
- * A graphics capture (ADR 0070, web/app/gl-capture.mjs): the keyframe, then
+ * A graphics capture (ADR 0071, web/app/gl-capture.mjs): the keyframe, then
  * the next `frames` presents (at most `ms`), the ring's history and the first
  * failing batch, with the device, the errors and `page` (what the page knows:
  * profile, URL). Returns { bytes (gzip), name, info }.

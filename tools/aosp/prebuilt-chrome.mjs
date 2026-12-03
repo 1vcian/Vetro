@@ -193,7 +193,7 @@ try {
     const c1 = await colors();
     measures.probe = { before: { colors: c0, gl: g0 }, settings: { ms, out }, after: { colors: c1, gl: g1 }, parallel: await ev('window.vetroState.stats?.parallelCores ?? null') };
     log(`probe: home ${c0} colors; Settings in ${ms} ms (${out}); 20 s later ${c1} colors, presents +${(g1?.presents ?? 0) - (g0?.presents ?? 0)}, gl ${JSON.stringify(g1)}, cores in parallel ${measures.probe.parallel}`);
-    // Graphics diagnostics (ADR 0070): the GL error checks, their cost, the kinds found.
+    // Graphics diagnostics (ADR 0071): the GL error checks, their cost, the kinds found.
     const e = await ev('window.vetroState.gpu?.errors ?? null');
     measures.probe.glErrors = e;
     if (e) {

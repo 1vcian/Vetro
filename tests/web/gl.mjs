@@ -15,7 +15,7 @@
 // 2. With --recording=FILE (a `vetro boot --gpu=gfxstream --gl-record=FILE`
 //    run), the whole guest session is replayed: no op may fail, the frames
 //    are counted and the last one is written to FILE.png.
-// 3. Graphics diagnostics (ADR 0070): a capture's keyframe taken in the
+// 3. Graphics diagnostics (ADR 0071): a capture's keyframe taken in the
 //    middle of a session, followed by the guest's next batches, replays on a
 //    fresh context to the expected window, also wrapped in the gzip capture
 //    file; a failing op is found by the per-batch check and named with its
@@ -198,7 +198,7 @@ run(async () => {
         const canvas = new OffscreenCanvas(1280, 800);
         let frames = 0, lastFrame = null;
         const exec = new WebGlExecutor(canvas, (b, w, h) => { frames++; lastFrame?.close(); lastFrame = b; });
-        // A recording, or a graphics capture (ADR 0070, .vglcap or .vglcap.gz).
+        // A recording, or a graphics capture (ADR 0071, .vglcap or .vglcap.gz).
         const { gunzipMaybe, decodeCapture, isCapture } = await import('/app/gl-capture.mjs');
         const bytes = await gunzipMaybe(new Uint8Array(await (await fetch('/rec/${name}')).arrayBuffer()));
         const header = isCapture(bytes) ? decodeCapture(bytes).header : null;
@@ -233,7 +233,7 @@ run(async () => {
 });
 
 /**
- * Graphics diagnostics (ADR 0070), on the page of the scene tests: the
+ * Graphics diagnostics (ADR 0071), on the page of the scene tests: the
  * capture keyframe, the capture file, the GL error checks and their cost.
  */
 async function diagnostics(page, out) {

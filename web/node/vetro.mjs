@@ -468,7 +468,7 @@ export class Machine {
   }
 
   /**
-   * The keyframe of a graphics capture (ADR 0070): `Recorder` batches that
+   * The keyframe of a graphics capture (ADR 0071): `Recorder` batches that
    * rebuild the renderer on a fresh WebGL2 context and set the live state,
    * or null (no renderer, or contents over `maxBytes`). It reads the
    * contents back through the executor: call it on the WebGL thread.

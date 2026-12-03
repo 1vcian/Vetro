@@ -116,7 +116,7 @@ Attach the file to the issue. It holds the GPU's contents at that moment
 commands of those frames, the browser's GPU name and limits, the errors
 seen, and the page's address and profile: whatever was on screen can be
 seen in it, so capture a screen without private information. Developers
-replay it with `node tests/web/gl.mjs --recording=FILE` (ADR 0070).
+replay it with `node tests/web/gl.mjs --recording=FILE` (ADR 0071).
 
 To check whether the browser's GPU is the cause, start once with
 `?gpu=swiftshader` in the address (the phone draws in the guest instead;

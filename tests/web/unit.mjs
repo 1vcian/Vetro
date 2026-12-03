@@ -1728,7 +1728,7 @@ test('prebuilt snapshot: lookup, verified download, retries, resume, damage (ADR
   }
 });
 
-test('graphics capture: ring of recent batches, capture file (ADR 0070)', async () => {
+test('graphics capture: ring of recent batches, capture file (ADR 0071)', async () => {
   const batch = (k, blobLen) => [new Uint32Array([(5 << 16) | 2, k]), new Uint8Array(blobLen).fill(k & 0xff), new Uint8Array(k % 3)];
   // Recorder format: header, words, blob, out.
   const one = copyBatch(...batch(7, 5));

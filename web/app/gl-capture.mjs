@@ -1,4 +1,4 @@
-// Graphics captures for bug reports (ADR 0070): the WebGL executor's batches
+// Graphics captures for bug reports (ADR 0071): the WebGL executor's batches
 // (web/app/gl.mjs) kept in a bounded ring, and the capture file.
 //
 // A batch is stored in the format of the native `Recorder`

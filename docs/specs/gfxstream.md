@@ -190,7 +190,7 @@ thread whose context is not the active one sends a call,
 ## In the page (vetro-wasm ABI 15, web/app)
 `DEV.GPU_3D` (64) gives the GPU virgl; `vetro_gl_enable` installs the JS
 executor; `vetro_gl_stats`, `vetro_gl_take_log`; `vetro_gl_capture_keyframe`
-(ADR 0070: a graphics capture's keyframe, `Gfxstream::capture_keyframe`, in
+(ADR 0071: a graphics capture's keyframe, `Gfxstream::capture_keyframe`, in
 the result buffer); `vetro_display_is_3d`,
 `vetro_display_read_3d` (host readback of the scanout for the home-screen
 detector and screenshots: rows from the top). `?gpu=webgl` (Android only):

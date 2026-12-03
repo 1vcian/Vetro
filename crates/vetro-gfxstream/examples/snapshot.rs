@@ -10,7 +10,7 @@
 //!     guest redraws: DIR/snap-b.bin (to replay on a fresh WebGL2 context)
 //!     and DIR/snap-expected.rgba (the window after the redraw).
 //!   cargo run -p vetro-gfxstream --example snapshot -- capture DIR OUTS
-//!     a graphics capture (ADR 0070): the scene again, a capture keyframe
+//!     a graphics capture (ADR 0071): the scene again, a capture keyframe
 //!     taken with OUTS as its readbacks, then the same renderer goes on and
 //!     the guest redraws; DIR/capture.bin is the keyframe followed by the
 //!     redraw's batches, which on a fresh WebGL2 context must give

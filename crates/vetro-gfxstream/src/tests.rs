@@ -740,7 +740,7 @@ fn recorder_ops(rec: &[u8]) -> Vec<(Code, Vec<u32>)> {
     v
 }
 
-/// A graphics capture's keyframe (ADR 0070): the snapshot's rebuild (reset,
+/// A graphics capture's keyframe (ADR 0071): the snapshot's rebuild (reset,
 /// objects, contents read back now), a present of the scanout, then the
 /// live state the decoder had applied (here the scene's program, its
 /// external texture and the window's framebuffer), so the guest's next

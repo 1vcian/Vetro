@@ -573,7 +573,7 @@ impl Gfxstream {
         Ok(())
     }
 
-    /// The keyframe of a graphics capture (ADR 0070): the batches that
+    /// The keyframe of a graphics capture (ADR 0071): the batches that
     /// rebuild every object of the renderer, with the contents read back
     /// now, on a fresh executor, in the `Recorder` format; the last one also
     /// presents scanout 0, so the keyframe alone shows the current screen.
