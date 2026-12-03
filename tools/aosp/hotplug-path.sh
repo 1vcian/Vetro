@@ -16,6 +16,9 @@
 #   4c-par-2on    the 4-core snapshot in parallel, cores 1-3 parked, then 1 back
 #   4c-par-4on    the 4-core snapshot in parallel, cores 1-3 parked, then back
 #   4c-turns-4on  the 4-core snapshot in turns, cores 1-3 parked, then back
+#   hp-1, hp-2, hp-4  the page's own step (`?hotplug=1`): the 4-core machine,
+#                 1 (in turns), 2 or 4 cores brought online by the page after
+#                 adb; the setup only shows the online cores
 #
 # Every variant first stops Settings and presses Home (the snapshots were
 # made in different states), then waits 10 s; the JIT hint is off for all
@@ -45,6 +48,9 @@ case $variant in
   4c-par-2on) cpus=4 extra= setup="$home; $off; $on1; $show" ;;
   4c-par-4on) cpus=4 extra= setup="$home; $off; $on3; $show" ;;
   4c-turns-4on) cpus=4 extra='&cputurns=1' setup="$home; $off; $on3; $show" ;;
+  hp-1) cpus=1 extra='&hotplug=1' setup="$home; $show" ;;
+  hp-2) cpus=2 extra='&hotplug=1' setup="$home; $show" ;;
+  hp-4) cpus=4 extra='&hotplug=1' setup="$home; $show" ;;
   *) echo "unknown variant $variant" >&2; exit 2 ;;
 esac
 url="http://127.0.0.1:8080/app/?os=android&profile=light&gpu=webgl&jithint=0&cpus=$cpus$extra&manifest=$manifest"
