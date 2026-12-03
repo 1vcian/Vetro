@@ -63,6 +63,26 @@ jobs:
       - if: always()
         run: |
           grep -E '^(SMP-BENCH|.*: boot to the prompt|cores 1)' smp.log | sed 's/^/::notice title=smp ${{ matrix.variant }} #${{ matrix.repeat }}::/' || true
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: smp-log-${{ strategy.job-index }}
+          path: smp.log
+          if-no-files-found: ignore
       - if: failure()
         run: |
           [ -s smp.log ] && echo "::error title=smp.log::$(tail -n 40 smp.log | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+
+  # Every job's results in one notice: one API call reads them all.
+  summary:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          pattern: smp-log-*
+          path: logs
+      - run: |
+          for f in logs/*/smp.log; do grep -E '^SMP-BENCH|boot to the prompt|^cores 1' "$f"; done > all.txt || true
+          echo "::notice title=smp summary::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}' all.txt)"
