@@ -29,7 +29,9 @@ const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const limitMs = (plan.minutes ?? 20) * 60_000;
 
-const srv = await serve({ mounts: appMounts(), port: 8080 });
+// In a vm-run.sh job (with-app.sh): the page on the job's port, the phone from the mirror.
+const srv = process.env.VETRO_APP_URL ? null : await serve({ mounts: appMounts(), port: 8080 });
+const base = srv ? `${srv.url}/app/?cpus=1` : `${process.env.VETRO_APP_URL}&cpus=1`;
 const profile = mkdtempSync(join(tmpdir(), 'vetro-rotate-probe-'));
 const { proc, cdp } = await launch(findChrome(), profile, { webgl: true });
 const kill = () => { try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* gone */ } };
@@ -37,7 +39,7 @@ process.on('SIGTERM', () => { kill(); process.exit(124); });
 let code = 0;
 try {
   log(`chrome ${(await cdp.send('Browser.getVersion')).product}`);
-  const { page } = await openPage(cdp, `${srv.url}/app/?${plan.query ?? ''}`);
+  const { page } = await openPage(cdp, `${base}&${plan.query ?? ''}`);
   if (plan.viewport) await cdp.send('Emulation.setDeviceMetricsOverride', { ...plan.viewport, deviceScaleFactor: 1, mobile: false }, page.s);
   const ev = (e) => page.eval(e);
   const sh = async (cmd) => {
@@ -111,6 +113,6 @@ try {
   code = 1;
 } finally {
   await closeChrome(proc, cdp, profile);
-  await srv.close?.();
+  await srv?.close?.();
 }
 process.exit(code);

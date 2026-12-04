@@ -87,11 +87,19 @@ the phone's pixels), so you can give the frame the turned proportions:
 ```js
 addEventListener('message', (e) => {
   if (e.origin !== 'https://1vcian.me' || e.data?.type !== 'vetro:screen') return;
+  const { width, height } = e.data;
+  // The screen's long side 640 pixels, plus the 40-pixel strip under it.
+  const long = 640;
+  const [w, h] = width > height ? [long, Math.round(long * height / width)] : [Math.round(long * width / height), long];
   const frame = document.querySelector('iframe');
-  const width = 360;
-  frame.style.height = `${Math.round(width * e.data.height / e.data.width) + 40}px`;
+  frame.style.width = `${w}px`;
+  frame.style.height = `${h + 40}px`;
 });
 ```
+
+The [live demo](https://1vcian.me/Vetro/live/?rotate=1) does this: with
+`?rotate=1` in its own address it passes the option to the phone, and its
+frame turns with the screen.
 
 ## What visitors get
 

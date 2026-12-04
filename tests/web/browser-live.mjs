@@ -48,6 +48,17 @@ run(async () => {
     const home = await page.waitFor('the home request', () => page.eval("document.getElementById('live').contentWindow.vetroState?.embedRequest?.home ? true : null"), 10_000);
     check(home === true, 'home request');
     console.log('live demo: a request made while the frame loads is kept and delivered after vetro:ready');
+    // The phone turned (ADR 0081): its vetro:screen gives the frame the turned
+    // shape (the long side 640 pixels, plus the 40-pixel strip), and back.
+    const screenBox = (w, h) => page.eval(`new Promise((ok) => {
+      document.getElementById('live').contentWindow.eval("parent.postMessage({ type: 'vetro:screen', width: ${w}, height: ${h}, rotation: 1 }, '*')");
+      setTimeout(() => { const r = document.querySelector('.screen').getBoundingClientRect(); ok([Math.round(r.width), Math.round(r.height)]); }, 600);
+    })`);
+    const turned = await screenBox(960, 540);
+    check(turned[0] === 640 && turned[1] === 400, `the frame turned to landscape: ${turned}`);
+    const upright = await screenBox(540, 960);
+    check(upright[0] === 360 && upright[1] === 680, `the frame back to portrait: ${upright}`);
+    console.log(`live demo: the frame takes the turned screen's shape (${turned}) and back (${upright})`);
     // A phone or tablet is told before the download. An iPad's Safari says
     // "Macintosh" (desktop-class browsing, the default) and has no
     // userAgentData: its touch screen tells it apart from a Mac (none).

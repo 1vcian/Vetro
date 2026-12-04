@@ -58,13 +58,17 @@
 
     main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 56px; align-items: center; padding-top: 40px; padding-bottom: 56px; }
 
-    /* The phone: the embed frame at its natural size (360 x 680) in a bezel. */
+    /* The phone: the embed frame at its natural size (360 x 680) in a bezel.
+       When the phone turns its screen (rotate=1, ADR 0081) it says so
+       (vetro:screen) and the frame takes the turned shape: --sw x --sh, the
+       screen's long side 640 pixels, plus the 40-pixel strip. */
     .phone {
-      position: relative; width: 384px; padding: 12px; border-radius: 40px;
+      position: relative; width: calc(var(--sw, 360px) + 24px); padding: 12px; border-radius: 40px;
+      transition: width .25s ease;
       background: #05080c; border: 1px solid #2a3442;
       box-shadow: 0 0 0 5px #10161f, 0 40px 90px -40px rgba(0, 0, 0, .95), 0 30px 80px -50px rgba(106, 168, 255, .6);
     }
-    .screen { position: relative; width: 360px; height: 680px; border-radius: 28px; overflow: hidden; background: #000; }
+    .screen { position: relative; width: var(--sw, 360px); height: var(--sh, 680px); border-radius: 28px; overflow: hidden; background: #000; transition: width .25s ease, height .25s ease; }
     .screen iframe { display: block; width: 100%; height: 100%; border: 0; }
     .poster {
       position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -99,7 +103,7 @@
     }
     @media (max-width: 420px) {
       .phone { width: 100%; padding: 8px; border-radius: 30px; }
-      .screen { width: 100%; height: auto; aspect-ratio: 360 / 680; border-radius: 22px; }
+      .screen { width: 100%; height: auto; aspect-ratio: var(--sr, 360 / 680); border-radius: 22px; }
       .links .label { display: none; }
     }
   </style>
@@ -172,7 +176,9 @@
     // and Flowit running, at the home screen when no app is chosen, ADR 0052);
     // the snippet is what other sites use (a plain phone without an app).
     const site = new URL('../', location.href);
-    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : '&demo=1'), site).href;
+    // `?rotate=1` on this page is passed to the phone (ADR 0081, a preview).
+    const rotate = new URLSearchParams(location.search).get('rotate') === '1';
+    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : '&demo=1') + (rotate ? '&rotate=1' : ''), site).href;
     const publicUrl = (app) => 'https://1vcian.me/Vetro/app/?embed=1' + (app ? '&app=' + app : '');
     const frame = document.getElementById('live');
     let app = '';
@@ -191,8 +197,24 @@
       pending = null;
     }
     addEventListener('message', (e) => {
-      if (e.source === frame.contentWindow && e.origin === site.origin && e.data?.type === 'vetro:ready') flush();
+      if (e.source !== frame.contentWindow || e.origin !== site.origin) return;
+      if (e.data?.type === 'vetro:ready') flush();
+      if (e.data?.type === 'vetro:screen') turn(e.data);
     });
+    /**
+     * The phone's screen as shown (vetro:screen, docs/user/embedding.md): the
+     * frame takes its shape, the long side 640 pixels, plus the 40-pixel strip.
+     */
+    function turn({ width, height }) {
+      if (!(width > 0 && height > 0)) return;
+      const long = 640;
+      const [sw, sh] = width > height ? [long, Math.round(long * height / width)] : [Math.round(long * width / height), long];
+      const phone = document.querySelector('.phone');
+      phone.style.setProperty('--sw', `${sw}px`);
+      phone.style.setProperty('--sh', `${sh + 40}px`);
+      phone.style.setProperty('--sr', `${sw} / ${sh + 40}`);
+      phone.dataset.screen = width > height ? 'landscape' : 'portrait';
+    }
     frame.addEventListener('load', () => {
       if (frame.src) setTimeout(() => { if (!ready) flush(); }, 1000);
     });
