@@ -162,7 +162,6 @@ run(async () => {
       await sleep(5000);
       L = await layout();
       check(L.turn === '270' && L.screen === 'portrait', `Settings turned: ${JSON.stringify(L)}`);
-      await pressAt(0.3, 0.8, 'turned the other way');
       const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
       const ui = await dump();
       const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
@@ -186,6 +185,9 @@ run(async () => {
       }, 3 * 60_000);
       log(`pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened (${opened})`);
       await shot('rotation-settings-pressed');
+      // And exactly, in this rotation too (after the end-to-end press: a held
+      // press on an entry could open it when released).
+      await pressAt(0.3, 0.8, 'turned the other way');
     } finally {
       await sh('wm user-rotation lock 0; input keyevent KEYCODE_HOME');
     }
