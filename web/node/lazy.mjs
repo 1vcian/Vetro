@@ -353,22 +353,46 @@ export class LazyPhone {
   async #runFetcher() {
     const w = this.fetcher();
     const byPiece = new Map(this.order.map((p) => [p.piece, p]));
-    const drain = (pieces) => {
-      for (const p of pieces) {
-        const bytes = this.store.take(p);
-        if (!bytes) continue;
-        this.m.lazyGive(p, bytes);
-        const at = byPiece.get(p)?.at;
-        if (at !== undefined) this.keep(at, bytes);
-        this.stats.background++;
-        this.stats.backgroundBytes += bytes.length;
+    // Arrived pieces are given in turns of at most DRAIN_MS, so that the guest
+    // runs between them: on a fast line (the build VM, unshaped) giving them
+    // all at once kept the machine's Worker busy for 15 s with the guest at
+    // 0 MIPS. The pool holds the rest meanwhile (the fetcher waits if full).
+    const queue = [];
+    let draining = false;
+    const pump = () => {
+      const end = performance.now() + DRAIN_MS;
+      while (queue.length && performance.now() < end) drainOne(queue.shift());
+      if (queue.length) setTimeout(pump, 0);
+      else {
+        draining = false;
+        if (this.fetcherDone) this.fetcherDone();
       }
+    };
+    const drain = (pieces) => {
+      queue.push(...pieces);
+      if (!draining) {
+        draining = true;
+        setTimeout(pump, 0);
+      }
+    };
+    const drainOne = (p) => {
+      const bytes = this.store.take(p);
+      if (!bytes) return;
+      this.m.lazyGive(p, bytes);
+      const at = byPiece.get(p)?.at;
+      if (at !== undefined) this.keep(at, bytes);
+      this.stats.background++;
+      this.stats.backgroundBytes += bytes.length;
     };
     await new Promise((ok, ko) => {
       w.onmessage = ({ data: msg }) => {
         try {
           if (msg.type === 'arrived') drain(msg.pieces);
-          else if (msg.type === 'done') ok();
+          else if (msg.type === 'done') {
+            // Done once the queue is given too.
+            if (!draining) ok();
+            else this.fetcherDone = ok;
+          }
           else if (msg.type === 'error') ko(new Error(msg.error));
         } catch (e) {
           ko(e);
@@ -379,7 +403,7 @@ export class LazyPhone {
     });
     w.terminate?.();
     // Pieces still in the pool (taken out of order by a fault meanwhile).
-    drain(this.order.map((p) => p.piece));
+    for (const p of this.order) drainOne(p.piece);
   }
 
   async #retry(f) {
@@ -403,6 +427,9 @@ export class LazyPhone {
 // the machine's Worker gives them to the module between slices, and a fault
 // (on the machine's or a core's thread) takes its piece from the pool, or
 // waits for it if it is on its way, before fetching it itself.
+
+/** The longest the machine's Worker gives arrived pieces before letting the guest run. */
+const DRAIN_MS = 8;
 
 /** Piece states in a PieceStore (>= 0: arrived, in that slot). */
 const NONE = -1;
