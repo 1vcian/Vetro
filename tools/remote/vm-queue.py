@@ -9,7 +9,6 @@ tools/remote/vm-run.sh. Python 3.8+, standard library only, Linux only.
     vm-queue.py follow OWNER|ID
     vm-queue.py precheck --owner NAME [--cwd DIR]
     vm-queue.py mirror-start | mirror-stop
-    vm-queue.py sample --secs N [--out FILE]
     vm-queue.py version
 
 Classes:
@@ -854,27 +853,6 @@ def status():
     return 0
 
 
-def sample(secs, out):
-    """CPU and memory of the VM every 5 s (for the slot count and overlap reports): JSON lines."""
-    def cpu():
-        v = list(map(int, open('/proc/stat').readline().split()[1:]))
-        return sum(v), v[3] + v[4]
-    f = open(out, 'a') if out else sys.stdout
-    end = now() + secs
-    prev = cpu()
-    while now() < end:
-        time.sleep(5)
-        cur = cpu()
-        busy = 1 - (cur[1] - prev[1]) / max(1, cur[0] - prev[0])
-        prev = cur
-        mem = {l.split(':')[0]: int(l.split()[1]) for l in open('/proc/meminfo')}
-        f.write(json.dumps({'t': round(now(), 1), 'cpuBusy': round(busy, 3), 'threadsBusy': round(busy * os.cpu_count(), 2),
-                            'load1': float(open('/proc/loadavg').read().split()[0]),
-                            'usedGiB': round((mem['MemTotal'] - mem['MemAvailable']) / 2**20, 2)}) + '\n')
-        f.flush()
-    return 0
-
-
 def main():
     p = argparse.ArgumentParser(prog='vm-queue.py', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='cmd', required=True)
@@ -898,9 +876,6 @@ def main():
     sub.add_parser('mirror-start')
     sub.add_parser('mirror-stop')
     sub.add_parser('mirror-status')
-    sm = sub.add_parser('sample')
-    sm.add_argument('--secs', type=float, required=True)
-    sm.add_argument('--out')
     sub.add_parser('version')
     a = p.parse_args()
     os.makedirs(JOBS, exist_ok=True)
@@ -934,8 +909,6 @@ def main():
     if a.cmd == 'mirror-stop':
         out = subprocess.run(['pkill', '-f', f'mirror-serve.mjs --root {MIRROR_DIR} --port {MIRROR_PORT}'])
         return 0 if out.returncode in (0, 1) else 1
-    if a.cmd == 'sample':
-        return sample(a.secs, a.out)
     if a.cmd == 'version':
         print(VERSION)
         return 0

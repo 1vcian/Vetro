@@ -101,9 +101,10 @@ Job environment:
 
 ## How many functional jobs at once
 
-Measured on this VM (8 threads, 62 GB) with `vm-queue.py sample` and a
-per-process sampler (Chrome + its helpers, Pss), one phone run in headless
-Chrome with WebGL (`live-path.mjs --webgl`):
+Measured on this VM (8 threads, 62 GB) with `tests/remote/vm-sample.py`
+(every 5 s: the VM's CPU and memory, and per run the CPU time and Pss of all
+of its Chrome's processes), phone runs in headless Chrome with WebGL
+(`live-path.mjs --webgl`; `tests/remote/vm-smoke.sh` repeats them):
 
 SLOTS_MEASUREMENT
 
@@ -197,4 +198,5 @@ variants are extra rows of `live-path`'s matrix on the branch's own commit
 ```sh
 python3 tests/remote/test_vm_queue.py -v      # on the VM (Linux): the queue with dummy jobs, its own lock dir
 node tests/remote/mirror-serve.test.mjs       # anywhere: the mirror's server
+tests/remote/vm-smoke.sh                      # from the Mac, VM free: real phones through the queue and the mirror
 ```
