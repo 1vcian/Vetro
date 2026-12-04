@@ -966,6 +966,16 @@ pub unsafe extern "C" fn vetro_speed(vm: *const Vm) -> u32 {
     unsafe { &*vm }.m.speed()
 }
 
+/// The cores guest time is shared by (ADR 0074, proposed): in turns the
+/// cores that are on (PSCI), all of them with the cores in parallel. The
+/// page's automatic speed divides the host's rate by it. Not yet part of the
+/// ABI's version (the loader treats it as optional).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_time_cores(vm: *const Vm) -> u32 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    unsafe { &*vm }.m.time_cores()
+}
+
 /// Changes the guest CPU speed from this instruction on (ABI 19, ADR 0051):
 /// the guest's clock goes on from its value and then needs `speed` times the
 /// instructions per tick. A host input, recorded for replay. 0 if done, 1 if
@@ -1548,6 +1558,16 @@ pub unsafe extern "C" fn vetro_snapshot_config_hash(vm: *mut Vm) -> u64 {
     // SAFETY: `vm` comes from `vetro_machine_new`.
     let vm = unsafe { &mut *vm };
     vm.machine().config_hash()
+}
+
+/// The configuration hash this machine would have with `cpus` cores (ADR
+/// 0074, proposed): the key of a visitor's phone saved with another core
+/// count. Not yet part of the ABI's version (optional in the loader).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_config_hash_cpus(vm: *mut Vm, cpus: u32) -> u64 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    vm.machine().config_hash_for_cpus(cpus)
 }
 
 /// ABI 13 (ADR 0031): how the next snapshots compress RAM and disks: 0 =

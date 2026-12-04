@@ -69,7 +69,7 @@ import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_MACHINE, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -1083,12 +1083,19 @@ export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
 function chosenCpus() {
   const v = form.elements.cpus.value;
   const n = v === 'auto' ? autoCpus() : Number(v) || 1;
-  if (n > 1 && !isolated()) {
+  if (n > 1 && !isolated() && !cpuTurns()) {
     setStatus(`${n} cores need cross-origin isolation (reload with ?cpus=${v}): starting with one`);
     return 1;
   }
   return n;
 }
+
+/**
+ * Measurements only (`?cputurns=1`): a machine of several cores kept in turns
+ * on one thread with the build without threads, as a page without
+ * cross-origin isolation would run it, even where the page is isolated.
+ */
+const cpuTurns = () => q.get('cputurns') === '1';
 
 /** The graphics mode asked for by the address, or the default. */
 function gpuMode() {
@@ -1106,12 +1113,24 @@ async function start() {
   const kernel = android ? null : source('kernelUrl', 'kernelFile');
   if (!kernel && !android) return setStatus('kernel missing');
   const disk = android ? null : source('diskUrl', 'diskFile');
-  const cpus = chosenCpus();
+  const chosen = chosenCpus();
+  // ADR 0074 (proposed; `?hotplug=1` until it is the default): one ready-made
+  // phone for every core count. The Android machine always has ANDROID_CORES
+  // cores; as many as this page runs in parallel are brought online after
+  // adb connects (one where the page is not isolated, embeds included, or
+  // with `cputurns=1`), the others stay parked, and the cores stay in turns
+  // when only one is online.
+  const hotplug = android && q.get('hotplug') === '1';
+  const online = hotplug ? (cpuTurns() ? 1 : Math.min(ANDROID_CORES, chosen)) : chosen;
+  const cpus = hotplug ? ANDROID_CORES : chosen;
   const config = {
     // ADR 0042: the threads build (shared memory) for parallel cores or when
     // asked for (`?threads=1`); it needs cross-origin isolation.
-    wasmUrl: new URL(isolated() && (cpus > 1 || q.get('threads') === '1') ? '../wasm/vetro_wasm_threads.wasm' : '../wasm/vetro_wasm.wasm', location.href).href,
+    wasmUrl: new URL(isolated() && !cpuTurns() && (online > 1 || q.get('threads') === '1') ? '../wasm/vetro_wasm_threads.wasm' : '../wasm/vetro_wasm.wasm', location.href).href,
     cpus,
+    cpuTurns: cpuTurns() || (hotplug && online === 1),
+    hotplug,
+    onlineCores: hotplug ? online : null,
     kernel,
     initrd: source('initrdUrl', 'initrdFile'),
     disks: disk ? [{ ...disk, blockSize: Number(el.blockKiB.value) << 10, readOnly: false }] : [],
@@ -1259,7 +1278,7 @@ async function start() {
         onFrame3d(msg);
         break;
       case 'snapshot-key':
-        vetroState.snapshotKey = { key: msg.key, parts: msg.parts };
+        vetroState.snapshotKey = { key: msg.key, parts: msg.parts ?? vetroState.snapshotKey?.parts, legacy: msg.legacy ?? null };
         break;
       case 'saved-phone':
         // Where this phone is kept in OPFS (the machine key, or the machine

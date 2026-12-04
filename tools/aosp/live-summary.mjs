@@ -2,7 +2,7 @@
 // A compact text summary of a tools/aosp/live-path.mjs run, for CI notices
 // (a notice is the only part of a run that can be read without signing in).
 //
-//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|brief|guest|guestlog]
+//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|brief|path|guest|guestlog]
 //
 // actions: one line per action (press to first frame, to the screen changed,
 // to the awaited outcome, to settled; guest MIPS; guest seconds in wall
@@ -50,6 +50,21 @@ function brief() {
     `busy MIPS ${wall ? num(steps / wall / 1e6) : '-'}; ${modules ?? '-'} modules`);
 }
 
+/**
+ * path: the guest's pace over the path (the five actions and the install):
+ * guest seconds per wall second and guest MIPS (instructions per wall
+ * second), with the setup's output (e.g. the cores online, ADR 0074).
+ */
+function path() {
+  const acts = (r.actions ?? []).filter((a) => !/^(home tap|idle tap)/.test(a.name));
+  const parts = [...acts, ...(r.install ? [{ ...r.install, wallS: r.install.ms / 1000 }] : [])].filter((a) => a.steps != null);
+  const wall = parts.reduce((n, a) => n + a.wallS, 0);
+  const guest = parts.reduce((n, a) => n + a.guestS, 0);
+  const steps = parts.reduce((n, a) => n + a.steps, 0);
+  console.log(`${r.visit}${r.error ? ' ERROR' : ''}: path ${num(wall)} wall s, ${num(guest)} guest s, ${num(guest / wall, 3)} guest s per wall s, ${num(steps / wall / 1e6)} MIPS` +
+    `${r.setup ? `; setup ${ms(r.setup.ms)} at ${ms(r.setup.afterStartMs)}: ${r.setup.out.split('\n').slice(-1)[0]}` : ''}`);
+}
+
 /** Disk wait, HTTP reads and the host's JIT compile time of an action, if known. */
 const costLine = (a) => `${a.diskWaitS ? `, disk wait ${num(a.diskWaitS)}s (${a.httpReads} reads)` : ''}${typeof a.jitCompileS === 'number' ? `, JIT compile ${num(a.jitCompileS)}s` : ''}`;
 
@@ -70,6 +85,8 @@ function jitLines(a) {
 
 if (what === 'brief') {
   brief();
+} else if (what === 'path') {
+  path();
 } else if (what === 'actions') {
   console.log(`url ${r.url}, ${r.visit} visit${r.error ? `, ERROR: ${String(r.error).split('\n')[0]}` : ''}`);
   if (r.setup) console.log(`setup: ${r.setup.cmd}: ${r.setup.out.replace(/\s+/g, ' ').slice(0, 300)}`);

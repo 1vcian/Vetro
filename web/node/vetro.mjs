@@ -655,6 +655,15 @@ export class Machine {
   }
 
   /**
+   * The configuration hash this machine would have with `cpus` cores (ADR
+   * 0074, proposed), or null with a vetro-wasm that cannot say.
+   */
+  snapshotConfigHashFor(cpus) {
+    const f = this.#x.vetro_snapshot_config_hash_cpus;
+    return f ? BigInt.asUintN(64, f(this.#vm, cpus)) : null;
+  }
+
+  /**
    * Snapshot of the whole machine, copied out of the module's memory
    * (Uint8Array). Read the console first: the output not yet read by JS
    * is not included.
@@ -1308,6 +1317,15 @@ export class Machine {
    */
   get speed() {
     return this.#x.vetro_speed(this.#vm) >>> 0;
+  }
+
+  /**
+   * The cores guest time is shared by (ADR 0074, proposed): in turns the
+   * cores that are on, so a core parked with CPU hotplug does not count;
+   * null with a vetro-wasm that does not say.
+   */
+  get timeCores() {
+    return this.#x.vetro_time_cores ? this.#x.vetro_time_cores(this.#vm) >>> 0 : null;
   }
 
   /**

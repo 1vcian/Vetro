@@ -173,8 +173,15 @@ pub struct Machine {
     /// The other cores and their round robin, with more than one core
     /// (ADR 0042); `cpu`, `interp` and `wfi_pending` are the running core's.
     smp: Option<Box<smp::Smp>>,
-    /// Cores (`cfg.cpus`): the counter advances once every `ncpu` steps.
+    /// Cores (`cfg.cpus`).
     ncpu: u64,
+    /// The cores guest time is shared by: the counter advances once every
+    /// `tcores * speed` steps of the clock. In turns, the cores that are on
+    /// (PSCI), so a core parked with CPU_OFF (Linux CPU hotplug) costs no
+    /// guest time: with one core on of four, guest time runs as on a one-core
+    /// machine (ADR 0074, proposed). `ncpu` with the cores in parallel, which
+    /// share the clock by the cores that run (`parallel::share`).
+    tcores: u64,
     /// Guest CPU speed (ADR 0051): instructions per core in a nominal one
     /// (10 ns of guest time), 1 by default. The counter advances once every
     /// `ncpu * speed` steps of the clock.
@@ -189,6 +196,13 @@ pub struct Machine {
     /// With the cores in parallel: core 0's state (`cpu`, `mmu`, `jit`
     /// are then unused).
     par: Option<Box<parallel::ParCore>>,
+    /// The JIT's hot region starts across the switches between turns and
+    /// parallel (ADR 0063, 0074): a switch changes the JIT's mode, which
+    /// forgets every block, so the starts compiled before it are kept here
+    /// for [`Machine::jit_hot_starts`] and seeded again after it, with the
+    /// ones seeded at the restore (`hot_seed`). Host-side knowledge only.
+    hot_carry: Vec<(u64, u8)>,
+    hot_seed: Vec<(u64, u8)>,
 }
 
 /// How [`Machine::run_cpu`] ends a stretch of one core.
@@ -272,6 +286,14 @@ impl GuestClock {
     pub fn set_speed(&mut self, steps: u64, speed: u64) {
         let nominal = self.nominal(steps);
         self.speed = speed;
+        self.bias = (i128::from(nominal) * i128::from(self.rate()) - i128::from(steps)) as i64;
+    }
+
+    /// The cores guest time is shared by change at instruction count
+    /// `steps` (ADR 0074, proposed), as [`GuestClock::set_speed`].
+    pub fn set_cores(&mut self, steps: u64, cores: u64) {
+        let nominal = self.nominal(steps);
+        self.cores = cores.max(1);
         self.bias = (i128::from(nominal) * i128::from(self.rate()) - i128::from(steps)) as i64;
     }
 }
@@ -365,10 +387,14 @@ impl Machine {
             perf: Perf::default(),
             smp: (cfg.cpus > 1).then(|| Box::new(smp::Smp::new(cfg.cpus as usize))),
             ncpu: u64::from(cfg.cpus),
+            // Only core 0 is on at first.
+            tcores: 1,
             speed: 1,
             bias: 0,
             waits: Vec::new(),
             par: None,
+            hot_carry: Vec::new(),
+            hot_seed: Vec::new(),
         }
     }
 
@@ -413,7 +439,29 @@ impl Machine {
     /// Clock steps per nominal step (10 ns of guest time): one per core and
     /// per unit of speed.
     pub(crate) fn rate(&self) -> u64 {
-        self.ncpu * self.speed
+        self.tcores * self.speed
+    }
+
+    /// The cores that are on (PSCI), at least one.
+    fn cores_on(&self) -> u64 {
+        self.smp.as_ref().map_or(1, |s| s.vcpus.iter().filter(|v| v.on).count().max(1) as u64)
+    }
+
+    /// Shares guest time among `k` cores from this instruction on (ADR
+    /// 0074, proposed): like a change of speed, the counter goes on from
+    /// where it was, and from here a nominal step is `k * speed` steps.
+    pub(crate) fn set_time_cores(&mut self, k: u64) {
+        if k == self.tcores {
+            return;
+        }
+        let mut c = self.guest_clock();
+        c.set_cores(self.steps, k);
+        (self.tcores, self.bias) = (c.cores, c.bias);
+    }
+
+    /// The cores guest time is shared by now (see `tcores`).
+    pub fn time_cores(&self) -> u32 {
+        self.tcores as u32
     }
 
     /// The instruction count at clock value `clock` (the inverse of
@@ -435,7 +483,7 @@ impl Machine {
 
     /// How this machine's instructions become guest time now (ADR 0051).
     pub fn guest_clock(&self) -> GuestClock {
-        GuestClock { cores: self.ncpu, speed: self.speed, bias: self.bias }
+        GuestClock { cores: self.tcores, speed: self.speed, bias: self.bias }
     }
 
     /// Guest CPU speed (ADR 0051): how many instructions per core make 10 ns
@@ -472,6 +520,8 @@ impl Machine {
         }
         self.jit = jit;
         self.interp = Next::Jit;
+        self.hot_carry.clear();
+        self.hot_seed.clear();
     }
 
     // ---- Introspection (ADR 0027) ------------------------------------------
@@ -543,7 +593,27 @@ impl Machine {
     /// The starts of the regions the JIT has compiled (ADR 0063); empty
     /// without the JIT. Host-side knowledge only: not part of the state.
     pub fn jit_hot_starts(&self) -> Vec<(u64, u8)> {
-        self.jit.as_ref().map(|j| j.hot_starts()).unwrap_or_default()
+        let Some(j) = self.jit.as_ref() else { return Vec::new() };
+        let mut keys = j.hot_starts();
+        keys.extend_from_slice(&self.hot_carry);
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    }
+
+    /// Before a change of the JIT's mode (turns and parallel, ADR 0042),
+    /// which forgets every block: the starts it compiled, kept for the hint.
+    pub(crate) fn keep_hot(&mut self, jit: &dyn SysJitDyn) {
+        self.hot_carry.extend(jit.hot_starts());
+        self.hot_carry.sort_unstable();
+        self.hot_carry.dedup();
+    }
+
+    /// After the change: what was hot is hot again (compiled at its next
+    /// entry, as with the hint of ADR 0063), not after the threshold.
+    pub(crate) fn reseed_hot(&self, jit: &mut dyn SysJitDyn) {
+        jit.seed_hot(&self.hot_carry);
+        jit.seed_hot(&self.hot_seed);
     }
 
     /// Makes these region starts hot at once (ADR 0063): they are compiled
@@ -553,6 +623,7 @@ impl Machine {
     pub fn jit_seed_hot(&mut self, keys: &[(u64, u8)]) {
         if let Some(j) = self.jit.as_mut() {
             j.seed_hot(keys);
+            self.hot_seed = keys.to_vec();
         }
     }
 
@@ -777,6 +848,7 @@ impl Machine {
             self.board.borrow_mut().virt.set_current_cpu(0);
             self.wfi_pending = false;
             self.interp = Next::Jit;
+            self.set_time_cores(1);
         }
         self.cpu.reset_system(SysConfig::default());
         self.cpu.pc = e.pc;
@@ -954,6 +1026,8 @@ impl Machine {
                     let s = self.smp.as_mut().expect("several cores");
                     s.vcpus[s.cur].on = false;
                     self.end_turn();
+                    let k = self.cores_on();
+                    self.set_time_cores(k);
                 }
                 Exit::Stop(other) => return other,
             }
@@ -1010,6 +1084,8 @@ impl Machine {
         v.cpu.x[0] = context;
         v.on = true;
         s.vcpus[i] = v;
+        let k = self.cores_on();
+        self.set_time_cores(k);
         psci::RET_SUCCESS
     }
 

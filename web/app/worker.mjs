@@ -123,11 +123,11 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, coresOnlineCommand, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -249,6 +249,8 @@ let bgSave = null;
  * prebuilt snapshot, ADR 0064), the last one saved.
  */
 const jitHint = { seeded: null, from: null, saved: null };
+/** ADR 0074: the guest cores set online after adb connected ({ wanted, online, ms, afterStartMs }). */
+let coresOnline = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
 let prebuiltHint = null;
 /** Metadata of the last snapshot saved or restored in this session. */
@@ -513,7 +515,7 @@ async function pauseCores() {
  * WebGL context, by core 0 (ADR 0069): the other cores leave it to it.
  */
 async function resumeCores() {
-  if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module) return;
+  if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module || cfg.cpuTurns) return;
   if (m.rrStatus?.().state === 'Recording') return;
   try {
     // The core Workers' script from the app's own folder: inside the scope
@@ -743,7 +745,27 @@ async function start(c) {
         // The phone saved in this browser for this start, else the server's
         // (ADR 0052, amendment of 2026-12-03): the plain phone and an app's or
         // the demo's are kept apart although their machine key is the same.
-        const phone = await findPhone({
+        // One phone for every core count (ADR 0074): a phone this visitor
+        // saved with another core count before is found and restored with
+        // it, rather than downloading the new one.
+        const keyArgs = { machine: c, devices: devicesOf(c), manifest: android.manifest, images: android.images, params: android.params, layout: sources[0] };
+        let legacy = null;
+        if (c.hotplug) {
+          const keys = [];
+          for (const n of LEGACY_CORES) {
+            const lk = n === c.cpus ? null : await androidSnapshotKey(m, { ...keyArgs, cpus: n });
+            if (lk) keys.push({ cpus: n, key: lk.key });
+          }
+          legacy = await findLegacyPhone({ store, key: snapKey, legacy: keys, manifestUrl: android.manifestUrl, base: c.android.prebuiltBase ?? null, app: c.android.app ?? null });
+        }
+        if (legacy) {
+          status(`your phone, saved with ${legacy.cpus} core${legacy.cpus > 1 ? 's' : ''}`);
+          Object.assign(c, { cpus: legacy.cpus, hotplug: false, cpuTurns: false });
+          await build(c, sources);
+          snapKey = legacy.key;
+          post({ type: 'snapshot-key', key: snapKey, legacy: legacy.cpus });
+        }
+        const phone = legacy ?? await findPhone({
           store, key: snapKey, manifestUrl: android.manifestUrl, base: c.android.prebuiltBase ?? null,
           // Without WebGL2 there is no ready-made phone to look for (ADR
           // 0047, amendment of 2026-12-03: published for WebGL2 only, and
@@ -1148,10 +1170,19 @@ function androidTick() {
       // and expiring server sessions must instead use the visitor's time,
       // and the status bar the visitor's time zone (its name only, from
       // Intl; docs/user/privacy.md). In the same shell, the guest tuning
-      // once (ADR 0070). Nothing waits for any of them (adb is ready
-      // meanwhile).
+      // once (ADR 0070), and first (ADR 0074) as many guest cores online as
+      // this page runs in parallel, the others parked: for any phone of the
+      // 4-core machine, whatever its saved state. Nothing waits for any of
+      // them (adb is ready meanwhile).
       const zone = timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
-      adb.shell([clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join('; ')).catch(() => {});
+      const cores = cfg.hotplug ? coresOnlineCommand(cfg.onlineCores ?? 1) : null;
+      const tc = performance.now();
+      adb.shell([cores, clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join('; ')).then((r) => {
+        const online = /online=(\S*)/.exec(r.stdout ?? '')?.[1];
+        if (!cores || online === undefined) return;
+        coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tc), afterStartMs: Math.round(performance.now() - startT0) };
+        status(`guest cores online: ${online}`);
+      }).catch(() => {});
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;
@@ -1658,7 +1689,9 @@ async function loop() {
     if (!cfg.speed && mode === 'live' && !m.parallel && ran >= SPEED_MIN_STEPS && w.runMs >= SPEED_MIN_MS) {
       // Instructions per ms the host ran, against the 100 000 per core that
       // speed 1 allows.
-      const fits = (SPEED_FILL * ran) / w.runMs / (STEPS_PER_MS * (cfg.cpus ?? 1));
+      // Per core that shares guest time: in turns the cores that are on, so
+      // the cores parked with CPU hotplug do not count (ADR 0074).
+      const fits = (SPEED_FILL * ran) / w.runMs / (STEPS_PER_MS * (m.timeCores ?? cfg.cpus ?? 1));
       const target = Math.min(SPEED_MAX, 2 ** Math.max(0, Math.ceil(Math.log2(fits))));
       if (target >= speed) w.lower = 0;
       if (target > speed || (target < speed && ++w.lower >= SPEED_PATIENCE)) {
@@ -1820,6 +1853,10 @@ async function loop() {
         inputs: inputLog.length,
         // Guest cores running in parallel now (ADR 0042), 1 in turns.
         parallelCores: m.parallel ? (cfg.cpus ?? 1) : 1,
+        // The cores guest time is shared by (ADR 0074): in turns the cores on.
+        timeCores: m.timeCores,
+        // ADR 0074: the cores brought online (or parked) after adb connected.
+        coresOnline,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

@@ -819,6 +819,9 @@ impl Machine {
             self.switch_to(0);
         }
         let n = self.ncpu;
+        // In parallel the clock is shared by the cores that run
+        // (`share`), counted against all of them.
+        self.set_time_cores(n);
         let board = self.board.clone();
         let cores = &board.cores;
         let smp = self.smp.as_ref().expect("several cores");
@@ -870,9 +873,14 @@ impl Machine {
             rate,
         );
         core0.interp = self.interp;
-        core0.jit = self.jit.take().map(|mut j| {
+        let jit = self.jit.take();
+        if let Some(j) = jit.as_deref() {
+            self.keep_hot(j);
+        }
+        core0.jit = jit.map(|mut j| {
             j.set_yields(false);
             j.set_parallel(true);
+            self.reseed_hot(&mut *j);
             j.set_share(Some(share.clone()));
             j.set_abort(cores.slots[0].abort.clone());
             cores.slots[0].limit.store(j.limit_addr(), Ordering::SeqCst);
@@ -916,10 +924,18 @@ impl Machine {
         self.mmu.tlb_mut().flush_all();
         self.interp = Next::Jit;
         self.wfi_pending = core0.wfi_pending;
+        if let Some(j) = core0.jit.as_deref() {
+            self.keep_hot(j);
+        }
         self.jit = core0.jit.map(|mut j| {
             j.set_share(None);
             j.set_parallel(false);
             j.set_yields(true);
+            // Its abort flag was core 0's slot's, which `request_stop` left
+            // raised: in turns every JIT run would end at once (the cores ran
+            // interpreted after their first parallel stretch).
+            j.set_abort(Arc::new(core::sync::atomic::AtomicBool::new(false)));
+            self.reseed_hot(&mut *j);
             j
         });
         cores.slots[0].limit.store(0, Ordering::SeqCst);
@@ -954,6 +970,9 @@ impl Machine {
         }
         smp.cur = 0;
         smp.turn_end = self.steps.saturating_add(smp::QUANTUM);
+        // In turns guest time is shared by the cores that are on (ADR 0074).
+        let k = self.cores_on();
+        self.set_time_cores(k);
         cores.parallel.store(false, Ordering::SeqCst);
         cores.stop.store(false, Ordering::SeqCst);
         board.ram().set_consumers(1);
@@ -1055,7 +1074,7 @@ impl Machine {
 
 #[cfg(test)]
 mod tests {
-    use super::super::smp::tests_support::{machine, to_power_off, word};
+    use super::super::smp::tests_support::{HOTPLUG, PACE, machine, to_power_off, with_code, word};
     use super::*;
 
     /// Runs `m` with its cores in parallel on threads (interpreter) up to the
@@ -1592,5 +1611,51 @@ mod tests {
         assert_eq!(m.lost_core(), None);
         m.request_stop();
         m.stop_parallel(others);
+    }
+
+    /// The two rules for guest time meet without a jump (ADR 0074, and the
+    /// review's time share of ADR 0042): in turns the counter is that of
+    /// the cores that are on (one here, of four), in parallel that of all
+    /// four with each running core's steps scaled by `cores / running`. The
+    /// switch re-bases the clock both ways: the counter neither jumps nor
+    /// goes back, and back in turns it is shared by the one core on again.
+    #[test]
+    fn turns_and_parallel_time_rules_meet_without_a_jump() {
+        let mut m = with_code(4, &PACE);
+        assert_eq!(m.run(50_001), Stop::Budget);
+        assert_eq!(m.time_cores(), 1);
+        let before = m.now();
+        let cores = m.start_parallel().expect("parallel");
+        assert_eq!(m.time_cores(), 4, "in parallel: all the cores");
+        assert_eq!(counter(m.clock() / m.rate()), before, "no jump into parallel");
+        m.request_stop();
+        m.stop_parallel(cores);
+        assert_eq!(m.time_cores(), 1, "back in turns: the cores that are on");
+        assert_eq!(m.now(), before, "no jump back");
+        let t0 = m.now();
+        assert_eq!(m.run(8_000), Stop::Budget);
+        assert_eq!(m.now() - t0, 5_000, "one core on: 8 instructions are 5 ticks, as on a one-core machine");
+    }
+
+    /// CPU hotplug with the cores in parallel (ADR 0074, proposed): core 1
+    /// powers itself off, core 0 times a loop meanwhile and starts it again.
+    /// The parked core costs no guest time (the loop takes the one-core
+    /// time, give or take core 1's few instructions), CPU_ON works again
+    /// after CPU_OFF, and back in turns guest time is shared by the cores
+    /// that are on.
+    #[test]
+    fn cpu_off_then_on_in_parallel() {
+        let mut one = with_code(1, &PACE);
+        to_power_off(&mut one, 1 << 20);
+        let ticks = word(&one, 0x900);
+        for _ in 0..10 {
+            let mut m = with_code(2, &HOTPLUG);
+            assert_eq!(run_parallel(&mut m), Stop::PowerOff);
+            assert_eq!(word(&m, 0x910) as i64, 0, "CPU_ON: SUCCESS");
+            assert_eq!(word(&m, 0x918) as i64, 0, "CPU_ON again after CPU_OFF: SUCCESS");
+            let t = word(&m, 0x900);
+            assert!(t.abs_diff(ticks) < ticks / 50, "{t} ticks against {ticks} with one core");
+            assert_eq!(u64::from(m.time_cores()), (0..2).filter(|&i| m.cpu_on(i)).count().max(1) as u64);
+        }
     }
 }
