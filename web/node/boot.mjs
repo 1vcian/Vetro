@@ -9,6 +9,7 @@
 //   node web/node/boot.mjs [--wasm FILE] [--kernel DIR] [--expect-steps N]
 //                          [--jit [--jit-threshold N] [--jit-batch N]]
 //                          [--jit-hot-out FILE] [--jit-hot-in FILE]
+//                          [--jit-aot-out FILE] [--jit-aot-in FILE]
 //                          [--speed N]
 //                          [--cpus N]
 //
@@ -18,6 +19,9 @@
 // --jit-hot-out writes the JIT's hot region starts at the end (ADR 0063);
 // --jit-hot-in seeds them before the first instruction: still the same
 // instructions and log, only which tier runs them changes.
+// --jit-aot-out writes a precompiled module of the regions compiled at the
+// end (ADR 0077); --jit-aot-in takes regions from one instead of compiling
+// them: still the same instructions and log.
 // --cpus N boots N guest cores (ADR 0042, deterministic turns): the log goes
 // to node-boot-smpN[-jit].log. With --parallel (threads build) cores 1..N
 // run in Workers of their own: not deterministic (no --expect-steps check),
@@ -77,6 +81,14 @@ async function main() {
   if (jit) m.setJit(jitThreshold, jitBatch);
   // ADR 0063: region starts hot from the first instruction.
   if (jit && opt('--jit-hot-in', null)) m.jitSeed(readFileSync(opt('--jit-hot-in')));
+  // ADR 0077: regions taken from a precompiled module.
+  if (jit && opt('--jit-aot-in', null)) {
+    const ta = performance.now();
+    const mod = await WebAssembly.compile(readFileSync(opt('--jit-aot-in')));
+    const n = m.jitAot(mod, engine);
+    if (n <= 0) throw new Fail(`precompiled module refused (${n})`);
+    console.log(`precompiled module: ${n} regions, compiled in ${(performance.now() - ta).toFixed(0)} ms`);
+  }
   // --speed N: the guest CPU speed (ADR 0051), from the first instruction.
   if (speed !== 1 && !m.setSpeed(speed)) throw new Error(`speed ${speed} refused`);
   if (parallel) await m.startParallel({ jit: jit ? { threshold: jitThreshold, batch: jitBatch } : null });
@@ -126,6 +138,12 @@ async function main() {
   if (stop !== 'PowerOff') throw new Fail(`poweroff -f did not turn the machine off: ${stop}`);
   const t1 = performance.now();
   if (jit && opt('--jit-hot-out', null)) writeFileSync(opt('--jit-hot-out'), m.jitHot());
+  if (jit && opt('--jit-aot-out', null)) {
+    const ta = performance.now();
+    const bytes = m.jitAotBuild([cpus > 1 ? (parallel ? 'parallel' : 'turns') : 'one']);
+    writeFileSync(opt('--jit-aot-out'), bytes);
+    console.log(`precompiled module: ${bytes.length} bytes, built in ${(performance.now() - ta).toFixed(0)} ms`);
+  }
   if (parallel) {
     const reports = await m.stopParallel();
     console.log(`parallel cores: ${JSON.stringify(reports.map((r) => ({ stop: r.stop, executed: r.executed })))}`);

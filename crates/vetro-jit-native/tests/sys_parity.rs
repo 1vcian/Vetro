@@ -304,6 +304,8 @@ std::thread_local! {
     static SHARED: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
     /// The step limit of the next runs (longer programs than the random ones).
     static LIMIT: core::cell::Cell<u64> = const { core::cell::Cell::new(STEP_LIMIT) };
+    /// The regions of a precompiled module for the next runs' JITs (ADR 0077).
+    static AOT: core::cell::RefCell<Option<std::sync::Arc<vetro_jit::AotIndex>>> = const { core::cell::RefCell::new(None) };
 }
 
 impl CpuEnv for NoEnv {
@@ -573,6 +575,7 @@ fn run_jit_shared<E: Engine>(
     // execution on one thread (fences, atomic LDAR/STLR, STXR interpreted).
     jit.set_parallel(seed % 3 == 2);
     jit.set_share(share);
+    jit.set_aot(AOT.with_borrow(|a| a.clone()));
     let base = vetro_jit::Engine::memory(jit.engine())[RAM_IN_ENGINE..].as_mut_ptr();
     let mut phys = TestPhys { ram: base, watched: vec![false; RAM_LEN >> 12], dirty: Vec::new() };
     phys.bytes().copy_from_slice(ram);
@@ -779,6 +782,78 @@ fn a_second_core_reuses_the_modules_of_the_first() {
     // The second core compiles only what the first did not publish (self-
     // modified code, regions cut by a write), a small fraction.
     assert!(compiled[1] * 4 < compiled[0], "the second core compiled {compiled:?}");
+}
+
+/// Precompiled hot code (ADR 0077): a JIT given the module built from
+/// another run's compiled regions takes its regions instead of compiling
+/// them and runs the same random programs (self-modifying code, faults, TLB
+/// maintenance) exactly as the interpreter. A module built for other
+/// settings (the other `parallel`) is never taken, and the module of the
+/// previous seed's program (other instructions at the same addresses) does
+/// not change what runs either. Red without the lookup (nothing taken) or
+/// if a region were taken on its key alone, without its words (the other
+/// program's code would run).
+#[test]
+fn a_precompiled_module_is_taken_and_changes_nothing() {
+    let (mut taken, mut compiled, mut other_taken) = (0, [0u64; 2], 0);
+    // The last module made with each (yields, parallel), by seed % 6.
+    let mut previous: std::collections::HashMap<u64, (Vec<u8>, std::sync::Arc<vetro_jit::AotIndex>, u64)> =
+        Default::default();
+    for seed in 0..60u64 {
+        let (cpu, ram) = setup(seed);
+        DIV.set(1);
+        let want = run_interp(cpu.clone(), ram.clone());
+        SHARED.set(Some(true));
+        // Without names: a module is made without them, and a JIT that names
+        // its regions has other settings (nothing would be taken).
+        CFG.set(Some(((seed % 3) as u32, 1 + (seed / 3 % 4) as usize, false)));
+        let (a, sa, _, first) =
+            run_jit_shared(NativeEngine::new(), cpu.clone(), &ram, seed, &[], false, None);
+        assert_eq!(a, want, "seed {seed}: the run that compiled");
+        let (yields, parallel) = (seed % 2 == 1, seed % 3 == 2);
+        for (variant, mine) in [((yields, parallel), true), ((yields, !parallel), false)] {
+            let wasm = first.aot_build(&[variant]);
+            if wasm.is_empty() {
+                continue;
+            }
+            let manifest = vetro_jit::aot::custom_section(&wasm, vetro_jit::aot::SECTION).expect("manifest");
+            let ix = std::sync::Arc::new(vetro_jit::AotIndex::parse(manifest).expect("this translator's"));
+            let mut e = NativeEngine::new();
+            e.set_aot(&wasm).expect("valid module");
+            AOT.set(Some(ix.clone()));
+            let (b, sb, _, _) = run_jit_shared(e, cpu.clone(), &ram, seed, &[], false, None);
+            AOT.set(None);
+            assert_eq!(b, want, "seed {seed}: with the precompiled module ({variant:?})");
+            assert_eq!(sb.adopted, sb.aot_regions, "seed {seed}");
+            // The previous program's module (same settings when the seeds
+            // agree on them): its regions at the same addresses have other
+            // words.
+            if mine && let Some((w, ix, s)) = previous.get(&(seed % 6)) {
+                let mut e = NativeEngine::new();
+                e.set_aot(w).expect("valid module");
+                AOT.set(Some(ix.clone()));
+                let (c, _, _, _) = run_jit_shared(e, cpu.clone(), &ram, seed, &[], false, None);
+                AOT.set(None);
+                assert_eq!(c, want, "seed {seed}: with the module of seed {s}");
+            }
+            if mine {
+                previous.insert(seed % 6, (wasm.clone(), ix, seed));
+            }
+            if mine {
+                taken += sb.aot_regions;
+                compiled[0] += sa.modules;
+                compiled[1] += sb.modules;
+            } else {
+                other_taken += sb.aot_regions;
+            }
+        }
+    }
+    SHARED.set(None);
+    CFG.set(None);
+    eprintln!("modules compiled: {compiled:?}; regions taken {taken}");
+    assert_eq!(other_taken, 0, "regions of other settings were taken");
+    assert!(compiled[0] > 100 && taken > 100, "test too weak: {compiled:?}, {taken} taken");
+    assert!(compiled[1] * 4 < compiled[0], "with the module the JIT still compiled {compiled:?}");
 }
 
 /// Unaligned-access TLB (ADR 0024): a Normal page filled by

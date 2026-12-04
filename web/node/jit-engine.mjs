@@ -22,7 +22,13 @@
 //   others (a WebAssembly.Module is shared between Workers, its code with
 //   it), which instantiate it instead of compiling the same regions again.
 //
-// vetro-wasm calls it through the imports `vetro_jit.compile/entry/place/drop/reset/shared/share/adopt`
+// - setAot(module) / aot(first, count): precompiled hot code (ADR 0077),
+//   one module of regions compiled in an earlier run: instantiated once
+//   (per table), each part of `count` regions handed to vetro-wasm as a
+//   module of its own, without compiling anything. Posted to the other
+//   cores' engines like a shared module.
+//
+// vetro-wasm calls it through the imports `vetro_jit.compile/entry/place/drop/reset/shared/share/adopt/aot`
 // (crates/vetro-wasm/src/jit.rs). No dependencies: only the
 // WebAssembly API, the same in Node and in the browser.
 
@@ -61,7 +67,11 @@ export class JitEngine {
    * `stray`: drops of modules this engine does not have (after a `reset`,
    * or a JIT of another thread dropped here, which must not happen: ADR 0042).
    */
-  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0, stray: 0, shared: 0, received: 0, adopted: 0 };
+  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0, stray: 0, shared: 0, received: 0, adopted: 0, aotParts: 0, aotMs: 0 };
+
+  /** The precompiled module (ADR 0077): { module, regions, bytes }, and its instance's exports (per table). */
+  #aot = null;
+  #aotExports = null;
 
   /** The other cores' engines (ADR 0068): MessagePorts. */
   #peers = [];
@@ -173,7 +183,8 @@ export class JitEngine {
   connect(port) {
     port.onmessage = (e) => {
       const d = e.data;
-      if (d.forget !== undefined) this.#received.delete(d.forget);
+      if (d.aot !== undefined) this.setAot(d.aot?.module ?? null, d.aot?.regions, d.aot?.bytes, false);
+      else if (d.forget !== undefined) this.#received.delete(d.forget);
       else {
         this.#received.set(d.gid, { module: d.module, bytes: d.bytes });
         this.stats.received++;
@@ -182,6 +193,50 @@ export class JitEngine {
     // Node: a port must not keep the process (or the Worker) alive.
     port.unref?.();
     this.#peers.push(port);
+    if (this.#aot) port.postMessage({ aot: this.#aot });
+  }
+
+  /**
+   * ADR 0077: the precompiled module (a WebAssembly.Module whose exports
+   * `b<i>` are its `regions` regions, `bytes` its size for the code budget),
+   * or null. vetro-wasm takes its parts with `aot` once it has the regions'
+   * keys (`Machine.jitAot`). Posted to the connected engines (`post`).
+   */
+  setAot(module, regions = 0, bytes = regions * 2048, post = true) {
+    this.#aot = module ? { module, regions, bytes } : null;
+    this.#aotExports = null;
+    if (post) for (const p of this.#peers) p.postMessage({ aot: this.#aot });
+  }
+
+  /**
+   * ADR 0077: regions `first..first + count` of the precompiled module as a
+   * module of this engine (its index), or -1 (none, or over the budget).
+   * The module is instantiated once per table; a part only names its
+   * functions. Counts its share of the module's bytes.
+   */
+  aot(first, count) {
+    const a = this.#aot;
+    if (!a || first + count > a.regions) return -1;
+    const size = Math.ceil((a.bytes * count) / Math.max(1, a.regions));
+    if (this.#since > 0 && this.#since + size > this.#budget) return -1;
+    const t0 = performance.now();
+    if (!this.#aotExports) {
+      const v = this.#vetro;
+      this.#aotExports = new WebAssembly.Instance(a.module, {
+        env: { mem: v.memory, tbl: this.#tbl(), ld: v.vetro_jit_ld, st: v.vetro_jit_st, resolve: v.vetro_jit_resolve },
+        rt: this.#rt,
+      }).exports;
+    }
+    const x = this.#aotExports;
+    const part = {};
+    for (let i = 0; i < count; i++) part[`b${i}`] = x[`b${first + i}`];
+    const id = this.#next++;
+    this.#instances.set(id, part);
+    this.#since += size;
+    this.#live.set(id, { bytes: size, places: [], module: null, gid: null });
+    this.stats.aotParts++;
+    this.stats.aotMs += performance.now() - t0;
+    return id;
   }
 
   /** ADR 0068: closes the connections to the other engines and forgets what they posted. */
@@ -283,6 +338,9 @@ export class JitEngine {
     this.#instances.clear();
     this.#live.clear();
     this.#table = null;
+    // ADR 0077: its instance imports the old table; instantiated again at
+    // the next part.
+    this.#aotExports = null;
     // The entries handed to Rust keep their modules alive (the dispatcher
     // holds the block table, which holds every block): clearing them lets the
     // old code be freed. Rust no longer uses them (new modules have different
@@ -340,6 +398,14 @@ export class JitEngine {
       reset: () => this.reset(),
       shared: () => this.shared(),
       share: (id, gid) => this.share(id, gid >>> 0),
+      aot: (first, count) => {
+        try {
+          return this.aot(first >>> 0, count >>> 0);
+        } catch (e) {
+          console.error(`vetro_jit.aot: ${e}`);
+          return -1;
+        }
+      },
       adopt: (gid, regions) => {
         try {
           return this.adopt(gid >>> 0, regions >>> 0);

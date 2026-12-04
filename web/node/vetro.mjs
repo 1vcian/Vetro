@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 23;
+export const ABI_VERSION = 24;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
 
@@ -1269,7 +1269,9 @@ export class Machine {
       'chains', 'chainCalls', 'exitInPage', 'exitCallOut', 'exitOut', 'exitRet', 'exitBr', 'exitBlr', 'exitLimit',
       'resolveHits', 'lookups', 'lookNew', 'lookCold', 'lookWait', 'lookOne', 'runCold', 'runOne', 'jcEvicts', 'jcCtx', 'mapEntries', 'frontHits',
       'ldEl0', 'stEl0', 'flushedEntries', 'flushedBase', 'tlbScanned',
-      ...['ld', 'st'].flatMap((k) => WHY.map((w) => `${k}${w}`))];
+      ...['ld', 'st'].flatMap((k) => WHY.map((w) => `${k}${w}`)),
+      // ADR 0068 and 0077: shared code and precompiled hot code (ABI 24).
+      'published', 'adoptedModules', 'adopted', 'aotParts', 'aotRegions'];
     const p = x.vetro_alloc(8 * names.length) >>> 0;
     const n = x.vetro_jit_stats(this.#vm, p, names.length);
     const v = new BigUint64Array(x.memory.buffer, p, names.length);
@@ -1286,6 +1288,45 @@ export class Machine {
    */
   jitHot() {
     return this.#result(this.#x.vetro_jit_hot(this.#vm));
+  }
+
+  /**
+   * Precompiled hot code (ADR 0077): the regions of `module` (a
+   * WebAssembly.Module made by `jitAotBuild`) are taken by this machine's
+   * JITs instead of being translated and compiled, when a region has the
+   * same settings, key and instructions. Its regions' keys come from its
+   * custom section; the module itself goes to the JIT engine (and from it
+   * to the parallel cores' engines). Returns the regions taken, or a
+   * negative code: -1 not a precompiled module, -2 made by another
+   * translator (nothing is used), -3 no JIT engine. `null` removes it.
+   * `engine`: the JitEngine `instantiate` returned.
+   */
+  jitAot(module, engine) {
+    const x = this.#x;
+    if (!engine) return -3;
+    if (!module) {
+      x.vetro_jit_aot(this.#vm, 0, 0);
+      engine.setAot(null);
+      return 0;
+    }
+    const sec = WebAssembly.Module.customSections(module, 'vetro-aot');
+    if (sec.length !== 1) return -1;
+    const [p, n] = copyIn(x, new Uint8Array(sec[0]));
+    const r = x.vetro_jit_aot(this.#vm, p, n);
+    if (n) x.vetro_free(p, n);
+    if (r > 0) engine.setAot(module, r);
+    return r;
+  }
+
+  /**
+   * A precompiled module (ADR 0077) of the regions the JIT holds, as bytes
+   * (empty without the JIT): `variants` is a list of 'turns' (several cores
+   * on one thread), 'parallel' and 'one' (one core).
+   */
+  jitAotBuild(variants = ['one']) {
+    const bit = { turns: 1, parallel: 2, one: 4 };
+    const mask = variants.reduce((m, v) => m | (bit[v] ?? 0), 0);
+    return this.#result(this.#x.vetro_jit_aot_build(this.#vm, mask));
   }
 
   /**

@@ -98,6 +98,8 @@ pub struct Core {
     core: ParCore,
     /// The JIT code the cores share (ADR 0068).
     share: Arc<vetro_jit::CodeShare>,
+    /// The precompiled module's regions (ADR 0077), the machine's.
+    aot: Option<Arc<vetro_jit::AotIndex>>,
 }
 
 // SAFETY: a `Core` is moved to its thread before its JIT exists (`set_jit`
@@ -742,6 +744,7 @@ impl Core {
             j.set_yields(false);
             j.set_parallel(true);
             j.set_share(Some(self.share.clone()));
+            j.set_aot(self.aot.clone());
             j.set_abort(slot.abort.clone());
             slot.limit.store(j.limit_addr(), Ordering::SeqCst);
             j
@@ -856,6 +859,7 @@ impl Machine {
             .map(|i| Core {
                 board: board.clone(),
                 share: share.clone(),
+                aot: self.jit_aot.clone(),
                 core: ParCore::new(
                     i,
                     smp.vcpus[i].cpu.clone(),

@@ -69,6 +69,7 @@ use vetro_cpu::sys::{AccessReq, SysBus, TranslationRegs, cntkctl, cpacr, sctlr};
 use vetro_cpu::{Access, Cpu};
 use vetro_mmu::{BusError, Inval, Mmu, MmuBus, PhysMemory, tcr};
 
+use crate::aot::{AotIndex, AotRegion};
 use crate::engine::{Engine, Host, TABLE_SIZE};
 use crate::profile::Profile;
 use crate::share::CodeShare;
@@ -286,6 +287,11 @@ pub struct SysJitStats {
     pub published: u64,
     pub adopted_modules: u64,
     pub adopted: u64,
+    /// Precompiled hot code (ADR 0077): parts of the precompiled module
+    /// instantiated, and regions taken from it instead of compiled (also
+    /// counted in `adopted_modules` and `adopted`).
+    pub aot_parts: u64,
+    pub aot_regions: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -385,6 +391,40 @@ fn flags(sys: SysTarget) -> u8 {
         | (sys.spsel as u8) << 3
         | (sys.fp as u8) << 4
         | (sys.cntk & 3) << 5
+}
+
+/// The [`SysTarget`] of region parameters `fl` ([`flags`]) with the JIT's
+/// `yields` and `parallel` (ADR 0077).
+fn target_of(fl: u8, yields: bool, parallel: bool) -> SysTarget {
+    SysTarget {
+        el: fl & 1,
+        tbi0: fl >> 1 & 1 != 0,
+        tbi1: fl >> 2 & 1 != 0,
+        spsel: fl >> 3 & 1 != 0,
+        fp: fl >> 4 & 1 != 0,
+        cntk: fl >> 5 & 3,
+        yields,
+        parallel,
+    }
+}
+
+/// The region at `pc` discovered from the words of signature `sig` alone
+/// (`translate::discover`'s second result) with target `sys`, and its own
+/// signature; `None` if its first instruction is not translated. A region
+/// is a function of its `pc`, target and signature: when `sys` is the
+/// target `sig` was made with, the region is the one compiled then.
+fn region_from_signature(pc: u64, sys: SysTarget, sig: &[u32]) -> Option<(Region, Vec<u32>)> {
+    let mut words = HashMap::new();
+    let page = pc & !0xfff;
+    let mut i = 0;
+    while i < sig.len() {
+        let (off, n) = ((sig[i] >> 16) as u64, (sig[i] & 0xffff) as usize);
+        for j in 0..n {
+            words.insert(page + off + 4 * j as u64, *sig.get(i + 1 + j)?);
+        }
+        i += 1 + n;
+    }
+    translate::discover(pc, Some(sys), MAX_REGION, |a| words.get(&a).copied())
 }
 
 /// VA[55:30]: the 1 GiB region (the largest block with 4 KiB granules)
@@ -965,9 +1005,18 @@ pub struct SysJit<E: Engine> {
     /// with its own table names table entries of this core).
     share: Option<std::sync::Arc<CodeShare>>,
     /// Modules published by other cores and instantiated here: id → (module,
-    /// first table entry).
+    /// first table entry). Also the parts of the precompiled module taken
+    /// (ADR 0077), under ids from [`AOT_IDS`].
     adopted: HashMap<u32, Adopted<E::Module>>,
+    /// The precompiled module's regions (ADR 0077), when the engine chains
+    /// through the shared table.
+    aot: Option<std::sync::Arc<AotIndex>>,
 }
+
+/// Ids of the parts of the precompiled module in [`SysJit`]'s `adopted` map
+/// (ADR 0077): `AOT_IDS | part`; the ids of published modules
+/// ([`crate::share::next_id`]) stay below.
+const AOT_IDS: u32 = 1 << 31;
 
 /// The guest clock for the regions (ADR 0026): instructions executed
 /// by the machine and CNTVOFF. MRS of CNTPCT/CNTVCT in the regions gives the
@@ -1257,6 +1306,7 @@ impl<E: Engine> SysJit<E> {
             flushed: 0,
             share: None,
             adopted: HashMap::new(),
+            aot: None,
             profile: cfg.profile.then(|| {
                 crate::helper::profile(true);
                 Profile::default()
@@ -1318,6 +1368,53 @@ impl<E: Engine> SysJit<E> {
         self.share = share.filter(|_| self.engine.shared_table());
     }
 
+    /// The regions of the precompiled module the engine holds (ADR 0077),
+    /// or `None`. Ignored unless the engine chains through the shared table
+    /// (the module's regions are made for it). A region about to be
+    /// translated is taken from the module when it has the same settings,
+    /// key and instructions, i.e. the same bytes this JIT would generate;
+    /// otherwise it is compiled as usual.
+    pub fn set_aot(&mut self, aot: Option<std::sync::Arc<AotIndex>>) {
+        self.aot = aot.filter(|_| self.engine.shared_table());
+    }
+
+    /// The settings tag ([`SysJit::share_tag`]) of code made with this JIT's
+    /// memory import, without names, with `yields` and `parallel`.
+    fn tag_for(&self, yields: bool, parallel: bool) -> u64 {
+        let m = self.cfg.memory;
+        (m.min as u64) << 32
+            | (m.shared_max.map_or(0, |x| x as u64 + 1) & 0x1fff_ffff) << 3
+            | (yields as u64) << 1
+            | (parallel as u64) << 2
+    }
+
+    /// A precompiled module (ADR 0077) of the regions this JIT has compiled
+    /// and still holds, translated again for each `(yields, parallel)` of
+    /// `variants`, with this JIT's memory import and without names; empty if
+    /// it holds none. Each region is rebuilt from its key and its signature
+    /// (the words it was compiled from), so the module holds exactly the
+    /// code a JIT with those settings generates for them.
+    pub fn aot_build(&self, variants: &[(bool, bool)]) -> Vec<u8> {
+        let mut keys: Vec<&(Key, Vec<u32>)> = self.cache.compiled.keys().collect();
+        keys.sort();
+        keys.dedup();
+        let mut regions = Vec::new();
+        let mut blocks = Vec::new();
+        for &(yields, parallel) in variants {
+            let tag = self.tag_for(yields, parallel);
+            for ((pc, fl), sig) in keys.iter().map(|k| (&k.0, &k.1)) {
+                let sys = target_of(*fl, yields, parallel);
+                let Some((region, words)) = region_from_signature(*pc, sys, sig) else { continue };
+                regions.push(AotRegion { tag, pc: *pc, flags: *fl, words });
+                blocks.push(region);
+            }
+        }
+        if blocks.is_empty() {
+            return Vec::new();
+        }
+        crate::aot::module(&regions, &blocks, self.cfg.memory)
+    }
+
     /// The JIT's settings that the code of a region depends on besides its
     /// key and instructions (ADR 0068): memory import, names, yields,
     /// parallel.
@@ -1335,35 +1432,75 @@ impl<E: Engine> SysJit<E> {
     /// core offers it, its module did not reach this engine yet, or there is
     /// no free table chunk (the caller compiles it as usual).
     fn adopt(&mut self, key: Key, pa: u64, words: &[u32], block: &Region) -> Option<Entries<E::Module>> {
-        let share = self.share.as_ref()?;
         let per = self.cfg.batch as u32;
-        let f = share.lookup(self.share_tag(), key.0, key.1, words)?;
-        if f.count > per || f.index >= f.count {
+        let tag = self.share_tag();
+        if let Some(f) = self.share.as_ref().and_then(|s| s.lookup(tag, key.0, key.1, words))
+            && f.count <= per
+            && f.index < f.count
+            && let Some(es) =
+                self.take(f.id, f.index, f.count, key, pa, words, block, |e| e.adopt(f.id, f.count))
+        {
+            return Some(es);
+        }
+        // The precompiled module (ADR 0077), in parts of `batch` regions:
+        // part `i / batch` holds region `i`.
+        let i = self.aot.as_ref()?.lookup(tag, key.0, key.1, words)?;
+        let total = self.aot.as_ref()?.count();
+        let part = i / per;
+        if part >= AOT_IDS {
             return None;
         }
-        let have = self.adopted.get(&f.id).and_then(|(w, base)| w.upgrade().map(|m| (m, *base)));
+        let first = part * per;
+        let count = per.min(total - first);
+        let fresh = !self.adopted.get(&(AOT_IDS | part)).is_some_and(|(w, _)| w.strong_count() > 0);
+        let es =
+            self.take(AOT_IDS | part, i - first, count, key, pa, words, block, |e| e.aot_part(first, count))?;
+        if fresh {
+            self.cache.stats.aot_parts += 1;
+        }
+        self.cache.stats.aot_regions += 1;
+        Some(es)
+    }
+
+    /// Region `index` of module `id` (another core's, or a part of the
+    /// precompiled one), instantiated with `get` and placed in a table chunk
+    /// the first time, recorded as if compiled here.
+    #[allow(clippy::too_many_arguments)]
+    fn take(
+        &mut self,
+        id: u32,
+        index: u32,
+        count: u32,
+        key: Key,
+        pa: u64,
+        words: &[u32],
+        block: &Region,
+        get: impl FnOnce(&mut E) -> Option<E::Module>,
+    ) -> Option<Entries<E::Module>> {
+        let per = self.cfg.batch as u32;
+        let have = self.adopted.get(&id).and_then(|(w, base)| w.upgrade().map(|m| (m, *base)));
         let (module, base) = match have {
             Some(x) => x,
             None => {
                 let chunk = self.alloc_chunk()?;
-                let Some(m) = self.engine.adopt(f.id, f.count) else {
+                let Some(m) = get(&mut self.engine) else {
                     self.cache.free_chunks.push(chunk);
                     return None;
                 };
                 let base = chunk * per;
-                self.engine.place(&m, f.count, base);
+                self.engine.place(&m, count, base);
                 let module = Rc::new(Mod { _m: m, used: Cell::new(false), published: None });
                 self.cache.modules.push((Rc::downgrade(&module), chunk));
                 self.cache.stats.adopted_modules += 1;
                 self.cache.since_sweep += 1;
-                self.adopted.insert(f.id, (Rc::downgrade(&module), base));
+                self.adopted.insert(id, (Rc::downgrade(&module), base));
                 if self.cache.since_sweep >= SWEEP_MODULES {
                     self.refresh_marks();
                 }
                 (module, base)
             }
         };
-        let es = entries_of(block, &module, base + f.index);
+        let es = entries_of(block, &module, base + index);
         self.cache.stats.adopted += 1;
         self.cache.compiled.insert((key, words.to_vec()), es.clone());
         self.cache.record_entries(key, pa, &es);
@@ -2060,9 +2197,11 @@ impl<E: Engine> SysJit<E> {
     /// Compiles the waiting blocks into one module.
     fn compile_pending(&mut self) {
         self.cache.pending_hits = 0;
-        if self.share.is_some() {
+        if self.share.is_some() || self.aot.is_some() {
             // Another core may have published some of them meanwhile (ADR
-            // 0068): taken from its module, not compiled again.
+            // 0068): taken from its module, not compiled again. (The
+            // precompiled module, ADR 0077, was asked when they were
+            // queued; asking again is cheap.)
             let pending = std::mem::take(&mut self.cache.pending);
             for p in pending {
                 if self.adopt(p.key, p.pa, &p.words, &p.block).is_none() {
@@ -2350,6 +2489,12 @@ pub trait SysJitDyn {
     fn seed_hot(&mut self, _keys: &[(u64, u8)]) {}
     /// The code shared with the other cores ([`SysJit::set_share`]).
     fn set_share(&mut self, _share: Option<std::sync::Arc<CodeShare>>) {}
+    /// The precompiled module's regions ([`SysJit::set_aot`], ADR 0077).
+    fn set_aot(&mut self, _aot: Option<std::sync::Arc<AotIndex>>) {}
+    /// A precompiled module of the code compiled so far ([`SysJit::aot_build`]).
+    fn aot_build(&self, _variants: &[(bool, bool)]) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 impl<E: Engine> SysJitDyn for SysJit<E> {
@@ -2388,6 +2533,12 @@ impl<E: Engine> SysJitDyn for SysJit<E> {
     }
     fn flush_writes(&mut self) {
         SysJit::flush_writes(self)
+    }
+    fn set_aot(&mut self, aot: Option<std::sync::Arc<AotIndex>>) {
+        SysJit::set_aot(self, aot)
+    }
+    fn aot_build(&self, variants: &[(bool, bool)]) -> Vec<u8> {
+        SysJit::aot_build(self, variants)
     }
     fn set_share(&mut self, share: Option<std::sync::Arc<CodeShare>>) {
         SysJit::set_share(self, share)

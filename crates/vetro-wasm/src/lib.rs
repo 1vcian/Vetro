@@ -104,7 +104,10 @@ use display::WebDisplay;
 /// the cores in parallel, ADR 0068).
 /// 23: `vetro_time_cores` and `vetro_snapshot_config_hash_cpus` (one
 /// ready-made phone for every core count, ADR 0074).
-pub const ABI_VERSION: u32 = 23;
+/// 24: precompiled hot code (ADR 0077): import `vetro_jit.aot`, exports
+/// `vetro_jit_aot` and `vetro_jit_aot_build`; `published`, `adoptedModules`,
+/// `adopted`, `aotParts` and `aotRegions` at the end of `vetro_jit_stats`.
+pub const ABI_VERSION: u32 = 24;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -865,7 +868,8 @@ pub unsafe extern "C" fn vetro_jit_stats(vm: *const Vm, out: *mut u64, cap: usiz
         s.tlb_scanned,
     ];
     // Then the reasons of the host accesses (ADR 0060): loads, stores.
-    let v: Vec<u64> = v.iter().chain(&s.ld_why).chain(&s.st_why).copied().collect();
+    let tail = [s.published, s.adopted_modules, s.adopted, s.aot_parts, s.aot_regions];
+    let v: Vec<u64> = v.iter().chain(&s.ld_why).chain(&s.st_why).chain(&tail).copied().collect();
     let n = v.len().min(cap);
     if n > 0 {
         unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);
@@ -930,6 +934,45 @@ pub unsafe extern "C" fn vetro_jit_seed(vm: *mut Vm, ptr: *const u8, len: usize)
         .map(|c| (u64::from_le_bytes(c[..8].try_into().expect("8 bytes")), c[8]))
         .collect();
     vm.m.jit_seed_hot(&keys);
+}
+
+/// The regions of a precompiled module (ADR 0077): `ptr`/`len` is the
+/// payload of its custom section `vetro-aot` (the module itself is given to
+/// the JS engine, `JitEngine.setAot`); `len` 0 removes them. Returns the
+/// number of regions taken, -1 if the payload is not of this format, -2 if
+/// it was made by another translator (then nothing is used).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_jit_aot(vm: *mut Vm, ptr: *const u8, len: usize) -> i32 {
+    // SAFETY: `vm` comes from `vetro_machine_new`, `ptr` is valid for `len` bytes.
+    let vm = unsafe { &mut *vm };
+    if len == 0 {
+        vm.m.set_jit_aot(None);
+        return 0;
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match vetro_jit::AotIndex::parse(bytes) {
+        Ok(ix) => {
+            let n = ix.count() as i32;
+            vm.m.set_jit_aot(Some(std::sync::Arc::new(ix)));
+            n
+        }
+        Err(vetro_jit::aot::Refused::Format) => -1,
+        Err(vetro_jit::aot::Refused::Translator) => -2,
+    }
+}
+
+/// A precompiled module (ADR 0077) of the regions the JIT holds, in the
+/// result buffer: for each set bit of `variants`, the regions translated
+/// with (bit 0: in turns with yields; bit 1: in parallel; bit 2: one core
+/// in turns without yields). Returns the length; 0 without the JIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_jit_aot_build(vm: *mut Vm, variants: u32) -> usize {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    let all = [(1, (true, false)), (2, (false, true)), (4, (false, false))];
+    let v: Vec<(bool, bool)> = all.iter().filter(|(b, _)| variants & b != 0).map(|(_, v)| *v).collect();
+    let out = vm.m.jit_aot_build(&v);
+    vm.set_result(out)
 }
 
 /// Machine measurement counters (`vetro_machine::Perf`, in field order) in

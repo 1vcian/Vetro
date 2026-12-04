@@ -80,6 +80,13 @@ pub trait Engine {
     fn adopt(&mut self, _id: u32, _regions: u32) -> Option<Self::Module> {
         None
     }
+    /// Regions `first..first + count` of the precompiled module this engine
+    /// was given (ADR 0077), instantiated like a compiled module whose
+    /// region `i` is the precompiled module's region `first + i`; `None`
+    /// (the default) if it has none, or it does not fit the code budget.
+    fn aot_part(&mut self, _first: u32, _count: u32) -> Option<Self::Module> {
+        None
+    }
 }
 
 /// Guest memory accesses on behalf of the blocks (`env.ld`,

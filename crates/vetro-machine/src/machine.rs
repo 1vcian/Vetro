@@ -203,6 +203,11 @@ pub struct Machine {
     /// ones seeded at the restore (`hot_seed`). Host-side knowledge only.
     hot_carry: Vec<(u64, u8)>,
     hot_seed: Vec<(u64, u8)>,
+    /// The regions of a precompiled module (ADR 0077), given to every JIT
+    /// of the machine (core 0's and the parallel cores'). Host-side, like
+    /// the hint: valid for any state (a region is taken only with the
+    /// instructions it was made from).
+    pub(crate) jit_aot: Option<std::sync::Arc<vetro_jit::AotIndex>>,
 }
 
 /// How [`Machine::run_cpu`] ends a stretch of one core.
@@ -395,6 +400,7 @@ impl Machine {
             par: None,
             hot_carry: Vec::new(),
             hot_seed: Vec::new(),
+            jit_aot: None,
         }
     }
 
@@ -517,6 +523,7 @@ impl Machine {
             // Several cores: WFE and YIELD end a turn, so the regions leave them
             // to the interpreter (ADR 0042).
             j.set_yields(self.smp.is_some());
+            j.set_aot(self.jit_aot.clone());
         }
         self.jit = jit;
         self.interp = Next::Jit;
@@ -614,6 +621,26 @@ impl Machine {
     pub(crate) fn reseed_hot(&self, jit: &mut dyn SysJitDyn) {
         jit.seed_hot(&self.hot_carry);
         jit.seed_hot(&self.hot_seed);
+    }
+
+    /// The regions of a precompiled module (ADR 0077) for this machine's
+    /// JITs, now and later (the engines must hold the module itself); `None`
+    /// removes them. Only who compiles changes, never what runs.
+    pub fn set_jit_aot(&mut self, aot: Option<std::sync::Arc<vetro_jit::AotIndex>>) {
+        if let Some(j) = self.jit.as_mut() {
+            j.set_aot(aot.clone());
+        }
+        if let Some(j) = self.par.as_mut().and_then(|p| p.jit.as_mut()) {
+            j.set_aot(aot.clone());
+        }
+        self.jit_aot = aot;
+    }
+
+    /// A precompiled module (ADR 0077) of the regions core 0's JIT holds,
+    /// for each `(yields, parallel)` of `variants`; empty without the JIT.
+    pub fn jit_aot_build(&self, variants: &[(bool, bool)]) -> Vec<u8> {
+        let j = self.jit.as_ref().or_else(|| self.par.as_ref().and_then(|p| p.jit.as_ref()));
+        j.map_or_else(Vec::new, |j| j.aot_build(variants))
     }
 
     /// Makes these region starts hot at once (ADR 0063): they are compiled

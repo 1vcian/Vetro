@@ -119,6 +119,14 @@ impl Engine for JsEngine {
         (m >= 0).then_some(JsModule(m))
     }
 
+    /// ADR 0077: regions `first..first + count` of the precompiled module JS
+    /// holds (`JitEngine.setAot`), if it holds one.
+    fn aot_part(&mut self, first: u32, count: u32) -> Option<JsModule> {
+        // SAFETY: JS import, no memory access.
+        let m = unsafe { js::aot(first, count) };
+        (m >= 0).then_some(JsModule(m))
+    }
+
     fn run(&mut self, m: &JsModule, index: u32, state: u32, host: &mut dyn Host) -> u32 {
         assert!(state as usize + off::SIZE <= SHARED_LEN && state.is_multiple_of(16), "JitState misplaced");
         let base = self.shared.0.as_mut_ptr();
@@ -283,6 +291,10 @@ mod js {
         /// engine (ADR 0068), counting 1/`regions` of its bytes against the
         /// code budget: its index, or < 0 if it has not arrived.
         pub fn adopt(id: u32, regions: u32) -> i32;
+        /// Regions `first..first + count` of the precompiled module (ADR
+        /// 0077) as a module of their own: its index, or < 0 if there is
+        /// none or it does not fit the code budget.
+        pub fn aot(first: u32, count: u32) -> i32;
     }
 
     /// Calls the function at entry `entry` of the function table
@@ -324,6 +336,9 @@ mod js {
         0
     }
     pub unsafe fn adopt(_id: u32, _regions: u32) -> i32 {
+        -1
+    }
+    pub unsafe fn aot(_first: u32, _count: u32) -> i32 {
         -1
     }
 }

@@ -34,6 +34,10 @@ pub struct NativeEngine {
     runtime: Option<wasmtime::Module>,
     /// [`Engine::shared_table`] (ADR 0049): true unless a test turns it off.
     shared_table: bool,
+    /// The precompiled module (ADR 0077) and its instance in this store,
+    /// made at the first [`Engine::aot_part`] after a reset.
+    aot: Option<wasmtime::Module>,
+    aot_instance: Option<(Instance, Vec<TypedFunc<i32, i32>>)>,
 }
 
 /// Compiled and instantiated module: one function per block.
@@ -92,7 +96,16 @@ fn set_detail(memory: Memory, caller: &mut Caller<'_, Ctx>, state: i32, code: u3
 impl NativeEngine {
     pub fn new() -> Self {
         let (store, memory, table, linker) = Self::store(wasmtime_engine());
-        NativeEngine { store, memory, table, linker, runtime: None, shared_table: true }
+        NativeEngine {
+            store,
+            memory,
+            table,
+            linker,
+            runtime: None,
+            shared_table: true,
+            aot: None,
+            aot_instance: None,
+        }
     }
 
     /// New store with its memory and the `env.*` imports.
@@ -195,6 +208,14 @@ impl NativeEngine {
         self.shared_table = on;
     }
 
+    /// The precompiled module (ADR 0077): its parts are taken with
+    /// [`Engine::aot_part`].
+    pub fn set_aot(&mut self, wasm: &[u8]) -> Result<(), String> {
+        self.aot = Some(wasmtime::Module::new(self.store.engine(), wasm).map_err(|e| format!("{e:#}"))?);
+        self.aot_instance = None;
+        Ok(())
+    }
+
     /// Instantiates a compiled module in the store.
     fn instantiate(&mut self, module: wasmtime::Module) -> Result<NativeModule, String> {
         let instance = self.linker.instantiate(&mut self.store, &module).map_err(|e| format!("{e:#}"))?;
@@ -238,6 +259,19 @@ impl Engine for NativeEngine {
     fn adopt(&mut self, id: u32, _regions: u32) -> Option<NativeModule> {
         let module = published().get(&id)?.clone();
         self.instantiate(module).ok()
+    }
+
+    /// One instance of the precompiled module per store; a part is a view
+    /// of its functions.
+    fn aot_part(&mut self, first: u32, count: u32) -> Option<NativeModule> {
+        let module = self.aot.clone()?;
+        if self.aot_instance.is_none() {
+            let m = self.instantiate(module.clone()).ok()?;
+            self.aot_instance = Some((m._instance, m.funcs.clone()));
+        }
+        let (instance, funcs) = self.aot_instance.as_ref()?;
+        let funcs = funcs.get(first as usize..(first + count) as usize)?.to_vec();
+        Some(NativeModule { _instance: *instance, funcs, module, published: Cell::new(None) })
     }
 
     fn run(&mut self, m: &NativeModule, index: u32, state: u32, host: &mut dyn Host) -> u32 {
@@ -297,6 +331,7 @@ impl Engine for NativeEngine {
         self.memory = memory;
         self.table = table;
         self.linker = linker;
+        self.aot_instance = None;
         self.link_runtime().expect("JIT runtime");
     }
 }

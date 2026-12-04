@@ -587,6 +587,53 @@ test('JIT engines of parallel cores share their modules (ADR 0068)', async () =>
   ch2.port2.close();
 });
 
+test('JIT engine: parts of the precompiled module (ADR 0077)', async () => {
+  // (module (func (export "b<k>") (param i32) (result i32) local.get 0 i32.const k+1 i32.add) x3)
+  const body = (k) => [7, 0, 0x20, 0, 0x41, k + 1, 0x6a, 0x0b];
+  const exp = (k) => [2, 0x62, 0x30 + k, 0, k];
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f, 3, 4, 3, 0, 0, 0,
+    7, 16, 3, ...exp(0), ...exp(1), ...exp(2), 10, 25, 3, ...body(0), ...body(1), ...body(2)]);
+  const module = new WebAssembly.Module(bytes);
+  const vetro = { memory: new WebAssembly.Memory({ initial: 1 }), vetro_jit_ld: () => 0n, vetro_jit_st: () => 0, vetro_jit_resolve: () => 0 };
+  const mk = (o = {}) => {
+    const e = new JitEngine({ sharedTable: true, ...o });
+    e.attach(vetro);
+    return e;
+  };
+  const e = mk();
+  eq(e.aot(0, 1), -1, 'no precompiled module yet');
+  // A peer connected before the module is set gets it too.
+  const f = mk();
+  const ch = new MessageChannel();
+  e.connect(ch.port1);
+  f.connect(ch.port2);
+  e.setAot(module, 3, bytes.length);
+  const id = e.aot(1, 2);
+  check(id >= 0, `part taken: ${id}`);
+  eq([e.run(id, 0, 10), e.run(id, 1, 10)], [12, 13], 'part regions are the module regions 1 and 2');
+  eq(e.aot(2, 2), -1, 'beyond the module');
+  eq(e.stats.modules, 0, 'nothing compiled');
+  // A dropped part leaves the budget; a reset makes a new instance (new table).
+  e.place(id, 2, 0);
+  e.drop(id);
+  e.reset();
+  const again = e.aot(0, 3);
+  eq([e.run(again, 0, 1), e.run(again, 2, 1)], [2, 4], 'taken again after a reset');
+  await new Promise((ok) => setTimeout(ok, 20));
+  const g = f.aot(0, 1);
+  check(g >= 0, 'the peer received the module');
+  eq(f.run(g, 0, 5), 6, 'and runs its regions');
+  // Over the code budget: refused (the caller compiles the region).
+  const small = mk({ budget: 8 });
+  small.compile(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]));
+  small.setAot(module, 3, 3000);
+  eq(small.aot(0, 3), -1, 'does not fit the budget');
+  e.setAot(null);
+  eq(e.aot(0, 1), -1, 'removed');
+  e.disconnect();
+  f.disconnect();
+});
+
 test('file manager: viewers', () => {
   const enc = new TextEncoder();
   const bytes = new Uint8Array(40).map((_, i) => (i * 37) & 0xff);
