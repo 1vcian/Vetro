@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_CORES, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_CORES, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -43,7 +43,7 @@ import {
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
-import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from '../../web/app/embed.mjs';
+import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
 import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
@@ -350,6 +350,14 @@ test('persistence: MemFile, snapshot cache, keys', async () => {
   const b = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 2 });
   const c = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 3 });
   eq(a === b && a !== c && a.length === 32, true, 'key stable with respect to order, different for one value');
+});
+
+test('the 4-core phone with auto: one core online for now (the install freeze with several, 2026-12-04)', () => {
+  eq([phoneOnlineCores({ chosen: 4, auto: true }), phoneOnlineCores({ chosen: 2, auto: true })], [1, 1], 'auto: one core');
+  eq([phoneOnlineCores({ chosen: 2 }), phoneOnlineCores({ chosen: 4 }), phoneOnlineCores({ chosen: 8 })], [2, 4, 4], '?cpus=2 and ?cpus=4 as asked');
+  eq(phoneOnlineCores({ chosen: 4, turns: true }), 1, 'cputurns=1: one');
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(main.includes("phoneOnlineCores({ chosen, auto: el.cpus.value === 'auto', turns: cpuTurns() })"), 'the page uses it for the phone');
 });
 
 test('one phone for every core count: cores online, phones saved before (ADR 0074)', async () => {
@@ -985,13 +993,15 @@ test('a URL\'s app not in the catalog: nothing looked up, downloaded or saved un
   check(check1 > 0 && check1 < main.indexOf("worker = new Worker(new URL('./worker.mjs'"), 'checked before the Worker starts');
 });
 
-test('the published JIT hint is asked for only where one is published: one core (web/app/worker.mjs, ADR 0064)', () => {
+test('the published JIT hint is asked for where one is published: the 4-core phone and one core (web/app/worker.mjs, ADR 0064, 0074)', () => {
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   const body = /function wantsPrebuiltHint\(c\) \{([\s\S]*?)\n\}/.exec(w)?.[1];
   check(body, 'wantsPrebuiltHint');
   const wants = new Function('c', body);
   eq([wants({ jitPrebuiltHint: true }), wants({ jitPrebuiltHint: true, cpus: 1 }), wants({ jitPrebuiltHint: true, cpus: 2 }), wants({ jitPrebuiltHint: null, cpus: 1 }), wants({ jitPrebuiltHint: 'https://x/y.jit', cpus: 4 })],
-    [true, true, false, false, true], 'one core: yes; more cores: no; off: no; an explicit URL: yes');
+    [true, true, false, false, true], 'one core: yes; two in parallel (?hotplug=0): no; off: no; an explicit URL: yes');
+  // ADR 0074: the 4-core machine's one phone has its hint, with any number online.
+  eq([1, 2, 4].map((n) => wants({ jitPrebuiltHint: true, cpus: 4, hotplug: true, onlineCores: n })), [true, true, true], 'the 4-core phone: yes, 1, 2 or 4 online');
   check((w.match(/wantsPrebuiltHint\((c|cfg)\)/g) ?? []).length === 4 && !/cfg\.jitHot && cfg\.jitPrebuiltHint\)/.test(w), 'the fetches (whole or lazy, ADR 0078) and the restore ask it');
 });
 
@@ -1251,6 +1261,15 @@ test('the live demo\'s home screen: the demo phone, its apps behind the launcher
   eq(homeAfterRestore({ demo: true, app: null, restored: false }), false, 'a cold boot ends at the launcher anyway');
   eq(homeAfterRestore({ demo: true, app: 'flowit', restored: true }), false, 'an app named: brought forward instead');
   eq(homeAfterRestore({ demo: false, app: null, restored: true }), false, 'a plain phone is resumed as it was left');
+  eq(homeAfterRestore({ demo: true, app: null, restored: true, front: 'launcher' }), false, 'saved at the launcher: no press, nothing changes on screen');
+  eq(homeAfterRestore({ demo: true, app: null, restored: true, front: null }), true, 'an older demo phone (Flowit in front): Home pressed');
+  // The safety once adb answers (live demo, 2026-12-04: Flowit stayed in front).
+  const flowit = '  mCurrentFocus=Window{508a58c u0 com.bytehamster.flowitgame/com.bytehamster.flowitgame.Main}';
+  const launcher = '  mCurrentFocus=Window{1642b2c u0 com.android.launcher3/com.android.launcher3.uioverrides.QuickstepLauncher}';
+  eq([homeAgain({ demoHome: true, focus: flowit }), homeAgain({ demoHome: true, focus: launcher }), homeAgain({ demoHome: false, focus: flowit }), homeAgain({ demoHome: true, focus: '' })],
+    [true, false, false, false], 'Home again only when the demo start is not at the launcher');
+  const mainSrc = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/homeAgain\(\{ demoHome: true, focus: r\.stdout \}\)\) \{\s*vetroState\.homeAgain = true;\s*\$\('nav-home'\)\.click\(\);/.test(mainSrc), 'the page presses Home again after adb');
   // One saved demo phone for Home, Minesweeper and Flowit, in any order.
   const key = 'f'.repeat(32);
   const demoInfo = { format: PREBUILT_FORMAT, version: 1, key, size: 4, sha256: 'd', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } };
@@ -2664,6 +2683,8 @@ test('image release: phones made with cores parked (tools/release, ADR 0074)', (
   eq(q(checkUrl(plan.phones[0], { embed: true }, at)), { manifest: at.manifest, embed: '1', profile: 'light' }, 'light, embedded: profile named');
   eq(q(checkUrl(plan.phones[0], { cpus: 2 }, at)), { manifest: at.manifest, cpus: '2' }, 'light with 2 cores');
   eq(q(checkUrl(plan.phones[1], { embed: true }, at)), { manifest: at.manifest, embed: '1', profile: 'phone-light', demo: '1' }, 'the demo phone, embedded');
+  eq(q(checkUrl(plan.phones[1], { embed: true, app: 'flowit' }, at)), { manifest: at.manifest, embed: '1', profile: 'phone-light', app: 'flowit' }, 'one of its apps, embedded as a site does');
+  eq(q(checkUrl(plan.phones[1], { embed: true, app: 'flowit' }, { ...at, catalog: 'http://127.0.0.1:1/catalog/v1.json' })).catalog, 'http://127.0.0.1:1/catalog/v1.json', 'with the catalog the checker serves');
 });
 
 test('image release: the sources archive is plain, reproducible ustar (tools/release/lib.mjs)', async () => {

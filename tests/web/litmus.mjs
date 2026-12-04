@@ -10,17 +10,39 @@
 // - the exclusive counter: no lost increment (the store-exclusive is an
 //   atomic compare-and-exchange inside the region).
 //
-//   node tests/web/litmus.mjs [--wasm FILE]   (default: the threads build)
+// Plus the harness's own guards: a machine freed and then read (the cause of
+// two six-hour hangs in CI, docs/progress/M4.md 2026-12-04) throws, and a
+// watchdog (watchdog.mjs) fails a stalled run within minutes, saying in which
+// phase and what the core Workers were doing.
+//
+//   node tests/web/litmus.mjs [--wasm FILE] [--repeat N]
+//
+// (default: the threads build; --repeat: the JIT runs of SB, MP and the
+// counter N times over, a bounded stress of start, run, stop, read, free).
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { instantiate, Machine } from '../../web/node/vetro.mjs';
 import { check, Fail, root, run } from './lib.mjs';
+import { watchdog } from './watchdog.mjs';
 
 const R = 0x4000_0000;
 const args = process.argv.slice(2);
 const wasmPath = args.includes('--wasm') ? args[args.indexOf('--wasm') + 1]
   : join(root, 'target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm');
+const repeat = args.includes('--repeat') ? Number(args[args.indexOf('--repeat') + 1]) : 0;
+
+/** Longest a litmus program may run (a few seconds on a 4-thread runner). */
+const RUN_MS = 120_000;
+
+/** The machine of the current phase, for the watchdog's report. */
+let current = null;
+const wd = watchdog({
+  name: 'litmus.mjs',
+  stallMs: 90_000,
+  totalMs: 600_000,
+  describe: () => current?.parallelState() ?? '(no machine)',
+});
 
 // Encodings from tools/a64asm.sh (see litmus.rs for the layout).
 const SB = [
@@ -222,61 +244,141 @@ const ATOM = [
   0x17ffffff, // b 0x94 <park>
 ];
 
+/** `p`, or `late` if it does not settle within `ms` (the timer cleared either way). */
+async function within(p, ms, late) {
+  let timer;
+  try {
+    return await Promise.race([p, new Promise((ok) => (timer = setTimeout(() => ok(late), ms)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const words = (bytes) => Array.from(new BigUint64Array(bytes.buffer, bytes.byteOffset, bytes.length / 8), Number);
 
-/** Runs `code` (N at R+0x800) on two cores in parallel up to the power-off. */
-async function runParallel(x, code, n, jit) {
+/**
+ * Runs `code` (N at R+0x800) on two cores in parallel up to the power-off;
+ * returns the 64-bit words of `reads` ([pa, count] pairs), read before the
+ * machine is freed. (Until 2026-12-04 it returned a reader called after
+ * `free`: on a freed machine `readPhys` waited forever on the board's lock
+ * whose word the allocator had reused, or returned null.)
+ */
+async function runParallel(x, code, n, jit, label, reads) {
   const m = new Machine(x, { ramSize: 1n << 20n, devices: 0, cpus: 2 });
+  current = m;
   try {
     const prog = new Uint8Array(new Uint32Array(code).buffer);
     check(m.loadRaw(R, prog, BigInt(R)), 'program outside RAM');
     check(m.loadRaw(R + 0x800, new Uint8Array(new BigUint64Array([BigInt(n)]).buffer)), 'N outside RAM');
     if (jit) m.setJit(1, 1);
+    wd.phase(`${label}: startParallel`);
     await m.startParallel({ jit: jit ? { threshold: 1, batch: 1 } : null });
+    wd.phase(`${label}: running`);
     let stop;
-    for (let i = 0; ; i++) {
+    const t0 = performance.now();
+    for (;;) {
       stop = m.run(1 << 20);
+      wd.beat();
       if (stop !== 'Budget' && stop !== 'Idle') break;
-      if (i > 200_000) throw new Fail('the program did not finish');
+      if (performance.now() - t0 > RUN_MS) throw new Fail(`${label}: the program did not finish in ${RUN_MS / 1000} s\n${m.parallelState()}`);
     }
+    wd.phase(`${label}: stopParallel`);
     const reports = await m.stopParallel();
     if (process.env.VETRO_LITMUS_DEBUG) console.log(JSON.stringify(m.jitStats()), JSON.stringify(reports.map((r) => r.jit)));
-    check(stop === 'PowerOff', `stop ${stop}`);
-    return (pa, count) => words(m.readPhys(pa, 8 * count));
+    check(stop === 'PowerOff', `${label}: stop ${stop}`);
+    wd.phase(`${label}: reading the results`);
+    return reads.map(([pa, count]) => {
+      const b = m.readPhys(pa, 8 * count);
+      check(b !== null, `${label}: readPhys(0x${pa.toString(16)}) outside RAM`);
+      return words(b);
+    });
   } finally {
+    wd.phase(`${label}: free`);
+    // A failure with the cores still in parallel: their Workers stop before
+    // the machine goes (they run on its memory).
+    if (m.parallel) await m.stopParallel();
     m.free();
   }
+}
+
+/** SB+dmbs: never both loads 0. */
+async function sb(x, N, jit, tag) {
+  const seen = [0, 0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    const [r0, r1] = await runParallel(x, SB, N, jit, `SB+dmbs (${tag}) #${k}`, [[R + 0x4_0000, N], [R + 0x5_0000, N]]);
+    for (let i = 0; i < N; i++) seen[r0[i] * 2 + r1[i]]++;
+  }
+  console.log(`SB+dmbs (${tag}): r0r1 = 00: ${seen[0]}, 01: ${seen[1]}, 10: ${seen[2]}, 11: ${seen[3]}`);
+  check(seen[0] === 0, `SB+dmbs: both loads saw 0 (${tag})`);
+}
+
+/** MP+dmbs, MP+rel+acq: never the flag without the data. */
+async function mp(x, N, jit, tag) {
+  for (const [name, code] of [['MP+dmbs', MP_DMB], ['MP+rel+acq', MP_RELACQ]]) {
+    const seen = [0, 0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      const [flag, data] = await runParallel(x, code, N, jit, `${name} (${tag}) #${k}`, [[R + 0x4_0000, N], [R + 0x5_0000, N]]);
+      for (let i = 0; i < N; i++) seen[flag[i] * 2 + data[i]]++;
+    }
+    console.log(`${name} (${tag}): flag,data = 00: ${seen[0]}, 01: ${seen[1]}, 10: ${seen[2]}, 11: ${seen[3]}`);
+    check(seen[2] === 0, `${name}: the flag without the data (${tag})`);
+  }
+}
+
+/** The exclusive counter: no lost increment. */
+async function counter(x, A, jit, tag) {
+  const [[total]] = await runParallel(x, ATOM, A, jit, `exclusive counter (${tag})`, [[R + 0x6_0000, 1]]);
+  console.log(`exclusive counter (${tag}): ${total} of ${2 * A}`);
+  check(total === 2 * A, `lost increments (${tag}): ${total} of ${2 * A}`);
 }
 
 run(async () => {
   if (!existsSync(wasmPath)) throw new Fail(`${wasmPath} missing: tools/wasm-threads.sh`);
   const { exports: x } = await instantiate(readFileSync(wasmPath));
   const N = 4000;
+  // A freed machine is not read: every use throws (the litmus runs read
+  // their results after `free` until 2026-12-04, which hung CI for hours).
+  {
+    wd.phase('a freed machine');
+    const m = new Machine(x, { ramSize: 1n << 20n, devices: 0, cpus: 2 });
+    m.free();
+    let err = null;
+    try {
+      m.readPhys(R, 8);
+    } catch (e) {
+      err = e;
+    }
+    check(/after free/.test(err?.message), `readPhys on a freed machine: ${err ?? 'no error'}`);
+    m.free();
+    console.log('a freed machine: readPhys throws, a second free does nothing');
+  }
   // A core Worker whose script does not load (in the browser: refused for
   // want of the isolation headers): `startParallel` rejects with the reason
   // instead of waiting forever, the cores are back in turns, and with the
   // right script they go parallel again and run the program to the end.
   {
+    wd.phase('a core Worker that does not load');
     const m = new Machine(x, { ramSize: 1n << 20n, devices: 0, cpus: 2 });
+    current = m;
     try {
       check(m.loadRaw(R, new Uint8Array(new Uint32Array(SB).buffer), BigInt(R)), 'program outside RAM');
       check(m.loadRaw(R + 0x800, new Uint8Array(new BigUint64Array([100n]).buffer)), 'N outside RAM');
       const bad = new URL('./no-such-core-worker.mjs', import.meta.url);
-      const err = await Promise.race([
-        m.startParallel({ workerUrl: bad }).then(() => 'started', (e) => e),
-        new Promise((ok) => setTimeout(() => ok('no answer in 30 s'), 30_000)),
-      ]);
+      const err = await within(m.startParallel({ workerUrl: bad }).then(() => 'started', (e) => e), 30_000, 'no answer in 30 s');
       check(err instanceof Error, `startParallel with a core Worker that does not load: ${err}`);
       check(!m.parallel, 'the cores still parallel after the failed start');
       await m.startParallel();
       let stop;
-      for (let i = 0; (stop = m.run(1 << 20)) === 'Budget' || stop === 'Idle'; i++) {
-        if (i > 200_000) throw new Fail('the program did not finish');
+      const t0 = performance.now();
+      while ((stop = m.run(1 << 20)) === 'Budget' || stop === 'Idle') {
+        wd.beat();
+        if (performance.now() - t0 > RUN_MS) throw new Fail('the program did not finish');
       }
       await m.stopParallel();
       check(stop === 'PowerOff', `stop ${stop} after the failed start`);
       console.log(`a core Worker that does not load: startParallel rejects (${err.message.split('\n')[0].slice(0, 120)}), the cores go parallel again afterwards`);
     } finally {
+      if (m.parallel) await m.stopParallel();
       m.free();
     }
   }
@@ -287,7 +389,9 @@ run(async () => {
   // Red before: `run` went on answering 'Budget' with core 1's slot still on,
   // and `stopParallel` sent the lost core's module drops to core 0's engine.
   {
+    wd.phase('a core Worker that dies after ready');
     const m = new Machine(x, { ramSize: 1n << 20n, devices: 0, cpus: 2 });
+    current = m;
     try {
       check(m.loadRaw(R, new Uint8Array(new Uint32Array(ATOM).buffer), BigInt(R)), 'program outside RAM');
       check(m.loadRaw(R + 0x800, new Uint8Array(new BigUint64Array([1n << 40n]).buffer)), 'N outside RAM');
@@ -304,6 +408,7 @@ run(async () => {
           err = e;
           break;
         }
+        wd.beat();
         await new Promise((ok) => setTimeout(ok, 0));
       }
       check(err instanceof Error && /^core 1 stopped/.test(err.message), `a core Worker that dies: run gave ${err ?? 'no error in 30 s'}`);
@@ -315,42 +420,26 @@ run(async () => {
       }
       check(again === err, 'run goes on after a core Worker died');
       const stray = x.jitEngine.stats.stray;
-      const back = await Promise.race([m.stopParallel().then(() => true), new Promise((ok) => setTimeout(() => ok(false), 30_000))]);
+      const back = await within(m.stopParallel().then(() => true), 30_000, false);
       check(back, 'stopParallel after a core Worker died: no answer in 30 s');
       check(!m.parallel, 'the cores still parallel after stopParallel');
       check(x.jitEngine.stats.stray === stray, `core 0's engine got ${x.jitEngine.stats.stray - stray} drops of the lost core's modules`);
       console.log(`a core Worker that dies after ready: the machine stops (${err.message.split('\n')[0].slice(0, 120)}) after ${(performance.now() - t0).toFixed(0)} ms, the cores are taken back`);
     } finally {
+      if (m.parallel) await m.stopParallel();
       m.free();
     }
   }
   for (const jit of [false, true]) {
     const tag = jit ? 'JIT' : 'interpreter';
-    // SB+dmbs.
-    const seen = [0, 0, 0, 0];
-    for (let k = 0; k < 3; k++) {
-      const read = await runParallel(x, SB, N, jit);
-      const r0 = read(R + 0x4_0000, N);
-      const r1 = read(R + 0x5_0000, N);
-      for (let i = 0; i < N; i++) seen[r0[i] * 2 + r1[i]]++;
-    }
-    console.log(`SB+dmbs (${tag}): r0r1 = 00: ${seen[0]}, 01: ${seen[1]}, 10: ${seen[2]}, 11: ${seen[3]}`);
-    check(seen[0] === 0, `SB+dmbs: both loads saw 0 (${tag})`);
-    for (const [name, code] of [['MP+dmbs', MP_DMB], ['MP+rel+acq', MP_RELACQ]]) {
-      const mp = [0, 0, 0, 0];
-      for (let k = 0; k < 3; k++) {
-        const read = await runParallel(x, code, N, jit);
-        const flag = read(R + 0x4_0000, N);
-        const data = read(R + 0x5_0000, N);
-        for (let i = 0; i < N; i++) mp[flag[i] * 2 + data[i]]++;
-      }
-      console.log(`${name} (${tag}): flag,data = 00: ${mp[0]}, 01: ${mp[1]}, 10: ${mp[2]}, 11: ${mp[3]}`);
-      check(mp[2] === 0, `${name}: the flag without the data (${tag})`);
-    }
+    await sb(x, N, jit, tag);
+    await mp(x, N, jit, tag);
     // The core Worker returns to its event loop while its core runs (V8
     // frees dead JIT code in tasks there): a ping is answered mid-run.
     {
+      wd.phase(`core Worker ping (${tag})`);
       const m = new Machine(x, { ramSize: 1n << 20n, devices: 0, cpus: 2 });
+      current = m;
       try {
         check(m.loadRaw(R, new Uint8Array(new Uint32Array(ATOM).buffer), BigInt(R)), 'program outside RAM');
         check(m.loadRaw(R + 0x800, new Uint8Array(new BigUint64Array([1n << 40n]).buffer)), 'N outside RAM');
@@ -360,21 +449,30 @@ run(async () => {
         // One code budget per process (V8's limits), split between the two engines.
         check(x.jitEngine.budget === Math.floor(total / 2), `core 0's JIT budget ${x.jitEngine.budget} with the cores in parallel (total ${total})`);
         // Core 0 starts core 1 (CPU_ON), then both count for hours.
-        for (let i = 0; i < 20; i++) m.run(1 << 20);
+        for (let i = 0; i < 20; i++) {
+          m.run(1 << 20);
+          wd.beat();
+        }
         const t0 = performance.now();
-        const answered = await Promise.race([m.pingCores().then(() => true), new Promise((ok) => setTimeout(() => ok(false), 10_000))]);
+        const answered = await within(m.pingCores().then(() => true), 10_000, false);
         console.log(`core Worker ping (${tag}): ${answered ? `answered in ${(performance.now() - t0).toFixed(0)} ms` : 'no answer in 10 s'}`);
         check(answered, `the core Worker never returns to its event loop (${tag})`);
         await m.stopParallel();
         check(x.jitEngine.budget === total, `JIT budget ${x.jitEngine.budget} after the cores stopped, expected ${total}`);
       } finally {
+        if (m.parallel) await m.stopParallel();
         m.free();
       }
     }
-    const A = jit ? 2_000_000 : 200_000;
-    const read = await runParallel(x, ATOM, A, jit);
-    const total = read(R + 0x6_0000, 1)[0];
-    console.log(`exclusive counter (${tag}): ${total} of ${2 * A}`);
-    check(total === 2 * A, `lost increments (${tag}): ${total} of ${2 * A}`);
+    await counter(x, jit ? 2_000_000 : 200_000, jit, tag);
   }
+  // A bounded stress of the whole cycle (start, run, stop, read, free) with
+  // the JIT: the cycle that hung CI.
+  for (let r = 1; r <= repeat; r++) {
+    await sb(x, N, true, `JIT, repeat ${r}`);
+    await mp(x, N, true, `JIT, repeat ${r}`);
+    await counter(x, 200_000, true, `JIT, repeat ${r}`);
+  }
+  current = null;
+  wd.stop();
 });

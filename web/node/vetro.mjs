@@ -1439,9 +1439,21 @@ export class Machine {
     return this.#x.vetro_speed_set(this.#vm, speed) === 0;
   }
 
+  /**
+   * Frees the machine. Afterwards every method throws instead of reading
+   * freed memory (whose lock words may then be anything: `readPhys` after
+   * `free` waited forever on the board's lock, or returned null; the litmus
+   * test hung for hours that way). Throws with the cores in parallel: their
+   * Workers still run on it (`stopParallel` first). A second call does
+   * nothing.
+   */
   free() {
+    if (this.#x === FREED) return;
+    if (this.#par) throw new Error('Machine.free with the cores in parallel: stopParallel first');
     this.#x.vetro_free(this.#buf, this.#cap);
     this.#x.vetro_machine_free(this.#vm);
+    this.#x = FREED;
+    this.#vm = 0;
   }
 
   // ---- Cores in parallel (ADR 0042) -------------------------------------
@@ -1564,6 +1576,20 @@ export class Machine {
    * Resolves once every core Worker has answered a ping from its event loop
    * (which it returns to while its core runs, so V8's tasks for it run).
    */
+  /**
+   * What the cores are doing, for a watchdog's report (text, one line per
+   * core Worker): parallel or not, a lost core, and for each Worker whether
+   * it started, finished, its last message and the pings not answered.
+   */
+  parallelState() {
+    if (this.#x === FREED) return 'machine freed';
+    const p = this.#par;
+    if (!p) return `cores in turns${this.#lost ? `, lost: ${this.#lost.message}` : ''}`;
+    const lost = this.#x.vetro_parallel_lost?.(this.#vm) >>> 0;
+    return [`cores in parallel, lost core: ${lost || 'none'}${this.#lost ? ` (${this.#lost.message})` : ''}`,
+      ...p.workers.map((w, i) => `  core ${i + 1}: ${w.state()}`)].join('\n');
+  }
+
   async pingCores() {
     if (!this.#par) return;
     await Promise.all(this.#par.workers.map((w) => w.ping()));
@@ -1581,6 +1607,13 @@ export class Machine {
     return reports;
   }
 }
+
+/** A freed Machine's exports: any use throws (see `Machine.free`). */
+const FREED = new Proxy({}, {
+  get(_, name) {
+    throw new Error(`Machine used after free() (${String(name)})`);
+  },
+});
 
 /** Stack of a core Worker's thread (bytes). */
 const CORE_STACK = 2 << 20;
@@ -1611,7 +1644,10 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
     done({ stop: 'Error', error, executed: 0 });
     if (started) onLost(error);
   };
+  let last = 'none';
+  const t0 = performance.now();
   const onMsg = (m) => {
+    last = `${m.type} at ${(performance.now() - t0).toFixed(0)} ms`;
     if (m.type === 'pong') pongs.shift()?.();
     else if (m.type === 'ready') {
       started = true;
@@ -1658,6 +1694,7 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
     done: pDone,
     ping,
     started: () => started,
+    state: () => `started ${started}, finished ${finished}, last message ${last}, pings waiting ${pongs.length}, ${(performance.now() - t0).toFixed(0)} ms old`,
     // A Worker that never answered: terminated, with an empty report.
     kill: () => {
       started = false;
