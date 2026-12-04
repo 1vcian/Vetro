@@ -108,6 +108,21 @@ export function phoneUrl(phone, { app = SITE_APP, extra = {} } = {}) {
 }
 
 /**
+ * The page address check-phones.mjs opens for `phone`: `run` null (as made),
+ * { cpus } or { embed: true } (a phone made with cores parked, ADR 0074).
+ * An embedded page without `profile=` starts the phone-light profile (ADR
+ * 0052), so the embedded run always names the phone's own profile: without
+ * it, the light phone's embedded run looked for the phone-light phone and
+ * cold booted.
+ */
+export function checkUrl(phone, run, { app, manifest }) {
+  const extra = { manifest };
+  if (run?.cpus) extra.cpus = String(run.cpus);
+  if (run?.embed) Object.assign(extra, { embed: '1', profile: phone.profile });
+  return phoneUrl(phone, { app, extra });
+}
+
+/**
  * The release plan from the definition (tools/release/image-<short>.json),
  * the image's manifest and the phones' info files (`infos`: key@folder → the
  * parsed info file, as on the bucket). Returns { tag, title, version, short,
