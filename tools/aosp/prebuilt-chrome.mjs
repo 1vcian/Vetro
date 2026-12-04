@@ -337,7 +337,7 @@ try {
     // ADR 0074: the snapshot with one core online; apps, pools and caches
     // were made with four (parking from the boot would size them for one).
     const tp = Date.now();
-    const online = (await sh(coresOnlineCommand(1))).trim().split('\n').at(-1);
+    const online = /online=(\S*)/.exec(await sh(coresOnlineCommand(1)))?.[1];
     if (online !== '0') throw new Error(`cores 1-3 not parked: online ${online}`);
     await sleep(parkSettleMs);
     const after = (await sh('cat /sys/devices/system/cpu/online; cat /dev/cpuset/top-app/effective_cpus')).trim().split('\n');
