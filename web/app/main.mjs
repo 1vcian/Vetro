@@ -75,7 +75,7 @@ import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
 import { blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
-import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
+import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -997,6 +997,18 @@ function onAndroidMessage(msg) {
       if (msg.state === 'ready' && !wasReady) {
         launchApp?.();
         refreshCatalog();
+        // `demo=1` without an app: the launcher must be in front; if the first
+        // Home press was lost, press it again (homeAgain).
+        if (vetroState.demoHome && !vetroState.homeChecked) {
+          vetroState.homeChecked = true;
+          adbRequest('shell', { cmd: 'dumpsys window | grep mCurrentFocus' }).then((r) => {
+            vetroState.homeFocus = (r.stdout ?? '').trim();
+            if (homeAgain({ demoHome: true, focus: r.stdout })) {
+              vetroState.homeAgain = true;
+              $('nav-home').click();
+            }
+          }).catch(() => {});
+        }
       }
       const d = msg.devices?.[0];
       $('adb-status').textContent = msg.state === 'ready' ? `connected: ${d?.serial ?? '?'} (${d?.model ?? ''}, ${msg.banner?.props?.['ro.product.name'] ?? ''})`
@@ -1324,7 +1336,7 @@ async function start() {
         if (msg.input) perf.input = msg.input;
         break;
       case 'restored': {
-        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null, apps: msg.apps ?? null };
+        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null, apps: msg.apps ?? null, front: msg.front ?? null };
         if (msg.progress) {
           androidState.phases = msg.progress.map((p) => ({ ...p, wallMs: undefined }));
           androidState.booted = { restored: true };
@@ -1388,7 +1400,8 @@ async function start() {
         if (!msg.restored && !android) progress('Ready: the shell is in the console');
         // `demo=1` with no app (ADR 0052, amendment of 2026-12-03): the demo
         // phone restored, its apps running behind the launcher.
-        if (homeAfterRestore({ demo: plan.demo, app: plan.app, restored: msg.restored })) {
+        if (plan.demo && !plan.app && msg.restored) vetroState.demoHome = true;
+        if (homeAfterRestore({ demo: plan.demo, app: plan.app, restored: msg.restored, front: vetroState.boot?.front })) {
           vetroState.homeAfterRestore = true;
           $('nav-home').click();
         }

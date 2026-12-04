@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { checkUrl } from './lib.mjs';
+import { CATALOG_URL } from '../../web/node/catalog.mjs';
 import { ANDROID_TUNING, setupMark, TUNING_PROP, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -80,6 +81,11 @@ const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${
 
 const mounts = appMounts();
 if (mirror) mounts.unshift(['/mirror/', resolve(mirror)]);
+// The app catalog, served here for the `embed=1&app=<id>` runs: the bucket's
+// CORS answers only the live site and port 8080.
+const catalogDir = mkdtempSync(join(tmpdir(), 'vetro-check-catalog-'));
+writeFileSync(join(catalogDir, 'v1.json'), Buffer.from(await (await fetch(CATALOG_URL)).arrayBuffer()));
+mounts.unshift(['/catalog/', catalogDir]);
 const srv = await serve({ mounts, port: Number(opt('port', 0)) });
 const manifest = manifestArg ?? `${srv.url}/mirror/aosp/${index.image.version}/manifest.json`;
 // The embedded phone's server: no cross-origin isolation (a frame of an
@@ -116,9 +122,9 @@ const onlineList = (n) => (n === 1 ? '0' : `0-${n - 1}`);
  */
 async function checkPhone(phone, version, run = null) {
   const s = run?.embed ? plain : srv;
-  const url = checkUrl(phone, run, { app: `${s.url}/app/`, manifest: run?.embed ? plainManifest : manifest });
+  const url = checkUrl(phone, run, { app: `${s.url}/app/`, manifest: run?.embed ? plainManifest : manifest, catalog: `${s.url}/catalog/v1.json` });
   const online = run ? (run.embed ? 1 : run.cpus) : phone.cores;
-  const label = run ? (run.embed ? 'embed' : `${run.cpus} online`) : null;
+  const label = run ? (run.app ? `embed app=${run.app}` : run.embed ? 'embed' : `${run.cpus} online`) : null;
   const r = { name: phone.name, run: label, key: phone.key, sha256: phone.sha256, url: url.replace(s.url, ''), pass: false, why: null };
   const profileDir = mkdtempSync(join(tmpdir(), 'vetro-check-phone-'));
   const { proc, cdp } = await launch(chrome, profileDir, { webgl: true });
@@ -152,6 +158,37 @@ async function checkPhone(phone, version, run = null) {
     const pkg = await sh('dumpsys package com.android.webview');
     r.webviewDisabled = WEBVIEW_BACKGROUND.filter((c) => new RegExp(`disabledComponents:[\\s\\S]*${c.replaceAll('.', '\\.')}`).test(pkg));
     if (r.webviewDisabled.length !== WEBVIEW_BACKGROUND.length) throw new Error(`WebView services disabled: ${r.webviewDisabled.join(', ') || 'none'}`);
+    // The JIT hint published next to the phone is fetched and seeded (ADR 0064,
+    // 0074): with any number of cores online, embedded too.
+    r.jitSeeded = await until('the stats', 'window.vetroState.stats?.jitHint ?? null').then((h) => h.seeded ?? 0);
+    if (phone.assets.jit && !r.jitSeeded) throw new Error('the published JIT hint was not seeded');
+    const focusNow = async () => (await sh('dumpsys window | grep mCurrentFocus')).trim();
+    if (phone.variant === 'demo' && run?.embed && !run.app) {
+      // As /live/ starts it: the launcher in front from the first frame (the
+      // phone saved so: meta.front, no Home press needed), at adb, and 30 s on.
+      r.front = await ev('window.vetroState.boot?.front ?? null');
+      r.pressedHome = await ev('!!window.vetroState.homeAfterRestore');
+      r.focusAtAdb = await focusNow();
+      if (r.front !== 'launcher' || r.pressedHome) throw new Error(`the demo phone is not saved at the launcher (front ${r.front}, Home pressed ${r.pressedHome})`);
+      if (!/launcher/i.test(r.focusAtAdb)) throw new Error(`not the launcher at adb: ${r.focusAtAdb}`);
+      await sleep(30_000);
+      r.focusLater = await focusNow();
+      if (!/launcher/i.test(r.focusLater) || (await ev('!!window.vetroState.homeAgain'))) throw new Error(`not the launcher 30 s on: ${r.focusLater}`);
+    }
+    if (run?.app) {
+      // The asked app comes forward (brought from Recents, not reinstalled).
+      const info = JSON.parse(readFileSync(join(assets, phone.assets.info), 'utf8'));
+      const pkgs = [...(info.measures?.app?.behind ?? []), info.measures?.app?.package].filter(Boolean);
+      const pkg = pkgs[phone.apps.indexOf(run.app)];
+      const t1 = Date.now();
+      for (;;) {
+        r.focusApp = await focusNow();
+        if (pkg && r.focusApp.includes(pkg)) break;
+        if (Date.now() - t1 > 120_000) throw new Error(`${run.app} (${pkg}) not in front after 2 min: ${r.focusApp}`);
+        await sleep(3000);
+      }
+      r.appSecs = (Date.now() - t1) / 1000;
+    }
     log(`${phone.name}: restored in ${r.restoreSecs.toFixed(0)} s, adb after ${r.readySecs.toFixed(0)} s`);
     const gpu = await ev('window.vetroState.gpu?.mode ?? null');
     if (gpu !== 'webgl') throw new Error(`graphics ${gpu}, not webgl`);
@@ -225,6 +262,8 @@ try {
   for (const phone of index.phones) {
     if (only && !only.includes(phone.name) && !only.includes(phone.id)) continue;
     const runs = phone.parked ? [{ cpus: 4 }, { cpus: 2 }, { cpus: 1 }, { embed: true }] : [null];
+    // The demo phone also as a site embeds one of its apps (`embed=1&app=<id>`).
+    if (phone.variant === 'demo') runs.push(...phone.apps.map((app) => ({ embed: true, app })));
     for (const run of runs) result.phones.push(await checkPhone(phone, version, run));
     result.chrome = version.chrome?.replace(/^HeadlessChrome\//, '') ?? null;
     writeFileSync(outFile, `${JSON.stringify(result, null, 1)}\n`);
