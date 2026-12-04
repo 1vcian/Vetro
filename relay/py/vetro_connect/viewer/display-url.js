@@ -9,3 +9,13 @@ export function displayUrl(base, key) {
   url.searchParams.set('key', key);
   return url.href;
 }
+
+// Touches still to send when a POST to /machine/touch failed (`queue[0]` is
+// the one that failed): never a lifted finger lost, or it stays down in
+// Android. From the last `end` on: that end, and a touch begun after it;
+// moves before it are dropped. Without an `end`, nothing (the finger is
+// still down: its own `end` comes later).
+export function touchesAfterFailure(queue) {
+  const last = queue.findLastIndex(entry => entry[0] === 'end');
+  return last < 0 ? [] : queue.slice(last);
+}

@@ -140,7 +140,58 @@ class MachineLines:
         if status == self.status and (text == self.text or now - self.printed < self.every):
             return None
         self.status, self.text, self.printed = status, text, now
-        return "Local Android: " + text
+        return "Local phone: " + text
+
+
+#: The tunnel from another computer to a computer without a screen: it
+#: notices a dead connection within 45 s (ServerAlive*) and fails instead of
+#: running without its forward (ExitOnForwardFailure), so a loop can start it
+#: again (docs/user/internet.md, "A computer without a screen").
+SSH_OPTIONS = "-o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes"
+
+
+def ssh_hint(port: int) -> str:
+    return ("From another computer: ssh -N %s -L %d:127.0.0.1:%d <user>@<this computer>, then open the phone's address there."
+            % (SSH_OPTIONS, port, port))
+
+
+def old_phone_lines(directory: Path) -> List[str]:
+    """The phones of earlier image versions, which take room and are not the
+    phone this version runs: where they are and how to free the space."""
+    from .machine_image import old_versions
+    try:
+        found = old_versions(directory)
+    except OSError:
+        return []
+    return ["An older phone (from image %s, %s) is kept in %s. This version of Vetro Connect starts a new phone; "
+            "delete that folder to free the space if you no longer need its apps and data." % (folder.name, format_bytes(size), folder)
+            for folder, size in found]
+
+
+def raise_open_files(resource_module: Any = None) -> None:
+    """The soft limit of open files up to the hard one: each page lane, guest
+    connection and waiting socket is a file (macOS starts programs at 256)."""
+    if resource_module is None:
+        try:
+            import resource as resource_module
+        except ImportError:  # Windows
+            return
+    try:
+        soft, hard = resource_module.getrlimit(resource_module.RLIMIT_NOFILE)
+    except (OSError, ValueError):
+        return
+    unlimited = resource_module.RLIM_INFINITY
+    if soft == unlimited or (hard != unlimited and soft >= hard):
+        return
+    # macOS refuses more than OPEN_MAX (10240) when the hard limit is unlimited.
+    for limit in (hard, 10240):
+        if limit != unlimited and limit <= soft:
+            continue
+        try:
+            resource_module.setrlimit(resource_module.RLIMIT_NOFILE, (limit, hard))
+            return
+        except (OSError, ValueError):
+            continue
 
 
 def parse_connect_map(text: str) -> Dict[Tuple[str, int], Tuple[str, int]]:
@@ -306,17 +357,20 @@ def run_window(runner: Runner, url: str, note: str = "", signals: Optional["_Sig
 
     def toggle_machine():
         if local.get():
-            open_browser(runner.call(gateway.machine.start))
+            runner.call(gateway.machine.start)
+            open_browser(runner.call(gateway.machine.open_url))
         else:
             runner.call(gateway.machine.stop)
     machine_button = ttk.Checkbutton(box, text="Run Android on this computer", variable=local, command=toggle_machine)
     machine_button.grid(sticky="w")
     machine_status = ttk.Label(box, wraplength=460)
     machine_status.grid(sticky="w")
+    for line in old_phone_lines(gateway.machine.directory):
+        ttk.Label(box, text=line, wraplength=460).grid(sticky="w")
     buttons = ttk.Frame(box)
     buttons.grid(sticky="e", pady=(14, 0))
     def open_workspace():
-        active_url = runner.call(lambda: gateway.machine.url if gateway.machine.task and
+        active_url = runner.call(lambda: gateway.machine.open_url() if gateway.machine.task and
                                  not gateway.machine.task.done() and not gateway.machine.stop_flag.is_set() else url)
         open_browser(active_url)
 
@@ -326,17 +380,23 @@ def run_window(runner: Runner, url: str, note: str = "", signals: Optional["_Sig
     def refresh() -> None:
         if signals is not None and signals.asked.is_set():
             return root.destroy()
+        # Always the next refresh, whatever this one met (a gateway's thread
+        # slow to answer): without it the window would stop listening to
+        # signals and showing the status for good.
+        root.after(500, refresh)
         snapshot = gateway.stats.snapshot()
         status.configure(text=headline(snapshot) if internet.get() else "External internet is off.")
-        running, stopping, message = runner.call(lambda: (bool(gateway.machine.task and not gateway.machine.task.done()),
-            gateway.machine.stop_flag.is_set(), gateway.machine.status_text))
+        try:
+            running, stopping, message = runner.call(lambda: (bool(gateway.machine.task and not gateway.machine.task.done()),
+                gateway.machine.stop_flag.is_set(), gateway.machine.status_text))
+        except Exception:  # noqa: BLE001 - a timeout of runner.call: the next refresh tries again
+            return
         if not running:
             local.set(False)
         machine_button.configure(state="disabled" if running and stopping else "normal")
         machine_status.configure(text=message if message != "Stopped" else "")
         for label, text in zip(counters, status_lines(snapshot)):
             label.configure(text=text)
-        root.after(500, refresh)
 
     refresh()
     root.mainloop()
@@ -446,6 +506,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if getattr(sys, name) is None:
             setattr(sys, name, open(os.devnull, "w"))
     args = parse_args(argv)
+    raise_open_files()
     out = sys.stdout
     origins = [DEFAULT_ORIGIN]
     for origin in args.origin:
@@ -483,9 +544,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     gateway.machine.page = url
     if args.machine_dir:
         gateway.machine.directory = args.machine_dir.resolve()
+    # An install by an earlier Connect (its phone readable by every user of
+    # this computer): this user's only, whether or not the phone starts now.
+    from .machine_image import secure_storage
+    secure_storage(gateway.machine.directory)
     if args.offline:
         runner.call(lambda: gateway.set_internet(False))
     initial_url = runner.call(gateway.machine.start) if args.local_compute else url
+    # The browser gets a one-time address that leads to the phone's: the key
+    # itself is never in a command line (which other users can read).
+    browser_url = runner.call(gateway.machine.open_url) if args.local_compute else url
     if args.test_control:
         print(json.dumps({"test": "ready", "url": gateway.url, "port": gateway.port, "page": initial_url}, separators=(",", ":")), file=out, flush=True)
     else:
@@ -495,20 +563,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.local_compute and args.no_browser:
             # A computer without a screen: the page runs on another one,
             # which reaches this gateway (display included) through one port.
-            print("From another computer: ssh -N -L %d:127.0.0.1:%d <this computer>, then open the phone's address there."
-                  % (gateway.port, gateway.port), file=out, flush=True)
+            print(ssh_hint(gateway.port), file=out, flush=True)
+        if args.local_compute:
+            for line in old_phone_lines(gateway.machine.directory):
+                print(line, file=out, flush=True)
     if testing:
         print("TEST MODE: destinations or names are replaced by --test-* options.", file=sys.stderr, flush=True)
     signals = _Signals()
     signals.install()
     try:
         if not args.no_browser:
-            open_browser(initial_url)
+            open_browser(browser_url)
         shown = False
         if not (args.no_ui or args.test_control):
             signals.interrupt = False
             shown = run_window(runner, url, "   TEST MODE" if testing else "", signals)
-            signals.interrupt = True
         if not shown and not signals.asked.is_set():
             # The status loop waits on the signal instead (run_console);
             # test control reads stdin, which only an interrupt ends.
@@ -517,5 +586,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 run_console(runner, args.test_control, out, None if args.test_control else signals.asked)
     except KeyboardInterrupt:
         pass
+    # From here a second Ctrl+C or SIGTERM only asks again: an interrupt in
+    # the middle of runner.stop() would end the program before QEMU has been
+    # told to quit (and leave it running).
+    signals.interrupt = False
     runner.stop()
     return 0

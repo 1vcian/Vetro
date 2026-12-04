@@ -1181,7 +1181,16 @@ export class Machine {
   /** Runs at most `budget` instructions; returns the reason for stopping. */
   run(budget) {
     const x = this.#x;
+    if (this.#lost) throw this.#lost;
     const code = x.vetro_run(this.#vm, BigInt(budget));
+    if (this.#par) {
+      // A core whose Worker died (ADR 0042): the machine cannot go on.
+      const lost = x.vetro_parallel_lost?.(this.#vm) >>> 0;
+      if (lost) {
+        this.#lost ??= new Error(`core ${lost} stopped: its Worker failed`);
+        throw this.#lost;
+      }
+    }
     if (STOP[code] === 'Unimplemented') {
       const pc = x.vetro_unimplemented_pc(this.#vm).toString(16);
       const raw = (x.vetro_unimplemented_raw(this.#vm) >>> 0).toString(16).padStart(8, '0');
@@ -1320,6 +1329,15 @@ export class Machine {
   /** The Workers of cores 1..n while the cores run in parallel. */
   #par = null;
 
+  /**
+   * Set once a core Worker failed after `ready` (a trap or an exception in
+   * its core, an `error` or `messageerror` event, an exit without its
+   * report): that core stopped at an unknown point, possibly holding state
+   * the others share, so the machine stops with this error (`run` throws
+   * it) rather than going on with a corrupted guest.
+   */
+  #lost = null;
+
   /** True while cores 1..n run in their Workers. */
   get parallel() {
     return this.#par !== null;
@@ -1331,10 +1349,13 @@ export class Machine {
    * deterministic: stop with `stopParallel` before saving or recording.
    * `jit`: { threshold, batch } for every core's JIT, or null. `shareJit`
    * (default true): the cores' JIT engines share the modules they compile
-   * (ADR 0068). Resolves with the number of Workers once they all run.
+   * (ADR 0068). Resolves with the number of Workers once they all run;
+   * rejects if one does not start within `readyMs` (it is terminated and
+   * the cores are back in turns).
    */
-  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url) } = {}) {
+  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000 } = {}) {
     const x = this.#x;
+    if (this.#lost) throw this.#lost;
     if (this.#par) throw new Error('the cores already run in parallel');
     if (!x.module || typeof SharedArrayBuffer === 'undefined' || !(x.memory.buffer instanceof SharedArrayBuffer)) {
       throw new Error('parallel cores need the threads build of vetro-wasm (tools/wasm-threads.sh)');
@@ -1363,7 +1384,14 @@ export class Machine {
       }
       for (const p of peers[0]) x.jitEngine.connect(p);
     }
-    const par = { workers: [], allocs: [], total };
+    const par = { workers: [], allocs: [], total, closed: false };
+    // A core Worker that fails after `ready`: the machine stops (`#lost`),
+    // and the other cores are asked to stop, so that none waits for it.
+    const lost = (i, error) => {
+      if (par.closed) return;
+      this.#lost ??= new Error(`core ${i} stopped: ${error}`);
+      x.vetro_parallel_request_stop(this.#vm);
+    };
     try {
       for (let i = 1; i <= n; i++) {
         const core = x.vetro_parallel_core(this.#vm, i) >>> 0;
@@ -1372,14 +1400,25 @@ export class Machine {
         if (stack) par.allocs.push([stack, CORE_STACK]);
         if (tls) par.allocs.push([tls, Math.max(tlsSize, 16)]);
         if (!stack || !tls) throw new Error('vetro_alloc failed for a core Worker');
-        par.workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget, peers: peers[i] }, peers[i]));
+        par.workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget, peers: peers[i] }, peers[i], (e) => lost(i, e)));
       }
-      await Promise.all(par.workers.map((w) => w.ready));
+      let timer;
+      const late = new Promise((_, ko) => {
+        timer = setTimeout(() => ko(new Error(`a core Worker did not start within ${readyMs} ms`)), readyMs);
+      });
+      try {
+        await Promise.race([Promise.all(par.workers.map((w) => w.ready)), late]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (this.#lost) throw this.#lost;
     } catch (e) {
       // A core Worker that does not start (its script refused, an error
       // before `ready`) must not leave the machine waiting for it: the cores
       // that did start stop, all of them go back in turns, and the caller
-      // hears why.
+      // hears why. One that never answered is terminated: it would never
+      // report either.
+      for (const w of par.workers) if (!w.started()) w.kill();
       await this.#takeBack(par);
       throw e;
     }
@@ -1392,6 +1431,7 @@ export class Machine {
     const x = this.#x;
     x.vetro_parallel_request_stop(this.#vm);
     const reports = await Promise.all(p.workers.map((w) => w.done));
+    p.closed = true;
     x.vetro_parallel_stop(this.#vm);
     x.jitEngine?.disconnect();
     for (const w of p.workers) w.terminate();
@@ -1426,54 +1466,88 @@ export class Machine {
 const CORE_STACK = 2 << 20;
 
 /**
- * Starts a core Worker: { ready, done, terminate }, `ready` resolving when the
- * core runs, `done` with its final report.
+ * Starts a core Worker: { ready, done, started, ping, kill, terminate },
+ * `ready` resolving when the core runs, `done` with its final report.
+ * `onLost(error)` is called once if the Worker fails after `ready` (an
+ * error, a message that cannot be read, an exit without its report).
  */
-async function spawnCore(url, msg, transfer = []) {
+async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
   let ready, done, fail;
   const pReady = new Promise((ok, ko) => {
     ready = ok;
     fail = ko;
   });
+  // Rejected only before `ready`; nobody may be listening by then.
+  pReady.catch(() => {});
   const pDone = new Promise((ok) => (done = ok));
+  let started = false;
+  let finished = false;
   const pongs = [];
+  const failed = (error) => {
+    if (finished) return;
+    finished = true;
+    console.error(`core Worker: ${error}`);
+    fail(new Error(error));
+    done({ stop: 'Error', error, executed: 0 });
+    if (started) onLost(error);
+  };
   const onMsg = (m) => {
     if (m.type === 'pong') pongs.shift()?.();
-    else if (m.type === 'ready') ready();
-    else if (m.type === 'done') done(m);
-    else if (m.type === 'error') {
-      console.error(`core Worker: ${m.error}`);
-      fail(new Error(m.error));
-      done({ stop: 'Error', error: m.error, executed: 0 });
-    }
+    else if (m.type === 'ready') {
+      started = true;
+      ready();
+    } else if (m.type === 'done') {
+      finished = true;
+      done(m);
+    } else if (m.type === 'error') failed(m.error);
   };
+  let w, ping, terminate;
   if (typeof Worker === 'function' && typeof process === 'undefined') {
-    const w = new Worker(url, { type: 'module' });
+    w = new Worker(url, { type: 'module' });
     w.onmessage = (e) => onMsg(e.data);
     // A script that does not load (refused, e.g. without the isolation
     // headers, or missing) or an uncaught error: an `error` event, with no
     // message when the script never loaded.
     w.onerror = (e) => {
       e.preventDefault?.();
-      onMsg({ type: 'error', error: e.message || `the core Worker ${url} did not start (its script did not load)` });
+      failed(e.message || (started ? `the core Worker ${url} failed` : `the core Worker ${url} did not start (its script did not load)`));
     };
-    w.postMessage(msg, transfer);
-    const ping = () => new Promise((ok) => {
+    w.onmessageerror = () => failed(`a message of the core Worker ${url} could not be read`);
+    ping = () => new Promise((ok) => {
       pongs.push(ok);
       w.postMessage({ type: 'ping' });
     });
-    return { ready: pReady, done: pDone, ping, terminate: () => w.terminate() };
+    terminate = () => w.terminate();
+  } else {
+    const { Worker: NodeWorker } = await import('node:worker_threads');
+    w = new NodeWorker(url);
+    w.on('message', onMsg);
+    w.on('error', (e) => failed(String(e?.stack ?? e)));
+    w.on('messageerror', () => failed(`a message of the core Worker ${url} could not be read`));
+    w.on('exit', (code) => failed(`the core Worker exited (code ${code}) without its report`));
+    ping = () => new Promise((ok) => {
+      pongs.push(ok);
+      w.postMessage({ type: 'ping' });
+    });
+    terminate = () => w.terminate();
   }
-  const { Worker: NodeWorker } = await import('node:worker_threads');
-  const w = new NodeWorker(url);
-  w.on('message', onMsg);
-  w.on('error', (e) => onMsg({ type: 'error', error: String(e?.stack ?? e) }));
   w.postMessage(msg, transfer);
-  const ping = () => new Promise((ok) => {
-    pongs.push(ok);
-    w.postMessage({ type: 'ping' });
-  });
-  return { ready: pReady, done: pDone, ping, terminate: () => w.terminate() };
+  return {
+    ready: pReady,
+    done: pDone,
+    ping,
+    started: () => started,
+    // A Worker that never answered: terminated, with an empty report.
+    kill: () => {
+      started = false;
+      failed('terminated: it did not start');
+      terminate();
+    },
+    terminate: () => {
+      finished = true;
+      terminate();
+    },
+  };
 }
 
 /**

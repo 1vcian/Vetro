@@ -173,6 +173,18 @@ class LaneCases(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(t.opened, [])
         self.assertEqual(len(t.lane.conns), 0)
 
+    async def test_this_computer_s_own_addresses_are_refused(self):
+        # A computer with a public address on an interface: the guest must
+        # not reach its own services (listening on 0.0.0.0) through it.
+        own = "93.184.215.20"
+        t = Harness(resolver=table({"me.example": [own], "mixed.example": [PUBLIC, own]}), lane_conns=10, own=lambda: {own})
+        await t.msg(encode.connect(1, own, 443))
+        await t.msg(encode.connect_name(2, "me.example", 80))
+        await t.msg(encode.connect_name(3, "mixed.example", 443))
+        await t.msg(encode.connect(4, PUBLIC, 443))
+        self.assertEqual(t.answers(), {1: "address", 2: "address", 3: "address", 4: "connected"})
+        self.assertEqual([(ip, port) for ip, port, _ in t.opened], [(PUBLIC, 443)])
+
     async def test_connect_by_name_resolved_every_address_checked(self):
         hosts = {
             "good.example": [PUBLIC],

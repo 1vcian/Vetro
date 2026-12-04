@@ -27,7 +27,9 @@ also writes the snippet for the app you pick.
 - `demo=1` starts the shared demo phone (Minesweeper and Flowit installed
   and running) instead of the plain one, at its home screen when no `app=`
   is given: the [live demo](https://1vcian.me/Vetro/live/) uses it, so its
-  buttons switch between running apps at once. Leave it out to keep the
+  buttons switch between apps that are already running, with nothing to
+  install: about 3 to 7 seconds on a recent computer, the time the emulated
+  phone takes to bring the app back and redraw it. Leave it out to keep the
   plain phone, with only your app on it.
 - The phone is the **Light phone** profile: 540 x 960 in portrait, the
   layout of a 5-inch phone (360 x 640 dp). Another
@@ -49,6 +51,24 @@ phone.postMessage({ type: 'vetro:home' }, 'https://1vcian.me');
 ```
 
 The app is installed first if the phone does not have it yet.
+
+A message sent while the frame is still loading is lost. The phone posts
+`{ type: 'vetro:ready' }` to your page when it takes requests (the phone
+itself may still be starting: it keeps them until it can), so wait for it
+and keep the last request until then:
+
+```js
+let ready = false, pending = null;
+addEventListener('message', (e) => {
+  if (e.origin !== 'https://1vcian.me' || e.data?.type !== 'vetro:ready') return;
+  ready = true;
+  if (pending) phone.postMessage(pending, 'https://1vcian.me');
+});
+function ask(msg) {
+  if (ready) phone.postMessage(msg, 'https://1vcian.me');
+  else pending = msg;
+}
+```
 
 ## What visitors get
 
@@ -101,8 +121,9 @@ to allow yours.
      --apk=path/to/your.apk --app-only --settle=1800 --warm
    ```
 
-   It boots the phone from scratch in a headless Chrome (about 30 to 45
-   minutes), installs your APK, opens it and saves the phone:
+   It boots the phone from scratch in a headless Chrome (about 15
+   minutes), lets it settle (at most `--settle` seconds, here 30 minutes),
+   installs your APK, opens it and saves the phone:
    `target/aosp/prebuilt-chrome/<key>.snap` (about 0.7 GB) and
    `<key>.json`.
 2. **Host them** under one folder, as `snapshots/<key>.snap` and

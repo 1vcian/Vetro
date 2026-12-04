@@ -246,7 +246,25 @@ images, `build-info.txt`, `SHA256SUMS`, `manifest.json` (`version`,
 `base_url`, `files[]` with `path`, `size`, `sha256`) and `sources/` (GPL
 sources, README). Public URL: `R2_PUBLIC_URL` + key.
 
-## Test status (version `android-15.0.0_r36-BP1A.250505.005.D1-64fcd35`)
+## Test status (version `android-15.0.0_r36-BP1A.250505.005.D1-fc198d7`)
+The current image, the site's default since 2026-12-03 (ADR 0066, replacing
+`…-f08b79e`, since deleted from R2): native code built for plain ARMv8.0-A (no crypto extension
+assumed), so it also boots on hosts without AES/SHA/PMULL (a Raspberry Pi 4
+under KVM, where `…-f08b79e` died 7 s in with `InitFatalReboot: signal 4`).
+Measured in ADR 0066, "Measurements":
+
+- QEMU 10 on the build VM, one vCPU, the plain ARMv8.0 CPU:
+  `sys.boot_completed` at 811 s, the launcher focused at 1029 s (wall), no
+  SIGILL or tombstone; with crypto present 813 s and 1016 s.
+- Headless Chrome on the build VM (`tests/web/android-chrome.mjs`, light
+  profile, 3 runs interleaved with `…-f08b79e`): the same speed as
+  `…-f08b79e` within the spread (home screen, guest time, median 474 s
+  against 497 s; install and open of the test APK 150 s against 147 s).
+- Its ready-made snapshots are on R2 (`light`, `default`, `phone-light`
+  with one core; `light` with 2 and 4, `phone-light` with 2), and its GPL
+  sources under `sources/` (`sources/README`).
+
+### Earlier version `android-15.0.0_r36-BP1A.250505.005.D1-64fcd35` (no longer on R2)
 QEMU 10 on the build VM (`tools/aosp/qemu-vm.sh`, TCG, one vCPU, 1280x800),
 guest seconds; the old image `…-bd09e2f` for comparison, same QEMU and VM
 (its run had adb monitoring running, top and logcat, which costs guest CPU:
@@ -269,7 +287,7 @@ the new image's run had none):
 its main thread mostly runnable but waiting for the only CPU) and Launcher3,
 which draws after it.
 
-### Earlier version `android-15.0.0_r36-BP1A.250505.005.D1-9d91633`
+### Earlier version `android-15.0.0_r36-BP1A.250505.005.D1-9d91633` (no longer on R2)
 Same image, same devices, copy-on-write disk (every boot is a
 first boot). Times in guest seconds (printk timestamps):
 

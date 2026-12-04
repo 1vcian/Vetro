@@ -25,6 +25,7 @@ from .dns import Resolve, SystemResolver
 from .gateway import Config, Request, Response, check_lane, handle_http
 from .lane import Lane, Stats
 from .ledger import Ledger
+from .policy import refresh_own_addresses
 from .tokens import SESSION_MAX_S, TOKEN_TTL_S
 
 LOOPBACK = "127.0.0.1"
@@ -35,6 +36,19 @@ MAX_HEAD = 16 * 1024
 MAX_BODY = 4096
 #: A request must arrive within this long (s).
 REQUEST_TIMEOUT = 10.0
+#: Connections still waiting for their request head: beyond this many, the
+#: oldest one is closed (idle local sockets must not starve /health and the
+#: page's requests).
+MAX_WAITING = 64
+#: The Host of a request to the gateway: a loopback name or address, any
+#: port (a tunnel may forward another port). A page of another site that
+#: rebinds its own name to 127.0.0.1 sends its own name: refused (DNS
+#: rebinding, ADR 0050).
+_LOOPBACK_HOST = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?", re.ASCII)
+
+
+def loopback_host(host: Optional[str]) -> bool:
+    return host is not None and _LOOPBACK_HOST.fullmatch(host.lower()) is not None
 #: After our close frame, the client's is awaited this long (s).
 CLOSE_WAIT = 2.0
 
@@ -195,6 +209,8 @@ class Gateway:
         self._now = now
         self._server: Optional[asyncio.AbstractServer] = None
         self._handlers: Set["asyncio.Task[Any]"] = set()
+        #: Connections waiting for their request head, oldest first.
+        self._waiting: Dict[asyncio.StreamWriter, None] = {}
 
     @property
     def url(self) -> str:
@@ -210,6 +226,10 @@ class Gateway:
                 raise
             self._server = await asyncio.start_server(self._serve, LOOPBACK, 0, limit=MAX_HEAD)
         self.port = self._server.sockets[0].getsockname()[1]
+        # This computer's own addresses, refused to the guest (policy.py):
+        # read once now, then again in the background as they age.
+        if "own" not in self._lane_options:
+            await asyncio.to_thread(refresh_own_addresses)
         return self.port
 
     async def close(self) -> None:
@@ -249,6 +269,11 @@ class Gateway:
         task = asyncio.current_task()
         assert task is not None
         self._handlers.add(task)
+        if len(self._waiting) >= MAX_WAITING:
+            oldest = next(iter(self._waiting))
+            del self._waiting[oldest]
+            oldest.transport.abort()
+        self._waiting[writer] = None
         try:
             try:
                 request = await asyncio.wait_for(read_request(reader), REQUEST_TIMEOUT)
@@ -257,6 +282,8 @@ class Gateway:
                 return
             except (asyncio.TimeoutError, asyncio.IncompleteReadError, ConnectionError):
                 return
+            finally:
+                self._waiting.pop(writer, None)
             h = request.headers
             if request.path.startswith("/machine/catalog/"):
                 await self._catalog_asset(request, writer)
@@ -264,6 +291,8 @@ class Gateway:
                 await self._display(request, reader, writer)
             elif request.path.startswith("/machine/"):
                 writer.write(http_bytes(await self.machine.http(request)))
+            elif not loopback_host(h.get("host")):
+                writer.write(http_bytes(Response(403)))
             elif "upgrade" in h and "upgrade" in [t.strip().lower() for t in h.get("connection", "").split(",")]:
                 await self._upgrade(request, reader, writer)
             else:
@@ -380,7 +409,9 @@ class Gateway:
             self.machine.network.set_enabled(enabled)
         return enabled
 
-    def new_lane(self, ledger, k, send, close):
+    def new_lane(self, ledger, k, send, close, **options):
+        """A lane; `options` (the machine's: no maximum life, a longer idle
+        limit) override the gateway's own."""
         return Lane(
             send=send,
             close=close,
@@ -392,7 +423,7 @@ class Gateway:
             limits=self.limits,
             log=self._log,
             stats=self.stats,
-            **self._lane_options,
+            **{**self._lane_options, **options},
         )
 
     async def _lane(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, ledger: Ledger, k: int) -> None:

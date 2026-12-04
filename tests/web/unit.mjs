@@ -17,12 +17,13 @@
 //   node tests/web/unit.mjs
 
 import { execFileSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -42,17 +43,18 @@ import {
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
-import { appLauncher, embedRequest, homeAfterRestore, prebuiltRequest } from '../../web/app/embed.mjs';
-import { browserIssues, EMBED_PROFILE, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from '../../web/app/embed.mjs';
+import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
-import { displayUrl } from '../../relay/py/vetro_connect/viewer/display-url.js';
+import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
+import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, savedPhoneKey, sharedPrebuiltInfos, snapshotApps,
+  DEMO_PHONE, phoneOrigin, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -791,6 +793,48 @@ test('Connect\'s local display goes through the gateway\'s own port (viewer/disp
   eq(displayUrl('http://127.0.0.1:41234/machine/', 'a b'), 'ws://127.0.0.1:41234/machine/display?key=a+b', 'another port, escaped key');
 });
 
+test('a failed touch POST never loses a lifted finger (viewer/display-url.js)', () => {
+  const b = ['begin', 1, 1], u = ['update', 2, 2], e = ['end', 3, 3], b2 = ['begin', 4, 4], u2 = ['update', 5, 5];
+  eq(touchesAfterFailure([b, u, e]), [e], 'the end is sent again');
+  eq(touchesAfterFailure([e]), [e], 'the end itself failed');
+  eq(touchesAfterFailure([u, e, b2, u2]), [e, b2, u2], 'and a touch begun after it');
+  eq(touchesAfterFailure([b, e, b2, e]), [e], 'the last end');
+  eq(touchesAfterFailure([b, u]), [], 'a finger still down: its own end comes later');
+  eq(touchesAfterFailure([]), [], 'nothing');
+});
+
+test('the local phone\'s key leaves the address bar and the history (web/app/local-key.mjs)', () => {
+  const env = (hash, navigation = 'navigate', stored = null) => {
+    const data = new Map(stored ? [[LOCAL_KEY, stored]] : []);
+    const replaced = [];
+    return {
+      replaced, data,
+      location: {hash, pathname: '/Vetro/app/', search: '?gateway=http://127.0.0.1:8787'},
+      history: {state: null, replaceState: (state, title, url) => replaced.push(url)},
+      storage: {getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v)},
+      navigation,
+    };
+  };
+  const key = 'Abcdefghijklmnop_-0123456789';
+  const site = env('#local=' + key);
+  eq(peekLocalKey(site), key, 'seen without a change');
+  eq(site.replaced, [], 'peek changes nothing');
+  eq(takeLocalKey(site), key, 'the site\'s form');
+  eq(site.replaced, ['/Vetro/app/?gateway=http://127.0.0.1:8787'], 'the fragment removed, the rest kept');
+  eq(site.data.get(LOCAL_KEY), key, 'kept for this tab');
+  const own = env('#' + key);
+  eq(takeLocalKey(own), key, 'Connect\'s own page');
+  eq(own.replaced.length, 1);
+  eq(takeLocalKey(env('', 'reload', key)), key, 'a reload finds it again');
+  eq(takeLocalKey(env('', 'back_forward', key)), key, 'and back or forward');
+  eq(takeLocalKey(env('', 'navigate', key)), '', 'a new visit in the same tab does not');
+  eq(takeLocalKey(env('#local=short')), '', 'not a key');
+  const blocked = env('#local=' + key);
+  blocked.storage = {getItem() { throw Error('blocked'); }, setItem() { throw Error('blocked'); }};
+  eq(takeLocalKey(blocked), key, 'storage blocked: the key still read');
+  eq(blocked.replaced.length, 1, 'and removed from the address');
+});
+
 test('zero-choice launch plan: URL to what starts (web/app/launch.mjs)', () => {
   const plan = (s) => launchPlan(new URLSearchParams(s));
   const none = { embed: false, app: null, demo: false, profile: null };
@@ -876,6 +920,76 @@ test('embedded phone: the URL\'s app installed once and opened (web/app/embed.mj
   eq(lines, ['error: There is no app "nope" in Vetro\'s catalog for this phone.'], 'unknown app explained');
 });
 
+test('embedded phone: an app the restored phone has opens at once, the screen covered until then (web/app/embed.mjs, main.mjs)', async () => {
+  // The demo phone (meta.apps) with Flowit in front, Minesweeper asked for:
+  // opened as soon as adb is ready, before the packages are read (the
+  // catalog still says absent), never installed.
+  const calls = [];
+  const c = {
+    loaded: true,
+    entries: new Map([['minesweeper', { id: 'minesweeper', name: 'Minesweeper' }]]),
+    states: new Map([['minesweeper', { phase: 'absent' }]]),
+    async install(id) { calls.push(`install ${id}`); return { phase: 'installed' }; },
+    async open(id) { calls.push(`open ${id}`); return { component: 'x/y' }; },
+  };
+  const done = [];
+  eq(await appLauncher({ id: 'minesweeper', catalog: c, adbReady: () => true, progress: () => {}, installed: () => true, done: (ok) => done.push(ok) })(), true, 'opened');
+  eq([calls, done], [['open minesweeper'], [true]], 'opened without install, done once');
+  const failed = [];
+  eq(await appLauncher({ id: 'nope', catalog: c, adbReady: () => true, progress: () => {}, done: (ok) => failed.push(ok) })(), false, 'unknown');
+  eq(failed, [false], 'done(false) on a failure: the screen is shown with the error');
+  const notYet = [];
+  eq(await appLauncher({ id: 'minesweeper', catalog: c, adbReady: () => false, progress: () => {}, done: (ok) => notYet.push(ok) })(), false, 'adb not ready');
+  eq(notYet, [], 'not done before it is claimed');
+  // The page: covered while another app is in front, the launch on adb ready.
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/cover = plan\.embed && plan\.os === 'android' && plan\.app \? plan\.app : null;/.test(main), 'covered for the URL\'s app');
+  check(/if \(cover\) drawnWhileCovered = \[width, height\];\n\s*else root\.classList\.add\('embed-ready'\);/.test(main), 'the screen not shown while covered');
+  check(/if \(cover && msg\.app === cover\) uncover\(\);/.test(main), 'restored with the app in front: shown at once');
+  check(/installed: \(\) => restoredHas\(plan\.app\),\n\s*done: uncover,/.test(main), 'the URL\'s app: opened from the snapshot\'s apps, uncovered when done');
+  check(/if \(msg\.state === 'ready' && !wasReady\) \{\n\s*launchApp\?\.\(\);\n\s*refreshCatalog\(\);/.test(main), 'opened on adb ready, before the packages are read');
+  check(/apps: Array\.isArray\(restored\.meta\.apps\) \? restored\.meta\.apps : null,/.test(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8')), 'the Worker says which apps the restored phone has');
+});
+
+test('a URL\'s app not in the catalog: nothing looked up, downloaded or saved under its name (web/app/embed.mjs, main.mjs)', () => {
+  const c = { loaded: true, entries: new Map([['minesweeper', {}]]), error: null };
+  eq(appProblem(c, 'minesweeper'), null, 'a catalog app');
+  eq(appProblem(c, 'doesnotexist'), 'There is no app "doesnotexist" in Vetro\'s catalog for this phone.', 'not in the catalog');
+  check(/could not be loaded \(Failed to fetch\)/.test(appProblem({ loaded: false, entries: new Map(), error: 'Failed to fetch' }, 'minesweeper')), 'no catalog: said');
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  const check1 = main.indexOf('const problem = appProblem(catalog, plan.app);');
+  check(check1 > 0 && check1 < main.indexOf("worker = new Worker(new URL('./worker.mjs'"), 'checked before the Worker starts');
+});
+
+test('the published JIT hint is asked for only where one is published: one core (web/app/worker.mjs, ADR 0064)', () => {
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  const body = /function wantsPrebuiltHint\(c\) \{([\s\S]*?)\n\}/.exec(w)?.[1];
+  check(body, 'wantsPrebuiltHint');
+  const wants = new Function('c', body);
+  eq([wants({ jitPrebuiltHint: true }), wants({ jitPrebuiltHint: true, cpus: 1 }), wants({ jitPrebuiltHint: true, cpus: 2 }), wants({ jitPrebuiltHint: null, cpus: 1 }), wants({ jitPrebuiltHint: 'https://x/y.jit', cpus: 4 })],
+    [true, true, false, false, true], 'one core: yes; more cores: no; off: no; an explicit URL: yes');
+  check((w.match(/wantsPrebuiltHint\((c|cfg)\)/g) ?? []).length === 3 && !/cfg\.jitHot && cfg\.jitPrebuiltHint\)/.test(w), 'both the fetch and the restore ask it');
+});
+
+test('opening an app: the launcher resolved and started in one shell, then remembered (web/node/android.mjs, worker.mjs)', () => {
+  const cmd = resolveAndOpenCommand('com.example.app');
+  check(cmd.includes('resolve-activity') && cmd.includes('LAUNCHER com.example.app') && cmd.includes(`echo "component=$c" && ${OPEN_APP} "$c"`), `one shell: ${cmd}`);
+  // In a real sh, with a fake cmd: the component line first, then the start; no launcher: an error.
+  const sh = (resolved) => {
+    const fake = `cmd() { case $2 in resolve-activity) printf '%s\\n' 'priority=0' '${resolved}' ;; start-activity) echo "started $5" ;; esac; }\n`;
+    try {
+      return execFileSync('sh', ['-c', fake + cmd], { encoding: 'utf8' }).trim();
+    } catch (e) {
+      return `exit ${e.status}: ${e.stdout.trim()}`;
+    }
+  };
+  eq(sh('com.example.app/.Main'), 'component=com.example.app/.Main\nstarted com.example.app/.Main', 'resolved and started');
+  eq(sh('No activity found'), 'exit 1: no launcher: No activity found', 'no launcher: not started');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/launchers\.get\(pkg\)/.test(w) && /launchers\.set\(pkg, component\)/.test(w), 'remembered for the next openings');
+  check(/adb\.shell\(resolveAndOpenCommand\(pkg\)\)/.test(w) && !/resolve-activity/.test(w), 'no separate lookup round trip');
+});
+
 test('embedded phone: requests from the embedding page (web/app/embed.mjs, ADR 0052)', () => {
   const id = /^[a-z0-9][a-z0-9-]{0,39}$/;
   eq(embedRequest({ type: 'vetro:open-app', app: 'flowit' }, id), { app: 'flowit' }, 'open an app');
@@ -938,7 +1052,7 @@ test('app snapshots: looked up first, the image\'s snapshot after (web/node/preb
   const generic = await findPrebuiltIn([app, manifest], key, { fetch: fetchWith(['https://r2.example/aosp/v1/snapshots/']) });
   eq([generic.base, asked.length], [manifest, 2], 'no app snapshot: the image\'s');
   const none = await findPrebuiltIn([app, manifest], key, { fetch: fetchWith([]) });
-  check(!none.info && none.missing.split('; ').length === 2, `neither: ${none.missing}`);
+  check(!none.info && none.missing === 'no prebuilt snapshot for this vetro-wasm and image', `neither: the same reason once (${none.missing})`);
 });
 
 test('a shared demo snapshot: one snapshot, found from each of its apps\' folders (web/node/prebuilt.mjs, ADR 0052 2026-12-03)', async () => {
@@ -1000,7 +1114,7 @@ test('a shared demo snapshot: one snapshot, found from each of its apps\' folder
   check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
 });
 
-test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-04)', async () => {
+test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-03)', async () => {
   const manifest = 'https://r2.example/aosp/v1/manifest.json';
   const key = 'c'.repeat(32);
   const app = (id) => prebuiltAppBase(manifest, id);
@@ -1096,7 +1210,7 @@ test('saved phones: the plain one and the demo one kept apart, the server asked 
   eq([k.key, !!k.meta, k.found], [`${key}-demo`, true, undefined], 'the demo phone kept here is not downloaded again');
 });
 
-test('the live demo\'s home screen: the demo phone, its apps behind the launcher (web/app/embed.mjs, ADR 0052 2026-12-04)', async () => {
+test('the live demo\'s home screen: the demo phone, its apps behind the launcher (web/app/embed.mjs, ADR 0052 2026-12-03)', async () => {
   const manifest = 'https://r2.example/aosp/v1/manifest.json';
   const plan = (s) => launchPlan(new URLSearchParams(s));
   const req = (s, prebuilt = null) => prebuiltRequest(plan(s), prebuilt, manifest);
@@ -1146,12 +1260,13 @@ test('the live demo\'s home screen: the demo phone, its apps behind the launcher
   check(/publicUrl = \(app\) => 'https:\/\/1vcian\.me\/Vetro\/app\/\?embed=1' \+ \(app \? '&app=' \+ app : ''\)/.test(live), 'live demo: the snippet stays plain');
 });
 
-test('saved phones: the worker keeps the machine key for the server and the storage key for OPFS (web/app/worker.mjs, ADR 0052 2026-12-04)', () => {
+test('saved phones: the worker keeps the machine key for the server and the storage key for OPFS (web/app/worker.mjs, ADR 0052 2026-12-03)', () => {
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  for (const call of ['loadMeta', 'openReader', 'downloadTarget', 'saveStream', 'saveJitHot']) {
+  for (const call of ['loadMeta', 'openReader', 'downloadTarget', 'saveStream']) {
     const uses = [...w.matchAll(new RegExp(`store\\.${call}\\(([a-zA-Z]+)`, 'g'))].map((x) => x[1]);
     check(uses.length > 0 && uses.every((k) => k === 'phoneKey'), `store.${call} with the storage key: ${uses}`);
   }
+  check(/saveJitHint\(store, phoneKey,/.test(w), 'the JIT hint saved with the storage key');
   check(/new BackgroundSave\(m, .*, phoneKey, meta\);/.test(w), 'the background save writes the storage key');
   check(/jitHintForRestore\(\{ store, key: phoneKey,/.test(w), 'the JIT hint kept next to the saved phone');
   check(/forgetRetired\(\{ store, keep: phoneKey,/.test(w), 'the running phone is never deleted');
@@ -1178,7 +1293,7 @@ test('a shared demo snapshot: the requested app is brought forward, the front on
   }
   // Brought forward, not started again: the page and the generator start
   // apps with the same intent.
-  eq(openAppCommand('a.b/.Main'), "am start -W -n 'a.b/.Main'", 'the open command');
+  eq(openAppCommand('a.b/.Main'), "cmd activity start-activity -W -n 'a.b/.Main'", 'the open command (am start -W -n without the am script)');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   const tool = readFileSync(join(root, 'tools/aosp/prebuilt-chrome.mjs'), 'utf8');
   check(/adb\.shell\(openAppCommand\(component\)\)/.test(worker), 'the page opens apps with openAppCommand');
@@ -1757,10 +1872,10 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
 test('guest tuning: the WebView\'s background downloads off (ADR 0075)', () => {
   eq(WEBVIEW_BACKGROUND, ['org.chromium.android_webview.services.AwVariationsSeedFetcher', 'org.chromium.android_webview.nonembedded.AwComponentUpdateService'], 'variations seed and component updater');
   for (const c of WEBVIEW_BACKGROUND) {
-    check(ANDROID_TUNING.some((t) => t.startsWith('su 0 pm disable ') && t.includes(`com.android.webview/${c}`)), `${c} disabled as root (a component of a system app)`);
+    check(ANDROID_TUNING.some((t) => t.startsWith('pm disable ') && t.includes(`com.android.webview/${c}`)), `${c} disabled`);
   }
   const cmd = tuningCommand();
-  check(cmd.indexOf('AwComponentUpdateService') < cmd.indexOf(`setprop ${TUNING_PROP}`), 'before the mark: a failed disable does not stop the mark');
+  check(cmd.indexOf('AwComponentUpdateService') < cmd.indexOf(`setprop ${TUNING_PROP}`), 'before the mark (set only once they are applied)');
   check(!ANDROID_TUNING.some((t) => /rkpd|statementservice/.test(t)), 'key provisioning and app-link verification stay (apps see them)');
 });
 
@@ -2105,6 +2220,196 @@ test('prebuilt snapshot: its JIT hint fetched, checked, kept, never in the way (
   } finally {
     await srv.close();
   }
+});
+
+/** `p`, or a failure after `ms`: a test of a timeout must not hang when the timeout is missing. */
+const settlesWithin = (p, ms, what) => Promise.race([p, new Promise((_, fail) => setTimeout(() => fail(new Error(`${what}: still waiting after ${ms} ms`)), ms))]);
+
+test('the start never waits forever for the network: JIT hint, info file, prefetch list, manifest (web/node/prebuilt.mjs, web/app/worker.mjs)', async () => {
+  const never = () => new Promise(() => {});
+  let aborted = null;
+  const watching = (url, init) => {
+    init.signal.addEventListener('abort', () => { aborted = init.signal.reason; });
+    return never();
+  };
+  // The published JIT hint: a fetch that never answers is no hint.
+  eq(await settlesWithin(fetchJitHint('https://r2.example/x.jit', { fetch: watching, timeout: 50 }), 2000, 'fetchJitHint'), null, 'hanging hint fetch: no hint');
+  check(aborted?.timeout === true, 'the hanging fetch is aborted');
+  // A hint still on its way at restore (fetched while the snapshot downloaded): not waited for.
+  const store = SnapshotStore.memory();
+  const r = await settlesWithin(jitHintForRestore({ store, key: 'k'.repeat(32), prebuilt: true, url: 'https://r2.example/x.jit', pending: never(), wait: 50 }), 2000, 'jitHintForRestore');
+  eq([r.hot, r.from, await store.loadJitHot('k'.repeat(32))], [null, null, null], 'pending hint never settles: the phone starts without one');
+  // The info file lookup: no answer is a missing snapshot (cold boot), headers or body.
+  const noHeaders = await settlesWithin(findPrebuilt('https://r2.example/aosp/v1/manifest.json', 'k'.repeat(32), { fetch: never, timeout: 50 }), 2000, 'findPrebuilt');
+  check(!noHeaders.info && /no answer in/.test(noHeaders.missing), `no answer: ${JSON.stringify(noHeaders)}`);
+  const noBody = await settlesWithin(findPrebuiltIn(['https://r2.example/aosp/v1/manifest.json'], 'k'.repeat(32), { fetch: async () => ({ ok: true, status: 200, json: never }), timeout: 50 }), 2000, 'findPrebuiltIn');
+  check(!noBody.info && /no answer in/.test(noBody.missing), `body never ends: ${JSON.stringify(noBody)}`);
+  // withTimeout itself: the result in time, an error saying what did not answer otherwise.
+  eq(await withTimeout(1000, 'x', async () => 7), 7, 'in time');
+  let err = null;
+  await withTimeout(20, 'the server', never).catch((e) => { err = e; });
+  check(err?.timeout && /the server: no answer in/.test(err.message), `timeout error: ${err}`);
+  // The Worker bounds the image's manifest and disk map (required: a clear
+  // error) and the prefetch list (optional, not awaited by the start).
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/withTimeout\(FETCH_TIMEOUT_MS, 'the server of the phone\\'s image', \(signal\) => Promise\.all\(\[\n\s*fetch\(url, \{ signal \}\)/.test(w), 'the manifest and disk map are bounded');
+  check(/check the connection and reload the page/.test(w), 'a clear message when they do not answer');
+  check(/const json = await withTimeout\(FETCH_TIMEOUT_MS, url,/.test(w), 'the prefetch list is bounded');
+});
+
+test('an empty JIT hint is no hint: not taken over the published one, never saved (ADR 0063, 0064)', async () => {
+  const key = 'k'.repeat(32);
+  const hint = new Uint8Array(18).fill(3);
+  const store = SnapshotStore.memory();
+  await store.saveJitHot(key, new Uint8Array(0)); // as a save with the cores in parallel left it
+  const r = await jitHintForRestore({ store, key, prebuilt: true, url: 'https://r2.example/x.jit', pending: Promise.resolve(hint) });
+  eq([r.from, r.hot?.length], ['prebuilt', 18], 'the published hint, not the empty local file');
+  eq([...(await store.loadJitHot(key))], [...hint], 'and kept for the next restore');
+  eq(await saveJitHint(store, key, new Uint8Array(0)), false, 'an empty hint is not written');
+  eq((await store.loadJitHot(key)).length, 18, 'the previous hint stays');
+  eq(await saveJitHint(store, key, hint.subarray(0, 9)), true, 'a hint is written');
+  eq((await store.loadJitHot(key)).length, 9, 'replaced');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/await saveJitHint\(store, phoneKey, hot\)/.test(w) && !/store\.saveJitHot\(/.test(w), 'the page saves through saveJitHint');
+});
+
+test('a phone not restored forgets the failed snapshot\'s apps and folder (web/app/worker.mjs, ADR 0052)', () => {
+  eq(phoneOrigin({ apps: ['minesweeper', 'flowit'], from: 'https://r2.example/aosp/v1/apps/demo/' }), { apps: ['minesweeper', 'flowit'], from: 'https://r2.example/aosp/v1/apps/demo/' }, 'a demo phone');
+  eq(phoneOrigin({ apps: 'flowit' }), { apps: null, from: null }, 'not a list');
+  eq(phoneOrigin(null), { apps: null, from: null }, 'no snapshot: nothing');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  // Restoring failed (Corrupt, Memory, any error) or the snapshot is stale:
+  // the machine cold boots and its saves carry no meta.apps / meta.from.
+  check(/status\(`snapshot not used: \$\{e\.message\}`\);\n\s*forgetPhoneOrigin\(\);/.test(w), 'after a failed restore');
+  check(/status\(`snapshot not used: \$\{stale\}`\);\n\s*forgetPhoneOrigin\(\);/.test(w), 'after a stale snapshot');
+  check(/function forgetPhoneOrigin\(\) \{\n\s*\(\{ apps: phoneApps, from: prebuiltFrom \} = phoneOrigin\(null\)\);/.test(w), 'both reset');
+  check(/if \(phoneApps\) meta\.apps = phoneApps;/.test(w) && /if \(prebuiltFrom\) meta\.from = prebuiltFrom;/.test(w), 'the saves take them from there');
+});
+
+test('retired images: only their own boot images go, never one a published image uses (web/node/android.mjs)', () => {
+  const fc198d7 = ['802c8760fb05f0956756e528ffa7716ff7702d9e4e605426f9e744d40b59f21f', '44320cbaaef2dee61fa7f7a1cb0be0dd5cd08c7c6482282374a1948efd6d5f54', 'cba559afd4127511edc40288bbab7f666dbf40fee5e3af06a097169848e89f42'];
+  const names = retiredImageNames(fc198d7.map((sha256) => ({ sha256 })));
+  check(names.includes('ebd007876c1a255669e7385a097ec9e9da0c6e73f4a66d7e73f5d4291126d7cd.img'), 'f08b79e\'s vendor_boot.img goes');
+  check(!fc198d7.some((h) => names.includes(`${h}.img`)), 'none of the published image\'s (boot.img is shared)');
+  check(names.every((n) => /^[0-9a-f]{64}\.img$/.test(n)), 'names of vetro-images/');
+  eq(retiredImageNames([{ sha256: 'ebd007876c1a255669e7385a097ec9e9da0c6e73f4a66d7e73f5d4291126d7cd' }]).includes('ebd007876c1a255669e7385a097ec9e9da0c6e73f4a66d7e73f5d4291126d7cd.img'), false, 'never the running image\'s');
+  for (const r of RETIRED_ANDROID) check(!publishedAndroid(r.version), `${r.version} is not published`);
+  eq(retiredDiskKeys().length, RETIRED_ANDROID.filter((r) => r.disk).length, 'a block cache only for the disks known');
+  // Untagged Android snapshots are taken for the retired image's: the documented limitation.
+  check(retiredSnapshot({ key: 'x', meta: { progress: [] }, resume: null }), 'untagged Android snapshot');
+  check(readFileSync(join(root, 'docs/user/snapshots-and-data.md'), 'utf8').includes('do not\nrecord which image they are for'), 'the limitation is documented');
+});
+
+test('guest tuning: the mark only after every setting applied, as the shell user or as root (ADR 0070)', () => {
+  // The command in a real sh, with fake getprop, setprop, device_config, su.
+  const sh = (mode, prop = '') => {
+    const fakes = `prop='${prop}'; ran=''
+getprop() { echo "$prop"; }
+setprop() { prop=$2; }
+su() { shift; root=1; "$@"; r=$?; root=; return $r; }
+device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
+pm() { ran="$ran pm\${root:+(root)}"; [ -n "$root" ]; }
+`;
+    return execFileSync('sh', ['-c', `${fakes}${tuningCommand()}\necho "prop=$prop ran=$ran"`], { encoding: 'utf8' }).trim();
+  };
+  const mark = setupMark(ANDROID_TUNING);
+  // The WebView's components (ADR 0075): pm refuses them to the shell user.
+  const pms = ' pm pm(root)'.repeat(WEBVIEW_BACKGROUND.length);
+  eq(sh('ok'), `prop=${mark} ran= device_config${pms}`, 'as the shell user');
+  eq(sh('root'), `prop=${mark} ran= device_config device_config(root)${pms}`, 'refused to the shell user: as root');
+  eq(sh('fail'), 'prop= ran= device_config device_config(root)', 'failed: no mark, tried again next time');
+  eq(sh('fail', mark), `prop=${mark} ran=`, 'applied already: nothing runs');
+});
+
+test('Vetro Connect\'s local phone never registers the isolation service worker (web/app/isolation.js)', async () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  const decide = (url, { nav = 'navigate', stored = null, blocked = false } = {}) => {
+    const u = new URL(url);
+    const window = {};
+    const sessionStorage = { getItem: (k) => { if (blocked) throw new Error('blocked'); return k === 'vetro.local-key' ? stored : null; } };
+    const performance = { getEntriesByType: (t) => (t === 'navigation' ? [{ type: nav }] : []) };
+    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage, performance });
+    return window.coi.shouldRegister();
+  };
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2'), 'two cores: isolation');
+  check(!decide('https://1vcian.me/Vetro/app/'), 'one core: none');
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
+  check(!decide('https://1vcian.me/Vetro/app/?threads=1#local=abc'), 'Connect\'s local phone with threads: none');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2#other'), 'another fragment: isolation');
+  // web/app/local-key.mjs (Connect 0.1.1-rc.5) moves the key to sessionStorage and drops the fragment.
+  const key = 'k'.repeat(32);
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787', { nav: 'reload', stored: key }), 'a reload of the local phone (key in sessionStorage): none');
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'back_forward', stored: key }), 'back/forward to it: none');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'navigate', stored: key }), 'a new visit in that tab: isolation');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'reload', stored: null }), 'a reload of another page: isolation');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { nav: 'reload', blocked: true }), 'storage blocked: isolation as asked');
+  check(src.includes('local-key.mjs') && src.includes("'vetro.local-key'"), 'the same rule and key as web/app/local-key.mjs');
+  if (existsSync(join(root, 'web/app/local-key.mjs'))) {
+    const { LOCAL_KEY } = await import('../../web/app/local-key.mjs');
+    eq(LOCAL_KEY, 'vetro.local-key', 'local-key.mjs keeps the key under the name isolation.js reads');
+  }
+});
+
+test('product strings: the cold boot\'s measured time, Vetro never presented as Android (web/app)', () => {
+  for (const f of ['web/app/main.mjs', 'web/app/index.html']) {
+    const t = readFileSync(join(root, f), 'utf8');
+    check(!/45 minutes/.test(t), `${f}: the old cold boot time`);
+    check(/about 15 minutes with one core,? \(?about 10 with two/.test(t), `${f}: the time measured (ADR 0069)`);
+  }
+  const html = readFileSync(join(root, 'web/app/index.html'), 'utf8');
+  check(!/faster Android/.test(html), 'the Connect guide does not sell "faster Android"');
+});
+
+test('embed protocol: the phone says when it takes requests (web/app/embed.mjs, docs/user/embedding.md)', () => {
+  eq(EMBED_READY, { type: 'vetro:ready' }, 'the ready message');
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/if \(parent !== window\) parent\.postMessage\(EMBED_READY, '\*'\);/.test(main), 'the embedded app posts it to its parent');
+  check(main.indexOf("addEventListener('message'") < main.indexOf('parent.postMessage(EMBED_READY'), 'after its listener is there');
+  check(readFileSync(join(root, 'docs/user/embedding.md'), 'utf8').includes("{ type: 'vetro:ready' }"), 'documented');
+});
+
+test('the guest clock after a restore: AlarmManager first (the status bar follows at once), date as root after (web/node/android.mjs)', () => {
+  const ms = 1796330000123;
+  const cmd = clockCommand(ms);
+  eq(cmd, 'cmd alarm set-time 1796330000123 >/dev/null 2>&1 || su 0 date -u @1796330000', 'the command, milliseconds computed in JS (the guest shell is 32-bit)');
+  const sh = (alarmOk) => execFileSync('sh', ['-c', `cmd() { echo "alarm $3" >&2; return ${alarmOk ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${cmd}`], { encoding: 'utf8' }).trim();
+  eq(sh(true), '', 'AlarmManager set it: nothing else');
+  eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('adb.shell(`${clockCommand(Date.now())}; ${tuningCommand()}`)'), 'the page sets it after every adb connection');
+});
+
+test('the progress line in plain words: why a cold boot, no early download estimate, the blocked browser in a frame (web/app/launch.mjs)', async () => {
+  check(/WebGL2 graphics, which this browser cannot give Vetro \(no WebGL2\)/.test(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'swiftshader', why: 'no WebGL2' })), 'no WebGL2: the real reason');
+  check(/asked for software graphics \(gpu=swiftshader\)/.test(coldBootReason({ reason: 'x', gpu: null })), 'gpu=swiftshader');
+  eq(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl' }), 'There is no ready-made phone for this version of Vetro yet', 'no jargon');
+  check(!/vetro-wasm/.test(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl' })), 'no "vetro-wasm"');
+  // The same reason from the app's folder and the image's is said once.
+  const f = async (url) => ({ ok: false, status: 404, url });
+  const r = await findPrebuiltIn(['https://r2.example/aosp/v1/apps/demo/', 'https://r2.example/aosp/v1/manifest.json'], 'k'.repeat(32), { fetch: f });
+  eq(r.missing, 'no prebuilt snapshot for this vetro-wasm and image', 'one reason, not two');
+  // The download estimate: none from the first half second.
+  eq(downloadRate({ loaded: 13 << 20, resumedFrom: 0, ms: 500 }), null, '13 MiB in 0.5 s: too early');
+  eq(downloadRate({ loaded: 64 << 20, resumedFrom: 0, ms: 1000 }), null, 'one second: too early');
+  eq(downloadRate({ loaded: ETA_MIN_BYTES - 1, resumedFrom: 0, ms: 60_000 }), null, 'a few bytes in a minute: too early');
+  eq(downloadRate({ loaded: (64 << 20) + (10 << 20), resumedFrom: 10 << 20, ms: 4000 }), (64 << 20) / 4, 'bytes since the resume, per second');
+  check(ETA_MIN_MS >= 2000, 'at least two seconds');
+  // A browser that cannot run Vetro: the frame says why (no notice below it there).
+  const issues = browserIssues({ wasm: true, simd: false, tailCall: true, worker: true, bigint: true, mobile: false, brands: ['Google Chrome'], opfs: true, memoryGB: 8 });
+  check(/see the notice below/.test(blockedLine(issues, false)), 'the page: the notice');
+  check(/no WebAssembly SIMD/.test(blockedLine(issues, true)) && !/notice below/.test(blockedLine(issues, true)), 'the frame: the reason itself');
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/progress\(blockedLine\(issues, plan\.embed\), undefined, 'error'\);/.test(main) && /'\.\.\/docs\/troubleshooting\.html'/.test(main), 'the frame links to the troubleshooting guide');
+  check(/const rate = downloadRate\(msg\);/.test(main) && /coldBootReason\(\{ reason: msg\.reason/.test(main), 'the page uses them');
+  check(/vetroState\.profileWarning = `There is no device profile/.test(main) && /vetroState\.profileWarning \? `\$\{vetroState\.profileWarning\}\. Starting the phone…`/.test(main), 'an unknown profile is said on the progress line');
+  check(/s\.persist\(\)\.then\(\(ok\) => \{ vetroState\.storage\.persisted = ok; \}/.test(main) && (main.match(/keepStorage\(\);/g) ?? []).length === 2, 'persistent storage asked once a phone is kept (download or save)');
+});
+
+test('the live demo warns phones and small computers before the download (web/site/live)', () => {
+  const html = readFileSync(join(root, 'web/site/live/index.html'), 'utf8');
+  const warnAt = html.indexOf('const fewGB = typeof navigator.deviceMemory');
+  check(warnAt > 0 && warnAt < html.indexOf("document.getElementById('start').onclick"), 'decided on load, before Start');
+  check(/navigator\.deviceMemory < 8/.test(html) && /userAgentData\?\.mobile/.test(html), 'memory and mobile');
+  check(/textContent = 'Start anyway'/.test(html), 'the button says it');
 });
 
 run(async () => {

@@ -31,7 +31,7 @@ computer, and it is not sent anywhere.
 
 | What | Why | Size |
 |---|---|---|
-| Snapshots | resume the phone as you left it | about 1 GB for the phone, more as you install apps |
+| Snapshots | resume the phone as you left it | about 1 GB for each saved phone (see below), more as you install apps |
 | Disk pieces | the parts of the phone's disk already read, so they are not downloaded again | grows as you use the phone, up to a few GB |
 | Recordings | keyframes and logs of [record and replay](record-and-replay.md) | depends on the recording |
 | Boot images | only after a cold boot | about 136 MiB |
@@ -43,11 +43,28 @@ The same is true for a new version of the system image or of Vetro that
 changes the machine: the old snapshot is not used, and the first start
 downloads (or boots) a fresh one.
 
+The number of cores (`?cpus=`) is part of the machine too: the phone with
+one core and the phone with two are separate saved phones. And for the same
+profile and cores, each ready-made phone you start from is kept apart: the
+plain phone, the demo phone (`?demo=1`, also used by `?app=minesweeper` and
+`?app=flowit`), and the phone of each other catalog app you open with
+`?app=` (the plain phone with that app installed). Opening the plain phone
+after a demo leaves both saved, so the space taken adds up: about 1 GB for
+each of them.
+
 When a system image is retired (no longer offered, as image f08b79e on
 3 December 2026), the phone you had on it cannot start again. The next
 time the phone starts on the new image, Vetro deletes what your browser
 kept for the old one: its snapshots, its boot images and its disk pieces.
-Snapshots of other images and of the Linux demo are kept.
+Snapshots of other images and of the Linux demo are kept, and so are boot
+images that another image still uses.
+
+One limitation for developers: phones saved before 3 December 2026 do not
+record which image they are for, and Vetro takes them all for phones of the
+retired image. If you saved a phone of an image of your own
+(`?manifest=`) before that date, it is deleted the first time you start a
+published image in the same browser; phones saved since then record their
+image and are kept.
 
 ## Starting over
 
@@ -81,5 +98,5 @@ default and are best left on:
   resume from them.
 
 With **cached snapshot** off (or `snapshot=0` in the address) nothing is
-saved and nothing is resumed: the phone does a cold boot of about 45
-minutes. It is meant for development, not for everyday use.
+saved and nothing is resumed: the phone does a cold boot of about 15
+minutes with one core. It is meant for development, not for everyday use.

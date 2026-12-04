@@ -46,8 +46,10 @@ use crate::psci::{self, Call};
 /// looks at its requests and the clock again.
 const SLICE: u64 = 1 << 15;
 
-/// Most interpreter steps a core keeps out of the shared clock (they are
-/// added at the latest then; any timer or GIC access adds them at once).
+/// Most steps a core keeps out of the shared clock or without their share of
+/// the waiting cores' time: interpreter steps not yet added, and steps the
+/// JIT's regions or a timer access added one for one ([`ParCore::flush`]).
+/// Any timer or GIC access adds the pending ones at once.
 const LAZY_FLUSH: u64 = 256;
 
 /// Longest a core waits in WFI on the host's own thread (core 0) before
@@ -64,6 +66,10 @@ pub(crate) struct ParCore {
     pub jit: Option<Box<dyn SysJitDyn>>,
     pub interp: Next,
     pub wfi_pending: bool,
+    /// Core 0 waiting in WFI is out at the host (`Wait::Later`, `Wait::Idle`)
+    /// and still counts as waiting: in `Cores::idle` (for the clock's share
+    /// and the all-idle jump) with its `wait_until`.
+    parked: bool,
     /// Instructions executed and not yet added to the clock.
     pending: u64,
     /// Instructions already added to the clock one for one (by the JIT's
@@ -134,6 +140,7 @@ impl ParCore {
             jit: None,
             interp: Next::Jit,
             wfi_pending,
+            parked: false,
             pending: 0,
             unscaled: 0,
             share_rem: 0,
@@ -173,10 +180,20 @@ impl ParCore {
         } else {
             cores.clock.load(Ordering::SeqCst)
         };
-        if add > 0 && cores.idle.load(Ordering::SeqCst) > 0 {
+        // The regions' one-for-one additions may have reached a waiting
+        // core's deadline too.
+        if d + u > 0 && cores.idle.load(Ordering::SeqCst) > 0 {
             wake_due(cores, c);
         }
         c
+    }
+
+    /// Flushes once the steps kept out of the clock or out of its share reach
+    /// [`LAZY_FLUSH`].
+    fn flush_due(&mut self, cores: &Cores) {
+        if self.pending + self.unscaled >= LAZY_FLUSH {
+            self.flush(cores);
+        }
     }
 
     /// CNTPCT at clock value `clock`.
@@ -274,9 +291,7 @@ impl ParCore {
             if at <= now {
                 return None;
             }
-            // Clock steps to this core's steps (its share, see `flush`).
-            let (n, running) = share(&cell.cores);
-            limit = limit.min(((at - now) * running).div_ceil(n));
+            limit = limit.min(core_steps(&cell.cores, at - now));
         }
         Some(limit)
     }
@@ -326,9 +341,7 @@ impl ParCore {
                 self.unscaled += r.flushed;
                 self.executed += r.steps;
                 self.interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
-                if self.pending >= LAZY_FLUSH {
-                    self.flush(cores);
-                }
+                self.flush_due(cores);
                 if !self.waits.is_empty() {
                     self.wait_acks(cores);
                 }
@@ -338,12 +351,10 @@ impl ParCore {
             }
             // One instruction in the interpreter. Its steps reach the shared
             // clock only when it reads a timer or GIC register (`Env::lazy`),
-            // at the next JIT run or at the end of the stretch: an atomic add
-            // on every instruction made every core write the one cache line
-            // all of them read, and two cores ran slower than one.
-            if self.pending >= LAZY_FLUSH {
-                self.flush(cores);
-            }
+            // or after `LAZY_FLUSH` steps: an atomic add on every instruction
+            // made every core write the one cache line all of them read, and
+            // two cores ran slower than one.
+            self.flush_due(cores);
             let old_pc = self.cpu.pc;
             let ev = {
                 let mut phys =
@@ -423,6 +434,11 @@ impl ParCore {
     /// WFI: waits for an interrupt, its timer deadline (on the clock the
     /// others advance), a kick or the host. When every core waits, time
     /// jumps to the earliest deadline.
+    ///
+    /// Core 0 that goes back to the host still waiting (`Later`, `Idle`)
+    /// stays counted as waiting ([`ParCore::parked`]): otherwise it counted
+    /// as running for the clock's share all the time the host spent outside
+    /// `run`, and a busy core's steps went one for one.
     fn wait(&mut self, cell: &BoardCell, main: bool) -> Wait {
         let cores = &*cell.cores;
         let slot = &cores.slots[self.idx];
@@ -431,6 +447,7 @@ impl ParCore {
         let seen = slot.kick.load(Ordering::SeqCst);
         self.sync(cell);
         if self.irq(cell) {
+            self.unpark(cores);
             return Wait::Woken;
         }
         let horizon = cores.horizon.load(Ordering::SeqCst);
@@ -439,12 +456,17 @@ impl ParCore {
             // Core 0 returns to the host at the end of its quantum.
             target = target.min(horizon);
         }
+        slot.wait_until.store(target, Ordering::SeqCst);
+        let idle = if core::mem::take(&mut self.parked) {
+            cores.idle.load(Ordering::SeqCst)
+        } else {
+            cores.idle.fetch_add(1, Ordering::SeqCst) + 1
+        };
         if main && cores.net_deadline.load(Ordering::SeqCst) <= cores.clock.load(Ordering::SeqCst) {
             // The network stack is due: core 0's caller polls it first.
+            self.parked = true;
             return Wait::Later;
         }
-        slot.wait_until.store(target, Ordering::SeqCst);
-        let idle = cores.idle.fetch_add(1, Ordering::SeqCst) + 1;
         let on = cores.slots.iter().filter(|s| s.on.load(Ordering::SeqCst)).count();
         let mut naps = 0u32;
         let mut out = Wait::Later;
@@ -514,9 +536,21 @@ impl ParCore {
                 }
             }
         }
-        slot.wait_until.store(0, Ordering::SeqCst);
-        cores.idle.fetch_sub(1, Ordering::SeqCst);
+        if main && !matches!(out, Wait::Woken) {
+            self.parked = true;
+        } else {
+            slot.wait_until.store(0, Ordering::SeqCst);
+            cores.idle.fetch_sub(1, Ordering::SeqCst);
+        }
         out
+    }
+
+    /// Core 0 no longer counts as waiting ([`ParCore::parked`]).
+    fn unpark(&mut self, cores: &Cores) {
+        if core::mem::take(&mut self.parked) {
+            cores.slots[self.idx].wait_until.store(0, Ordering::SeqCst);
+            cores.idle.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     /// Runs up to `budget` instructions: what both [`Machine::run`] (core 0)
@@ -527,9 +561,12 @@ impl ParCore {
         let mut left = budget;
         loop {
             match cores.halt.load(Ordering::SeqCst) {
-                1 => return Stop::PowerOff,
-                2 => return Stop::Reset,
-                _ => {}
+                0 => {}
+                how => {
+                    // Its last steps reach the clock (the host reads it).
+                    self.flush(cores);
+                    return if how == 1 { Stop::PowerOff } else { Stop::Reset };
+                }
             }
             self.service(cores);
             if !self.waits.is_empty() {
@@ -548,8 +585,9 @@ impl ParCore {
                 // A virtio-blk request (from any core) waits for data only
                 // the host can bring (ADR 0014): core 0 returns to it. The
                 // other cores go on; they cannot jump time while core 0 is
-                // out, since it does not count as idle.
+                // out, since it does not count as idle (not even in WFI).
                 self.flush(cores);
+                self.unpark(cores);
                 return Stop::Blocked;
             }
             slot.clear_kick();
@@ -591,9 +629,11 @@ impl ParCore {
             }
             let mut n = left.min(SLICE);
             if main {
+                // The quantum is a stretch of the clock: in this core's
+                // steps, its share of it.
                 let (c, h) =
                     (cores.clock.load(Ordering::SeqCst) + self.pending, cores.horizon.load(Ordering::SeqCst));
-                n = n.min(h.saturating_sub(c).max(1));
+                n = n.min(core_steps(cores, h.saturating_sub(c)).max(1));
             }
             let (done, ev) = self.stretch(cell, n);
             left -= done.min(left);
@@ -601,6 +641,8 @@ impl ParCore {
                 Event::Budget => {}
                 Event::Wfi => self.wfi_pending = true,
                 Event::Off => {
+                    // Its steps with the share of the cores waiting while it ran.
+                    self.flush(cores);
                     slot.on.store(false, Ordering::SeqCst);
                     if cores.slots.iter().all(|s| !s.on.load(Ordering::SeqCst)) {
                         halt(cores, 1);
@@ -629,7 +671,6 @@ impl ParCore {
     }
 }
 
-/// Wakes the waiting cores whose deadline the clock `c` reached.
 /// The machine's cores and how many of them run (on and not waiting in
 /// WFI, at least one): the clock's share factor ([`ParCore::flush`]).
 fn share(cores: &Cores) -> (u64, u64) {
@@ -639,6 +680,16 @@ fn share(cores: &Cores) -> (u64, u64) {
     (n, running)
 }
 
+/// Steps of a running core that move the clock by about `dist` (at least
+/// that much): each adds `cores / running` to it ([`ParCore::flush`]).
+/// Saturating: `dist` may come from a deadline the guest set anywhere.
+fn core_steps(cores: &Cores, dist: u64) -> u64 {
+    let (n, running) = share(cores);
+    let s = (u128::from(dist) * u128::from(running)).div_ceil(u128::from(n));
+    u64::try_from(s).unwrap_or(u64::MAX)
+}
+
+/// Wakes the waiting cores whose deadline the clock `c` reached.
 fn wake_due(cores: &Cores, c: u64) {
     for (i, s) in cores.slots.iter().enumerate() {
         let w = s.wait_until.load(Ordering::SeqCst);
@@ -718,6 +769,20 @@ impl Core {
         c.stop.load(Ordering::SeqCst) || c.halt.load(Ordering::SeqCst) != 0
     }
 
+    /// Its host thread is dying (in the page: its Worker trapped or threw
+    /// after `ready`): the core is lost, and the cores are asked to stop, so
+    /// that no core waits for it (a broadcast TLBI, the all-idle jump) and
+    /// core 0's host hears it ([`Machine::lost_core`]). Atomics only: callable
+    /// right after a trap, whatever the core was doing.
+    pub fn fail(&self) {
+        let cores = &self.board.cores;
+        let _ = cores.lost.compare_exchange(0, self.core.idx, Ordering::SeqCst, Ordering::SeqCst);
+        cores.stop.store(true, Ordering::SeqCst);
+        for i in 0..cores.slots.len() {
+            cores.kick(i);
+        }
+    }
+
     /// Instructions this core executed since the cores went parallel.
     pub fn executed(&self) -> u64 {
         self.core.executed
@@ -766,6 +831,7 @@ impl Machine {
         cores.stop.store(false, Ordering::SeqCst);
         cores.halt.store(0, Ordering::SeqCst);
         cores.host_due.store(false, Ordering::SeqCst);
+        cores.lost.store(0, Ordering::SeqCst);
         for (i, s) in cores.slots.iter().enumerate() {
             s.on.store(smp.vcpus[i].on, Ordering::SeqCst);
             *crate::board::lock_slot(&s.start) = None;
@@ -816,6 +882,14 @@ impl Machine {
         Ok(others)
     }
 
+    /// The first core whose thread died while the cores ran in parallel
+    /// ([`Core::fail`]), if any: the machine cannot go on (that core stopped
+    /// at an unknown point, possibly holding shared state).
+    pub fn lost_core(&self) -> Option<usize> {
+        let i = self.board.cores.lost.load(Ordering::SeqCst);
+        (i != 0).then_some(i)
+    }
+
     /// Asks the parallel cores to stop: their [`Core::run`] returns soon,
     /// and [`Core::stopped`] is true.
     pub fn request_stop(&self) {
@@ -831,9 +905,10 @@ impl Machine {
     /// dropped, [`Core::drop_jit`]). The TLB is flushed: the cores' TLBs
     /// become one again.
     pub fn stop_parallel(&mut self, others: Vec<Core>) {
-        let Some(core0) = self.par.take() else { return };
+        let Some(mut core0) = self.par.take() else { return };
         let board = self.board.clone();
         let cores = &board.cores;
+        core0.unpark(cores);
         let core0 = *core0;
         self.steps = self.steps_of(cores.clock.load(Ordering::SeqCst));
         self.cpu = core0.cpu;
@@ -849,8 +924,15 @@ impl Machine {
         });
         cores.slots[0].limit.store(0, Ordering::SeqCst);
         let smp = self.smp.as_mut().expect("several cores");
-        for c in others {
+        for mut c in others {
             let i = c.core.idx;
+            cores.slots[i].limit.store(0, Ordering::SeqCst);
+            if let Some(j) = c.core.jit.take() {
+                // Its thread died before dropping it (`Core::fail`): the JIT
+                // belongs to that thread's engine (in the page, a JS engine
+                // whose module indices mean other modules here). Leaked.
+                core::mem::forget(j);
+            }
             smp.vcpus[i].cpu = c.core.cpu;
             smp.vcpus[i].wfi_pending = c.core.wfi_pending;
             smp.vcpus[i].interp = Next::Jit;
@@ -900,8 +982,12 @@ impl Machine {
             self.steps = self.steps_of(clock);
             self.par_sync(counter(clock / self.rate()));
             let mut core0 = self.par.take().expect("parallel");
+            // The network's deadline is on the clock: in core 0's steps, its
+            // share of the distance.
             let step = match self.net_deadline {
-                Some(d) => left.min(steps_for(d).saturating_mul(self.rate()).saturating_sub(clock).max(1)),
+                Some(d) => left.min(
+                    core_steps(cores, steps_for(d).saturating_mul(self.rate()).saturating_sub(clock)).max(1),
+                ),
                 None => left,
             };
             let before = core0.executed;
@@ -1275,5 +1361,236 @@ mod tests {
             // Back in turns, the machine goes on deterministically.
             let _ = to_power_off;
         }
+    }
+
+    /// A JIT whose regions read the counter all the time: they add every
+    /// step to the shared clock one for one (`SysRun::flushed`).
+    struct CounterJit {
+        shared: usize,
+    }
+
+    impl SysJitDyn for CounterJit {
+        fn run(
+            &mut self,
+            _cpu: &mut Cpu,
+            _mmu: &mut Mmu,
+            _phys: &mut dyn vetro_jit::SysPhys,
+            budget: u64,
+        ) -> vetro_jit::SysRun {
+            // SAFETY: the address of the shared clock (`ParCore::stretch`).
+            let c = unsafe { &*(self.shared as *const core::sync::atomic::AtomicU64) };
+            c.fetch_add(budget, Ordering::SeqCst);
+            vetro_jit::SysRun { steps: budget, next: Next::Jit, flushed: budget }
+        }
+        fn stats(&self) -> vetro_jit::SysJitStats {
+            Default::default()
+        }
+        fn set_time(&mut self, c: vetro_jit::Clock) {
+            self.shared = c.shared;
+        }
+        fn set_stops(&mut self, _s: &[u64]) {}
+        fn set_yields(&mut self, _on: bool) {}
+    }
+
+    /// A machine of `cpus` cores with `code` at the start of RAM, core 0 there.
+    fn machine_with(cpus: u32, code: &[u32]) -> Machine {
+        let cfg = crate::MachineConfig { ram_size: 1 << 20, cpus, ..crate::MachineConfig::default() };
+        let mut m = Machine::with_devices(&cfg, &crate::Devices::none());
+        {
+            let b = m.board.borrow_mut();
+            for (i, c) in code.iter().enumerate() {
+                assert!(b.ram.write(vetro_platform::map::RAM_BASE + 4 * i as u64, &c.to_le_bytes()));
+            }
+        }
+        m.cpu.pc = vetro_platform::map::RAM_BASE;
+        m
+    }
+
+    /// Steps the JIT's regions added to the clock one for one get the share
+    /// of the waiting cores within a bounded number of steps, as the
+    /// interpreter's do: with one running core of two, a stretch of a
+    /// clock-reading loop in the JIT moves the clock twice its steps. Red
+    /// when only `pending` counted towards a flush: the clock moved one for
+    /// one until the core's whole run ended, then jumped.
+    #[test]
+    fn jit_counter_reads_get_the_waiting_cores_share() {
+        let mut m = machine_with(2, &[0x14000000]); // b .
+        let others = m.start_parallel().expect("parallel");
+        let board = m.board.clone();
+        let cores = &board.cores;
+        let mut core0 = m.par.take().expect("core 0");
+        core0.jit = Some(Box::new(CounterJit { shared: 0 }));
+        let start = cores.clock.load(Ordering::SeqCst);
+        let (done, _) = core0.stretch(&board, SLICE);
+        let clock = cores.clock.load(Ordering::SeqCst);
+        let left = core0.pending + core0.unscaled;
+        m.par = Some(core0);
+        m.request_stop();
+        m.stop_parallel(others);
+        assert_eq!(done, SLICE);
+        assert!(left < LAZY_FLUSH, "{left} steps not yet shared");
+        assert_eq!(clock - start, 2 * (done - left), "one running core of two: its steps count twice");
+    }
+
+    /// Core 0 waiting in WFI is idle for the clock's share also while it is
+    /// out at the host (`Wait::Later`: every few milliseconds, at the end of
+    /// its quantum, for the network or a device): a busy core 1 then counts
+    /// for both. Back from the WFI it runs again. Red when `wait` gave the
+    /// idle count back on `Later`: core 0 counted as running all the time the
+    /// page spent outside `run`, and core 1's steps one for one.
+    #[test]
+    fn core_0_waiting_at_the_host_is_idle() {
+        // From tools/a64asm.sh: wfi, b .-4
+        let mut m = machine_with(2, &[0xd503207f, 0x17ffffff]);
+        let others = m.start_parallel().expect("parallel");
+        let board = m.board.clone();
+        let cores = &board.cores;
+        // Core 1 counts as running (on, not waiting).
+        cores.slots[1].on.store(true, Ordering::SeqCst);
+        let stop = m.run(2);
+        let wfi = m.par.as_ref().unwrap().wfi_pending;
+        let out = share(cores);
+        cores.slots[1].on.store(false, Ordering::SeqCst);
+        m.request_stop();
+        m.stop_parallel(others);
+        let after = cores.idle.load(Ordering::SeqCst);
+        assert_eq!(stop, Stop::Budget);
+        assert!(wfi, "core 0 waits in WFI");
+        assert_eq!(out, (2, 1), "core 0 at the host in WFI: only core 1 runs");
+        assert_eq!(after, 0, "back in turns, no core counts as waiting");
+    }
+
+    /// Core 0's quantum is a stretch of the clock, and core 0's steps add
+    /// to it with the waiting cores' share: with core 1 off, `run(10_000)`
+    /// moves the clock by about 10 000, not by 10 000 of core 0's steps
+    /// (20 000). Red when the distance to the horizon was used as a count
+    /// of core 0's steps.
+    #[test]
+    fn core_0s_quantum_is_a_stretch_of_the_clock() {
+        let mut m = machine_with(2, &[0x14000000]); // b .
+        let others = m.start_parallel().expect("parallel");
+        let board = m.board.clone();
+        let start = board.cores.clock.load(Ordering::SeqCst);
+        let _ = m.run(10_000);
+        let clock = board.cores.clock.load(Ordering::SeqCst);
+        m.request_stop();
+        m.stop_parallel(others);
+        assert!((10_000..=10_000 + 2).contains(&(clock - start)), "clock +{}", clock - start);
+    }
+
+    /// A timer deadline the guest sets near the end of the counter (any
+    /// CNTP_CVAL_EL0 is valid) with two running cores: the JIT's budget is
+    /// computed without overflowing (red: a panic in debug, a wrapped
+    /// budget in release, from `(at - now) * running`).
+    #[test]
+    fn a_far_timer_deadline_does_not_overflow_the_jit_budget() {
+        // From tools/a64asm.sh.
+        let code = [
+            0xd2e60000, // mov x0, #0x3000000000000000
+            0xd51be240, // msr CNTP_CVAL_EL0, x0
+            0xd2800020, // mov x0, #0x1
+            0xd51be220, // msr CNTP_CTL_EL0, x0
+            0x14000000, // b .
+        ];
+        let mut m = machine_with(2, &code);
+        let others = m.start_parallel().expect("parallel");
+        let board = m.board.clone();
+        let cores = &board.cores;
+        cores.slots[1].on.store(true, Ordering::SeqCst); // running = 2
+        let mut core0 = m.par.take().expect("core 0");
+        // The interpreter arms the timer, then the JIT runs.
+        let (done, _) = core0.stretch(&board, 4);
+        let deadline = core0.deadline(cores);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core0.jit_budget(&board, 1000)));
+        cores.slots[1].on.store(false, Ordering::SeqCst);
+        m.par = Some(core0);
+        m.request_stop();
+        m.stop_parallel(others);
+        assert_eq!(done, 4);
+        assert_eq!(deadline, Some(0x3000_0000_0000_0000), "the guest's deadline");
+        assert_eq!(r.ok(), Some(Some(1000)), "the whole budget: the deadline is far");
+    }
+
+    /// The steps a core runs before it powers itself off (CPU_OFF of the last
+    /// core) or the machine (SYSTEM_OFF) reach the clock, with their share.
+    /// Red when the run returned on the halt with up to 255 steps (and their
+    /// share) still pending.
+    #[test]
+    fn steps_before_a_power_off_reach_the_clock() {
+        // From tools/a64asm.sh: ten NOPs, then PSCI CPU_OFF or SYSTEM_OFF.
+        for (call, what) in
+            [([0xd2800040u32, 0xf2b08000], "CPU_OFF"), ([0xd2800100, 0xf2b08000], "SYSTEM_OFF")]
+        {
+            let mut code = vec![0xd503201f; 10];
+            code.extend(call);
+            code.push(0xd4000002); // hvc #0
+            let mut m = machine_with(2, &code);
+            let others = m.start_parallel().expect("parallel");
+            let board = m.board.clone();
+            let start = board.cores.clock.load(Ordering::SeqCst);
+            let stop = m.run(1000);
+            let clock = board.cores.clock.load(Ordering::SeqCst);
+            m.request_stop();
+            m.stop_parallel(others);
+            assert_eq!(stop, Stop::PowerOff, "{what}");
+            assert_eq!(clock - start, 2 * 13, "{what}: 13 steps of the one running core of two");
+        }
+    }
+
+    /// A JIT that notes when it is dropped.
+    struct DropJit(Arc<core::sync::atomic::AtomicUsize>);
+
+    impl SysJitDyn for DropJit {
+        fn run(
+            &mut self,
+            _cpu: &mut Cpu,
+            _mmu: &mut Mmu,
+            _phys: &mut dyn vetro_jit::SysPhys,
+            _budget: u64,
+        ) -> vetro_jit::SysRun {
+            vetro_jit::SysRun { steps: 0, next: Next::One, flushed: 0 }
+        }
+        fn stats(&self) -> vetro_jit::SysJitStats {
+            Default::default()
+        }
+        fn set_stops(&mut self, _s: &[u64]) {}
+        fn set_yields(&mut self, _on: bool) {}
+    }
+
+    impl Drop for DropJit {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A core whose thread dies (in the page: its Worker traps after
+    /// `ready`) marks itself lost: the cores are asked to stop, so no core
+    /// waits for it (a broadcast TLBI, a WFI), the host learns which core it
+    /// was, and taking the cores back does not drop its JIT on the host's
+    /// thread (in the page that freed modules of core 0's JS engine with the
+    /// same indices). Red without `Core::fail`, `Machine::lost_core` and
+    /// the forgotten JIT in `stop_parallel`.
+    #[test]
+    fn a_lost_core_stops_the_cores_and_keeps_its_jit() {
+        let mut m = machine_with(2, &[0x14000000]); // b .
+        let mut others = m.start_parallel().expect("parallel");
+        let dropped = Arc::new(core::sync::atomic::AtomicUsize::new(0));
+        others[0].set_jit(Some(Box::new(DropJit(dropped.clone()))));
+        assert_eq!(m.lost_core(), None);
+        // Its thread dies without `drop_jit`.
+        others[0].fail();
+        let lost = m.lost_core();
+        let stopped = others[0].stopped();
+        let stop = m.run(1000);
+        m.stop_parallel(others);
+        assert_eq!(lost, Some(1));
+        assert!(stopped, "the cores are asked to stop");
+        assert_eq!(stop, Stop::Budget);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "a JIT of another thread is not dropped here");
+        // A new parallel run starts with no core lost.
+        let others = m.start_parallel().expect("parallel");
+        assert_eq!(m.lost_core(), None);
+        m.request_stop();
+        m.stop_parallel(others);
     }
 }

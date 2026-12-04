@@ -27,8 +27,10 @@ its own.
 Everything else, in your browser's private storage for the site (OPFS),
 which other sites cannot read:
 
-- the saved phone: its memory, its disk changes, the apps you installed and
-  their data;
+- the saved phones: their memory, their disk changes, the apps you
+  installed and their data. There is one for each device profile, each
+  number of cores and each ready-made phone you started from (the plain
+  phone, the demo phone, a catalog app's phone), about 1 GB each;
 - the pieces of the disk already downloaded;
 - your recordings.
 
@@ -58,7 +60,8 @@ page cannot open. What it does and does not do:
 - it keeps no log of contents, sites or addresses: only counters (how many
   connections and bytes), shown in its window and gone when you quit;
 - it does not see your files, the phone's screen, the analysis or your
-  recordings: those never leave your browser.
+  recordings: those never leave your browser (unless you choose **Run
+  Android on this computer**, below).
 
 The sites the phone contacts see your own internet address, as they do when
 you browse yourself, and name lookups go to the DNS your computer already
@@ -69,12 +72,41 @@ still visible to you first, in the **Network** tab (see
 To keep the phone completely offline, do not start Vetro Connect, or add
 `?net=offline` to the app's address.
 
+### Run Android on this computer
+
+In this mode the phone does not run in your browser: Vetro Connect runs it
+on your computer, with QEMU ([Internet for the phone](internet.md)). Then,
+on your computer only:
+
+- Connect downloads the system image (checked against its published
+  SHA-256) and keeps it, with the phone's own disk (`userdata.qcow2`, the
+  apps you install and their data) and QEMU's log, in a folder of your user:
+  `~/Library/Application Support/Vetro/<image>` on macOS,
+  `%LOCALAPPDATA%\Vetro\<image>` on Windows, `~/.local/share/Vetro/<image>`
+  (or `$XDG_DATA_HOME/Vetro/<image>`) on Linux. Delete that folder to start
+  over.
+- Connect sees the phone's screen: it passes it, through its own port on
+  this computer (`/machine/display`), only to the page it opened (its own,
+  or the Vetro site's) and only with the key Connect put in that page's
+  address, a new one at each start; QEMU also asks for a password of its
+  own.
+- Touches, installs and adb from that page go to the phone through Connect,
+  with the same key.
+- For the page's **Network** tab, Connect keeps the phone's most recent
+  network frames (at most about 2 MB) in memory; they are gone when the
+  phone stops or you quit Connect.
+
+Nothing of this is sent to us or to any other server.
+
 ## Exports
 
-HAR files, pcapng captures and `.vrec` recordings you download are saved on
-your computer by your browser. They can contain everything the apps sent
-and everything on the phone's screen and memory at that time: share them
-with care.
+HAR files, pcapng captures, `.vrec` recordings and graphics captures
+(`.vglcap.gz`, from **Capture graphics** or **Download error capture**
+under **Tools**) you download are saved on your computer by your browser.
+They can contain everything the apps sent and everything on the phone's
+screen and memory at that time; a graphics capture holds the GPU's
+contents (what was on screen, app windows, images and text), the page's
+address and the device profile. Share them with care.
 
 ## The source code
 

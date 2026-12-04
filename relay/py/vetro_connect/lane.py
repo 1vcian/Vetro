@@ -20,7 +20,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set
 
 from . import dns
 from .ledger import Ledger
-from .policy import address_blocked, check_destination, port_allowed
+from .policy import address_blocked, check_destination, own_addresses, port_allowed
 from .protocol import MAX_DATA, VERSION, WINDOW, Frame, decode, encode
 
 #: Bytes asked to the ledger at a time.
@@ -124,6 +124,7 @@ class Lane:
         connect_timeout_ms: float = CONNECT_TIMEOUT_MS,
         tick_ms: float = TICK_MS,
         stats: Optional[Stats] = None,
+        own: Callable[[], Any] = own_addresses,
     ):
         self.send_raw = send
         self.close_raw = close
@@ -141,6 +142,8 @@ class Lane:
         self.connect_timeout_ms = connect_timeout_ms
         self.tick_ms = tick_ms
         self.stats = stats or Stats()
+        #: This computer's own addresses, refused like private ones.
+        self.own = own
         self.conns: Dict[int, _Conn] = {}
         self.budget = 0
         self.closed = False
@@ -343,14 +346,15 @@ class Lane:
         if not addrs:
             return self._fail(c, "resolve")
         # Every address the name resolves to must be allowed.
-        if any(address_blocked(a) is not None for a in addrs):
+        own = self.own()
+        if any(address_blocked(a) is not None or a in own for a in addrs):
             return self._fail(c, "address")
         self._dial(c, addrs[0], port)
 
     def _dial(self, c: _Conn, ip: Any, port: Any) -> None:
         """The destination policy, on the address literal about to be
         connected to; no socket exists before it has passed."""
-        why = check_destination(ip, port)
+        why = check_destination(ip, port, self.own())
         if why:
             return self._fail(c, why)
         if not self.ledger.open_conn().ok:

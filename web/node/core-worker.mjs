@@ -9,7 +9,8 @@
 // peers: MessagePorts to the other cores' JIT engines, ADR 0068, possibly
 // none) -> out { type: 'ready' }, then once the cores
 // stop (`vetro_parallel_request_stop` or the machine powered off)
-// { type: 'done', stop, executed, jit } or { type: 'error', error }. In
+// { type: 'done', stop, executed, jit } or { type: 'error', error } (after
+// `ready`: the core is lost, `vetro_core_fail`, and the machine stops). In
 // { type: 'ping' } at any time -> out { type: 'pong' } from the event loop.
 //
 // A WFI waits in Rust (Atomics.wait, allowed in Workers), and the stop
@@ -78,13 +79,24 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
   post({ type: 'ready' });
   let stop = 'Budget';
   let last = performance.now();
-  while (!x.vetro_core_stopped(core)) {
-    stop = STOP[x.vetro_core_run(core, BigInt(budget))] ?? 'Unknown';
-    if (stop !== 'Budget' && stop !== 'Idle') break;
-    if (performance.now() - last >= YIELD_MS) {
-      await turn();
-      last = performance.now();
+  try {
+    while (!x.vetro_core_stopped(core)) {
+      stop = STOP[x.vetro_core_run(core, BigInt(budget))] ?? 'Unknown';
+      if (stop !== 'Budget' && stop !== 'Idle') break;
+      if (performance.now() - last >= YIELD_MS) {
+        await turn();
+        last = performance.now();
+      }
     }
+  } catch (e) {
+    // A trap (a Rust panic) or an exception of the JS engine inside the
+    // core: it stopped at an unknown point. The cores are asked to stop at
+    // once, so that none waits for it (a broadcast TLBI would spin forever,
+    // core 0's thread included, which then never sees our message); its JIT
+    // is not dropped (it may be in any state). Only atomics: safe after a
+    // trap.
+    x.vetro_core_fail?.(core);
+    throw e;
   }
   const executed = Number(x.vetro_core_executed(core));
   x.vetro_core_drop_jit(core);

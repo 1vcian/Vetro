@@ -1,6 +1,8 @@
 # ADR 0050 — The network gateway on the user's own computer, in Python
 
-- Status: accepted (M7, 2026-11-15). Builds on ADR 0048 (network gateway:
+- Status: accepted (M7, 2026-11-15); amended 2026-11-27 (desktop host
+  architectures), 2026-11-29 (the site drives the local Android) and
+  2026-12-03 (the display through the gateway's port). Builds on ADR 0048 (network gateway:
   protocol, safeguards), whose protocol and page client it uses unchanged.
   Spec: `docs/specs/relay.md` (section "Python gateway").
 
@@ -276,3 +278,87 @@ no Origin, no key), and from QEMU's answer on pipes the bytes both ways. The
 VNC password is still asked by QEMU. `viewer/display.js` comes from Connect
 itself, so the page and the route always match, whatever version the site
 is. One `ssh -L 8787:127.0.0.1:8787` is now enough.
+
+## 2026-12-03 — Connect 0.1.1-rc.5: a phone that lasts, and a shared computer
+
+A review of rc.4 found no critical issue; these decisions follow from it.
+
+- **The machine's lane has no maximum life.** A page's lane ends after an
+  hour and the page opens another; the local phone's lane (carried by the
+  network helper, `machine_net.py`) had the same limit and nothing reopened
+  it: Android lost the internet for good after 60 minutes. It now has no
+  maximum life, a longer idle limit for guest connections (2 h 15 min:
+  push channels send a keepalive every few minutes to tens of minutes, and
+  Linux's own keepalive starts at two hours), and if it ends by itself
+  (an error, a limit) while the internet is on, another opens a second
+  later.
+- **QEMU never outlives Connect.** QEMU with `-qmp stdio` survives its
+  stdin closing: a Connect killed, crashed or with its console closed left
+  it running, with the computer's memory and cores and the disk's write
+  lock, and the next start failed. Three layers: QEMU's own `-pidfile`
+  with the data directory's absolute path, so the next Connect finds a QEMU
+  of this phone and stops it (SIGTERM, then SIGKILL after 10 s); it checks
+  the process's command line (`/proc`, `ps`, or CIM on Windows) for
+  `qemu-system-aarch64` and that pidfile's path, and never stops anything
+  else. A lock on `connect.lock` (flock, or a byte-range lock on Windows;
+  released by the system however the process ends) tells a live Connect of
+  this phone from a dead one: a second Connect refuses to start the phone
+  instead of stopping the first one's QEMU. Then `-run-with
+  exit-with-parent=on` where `qemu-system-aarch64 -run-with help` lists it
+  (QEMU 9.1 and later; the macOS build of QEMU 11.1 has it too, checked
+  with a SIGKILLed parent), and on Windows a Job Object with
+  `KILL_ON_JOB_CLOSE` (ctypes) holding QEMU. A QEMU left running by rc.4
+  has no pidfile and must be stopped by hand once.
+- **The guest syncs before it stops.** `quit` is a hard power-off for
+  Android. Before it, Connect runs `sync` in the guest through adbd (a
+  minimal ADB client over the helper's ADB channel; the image has no ADB
+  authorization, ADR 0022), for at most 5 s. A second Ctrl+C or SIGTERM
+  during the shutdown no longer interrupts it, and the window's refresh
+  always schedules the next one, even when a call to the gateway's thread
+  failed.
+- **A shared computer.** The phone's directory is 0700 and its files
+  (`userdata.qcow2`, `qemu.log`, the pidfile, the lock) 0600, also for an
+  install made by an earlier Connect (fixed at every start); the folder
+  above it too when it is Connect's own (`Vetro/`). The browser no longer
+  gets the key in its command line (readable by other users in
+  `/proc/<pid>/cmdline`): Connect opens a one-time local address,
+  `/machine/open?once=…` (120 s, single use), which redirects (303) to the
+  phone's address. The page removes `#local=<key>` from the address bar and
+  the history once read (`web/app/local-key.mjs`, `history.replaceState`)
+  and keeps it in `sessionStorage` for reloads of that tab. The console
+  still prints the phone's whole address, for a computer reached over SSH.
+  `/machine/status` and `/machine/events` (the display's password) and
+  `/machine/inspect/*` need an allowed Origin, or a same-origin fetch of
+  Connect's own page (no Origin on a same-origin GET, but `Sec-Fetch-Site:
+  same-origin`), besides the key.
+- **Executables.** `qemu-system-aarch64`, `qemu-img` and the helper are
+  looked up in the PATH's absolute folders, never in the current directory
+  (Windows' own search, and `shutil.which` there, look in it first: a
+  packaged Connect started from Downloads would run a planted
+  `qemu-img.exe`). The known install folders follow.
+- **Stale data.** Staging left by a crash during `prepare` (`tmp…`,
+  `new-….qcow2`) is removed at the next start once older than six hours,
+  only inside the phone's directory and never through a link. The phones of
+  earlier image versions (each a whole phone, 2.7 GB for f08b79e) are not
+  deleted: the console and the window say where each is, its size, that
+  this version starts a new phone, and that the folder can be deleted.
+- **Smaller hardening.** `/session`, `/lane` and `/health` need a loopback
+  Host (any port, since a tunnel may forward another one): a page whose
+  own name was rebound to 127.0.0.1 is refused. Keys are compared as bytes
+  (a non-ASCII `Authorization` made `compare_digest` raise: now a 403).
+  The soft limit of open files is raised to the hard one (macOS starts
+  programs at 256), and at most 64 connections may wait for their request
+  head; beyond that the oldest is closed (300 idle local sockets made
+  `/health` fail). The destination policy also refuses this computer's own
+  IPv4 addresses (the default route's source address, the host name's
+  addresses, and on Linux every LOCAL address of `/proc/net/fib_trie`, read
+  again every minute in the background): a computer with a public address
+  on an interface would otherwise expose its own services listening on
+  0.0.0.0 to the guest. The viewer sends a lifted finger again when its
+  POST failed (it used to drop the queue, and the finger stayed down in
+  Android).
+
+Open point: the router's public (WAN) address. A guest connecting to it
+reaches the router's NAT loopback, and through it services the router
+forwards to the local network. Connect cannot know that address without
+asking a service outside the computer; blocking it is left for later.

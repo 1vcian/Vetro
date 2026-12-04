@@ -42,7 +42,7 @@
   </header>
 
   <details id="connect-guide">
-    <summary>Want internet access or faster Android? Get Vetro Connect</summary>
+    <summary>Want internet access or a faster phone? Get Vetro Connect</summary>
     <ol>
       <li><a href="https://github.com/1vcian/Vetro/releases" target="_blank" rel="noopener">Download Vetro Connect</a> for your system. Development packages are available under Artifacts in a successful <a href="https://github.com/1vcian/Vetro/actions/workflows/connect.yml" target="_blank" rel="noopener">Connect build</a>. Choose ARM64 for Apple silicon or ARM PCs, or x64 for Intel and AMD.</li>
       <li>Open Connect. Turn on <strong>External internet</strong> to let Android apps use your connection. For local processing, install QEMU with the ARM system emulator and disk utilities, then turn on <strong>Run Android on this computer</strong>. ARM64 computers with hardware acceleration usually benefit most.</li>
@@ -84,8 +84,8 @@
       <p id="prebuilt-note" class="dim">First start: the home screen is downloaded as a ready-made snapshot of the machine
         (about 700 MiB, kept in the browser's private storage, OPFS), then it resumes in seconds; from the second start nothing is downloaded again.
         The disk is read in pieces with HTTP Range as the system needs it.</p>
-      <label title="Boot the system from scratch instead of downloading the ready-made snapshot: about 45 minutes before the home screen, downloads only the boot images (about 136 MiB) and the disk blocks it reads">
-        <input name="coldBoot" type="checkbox"> cold boot (advanced: about 45 minutes, no snapshot download)</label>
+      <label title="Boot the system from scratch instead of downloading the ready-made snapshot: about 15 minutes with one core (about 10 with two) before the home screen, downloads only the boot images (about 136 MiB) and the disk blocks it reads">
+        <input name="coldBoot" type="checkbox"> cold boot (advanced: about 15 minutes with one core, about 10 with two, no snapshot download)</label>
       <label title="Lighter graphics by default (ADR 0037): no window and transition animations, in-app animations at half length, no window blurs. Checked: Android's own animations and blurs (slower to draw)">
         <input name="fullGraphics" type="checkbox"> full animations and blurs</label>
     </fieldset>

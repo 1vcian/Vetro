@@ -8,12 +8,15 @@ from pathlib import Path
 import platform
 import re
 import secrets
+import signal
 import socket
+import subprocess
 import sys
 import threading
+import time
 
 from .gateway import Request, Response
-from .machine_image import VERSION, executable, prepare, storage
+from .machine_image import VERSION, clean_staging, executable, prepare, secure_storage, storage
 from .machine_net import MachineNetwork
 
 VIEWER = Path(__file__).with_name("viewer")
@@ -25,6 +28,13 @@ async def command(*args, cwd=None):
     out, err = await proc.communicate()
     if proc.returncode:
         raise RuntimeError(err.decode(errors="replace").strip() or f"{Path(args[0]).name} failed")
+    return out.decode(errors="replace")
+
+
+async def output(*args):
+    """What a command prints (both streams), whatever its exit status."""
+    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+    out, _ = await proc.communicate()
     return out.decode(errors="replace")
 
 
@@ -42,6 +52,248 @@ def machine_option(accel):
     emulate a GICv3 on it; HVF, WHPX and TCG keep GICv3."""
     return "virt,gic-version=host,its=off" if accel == "kvm" else "virt,gic-version=3,its=off"
 
+
+PIDFILE = "qemu.pid"
+"""QEMU's own pidfile in the data directory, given with its absolute path: the
+path in QEMU's command line is how a QEMU left running by an earlier Connect
+is told apart from any other process."""
+LOCKFILE = "connect.lock"
+"""Held by the Connect that runs this phone: a second one never touches it."""
+
+
+class DirectoryLock:
+    """An exclusive lock on a file, released by the system when the process
+    ends however it ends (flock, or a byte-range lock on Windows). Python
+    opens files non-inheritable, so QEMU never holds it."""
+
+    def __init__(self, path):
+        self.path = path
+        self.file = None
+
+    def acquire(self):
+        f = open(self.path, "a+b")
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.close()
+            return False
+        self.file = f
+        return True
+
+    def release(self):
+        if self.file is not None:
+            self.file.close()
+            self.file = None
+
+
+def command_line(pid):
+    """The command line of process `pid` as one string, or None if there is no
+    such process (or it cannot be read). System tools by their full path: a
+    program in the current directory is never run (Windows searches it)."""
+    if sys.platform.startswith("linux"):
+        try:
+            return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip() or None
+        except OSError:
+            return None
+    if sys.platform == "win32":
+        try:
+            return _windows_command_line(pid)
+        except (OSError, AttributeError, ValueError):
+            pass  # PowerShell's CIM below (seconds, slower still on ARM)
+        shell = Path(os.environ.get("SystemRoot", "C:\\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        args = [str(shell), "-NoProfile", "-NonInteractive", "-Command",
+                f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"]
+    else:
+        args = ["/bin/ps", "-ww", "-o", "command=", "-p", str(int(pid))]
+    try:
+        out = subprocess.run(args, capture_output=True, text=True, timeout=30,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out.stdout.strip() or None
+
+
+def _windows_command_line(pid):
+    """Windows: process `pid`'s command line through NtQueryInformationProcess
+    (ProcessCommandLineInformation, Windows 8.1 and later), None if it has
+    ended or cannot be opened."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    ntdll.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                ctypes.POINTER(wintypes.ULONG)]
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort), ("Buffer", ctypes.c_void_p)]
+
+    handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
+            return None
+        buffer = ctypes.create_string_buffer(1 << 16)
+        size = wintypes.ULONG()
+        if ntdll.NtQueryInformationProcess(handle, 60, buffer, len(buffer), ctypes.byref(size)) != 0:
+            raise OSError("NtQueryInformationProcess failed")
+        text = UnicodeString.from_buffer(buffer)
+        return ctypes.wstring_at(text.Buffer, text.Length // 2).strip() or None
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _terminate(pid, force):
+    if os.name == "nt":
+        os.kill(pid, signal.SIGTERM)  # TerminateProcess
+    else:
+        os.kill(pid, signal.SIGKILL if force else signal.SIGTERM)
+
+
+def stop_stale_qemu(directory, *, cmdline=command_line, terminate=_terminate, sleep=time.sleep, wait_s=10.0):
+    """Stops a QEMU left running on this phone by a Connect that died without
+    stopping it (killed, crashed, its console closed): it would keep the
+    computer's memory and cores, and the disk's write lock. Only a process
+    whose command line is QEMU's with this directory's pidfile is stopped;
+    anything else is left alone. True if one was stopped. Call it with the
+    directory's lock held (DirectoryLock), so no live Connect owns it."""
+    pidfile = Path(directory) / PIDFILE
+    try:
+        pid = int(pidfile.read_text().strip())
+    except (OSError, ValueError):
+        return False
+
+    def ours():
+        line = cmdline(pid)
+        return bool(line) and "qemu-system-aarch64" in line and str(pidfile) in line
+
+    if pid <= 0 or pid == os.getpid() or not ours():
+        pidfile.unlink(missing_ok=True)
+        return False
+    try:
+        terminate(pid, False)  # QEMU closes its disks cleanly on SIGTERM
+    except OSError:
+        pass
+    steps = max(1, int(wait_s / 0.2))
+    for _ in range(steps):
+        sleep(0.2)
+        if not ours():
+            break
+    else:
+        try:
+            terminate(pid, True)
+        except OSError:
+            pass
+        for _ in range(steps):
+            sleep(0.2)
+            if not ours():
+                break
+    pidfile.unlink(missing_ok=True)
+    return True
+
+
+_JOB = None
+
+
+def end_with_connect(pid):
+    """Windows: puts process `pid` in a Job Object that kills it when Connect
+    ends, however it ends (the job's last handle closes with the process).
+    False where it is not possible; the pidfile still catches a QEMU left
+    running at the next start."""
+    global _JOB
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
+
+        class Io(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_uint64) for name in ("ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                                                             "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", Io), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        if _JOB is None:
+            job = kernel32.CreateJobObjectW(None, None)
+            if not job:
+                return False
+            info = Extended()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            # 9 = JobObjectExtendedLimitInformation
+            if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                kernel32.CloseHandle(job)
+                return False
+            _JOB = job
+        process = kernel32.OpenProcess(0x0100 | 0x0001, False, pid)  # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        if not process:
+            return False
+        try:
+            return bool(kernel32.AssignProcessToJobObject(_JOB, process))
+        finally:
+            kernel32.CloseHandle(process)
+    except (OSError, AttributeError, ImportError, ValueError):
+        return False
+
+
+async def exit_with_parent(qemu):
+    """`-run-with exit-with-parent=on` where this QEMU has it (QEMU 9.1 and
+    later on Linux, also macOS builds that list it): QEMU ends when Connect
+    ends, however Connect ends. Nothing where QEMU does not list it."""
+    if os.name == "nt":
+        return []
+    try:
+        # QEMU exits with status 1 after printing a `help` (11.1 does).
+        text = await output(qemu, "-run-with", "help")
+    except OSError:
+        return []
+    return ["-run-with", "exit-with-parent=on"] if re.search(r"^\s*exit-with-parent=", text, re.M) else []
+
+
+ONCE_S = 120
+"""How long the one-time address opened in the browser stays valid."""
+
+
+def key_matches(header, token):
+    """`Authorization: Bearer <token>`, compared in constant time as bytes:
+    a header with non-ASCII characters is a wrong key, never an error."""
+    if not token:
+        return False
+    return secrets.compare_digest((header or "").encode("utf-8", "surrogateescape"), ("Bearer " + token).encode())
+
+
+SYNC_TIMEOUT_S = 5
+"""How long the guest's `sync` may take before the machine stops anyway."""
 
 GUEST_MIB = 3072
 """Android's memory where the computer has room for it."""
@@ -94,6 +346,9 @@ class LocalMachine:
         self.input_lock = asyncio.Lock()
         self.shutdown_task = None
         self.tracking = 0
+        self.lock = None
+        #: One-time addresses for the browser (open_url): name → expiry.
+        self.once = {}
 
     @property
     def status_text(self):
@@ -113,6 +368,29 @@ class LocalMachine:
             return self.page + "#local=" + self.token
         return self.gateway.url + "/machine/app/#" + self.token
 
+    def open_url(self):
+        """The address Connect gives the browser: a one-time local address
+        (/machine/open) that redirects to the phone's (`url`). A browser's
+        command line can be read by the computer's other users; the key in
+        `url` is not in it, and this address is worthless once used or after
+        ONCE_S seconds."""
+        now = time.monotonic()
+        self.once = {k: t for k, t in self.once.items() if t > now}
+        once = secrets.token_urlsafe(24)
+        self.once[once] = now + ONCE_S
+        return self.gateway.url + "/machine/open?once=" + once
+
+    def _take_once(self, once):
+        now = time.monotonic()
+        for k, t in list(self.once.items()):
+            if t <= now:
+                del self.once[k]
+        for k in list(self.once):
+            if secrets.compare_digest(k.encode(), once.encode("utf-8", "replace")):
+                del self.once[k]
+                return True
+        return False
+
     def start(self):
         if self.task and not self.task.done():
             return self.url
@@ -120,7 +398,7 @@ class LocalMachine:
         self.shutdown_task = None
         self.token = secrets.token_urlsafe(32)
         self.password = secrets.token_urlsafe(8)[:8]  # RFB's VNC authentication takes eight bytes.
-        self.status = "Preparing local Android"
+        self.status = "Preparing the local phone"
         self.progress = None
         self.backend = ""
         self.task = asyncio.create_task(self._run())
@@ -129,11 +407,21 @@ class LocalMachine:
     def stop(self):
         self.stop_flag.set()
         self.token = ""
+        self.once.clear()
         self.ws_port = 0
         if self.proc and self.proc.returncode is None and not self.shutdown_task:
             self.shutdown_task = asyncio.create_task(self._request_shutdown(self.proc))
 
     async def _request_shutdown(self, proc):
+        # The guest's file systems written to disk first: `quit` is a hard
+        # power-off for Android, and data still in its page cache would be
+        # lost (or userdata left to be repaired at the next boot).
+        network = self.network
+        if network is not None and proc.returncode is None:
+            try:
+                await asyncio.wait_for(network.guest_shell("sync"), SYNC_TIMEOUT_S)
+            except (ConnectionError, RuntimeError, OSError, ValueError, asyncio.TimeoutError):
+                pass
         try:
             async with self.input_lock:
                 if proc.returncode is None and self.proc is proc:
@@ -159,7 +447,7 @@ class LocalMachine:
                 return response["return"]
         raise RuntimeError("QEMU closed its control channel")
 
-    async def _launch(self, qemu, accel, ethernet):
+    async def _launch(self, qemu, accel, ethernet, extra=()):
         with socket.socket() as reservation:
             reservation.bind(("127.0.0.1", 0))
             ws_port = reservation.getsockname()[1]
@@ -176,10 +464,13 @@ class LocalMachine:
                 "-netdev", f"socket,id=network,connect=127.0.0.1:{ethernet}",
                 "-device", "virtio-net-device,netdev=network",
                 "-drive", "file=userdata.qcow2,format=qcow2,if=none,id=disk",
-                "-device", "virtio-blk-device,drive=disk"]
-        with (directory/"qemu.log").open("wb") as log:
+                "-device", "virtio-blk-device,drive=disk",
+                "-pidfile", str(directory/PIDFILE), *extra]
+        # Readable by this user only: the phone's log on a shared computer.
+        with open(os.open(directory/"qemu.log", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as log:
             self.proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE, stderr=log, cwd=directory)
+        end_with_connect(self.proc.pid)
         greeting = await asyncio.wait_for(self.proc.stdout.readline(), 15)
         if not greeting or "QMP" not in json.loads(greeting):
             error = (directory/"qemu.log").read_text(errors="replace")[-1000:].strip()
@@ -204,6 +495,15 @@ class LocalMachine:
             qemu = executable("qemu-system-aarch64")
             img = executable("qemu-img")
             helper = executable("vetro-connect-host")
+            await asyncio.to_thread(self.directory.mkdir, parents=True, exist_ok=True)
+            lock = DirectoryLock(self.directory/LOCKFILE)
+            if not await asyncio.to_thread(lock.acquire):
+                raise RuntimeError("Another Vetro Connect is running this phone (" + str(self.directory) + ")")
+            self.lock = lock
+            await asyncio.to_thread(secure_storage, self.directory)
+            await asyncio.to_thread(clean_staging, self.directory)
+            if await asyncio.to_thread(stop_stale_qemu, self.directory):
+                self.status = "Stopped the phone an earlier Vetro Connect left running"
             await asyncio.to_thread(prepare, self.directory, helper, self.stop_flag, status, progress)
             self.progress = None
             if self.stop_flag.is_set():
@@ -215,6 +515,8 @@ class LocalMachine:
                 new = self.directory/name
                 try:
                     await command(img, "create", "-f", "qcow2", "-F", "raw", "-b", "base/disk.img", name, cwd=self.directory)
+                    if os.name != "nt":
+                        new.chmod(0o600)  # the phone's data: this user only
                     try:
                         os.link(new, self.directory/"userdata.qcow2")
                     except FileExistsError:
@@ -224,6 +526,7 @@ class LocalMachine:
             # Any ARMv8.0 CPU will do, with or without the crypto extensions
             # (image fc198d7, ADR 0066): a Raspberry Pi 4 runs it under KVM.
             choices = accelerators(await command(qemu, "-accel", "help"))
+            extra = await exit_with_parent(qemu)
             for accel in choices:
                 if self.stop_flag.is_set():
                     return
@@ -231,7 +534,7 @@ class LocalMachine:
                 self.network = MachineNetwork(self.gateway)
                 port = await self.network.start(helper)
                 try:
-                    await self._launch(qemu, accel, port)
+                    await self._launch(qemu, accel, port, extra)
                     break
                 except (OSError, RuntimeError, asyncio.TimeoutError):
                     await self._cleanup()
@@ -252,6 +555,9 @@ class LocalMachine:
             self.status = "Failed: " + (str(e) or type(e).__name__)
         finally:
             await self._cleanup()
+            if self.lock is not None:
+                self.lock.release()
+                self.lock = None
             if self.stop_flag.is_set():
                 self.status = "Stopped"
 
@@ -282,7 +588,7 @@ class LocalMachine:
         key = req.param("key") or ""
         if (req.method != "GET" or h.get("host") != f"127.0.0.1:{self.gateway.port}"
                 or origin is None or (origin != self.gateway.url and origin not in self.gateway.cfg.origins)
-                or not self.token or not secrets.compare_digest(key.encode(), self.token.encode())):
+                or not self.token or not secrets.compare_digest(key.encode("utf-8", "surrogateescape"), self.token.encode())):
             return Response(403)
         if (h.get("upgrade", "").lower() != "websocket"
                 or "upgrade" not in [t.strip().lower() for t in h.get("connection", "").split(",")]
@@ -304,6 +610,7 @@ class LocalMachine:
         # key Connect put in the address it opened (`#local=`).
         origin = req.headers.get("origin")
         trusted = origin is not None and (origin == self.gateway.url or origin in self.gateway.cfg.origins)
+        same_site = trusted or (origin is None and req.headers.get("sec-fetch-site") == "same-origin")
         if trusted and origin != self.gateway.url:
             headers.update({"access-control-allow-origin": origin, "vary": "Origin",
                             "access-control-expose-headers": "x-vetro-lease",
@@ -315,8 +622,7 @@ class LocalMachine:
                                   "access-control-allow-headers": "authorization, x-vetro-lease, content-type",
                                   "access-control-max-age": "600"})
         if req.path == "/machine/touch" or req.path.startswith("/machine/adb/"):
-            if (req.method != "POST" or not trusted or not self.token
-                    or not secrets.compare_digest(req.headers.get("authorization", ""), "Bearer " + self.token)):
+            if req.method != "POST" or not trusted or not key_matches(req.headers.get("authorization"), self.token):
                 return Response(403, headers)
             if not self.ws_port:
                 return Response(503, headers)
@@ -351,7 +657,7 @@ class LocalMachine:
             lease, data = result
             return Response(200, {**headers, "content-type": "application/octet-stream", "x-vetro-lease": lease}, data)
         if req.path.startswith("/machine/inspect/"):
-            if not self.token or not secrets.compare_digest(req.headers.get("authorization", ""), "Bearer " + self.token):
+            if not same_site or not key_matches(req.headers.get("authorization"), self.token):
                 return Response(403, headers)
             network = self.network
             if not network:
@@ -367,8 +673,17 @@ class LocalMachine:
             return Response(200, {**headers, "content-type": mime}, result)
         if req.method != "GET":
             return Response(405, headers)
+        if req.path == "/machine/open":
+            # The one-time address of open_url: on to the phone's address.
+            if not self.token or not self._take_once(req.param("once") or ""):
+                return Response(410, {**headers, "content-type": "text/plain; charset=utf-8"},
+                                b"This address has already been used or has expired. Use Open Vetro in Vetro Connect.")
+            return Response(303, {**headers, "location": self.url})
         if req.path in ("/machine/status", "/machine/events"):
-            if not self.token or not secrets.compare_digest(req.headers.get("authorization", ""), "Bearer " + self.token):
+            # The answer holds the display's password: only the site or
+            # Connect's own pages (a same-origin GET carries no Origin, but
+            # the browser's Sec-Fetch-Site), with the key.
+            if not same_site or not key_matches(req.headers.get("authorization"), self.token):
                 return Response(403, headers)
             if req.path.endswith("/events"):
                 events = list(self.network.events) if self.network else []
@@ -380,7 +695,7 @@ class LocalMachine:
         shared = {
             "app/": "app/index.html", "app/app.css": "app/app.css", "app/analysis.mjs": "app/analysis.mjs", "app/files.mjs": "app/files.mjs", "app/sqlite.mjs": "app/sqlite.mjs",
             "app/isolation.js": "app/isolation.js", "app/start.mjs": "app/start.mjs", "app/coi-serviceworker.js": "app/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
-            "app/wheel.mjs": "app/wheel.mjs",
+            "app/wheel.mjs": "app/wheel.mjs", "app/local-key.mjs": "app/local-key.mjs",
             "node/apk.mjs": "node/apk.mjs",
             **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
         }
