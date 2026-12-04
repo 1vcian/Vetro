@@ -43,10 +43,8 @@
 //   catalog/apks/<id>/<package>-<code>.apk       immutable
 //   catalog/icons/<id>-<code>.<png|webp|jpg|svg> immutable
 
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -54,6 +52,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { apkIcon, apkInfo, zipEntries, zipRead } from '../../web/node/apk.mjs';
 import { CATALOG_FORMAT, imageRelease, parseCatalog, parseEntry } from '../../web/node/catalog.mjs';
+import { currentCatalog, die, hex, log, put, putCatalog, r2 } from './r2.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const work = join(root, 'target/catalog');
@@ -81,13 +80,6 @@ const { values: opt, positionals } = parseArgs({
     replace: { type: 'boolean', default: false },
   },
 });
-
-const die = (msg) => {
-  console.error(`ERROR: ${msg}`);
-  process.exit(1);
-};
-const log = (msg) => console.log(msg);
-const hex = (algo, bytes) => createHash(algo).update(bytes).digest('hex');
 
 async function getJson(url) {
   const r = await fetch(url, { headers: { 'User-Agent': 'vetro-catalog', Accept: 'application/json' } });
@@ -228,56 +220,6 @@ async function fromUrl(url) {
   return { bytes, origin: url, source: null, meta: {} };
 }
 
-// ---- R2 ----------------------------------------------------------------------------
-
-/** R2 settings from the env file (values never printed). */
-function r2() {
-  const file = process.env.VETRO_R2_ENV ?? join(homedir(), '.config/vetro/r2.env');
-  if (!existsSync(file)) die(`${file} missing (R2 credentials)`);
-  const env = {};
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    const m = /^\s*(?:export\s+)?([A-Z0-9_]+)=(.*)$/.exec(line);
-    if (m) env[m[1]] = m[2].trim().replace(/^(['"])(.*)\1$/, '$2');
-  }
-  for (const k of ['R2_ENDPOINT', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET', 'R2_PUBLIC_URL']) if (!env[k]) die(`${file}: ${k} missing`);
-  const awsEnv = { ...process.env, AWS_ACCESS_KEY_ID: env.R2_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: env.R2_SECRET_ACCESS_KEY, AWS_DEFAULT_REGION: 'auto' };
-  const aws = (args, { input } = {}) => spawnSync('aws', ['--endpoint-url', env.R2_ENDPOINT, ...args], { env: awsEnv, input, encoding: 'buffer', maxBuffer: 64 << 20 });
-  return { bucket: env.R2_BUCKET, publicUrl: env.R2_PUBLIC_URL.replace(/\/$/, ''), aws };
-}
-
-/**
- * Uploads a local file unless the same bytes are there (sha256 metadata);
- * other bytes under the same key are an error unless --replace or `mutable`.
- */
-function put(R, file, key, type, cache, { mutable = false } = {}) {
-  const sha = hex('sha256', readFileSync(file));
-  const head = R.aws(['s3api', 'head-object', '--bucket', R.bucket, '--key', key, '--query', 'Metadata.sha256', '--output', 'text']);
-  const have = head.status === 0 ? head.stdout.toString().trim() : '';
-  if (have === sha) {
-    log(`already on R2: ${key}`);
-    return;
-  }
-  if (have && have !== 'None' && !opt.replace && !mutable) die(`${key} exists on R2 with another SHA-256 (${have}); --replace to overwrite`);
-  const r = R.aws(['s3', 'cp', '--only-show-errors', '--metadata', `sha256=${sha}`, '--content-type', type, '--cache-control', cache, file, `s3://${R.bucket}/${key}`]);
-  if (r.status !== 0) die(`upload of ${key} failed: ${r.stderr.toString().trim()}`);
-  log(`uploaded: ${key}`);
-}
-
-/** The catalog currently on R2, or a new one. */
-function currentCatalog(R) {
-  const tmp = join(tmpdir(), `vetro-catalog-${process.pid}.json`);
-  const r = R.aws(['s3', 'cp', '--only-show-errors', `s3://${R.bucket}/catalog/v1.json`, tmp]);
-  if (r.status !== 0) {
-    const err = r.stderr.toString();
-    if (/404|Not Found|NoSuchKey|does not exist/i.test(err)) {
-      log('no catalog on R2 yet: starting a new one');
-      return { format: CATALOG_FORMAT, apps: [] };
-    }
-    die(`reading catalog/v1.json from R2 failed: ${err.trim()}`);
-  }
-  return JSON.parse(readFileSync(tmp, 'utf8'));
-}
-
 // ---- Main --------------------------------------------------------------------------
 
 const [originSpec] = positionals;
@@ -355,8 +297,8 @@ if (!R) {
   log('dry run: nothing uploaded');
   process.exit(0);
 }
-put(R, apkFile, apkKey, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable');
-if (iconFile) put(R, iconFile, iconKey, icon.type, 'public, max-age=31536000, immutable');
+put(R, apkFile, apkKey, 'application/vnd.android.package-archive', 'public, max-age=31536000, immutable', { replace: opt.replace });
+if (iconFile) put(R, iconFile, iconKey, icon.type, 'public, max-age=31536000, immutable', { replace: opt.replace });
 // The catalog last, so it never names an object that isn't there yet.
-put(R, join(work, 'v1.json'), 'catalog/v1.json', 'application/json', 'no-cache', { mutable: true });
+putCatalog(R, join(work, 'v1.json'));
 log(`${R.publicUrl}/catalog/v1.json`);
