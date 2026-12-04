@@ -95,7 +95,36 @@ loop with the cores in parallel, M4 log 2026-12-03, not DIP's.)
 
 ### 3. Android, an embedded phone on the build VM
 
-ANDROID-RESULTS
+`tools/aosp/live-path.mjs --embed --webgl` (new option: the app in a
+cross-site frame filling a host page on 127.0.0.1 with no isolation
+headers; the page's state read in the frame, the mouse through the top
+page), this branch's app served without headers on `localhost:8080` (an
+origin the bucket's CORS rules allow), Chrome 154.0.8037.57 on the build VM
+(8 threads), fresh profiles (first visit: the ready-made `phone-light`
+phone downloaded from the bucket), the user's path of live-path, one run
+each, 2026-12-04:
+
+| | `embed=1&cpus=1` | `embed=1&cpus=2&dip=1` |
+|---|---|---|
+| frame isolated / cores in parallel | no / 1 | **yes / 2** |
+| `vetro:ready` to the host page | 1 | 1 |
+| download (685 MiB from the bucket, CORS + Range) | 14.1 s | 13.9 s |
+| ready (restored) / adb | 21.6 s / 30.9 s | 23.9 s / 33.6 s |
+| app drawer (settled) | 3.4 s | 4.1 s |
+| Settings (`am start`, settled) | 18.8 s | 13.9 s |
+| Home (settled) | 25.4 s | 16.2 s |
+| Minesweeper installed | 23.6 s | 24.1 s |
+| Minesweeper opened (settled) | 16.1 s | 14.0 s |
+| Home 2 | 7.5 s | 4.5 s |
+| the five path actions, sum | **86.4 s** | **63.6 s** (1.36x) |
+| warm / cold start of Minesweeper | 7.1 / 8.9 s | 7.8 / 8.7 s |
+
+The isolated embedded phone downloads from the bucket, restores, runs
+WebGL2, OPFS and adb, answers the embed API and runs its two cores in
+parallel; the path is about a third faster, in line with the standalone
+page's 2-core gain (ADR 0074's context: 76-118 s with 1 core, 46-49 s with
+2, on the light profile). One run per case: the numbers carry the VM's
+noise; the gain needs repeating before it is quoted to users.
 
 ## Decision (recommended)
 
