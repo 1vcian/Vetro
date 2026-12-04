@@ -30,7 +30,10 @@ import { toPhysical, toShown } from '../../web/app/rotation.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
-const query = process.env.VETRO_ROTATE_QUERY ?? 'profile=light&rotate=1';
+// The profile: light (landscape: Flowit turns it to portrait) or
+// phone-light (portrait: the display turned to landscape by the user
+// rotation, as a landscape-only app would).
+const PROFILE = process.env.VETRO_ROTATE_PROFILE ?? 'light';
 const FLOWIT = 'com.bytehamster.flowitgame';
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const t00 = Date.now();
@@ -60,11 +63,15 @@ run(async () => {
     return;
   }
   if (shots) mkdirSync(shots, { recursive: true });
-  const srv = await serve({ mounts: appMounts(), port: 8080 });
+  // In a vm-run.sh job (tools/remote/with-app.sh): the page on the job's
+  // port, the phone from the VM's mirror; otherwise served here on 8080 with
+  // the published image.
+  const srv = process.env.VETRO_APP_URL ? null : await serve({ mounts: appMounts(), port: 8080 });
+  const base = srv ? `${srv.url}/app/?cpus=1` : `${process.env.VETRO_APP_URL}&cpus=1`;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-rotation-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
   try {
-    const { page } = await openPage(cdp, `${srv.url}/app/?${query}`);
+    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}&rotate=1`);
     const ev = (e) => page.eval(e);
     const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
     const shot = async (name) => {
@@ -87,7 +94,7 @@ run(async () => {
       const w = box('screen-wrap');
       const hit = document.elementFromPoint(w.x + w.w / 2, w.y + w.h / 2);
       return { wrap: w, canvas: box('screen'), turn: document.documentElement.dataset.turn ?? '', screen: document.documentElement.dataset.screen,
-        rotation: window.vetroState.rotation, hit: hit && hit.id };
+        rotation: window.vetroState.rotation, hit: hit && hit.id, keys: getComputedStyle(document.getElementById('nav')).display !== 'none' };
     })()`);
 
     /**
@@ -111,92 +118,115 @@ run(async () => {
         `${what}: a press at (${u}, ${v}) of the shown screen reached the guest at ${JSON.stringify(seen)}, expected ${want.map((n) => n.toFixed(0))} (rotation ${L.rotation})`);
     };
 
-    // Not turned: the landscape screen as before.
+    const landscape = fb.w > fb.h;
+    // The page's keys: on light the system's bar is empty in every rotation
+    // (the page keeps its keys); on phone-light the system draws its own
+    // (the page hides them) (ADR 0081, systemNavBar).
+    const pageKeys = landscape;
+    /** The shown screen for rotation r: turned a quarter or not, at the right proportions, the keys by the rule. */
+    const expectShown = (L, r, what) => {
+      const odd = r % 2 === 1;
+      const ratio = L.wrap.w / L.wrap.h;
+      const want = odd ? fb.h / fb.w : fb.w / fb.h;
+      check(L.rotation === r && L.turn === ['', '270', '180', '90'][r] && L.screen === ((landscape !== odd) ? 'landscape' : 'portrait') && Math.abs(ratio - want) < 0.01,
+        `${what}: the box for rotation ${r}: ${JSON.stringify(L)}`);
+      check(Math.abs(L.canvas.w - L.wrap.w) < 3 && Math.abs(L.canvas.h - L.wrap.h) < 3 && L.hit === 'screen', `${what}: the canvas fills the box: ${JSON.stringify(L)}`);
+      check(L.keys === pageKeys, `${what}: the page's keys ${L.keys ? 'shown' : 'hidden'}, expected ${pageKeys ? 'shown' : 'hidden'}`);
+    };
+
+    // Not turned.
     let L = await layout();
-    check(L.rotation === 0 && L.turn === '' && L.screen === 'landscape' && L.wrap.w > L.wrap.h, `home screen, not turned: ${JSON.stringify(L)}`);
+    expectShown(L, 0, 'home screen, not turned');
     await pressAt(0.2, 0.3, 'not turned');
-    await shot('rotation-home');
+    await shot(`rotation-${PROFILE}-home`);
 
-    // Flowit (portrait only), from the catalog panel.
-    await until('the catalog', "!!document.querySelector('li[data-app=\"flowit\"] button')", 5 * 60_000);
-    // The card's button installs (Install), then opens (Open) once installed.
-    const tf = Date.now();
-    await page.waitFor('Flowit installed and opened from its card', () => ev(`(() => {
-      const b = document.querySelector('li[data-app="flowit"] button');
-      if (['Install', 'Open', 'Retry'].includes(b.textContent) && !b.disabled) b.click();
-      return b.textContent === 'Open';
-    })()`), 15 * 60_000);
-    await page.waitFor('Flowit in front', async () => (await sh('dumpsys window | grep mCurrentFocus')).includes(FLOWIT), 15 * 60_000);
-    log(`Flowit in front after ${((Date.now() - tf) / 1000).toFixed(0)} s`);
-    await until('the page turned', '[1, 3].includes(window.vetroState.rotation)', 3 * 60_000);
-    const guest = (await sh("dumpsys window displays | grep -E 'mRotation=|cur='")).trim();
-    log(`turned: rotation ${await ev('window.vetroState.rotation')}; the guest says ${guest.replace(/\s+/g, ' ')}`);
-    await sleep(5000);
-    L = await layout();
-    const ratio = L.wrap.w / L.wrap.h;
-    check(['90', '270'].includes(L.turn) && L.screen === 'portrait' && Math.abs(ratio - fb.h / fb.w) < 0.01,
-      `the box is portrait at the turned ratio: ${JSON.stringify(L)}`);
-    check(Math.abs(L.canvas.w - L.wrap.w) < 3 && Math.abs(L.canvas.h - L.wrap.h) < 3 && L.hit === 'screen', `the turned canvas fills the box: ${JSON.stringify(L)}`);
-    check(new RegExp(`mRotation=ROTATION_${L.rotation * 90}\\b|mRotation=${L.rotation}\\b`).test(guest) || guest.includes(`ROTATION_${L.rotation * 90}`), `the page's rotation is the guest's (${guest})`);
-    await shot('rotation-flowit');
-    for (const [u, v] of [[0.2, 0.15], [0.8, 0.7]]) await pressAt(u, v, 'turned');
-
-    // Home: the launcher is landscape, the page turns back.
-    await sh('input keyevent KEYCODE_HOME');
-    await until('the page turned back', 'window.vetroState.rotation === 0', 3 * 60_000);
-    await sleep(3000);
-    L = await layout();
-    check(L.turn === '' && L.screen === 'landscape' && L.wrap.w > L.wrap.h, `back at Home, not turned: ${JSON.stringify(L)}`);
-    await pressAt(0.7, 0.6, 'turned back');
-    await shot('rotation-home-again');
-
-    // End to end, the other way round (ROTATION_90): Settings with the
-    // display turned by the user rotation (Flowit draws its own buttons,
-    // which uiautomator does not see). An entry found by uiautomator
-    // (bounds in the turned display, i.e. on the screen as shown) pressed
-    // at its shown place must open its page.
-    await sh('am start -W -n com.android.settings/.Settings');
-    await sh('wm user-rotation lock 1');
-    try {
-      await until('the page turned for Settings', 'window.vetroState.rotation === 1', 3 * 60_000);
-      await sleep(5000);
+    if (PROFILE === 'light') {
+      // Flowit (portrait only), from the catalog panel.
+      await until('the catalog', "!!document.querySelector('li[data-app=\"flowit\"] button')", 5 * 60_000);
+      // The card's button installs (Install), then opens (Open) once installed.
+      const tf = Date.now();
+      await page.waitFor('Flowit installed and opened from its card', () => ev(`(() => {
+        const b = document.querySelector('li[data-app="flowit"] button');
+        if (['Install', 'Open', 'Retry'].includes(b.textContent) && !b.disabled) b.click();
+        return b.textContent === 'Open';
+      })()`), 15 * 60_000);
+      await page.waitFor('Flowit in front', async () => (await sh('dumpsys window | grep mCurrentFocus')).includes(FLOWIT), 15 * 60_000);
+      log(`Flowit in front after ${((Date.now() - tf) / 1000).toFixed(0)} s`);
+      await until('the page turned', '[1, 3].includes(window.vetroState.rotation)', 3 * 60_000);
+      const guest = (await sh("dumpsys window displays | grep -E 'mRotation='")).trim();
+      log(`turned: rotation ${await ev('window.vetroState.rotation')}; the guest says ${guest.replace(/\s+/g, ' ').slice(0, 200)}`);
+      check(/mRotation=([13])\b/.test(guest), `the guest turned (${guest})`);
+      await sleep(10_000);
       L = await layout();
-      check(L.turn === '270' && L.screen === 'portrait', `Settings turned: ${JSON.stringify(L)}`);
-      const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
-      const ui = await dump();
-      const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
-        .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) }));
-      log(`Settings shows: ${nodes.slice(0, 8).map((n) => `${n.text} ${n.b}`).join('; ')}`);
-      const target = nodes.find((n) => /^(Network & internet|Connected devices|Apps|Notifications|Display)$/.test(n.text));
-      check(target, 'a Settings entry to press');
-      const cx = (target.b[0] + target.b[2]) / 2 / fb.h;
-      const cy = (target.b[1] + target.b[3]) / 2 / fb.w;
-      await shot('rotation-settings');
+      expectShown(L, Number(/mRotation=([13])\b/.exec(guest)[1]), 'Flowit');
+      await shot('rotation-light-flowit');
+      for (const [u, v] of [[0.2, 0.15], [0.8, 0.7]]) await pressAt(u, v, 'turned for Flowit');
+
+      // Home: the launcher is landscape, the page turns back.
+      await sh('input keyevent KEYCODE_HOME');
+      await until('the page turned back', 'window.vetroState.rotation === 0', 3 * 60_000);
+      await sleep(3000);
       L = await layout();
-      const at = { x: L.wrap.x + L.wrap.w * cx, y: L.wrap.y + L.wrap.h * cy };
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
-      await sleep(100);
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
-      // Its page: the entry's title at the top, the other entries gone.
-      const opened = await page.waitFor(`"${target.text}" opened`, async () => {
-        const now = await dump();
-        const others = nodes.filter((n) => n !== target && /^(Network & internet|Connected devices|Apps|Notifications)$/.test(n.text)).map((n) => n.text);
-        return now.includes(`text="${target.text}"`) && !others.some((t) => now.includes(`text="${t}"`)) ? true : null;
-      }, 3 * 60_000);
-      log(`pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened (${opened})`);
-      await shot('rotation-settings-pressed');
-      // And exactly, in this rotation too (after the end-to-end press: a held
-      // press on an entry could open it when released).
-      await pressAt(0.3, 0.8, 'turned the other way');
-    } finally {
-      await sh('wm user-rotation lock 0; input keyevent KEYCODE_HOME');
+      expectShown(L, 0, 'back at Home');
+      await pressAt(0.7, 0.6, 'turned back');
+      await shot('rotation-light-home-again');
     }
-    await until('the page turned back again', 'window.vetroState.rotation === 0', 3 * 60_000);
+
+    // End to end: Settings with the display turned by the user rotation
+    // (Flowit draws its own buttons, which uiautomator does not see; on
+    // phone-light it stands for a landscape-only app). An entry found by
+    // uiautomator (bounds in the turned display, i.e. on the screen as
+    // shown) pressed at its shown place must open its page.
+    const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
+    const ENTRIES = /^(Network & internet|Connected devices|Apps|Notifications)$/;
+    for (const r of PROFILE === 'light' ? [1] : [1, 3]) {
+      // Settings at its top level (Back leaves an entry's page a press opened before).
+      await sh('am start -W -n com.android.settings/.Settings; input keyevent KEYCODE_BACK; am start -W -n com.android.settings/.Settings');
+      await sh(`wm user-rotation lock ${r}`);
+      try {
+        await until(`the page turned for Settings (${r})`, `window.vetroState.rotation === ${r}`, 3 * 60_000);
+        await sleep(8000);
+        L = await layout();
+        expectShown(L, r, `Settings at rotation ${r}`);
+        const ui = await dump();
+        const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
+          .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) }));
+        log(`Settings shows: ${nodes.slice(0, 8).map((n) => `${n.text} ${n.b}`).join('; ')}`);
+        const target = nodes.find((n) => ENTRIES.test(n.text));
+        check(target, 'a Settings entry to press');
+        // The turned display's size (logical): the frame's, swapped.
+        const [lw, lh] = r % 2 ? [fb.h, fb.w] : [fb.w, fb.h];
+        const cx = (target.b[0] + target.b[2]) / 2 / lw;
+        const cy = (target.b[1] + target.b[3]) / 2 / lh;
+        await shot(`rotation-${PROFILE}-settings-${r}`);
+        L = await layout();
+        const at = { x: L.wrap.x + L.wrap.w * cx, y: L.wrap.y + L.wrap.h * cy };
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
+        await sleep(100);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
+        // Its page: the entry's title, the other entries gone.
+        const others = nodes.filter((n) => n !== target && ENTRIES.test(n.text)).map((n) => n.text);
+        await page.waitFor(`"${target.text}" opened`, async () => {
+          const now = await dump();
+          return now.includes(`text="${target.text}"`) && !others.some((t) => now.includes(`text="${t}"`)) ? true : null;
+        }, 3 * 60_000);
+        log(`rotation ${r}: pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened`);
+        await shot(`rotation-${PROFILE}-settings-${r}-pressed`);
+        // And exactly (after the end-to-end press: a held press on an entry
+        // could open it when released).
+        await pressAt(0.3, 0.8, `Settings at rotation ${r}`);
+      } finally {
+        await sh('wm user-rotation lock 0; input keyevent KEYCODE_HOME');
+      }
+      await until('the page turned back again', 'window.vetroState.rotation === 0', 3 * 60_000);
+      await sleep(3000);
+      expectShown(await layout(), 0, `back from rotation ${r}`);
+    }
     // Inverse mapping sanity (the shown place of a physical point).
     check(JSON.stringify(toShown(...toPhysical(0.3, 0.6, 1), 1)) === JSON.stringify([0.3, 0.6]), 'toShown inverts toPhysical');
-    log('rotation: the page turned for a portrait app and back, presses landed where shown');
+    log(`rotation (${PROFILE}): the page turned and back, presses landed where shown`);
   } finally {
     await closeChrome(proc, cdp, profile);
-    await srv.close?.();
+    await srv?.close?.();
   }
 });
