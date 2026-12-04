@@ -118,7 +118,8 @@ async function checkPhone(phone, version, run = null) {
   const s = run?.embed ? plain : srv;
   const extra = { manifest: run?.embed ? plainManifest : manifest };
   if (run?.cpus) extra.cpus = String(run.cpus);
-  if (run?.embed) extra.embed = '1';
+  // An embedded phone defaults to the phone-light profile: named here.
+  if (run?.embed) Object.assign(extra, { embed: '1', profile: phone.profile });
   const url = phoneUrl(phone, { app: `${s.url}/app/`, extra });
   const online = run ? (run.embed ? 1 : run.cpus) : phone.cores;
   const label = run ? (run.embed ? 'embed' : `${run.cpus} online`) : null;
