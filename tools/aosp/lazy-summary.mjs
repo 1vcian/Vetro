@@ -48,7 +48,10 @@ const ti = process.argv.indexOf('--touched');
 if (ti > 0) {
   const r = JSON.parse(readFileSync(join(process.argv[ti + 1], 'measurements-first.json'), 'utf8'));
   const t = r.timeline.filter((x) => x.lazy);
-  const total = Math.max(...t.map((x) => x.lazy.pagesLeft));
+  // --pages N: the snapshot's non-zero pages (the side file's count); else
+  // the most seen absent, which misses what arrived before the first sample.
+  const pi = process.argv.indexOf('--pages');
+  const total = pi > 0 ? Number(process.argv[pi + 1]) : Math.max(...t.map((x) => x.lazy.pagesLeft));
   const ready = r.ready.atS;
   for (const s of [30, 120, 300]) {
     const at = t.filter((x) => x.wall <= ready + s).at(-1);
