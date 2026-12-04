@@ -1,0 +1,389 @@
+#!/usr/bin/env python3
+"""Tests of the build VM's job queue (tools/remote/vm-queue.py) with dummy
+jobs (sleeps), in a lock directory of their own: they disturb nothing else on
+the machine. Linux only (/proc, flock).
+
+    python3 tests/remote/test_vm_queue.py [-v] [TestQueue.test_name]
+
+Covers: N functional jobs at once and never more; a timing job alone; a
+waiting timing job not starved by a stream of functional ones; timing jobs in
+arrival order; one waiting job per owner; the hard timeout killing the job's
+whole tree (setsid'd and double-forked children too) and removing its
+temporary directory; cancel; status; the job's environment; old-style
+`flock` users of the measure lock excluded both ways; a supervisor killed with
+SIGKILL cleaned up after by the next queue operation.
+"""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+QUEUE = os.environ.get('VM_QUEUE', os.path.join(ROOT, 'tools', 'remote', 'vm-queue.py'))
+
+
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
+def read_json(path):
+    return json.loads(read(path))
+
+
+class TestQueue(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='vmq-test-')
+        self.state = os.path.join(self.dir, 'state')
+        self.lock = os.path.join(self.dir, 'measure.lock')
+        self.events = os.path.join(self.dir, 'events')
+        open(self.events, 'w').close()
+        self.env = dict(os.environ, VM_RUN_DIR=self.state, VM_RUN_MEASURE_LOCK=self.lock, VM_RUN_POLL='0.2',
+                        VM_RUN_GRACE='2', VM_RUN_SLOTS='3', VETRO_MIRROR_DIR=os.path.join(self.dir, 'no-mirror'),
+                        VM_RUN_MIRROR_PORT='1')
+        self.legacy = []
+
+    def tearDown(self):
+        for p in self.legacy:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        # Stop every job left (a failed test) before removing the directory.
+        q = self.run_q('status')
+        for line in q.stdout.splitlines():
+            parts = line.split()
+            if parts and '-' in parts[0] and parts[0][:5].isdigit():
+                self.run_q('cancel', parts[0].split('-', 1)[1], '--running')
+        self.wait_idle(30)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    # ---------------------------------------------------------------- helpers
+
+    def run_q(self, *args, timeout=60):
+        return subprocess.run([sys.executable, QUEUE, *args], env=self.env, capture_output=True, text=True, timeout=timeout)
+
+    def job_script(self, name, secs):
+        return ['sh', '-c', f'echo "start {name} $(date +%s.%N)" >> {self.events}; sleep {secs}; echo "end {name} $(date +%s.%N)" >> {self.events}']
+
+    def submit(self, cls, owner, cmd, timeout='5', extra=()):
+        r = self.run_q('submit', '--class', cls, '--owner', owner, '--timeout', timeout, '--detach', '--cwd', self.dir, *extra, '--', *cmd)
+        return r
+
+    def submit_ok(self, cls, owner, cmd, **kw):
+        r = self.submit(cls, owner, cmd, **kw)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def tickets(self):
+        out = []
+        jobs = os.path.join(self.state, 'jobs')
+        for n in os.listdir(jobs) if os.path.isdir(jobs) else []:
+            try:
+                out.append(read_json(os.path.join(jobs, n, 'ticket.json')))
+            except (OSError, ValueError):
+                pass
+        return out
+
+    def done(self, job_id):
+        try:
+            return read_json(os.path.join(self.state, 'done', job_id, 'exit'))
+        except (OSError, ValueError):
+            return None
+
+    def wait_done(self, job_id, secs=60):
+        end = time.time() + secs
+        while time.time() < end:
+            d = self.done(job_id)
+            if d:
+                return d
+            time.sleep(0.2)
+        self.fail(f'{job_id} not done in {secs} s; log:\n' + self.log(job_id))
+
+    def wait_idle(self, secs=60):
+        end = time.time() + secs
+        while time.time() < end:
+            if not [t for t in self.tickets() if t['state'] in ('waiting', 'running')]:
+                return
+            time.sleep(0.2)
+
+    def log(self, job_id):
+        for base in ('jobs', 'done'):
+            p = os.path.join(self.state, base, job_id, 'log')
+            if os.path.exists(p):
+                return read(p)
+        return '(no log)'
+
+    def intervals(self):
+        """{name: [start, end]} from the jobs' events."""
+        out = {}
+        for line in read(self.events).splitlines():
+            kind, name, t = line.split()
+            out.setdefault(name, [None, None])[0 if kind == 'start' else 1] = float(t)
+        return out
+
+    @staticmethod
+    def max_overlap(iv):
+        points = sorted([(s, 1) for s, e in iv] + [(e, -1) for s, e in iv], key=lambda x: (x[0], x[1]))
+        n = best = 0
+        for _, d in points:
+            n += d
+            best = max(best, n)
+        return best
+
+    def wait_for(self, pred, secs=20, what='condition'):
+        end = time.time() + secs
+        while time.time() < end:
+            if pred():
+                return
+            time.sleep(0.1)
+        self.fail(f'{what}: not within {secs} s')
+
+    def running(self):
+        return sorted(t['owner'] for t in self.tickets() if t['state'] == 'running')
+
+    # ---------------------------------------------------------------- tests
+
+    def test_functional_slots(self):
+        ids = [self.submit_ok('functional', f'f{i}', self.job_script(f'f{i}', 3)) for i in range(5)]
+        self.wait_for(lambda: len(self.running()) == 3, what='three running')
+        time.sleep(1)
+        self.assertEqual(len(self.running()), 3, 'never more than three')
+        for i in ids:
+            self.assertEqual(self.wait_done(i)['exit'], 0)
+        iv = self.intervals()
+        self.assertEqual(len(iv), 5)
+        self.assertEqual(self.max_overlap(list(iv.values())), 3)
+        # Arrival order: f3 and f4 started after the first three.
+        self.assertGreater(min(iv['f3'][0], iv['f4'][0]), max(iv['f0'][0], iv['f1'][0], iv['f2'][0]))
+
+    def test_timing_excludes_and_turnstile(self):
+        f1 = self.submit_ok('functional', 'a', self.job_script('f1', 3))
+        self.wait_for(lambda: self.running() == ['a'], what='f1 running')
+        t1 = self.submit_ok('timing', 'b', self.job_script('t1', 2))
+        time.sleep(0.5)
+        f2 = self.submit_ok('functional', 'c', self.job_script('f2', 1))  # arrives after the timing job: waits behind it
+        t2 = self.submit_ok('timing', 'd', self.job_script('t2', 1))
+        for j in (f1, t1, f2, t2):
+            self.assertEqual(self.wait_done(j)['exit'], 0, self.log(j))
+        iv = self.intervals()
+        self.assertGreaterEqual(iv['t1'][0], iv['f1'][1], 'timing started before the functional job ended')
+        self.assertGreaterEqual(iv['f2'][0], iv['t1'][1], 'a later functional job overtook the waiting timing job')
+        self.assertGreaterEqual(iv['t2'][0], iv['f2'][1], 'timing jobs and the turnstile: arrival order')
+        self.assertEqual(self.max_overlap([iv['t1'], iv['f1'], iv['f2']]), 1)
+
+    def test_no_starvation(self):
+        # Three owners keep two to three functional jobs in the queue at all times; a timing job arrives.
+        stop = time.time() + 14
+        started_timing = {}
+        t_id = None
+        n = 0
+        submitted_at = None
+        while time.time() < stop:
+            for o in ('s1', 's2', 's3'):
+                if not [t for t in self.tickets() if t['owner'] == o and t['state'] == 'waiting']:
+                    r = self.submit('functional', o, self.job_script(f'{o}-{n}', 2))
+                    n += 1
+                    self.assertIn(r.returncode, (0, 75))
+            if t_id is None and time.time() > stop - 11:
+                t_id = self.submit_ok('timing', 'tm', self.job_script('tm', 1))
+                submitted_at = time.time()
+            if t_id and 'start' not in started_timing:
+                if any(t['id'] == t_id and t['state'] == 'running' for t in self.tickets()) or self.done(t_id):
+                    started_timing['start'] = time.time()
+            time.sleep(0.1)
+        self.assertEqual(self.wait_done(t_id)['exit'], 0)
+        self.wait_idle()
+        iv = self.intervals()
+        tm = iv.pop('tm')
+        # Ran alone, within one functional job's length (+ polling) of arriving.
+        for name, (s, e) in iv.items():
+            if s is None or e is None:
+                continue
+            self.assertTrue(e <= tm[0] or s >= tm[1], f'{name} overlapped the timing job')
+        self.assertLess(tm[0] - submitted_at, 2 + 2.5, 'the timing job waited longer than the running functional jobs')
+
+    def test_one_waiting_job_per_owner(self):
+        t = self.submit_ok('timing', 'holder', self.job_script('hold', 3))
+        self.wait_for(lambda: self.running() == ['holder'], what='holder running')
+        a = self.submit_ok('functional', 'agent', self.job_script('a1', 0.1))
+        r = self.submit('functional', 'agent', self.job_script('a2', 0.1))
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn('one waiting job per owner', r.stderr)
+        r = self.run_q('precheck', '--owner', 'agent')
+        self.assertEqual(r.returncode, 75)
+        # Another owner is not refused; the owner may queue again once its job has started.
+        b = self.submit_ok('functional', 'other', self.job_script('b1', 0.1))
+        for j in (t, a, b):
+            self.assertEqual(self.wait_done(j)['exit'], 0)
+        self.assertEqual(self.run_q('precheck', '--owner', 'agent').returncode, 0)
+
+    def test_precheck_busy_worktree(self):
+        j = self.submit_ok('functional', 'x', self.job_script('x', 2))
+        r = self.run_q('precheck', '--owner', 'y', '--cwd', self.dir)
+        self.assertEqual(r.returncode, 75)
+        self.assertIn('--no-sync', r.stderr)
+        self.wait_done(j)
+
+    def test_timeout_kills_tree_and_tmp(self):
+        mark = f'{os.getpid() % 1000}{int(time.time()) % 1000}'
+        script = (f'echo "$VETRO_RUN_TMP" > {self.dir}/tmpdir; mkdir -p "$VETRO_RUN_TMP/x"; '
+                  f'sleep 7{mark}1 & setsid sleep 7{mark}2 & (setsid sh -c "sleep 7{mark}3 &" ) ; '
+                  f'nohup sleep 7{mark}4 >/dev/null 2>&1 & '
+                  f'trap "" TERM; sleep 7{mark}5')
+        j = self.submit_ok('functional', 'slow', ['sh', '-c', script], timeout='0.05')  # 3 s
+        d = self.wait_done(j, 40)
+        self.assertEqual(d['exit'], 124, self.log(j))
+        self.assertIn('timeout', d['reason'])
+        tmp = read(os.path.join(self.dir, 'tmpdir')).strip()
+        self.assertTrue(tmp)
+        self.assertFalse(os.path.exists(tmp), 'temporary directory left')
+        left = subprocess.run(['pgrep', '-f', f'sleep 7{mark}'], capture_output=True, text=True).stdout.split()
+        self.assertEqual(left, [], 'processes of the job left running')
+        # The lock is free again: a timing job can take it at once.
+        t = self.submit_ok('timing', 'next', self.job_script('next', 0.1))
+        self.assertEqual(self.wait_done(t, 10)['exit'], 0)
+
+    def test_exit_code_and_cleanup_after_normal_exit(self):
+        mark = f'{os.getpid() % 1000}{int(time.time()) % 1000}'
+        j = self.submit_ok('functional', 'bg', ['sh', '-c', f'setsid sleep 8{mark}1 & exit 3'])
+        d = self.wait_done(j)
+        self.assertEqual(d['exit'], 3)
+        time.sleep(0.5)
+        self.assertEqual(subprocess.run(['pgrep', '-f', f'sleep 8{mark}1'], capture_output=True).stdout, b'')
+
+    def test_environment(self):
+        out = os.path.join(self.dir, 'env')
+        j = self.submit_ok('functional', 'envy', ['sh', '-c', f'env | grep -E "^(VETRO_RUN|TMPDIR|VETRO_MIRROR)" > {out}; '
+                                                              f'test -d "$VETRO_RUN_TMP" && test "$TMPDIR" = "$VETRO_RUN_TMP"'])
+        self.assertEqual(self.wait_done(j)['exit'], 0, self.log(j))
+        env = dict(line.split('=', 1) for line in read(out).splitlines())
+        self.assertEqual(env['VETRO_RUN_OWNER'], 'envy')
+        self.assertEqual(env['VETRO_RUN_CLASS'], 'functional')
+        self.assertEqual(env['VETRO_RUN_ID'], j)
+        self.assertEqual(env['VETRO_RUN_PORT'], '20000')
+        self.assertEqual(env['VETRO_RUN_PORTS'], '20000-20099')
+        self.assertTrue(env['VETRO_MIRROR'].startswith('http://127.0.0.1:'))
+        t = self.submit_ok('timing', 'envy', ['sh', '-c', f'echo $VETRO_RUN_PORT > {out}'])
+        self.wait_done(t)
+        self.assertEqual(read(out).strip(), '8080')
+
+    def test_ports_differ_between_concurrent_jobs(self):
+        outs = [os.path.join(self.dir, f'port{i}') for i in range(3)]
+        ids = [self.submit_ok('functional', f'p{i}', ['sh', '-c', f'echo $VETRO_RUN_PORTS > {outs[i]}; sleep 2']) for i in range(3)]
+        for j in ids:
+            self.wait_done(j)
+        ports = sorted(read(o).strip() for o in outs)
+        self.assertEqual(ports, ['20000-20099', '20100-20199', '20200-20299'])
+
+    def test_cancel_and_status(self):
+        t = self.submit_ok('timing', 'busy', self.job_script('busy', 3))
+        self.wait_for(lambda: self.running() == ['busy'], what='busy running')
+        w = self.submit_ok('functional', 'waiter', ['sh', '-c', 'echo ran-$((20 + 22))'])
+        s = self.run_q('status').stdout
+        self.assertIn('running (1)', s)
+        self.assertIn('busy', s)
+        self.assertIn('waiting (1)', s)
+        self.assertIn('waiter', s)
+        self.assertIn('a timing job is running', s.replace('1 job(s) running', 'a timing job is running'))
+        r = self.run_q('cancel', 'waiter')
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.wait_done(w)['exit'], 130)
+        self.assertNotIn('ran-42', self.log(w))
+        self.assertEqual(self.run_q('cancel', 'nobody').returncode, 1)
+        # cancel --running stops a running job.
+        r = self.run_q('cancel', 'busy', '--running')
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(self.wait_done(t)['exit'], 130)
+
+    def test_follow_returns_exit_code(self):
+        r = self.run_q('submit', '--class', 'functional', '--owner', 'fg', '--timeout', '1', '--cwd', self.dir, '--', 'sh', '-c', 'echo hello-from-job; exit 7')
+        self.assertEqual(r.returncode, 7)
+        self.assertIn('hello-from-job', r.stdout)
+
+    def test_legacy_flock_holder_blocks_jobs(self):
+        p = subprocess.Popen(['flock', self.lock, 'sleep', '3'])
+        self.legacy.append(p)
+        time.sleep(0.3)
+        t0 = time.time()
+        j = self.submit_ok('functional', 'after-legacy', self.job_script('al', 0.1))
+        time.sleep(1)
+        self.assertIn('held outside the queue', self.run_q('status').stdout)
+        self.wait_done(j)
+        self.assertGreaterEqual(self.intervals()['al'][0], t0 + 2.4)
+
+    def test_legacy_flock_waits_for_jobs_and_turnstile(self):
+        f = self.submit_ok('functional', 'f', self.job_script('f', 3))
+        self.wait_for(lambda: self.running() == ['f'], what='f running')
+        # Our functional job holds the lock shared: an old-style flock cannot take it.
+        self.assertNotEqual(subprocess.run(['flock', '-n', self.lock, 'true']).returncode, 0)
+        p = subprocess.Popen(['sh', '-c', f'flock {self.lock} sh -c \'echo "start legacy $(date +%s.%N)" >> {self.events}; sleep 1; echo "end legacy $(date +%s.%N)" >> {self.events}\''])
+        self.legacy.append(p)
+        time.sleep(0.5)
+        g = self.submit_ok('functional', 'g', self.job_script('g', 0.5))  # behind the waiting old-style flock
+        self.assertIn('old-style exclusive flock', self.run_q('status').stdout)
+        p.wait(timeout=30)
+        for j in (f, g):
+            self.wait_done(j)
+        iv = self.intervals()
+        self.assertGreaterEqual(iv['legacy'][0], iv['f'][1])
+        self.assertGreaterEqual(iv['g'][0], iv['legacy'][1], 'a functional job overtook a waiting old-style flock')
+
+    def test_legacy_flock_chain_does_not_starve_jobs(self):
+        # An old-style script that takes the lock again the moment it releases it.
+        p = subprocess.Popen(['sh', '-c', f'while :; do flock {self.lock} sleep 1; done'])
+        self.legacy.append(p)
+        time.sleep(0.5)
+        t0 = time.time()
+        j = self.submit_ok('functional', 'patient', self.job_script('pt', 0.1))
+        k = self.submit_ok('timing', 'patient-t', self.job_script('ptt', 0.1))
+        self.wait_done(j, 20)
+        self.wait_done(k, 20)
+        iv = self.intervals()
+        self.assertLess(iv['pt'][0] - t0, 3, 'a functional job starved by a chain of old-style flocks')
+        self.assertLess(iv['ptt'][0] - t0, 5, 'a timing job starved by a chain of old-style flocks')
+
+    def test_timing_job_holds_lock_exclusively(self):
+        t = self.submit_ok('timing', 't', self.job_script('t', 2))
+        self.wait_for(lambda: self.running() == ['t'], what='t running')
+        self.assertNotEqual(subprocess.run(['flock', '-n', '-s', self.lock, 'true']).returncode, 0)
+        self.wait_done(t)
+        self.assertEqual(subprocess.run(['flock', '-n', self.lock, 'true']).returncode, 0)
+
+    def test_killed_supervisor_is_cleaned_up(self):
+        mark = f'{os.getpid() % 1000}{int(time.time()) % 1000}'
+        j = self.submit_ok('functional', 'victim', ['sh', '-c', f'sleep 9{mark}1'], timeout='10')
+        self.wait_for(lambda: self.running() == ['victim'], what='victim running')
+        time.sleep(0.5)
+        sup = [t for t in self.tickets() if t['id'] == j][0]['pid']
+        os.kill(sup, signal.SIGKILL)
+        time.sleep(0.5)
+        self.run_q('status')  # any queue operation notices
+        d = self.wait_done(j, 20)
+        self.assertEqual(d['exit'], 137)
+        self.assertIn('lost', d['reason'])
+        self.assertEqual(subprocess.run(['pgrep', '-f', f'sleep 9{mark}1'], capture_output=True).stdout, b'')
+        self.assertEqual(subprocess.run(['flock', '-n', self.lock, 'true']).returncode, 0, 'lock not released')
+
+    def test_supervisor_signal_stops_job(self):
+        mark = f'{os.getpid() % 1000}{int(time.time()) % 1000}'
+        j = self.submit_ok('functional', 'sig', ['sh', '-c', f'sleep 6{mark}1'], timeout='10')
+        self.wait_for(lambda: self.running() == ['sig'], what='sig running')
+        time.sleep(0.3)
+        os.kill([t for t in self.tickets() if t['id'] == j][0]['pid'], signal.SIGTERM)
+        self.assertEqual(self.wait_done(j, 20)['exit'], 128 + signal.SIGTERM)
+        self.assertEqual(subprocess.run(['pgrep', '-f', f'sleep 6{mark}1'], capture_output=True).stdout, b'')
+
+    def test_refusals(self):
+        self.assertNotEqual(self.submit('slow', 'o', ['true']).returncode, 0)
+        self.assertNotEqual(self.submit('functional', 'bad owner', ['true']).returncode, 0)
+        self.assertNotEqual(self.submit('functional', 'o', ['true'], timeout='0').returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
