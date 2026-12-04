@@ -255,7 +255,7 @@ export function releaseNotes(index, { repo = REPO } = {}) {
   L.push('');
   L.push('## Ready-made phones');
   L.push('');
-  L.push('Each phone is three files: `.snap` (the snapshot), `.json` (its info file: key, size, sha256, the sha256 of every 16 MiB piece) and, for one core, `.jit` (where the JIT starts, so the first minutes are faster). The page finds a phone by its key, which it computes from its own engine and the image: a phone only restores on the Vetro build it was made for, otherwise the page cold boots.');
+  L.push('Each phone is three files: `.snap` (the snapshot), `.json` (its info file: key, size, sha256, the sha256 of every 16 MiB piece) and, for one core, `.jit` (where the JIT starts, so the first minutes are faster). The page finds a phone by its key, which it computes from the machine it is about to start (profile, cores, memory, devices), its snapshot format and the image: a phone restores on every Vetro build that keeps those the same, otherwise the page cold boots.');
   L.push('');
   L.push('| Phone | Size | What it is | Start it on the live site |');
   L.push('|---|---|---|---|');
