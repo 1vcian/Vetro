@@ -32,7 +32,7 @@ sampler() { # NAME SECONDS
   $ssh_ "$host" "mkdir -p ~/vm-run/smoke && rm -f ~/vm-run/smoke/samples-$1.jsonl && (nohup nice -n 19 python3 ~/vetro-test/$(basename "$here")/tests/remote/vm-sample.py record ~/vm-run/smoke/samples-$1.jsonl $2 >/dev/null 2>&1 &) && echo sampling $1"
 }
 report() { # NAME
-  $ssh_ "$host" "pkill -f 'vm-sample.py record .*/samples-$1.jsonl' ; python3 ~/vetro-test/$(basename "$here")/tests/remote/vm-sample.py report ~/vm-run/smoke/samples-$1.jsonl"
+  $ssh_ "$host" "pkill -f 'vm-sampl[e].py record .*/samples-$1.jsonl' ; python3 ~/vetro-test/$(basename "$here")/tests/remote/vm-sample.py report ~/vm-run/smoke/samples-$1.jsonl"
 }
 
 if [ "$step" = build ] || [ "$step" = all ]; then
