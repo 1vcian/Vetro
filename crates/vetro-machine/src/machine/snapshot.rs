@@ -432,6 +432,54 @@ impl Machine {
         Ok(())
     }
 
+    /// Like [`Machine::load_state_stream`] without waiting for the RAM (ADR
+    /// 0078): `head` is the snapshot up to and including the `RAM ` section's
+    /// header, `index` its side file ([`vetro_snapshot::lazy::Index`]), `fetch`
+    /// gives the bytes of one piece of the `RAM ` section (blocking; called by
+    /// the core or device whose access needs it). The machine can run at once:
+    /// every page arrives, checked against its SHA-256, before anything reads
+    /// or writes it ([`crate::board::Ram::lazy_arm`]), so it runs exactly as
+    /// after [`Machine::load_state_stream`] of the same file. The checks of the
+    /// file's own checksum is the host's, once the whole file has arrived
+    /// (the head and the side file must belong to the same snapshot: magic,
+    /// version, configuration, length and checksum fields are compared).
+    pub fn load_state_lazy(
+        &mut self,
+        head: &[u8],
+        index: vetro_snapshot::lazy::Index,
+        fetch: crate::board::LazyFetch,
+    ) -> Result<(), Error> {
+        const H: usize = vetro_snapshot::HEADER_LEN;
+        if head.len() < 8 || head[..8] != vetro_snapshot::MAGIC {
+            return Err(Error::BadMagic);
+        }
+        if head.len() < H + 12 {
+            return Err(Error::Truncated);
+        }
+        let mut r = Reader::new(&head[8..H]);
+        let version = r.u32()?;
+        if version != vetro_snapshot::FORMAT_VERSION {
+            return Err(Error::Version { found: version, expected: vetro_snapshot::FORMAT_VERSION });
+        }
+        let config_hash = r.u64()?;
+        let expected = self.config_hash();
+        if config_hash != expected {
+            return Err(Error::Config { found: config_hash, expected });
+        }
+        if !vetro_snapshot::lazy::head_matches(&index, head) {
+            return Err(Error::invalid("the side file is not this snapshot's"));
+        }
+        if index.data_len != self.board.ram().size() {
+            return Err(Error::invalid("the side file's RAM is not this machine's"));
+        }
+        let mut r = Reader::new(&head[H..head.len() - 12]);
+        self.load_head(&mut r)?;
+        r.finish()?;
+        self.board.ram().lazy_arm(index, fetch)?;
+        self.interp = Next::Jit;
+        Ok(())
+    }
+
     /// A new machine in the state of `bytes`: like
     /// [`Machine::with_devices`] followed by [`Machine::load_state`]. For a
     /// machine with devices attached by the host (disks), build the

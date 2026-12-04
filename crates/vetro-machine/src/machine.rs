@@ -15,6 +15,7 @@ use crate::hooks::{Breakpoint, GuestView, Hooks, Tracer};
 use crate::net::{self, NetLink, NetSetup, NetStack, TappedFrame};
 use crate::psci::{self, Call};
 
+mod lazy;
 mod parallel;
 mod record;
 pub mod smp;

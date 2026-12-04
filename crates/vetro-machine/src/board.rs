@@ -30,6 +30,13 @@ struct Store {
     /// The vector owning the bytes (absent for the wasm32 region).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     vec: Option<Vec<u8>>,
+    /// Lazy restore (ADR 0078): one bit per 4 KiB page whose snapshot bytes
+    /// have not arrived yet. Kept here, next to the bytes, so that every
+    /// accessor below can check it (debug builds): a page with its bit set
+    /// is reached only through [`Store::fill`].
+    absent: Vec<AtomicU64>,
+    /// Pages with their bit set (0: no lazy restore in progress).
+    left: AtomicUsize,
 }
 
 // SAFETY: `Store` owns its bytes (the vector, or the region nobody else
@@ -41,7 +48,13 @@ impl Store {
         let len = usize::try_from(size).expect("RAM larger than the host address space");
         if len <= isize::MAX as usize {
             let mut v = vec![0u8; len];
-            return Store { ptr: v.as_mut_ptr(), len, vec: Some(v) };
+            return Store {
+                ptr: v.as_mut_ptr(),
+                len,
+                vec: Some(v),
+                absent: absent_bits(len),
+                left: AtomicUsize::new(0),
+            };
         }
         Self::region(len)
     }
@@ -64,13 +77,19 @@ impl Store {
                 unsafe { core::ptr::write_bytes(ptr.wrapping_add(at), 0, n) };
                 at += n;
             }
-            return Store { ptr, len, vec: None };
+            return Store { ptr, len, vec: None, absent: absent_bits(len), left: AtomicUsize::new(0) };
         }
         drop(free);
         let pages = len.div_ceil(65536);
         let old = core::arch::wasm32::memory_grow(0, pages);
         assert!(old != usize::MAX, "linear memory exhausted: RAM of {len} bytes");
-        Store { ptr: core::ptr::with_exposed_provenance_mut(old * 65536), len, vec: None }
+        Store {
+            ptr: core::ptr::with_exposed_provenance_mut(old * 65536),
+            len,
+            vec: None,
+            absent: absent_bits(len),
+            left: AtomicUsize::new(0),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -81,6 +100,7 @@ impl Store {
     #[inline]
     fn get(&self, o: usize, n: usize) -> &[u8] {
         debug_assert!(o + n <= self.len);
+        self.check(o, n);
         // SAFETY: within the owned bytes; a slice of length `n` <= isize::MAX.
         unsafe { core::slice::from_raw_parts(self.ptr.wrapping_add(o), n) }
     }
@@ -94,6 +114,7 @@ impl Store {
     #[allow(clippy::mut_from_ref)]
     unsafe fn get_mut_shared(&self, o: usize, n: usize) -> &mut [u8] {
         debug_assert!(o + n <= self.len);
+        self.check(o, n);
         // SAFETY: within the owned bytes; exclusivity is the caller's.
         unsafe { core::slice::from_raw_parts_mut(self.ptr.wrapping_add(o), n) }
     }
@@ -103,6 +124,7 @@ impl Store {
     #[inline]
     fn load(&self, o: usize, buf: &mut [u8]) {
         debug_assert!(o + buf.len() <= self.len);
+        self.check(o, buf.len());
         let p = self.ptr.wrapping_add(o);
         let n = buf.len();
         // SAFETY: within the owned bytes; the atomics are aligned (checked).
@@ -128,6 +150,7 @@ impl Store {
     #[inline]
     fn store(&self, o: usize, data: &[u8]) {
         debug_assert!(o + data.len() <= self.len);
+        self.check(o, data.len());
         let p = self.ptr.wrapping_add(o);
         let n = data.len();
         // SAFETY: as in `load`.
@@ -149,6 +172,7 @@ impl Store {
     /// little-endian values; true if it wrote. Unaligned host addresses (a RAM
     /// vector that is not 8-aligned) fall back to a plain compare and write.
     fn cmpxchg(&self, o: usize, n: usize, old: u64, new: u64) -> bool {
+        self.check(o, n);
         let p = self.ptr.wrapping_add(o);
         if !p.addr().is_multiple_of(n) {
             let mut cur = [0u8; 8];
@@ -172,6 +196,55 @@ impl Store {
     }
 }
 
+/// The absent bits of a RAM of `len` bytes, all clear.
+fn absent_bits(len: usize) -> Vec<AtomicU64> {
+    (0..len.div_ceil(4096).div_ceil(64)).map(|_| AtomicU64::new(0)).collect()
+}
+
+impl Store {
+    /// True if page `i` has not arrived yet (lazy restore, ADR 0078).
+    #[inline]
+    fn is_absent(&self, i: usize) -> bool {
+        self.absent[i / 64].load(Ordering::Acquire) & 1 << (i % 64) != 0
+    }
+
+    /// Debug builds: `[o, o+n)` holds no absent page. Every accessor checks
+    /// it: whoever reaches the bytes without first bringing the pages in
+    /// ([`Ram::ensure`]) fails here instead of reading the poison an absent
+    /// page holds in debug builds.
+    #[inline]
+    fn check(&self, o: usize, n: usize) {
+        #[cfg(debug_assertions)]
+        if n != 0 && self.left.load(Ordering::Acquire) != 0 {
+            for i in o >> 12..=(o + n - 1) >> 12 {
+                assert!(
+                    !self.is_absent(i),
+                    "RAM page {i} reached while absent (lazy restore): an uncovered path"
+                );
+            }
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = (o, n);
+    }
+
+    /// Writes the snapshot bytes of absent page `i` and marks it present (the
+    /// only way to write an absent page). Nothing if it is present already.
+    fn fill(&self, i: usize, data: &[u8]) {
+        if !self.is_absent(i) {
+            return;
+        }
+        let o = i * 4096;
+        assert!(data.len() == (self.len - o).min(4096), "page {i}: {} bytes", data.len());
+        // SAFETY: within the owned bytes; nobody reads or writes an absent
+        // page (every accessor checks the bit, and the fill holds the lazy
+        // restore's lock).
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.wrapping_add(o), data.len()) };
+        // Release: whoever sees the bit clear (or `left` lower) sees the bytes.
+        self.absent[i / 64].fetch_and(!(1 << (i % 64)), Ordering::Release);
+        self.left.fetch_sub(1, Ordering::Release);
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 impl Drop for Store {
     fn drop(&mut self) {
@@ -187,6 +260,9 @@ impl Drop for Store {
 /// RAM regions of destroyed machines, to reuse (wasm32).
 #[cfg(target_arch = "wasm32")]
 static FREE_REGIONS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+
+/// What an absent page holds in debug builds (lazy restore, ADR 0078).
+const POISON: u8 = 0xeb;
 
 /// RAM piece size for whole-RAM operations (hash, comparisons).
 pub const RAM_CHUNK: usize = 1 << 28;
@@ -221,6 +297,36 @@ pub struct Ram {
     consumers: AtomicUsize,
     /// The deferred save's write trap (ADR 0046).
     trap: Trap,
+    /// A lazy restore in progress (ADR 0078): where the absent pages come
+    /// from. Its lock also makes fills one at a time.
+    lazy: Mutex<Option<LazyState>>,
+}
+
+/// How the pieces of a lazily restored RAM are fetched: blocking, on the
+/// thread of the core (or device) whose access needs one (ADR 0078).
+pub type LazyFetch = Box<dyn FnMut(u32, &LazyPiece) -> Result<Vec<u8>, String> + Send>;
+pub use vetro_snapshot::lazy::{Index as LazyIndex, Piece as LazyPiece};
+
+struct LazyState {
+    loader: vetro_snapshot::lazy::Loader,
+    fetch: LazyFetch,
+    /// Accesses that found their page absent and waited for its piece.
+    faults: u64,
+}
+
+/// Counters of a lazy restore ([`Ram::lazy_stats`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LazyStats {
+    /// Pages and pieces still absent.
+    pub pages_left: usize,
+    pub pieces_left: usize,
+    /// Accesses that waited for a piece.
+    pub faults: u64,
+    /// Pieces fetched through the blocking fetch, and their bytes.
+    pub fetched: u64,
+    pub fetched_bytes: u64,
+    /// Bytes kept for copies of pages of other pieces.
+    pub kept_bytes: usize,
 }
 
 /// The pages of a deferred save not copied yet (ADR 0046): one bit per page,
@@ -267,6 +373,197 @@ impl Ram {
                 kept_bytes: AtomicUsize::new(0),
                 epoch: AtomicU64::new(0),
             },
+            lazy: Mutex::new(None),
+        }
+    }
+
+    // ---- Lazy restore (ADR 0078) ----------------------------------------
+
+    /// Starts a lazy restore of the RAM from `index` (the side file of the
+    /// snapshot whose head was just restored): every page the snapshot
+    /// writes becomes absent, every other page zero. An absent page is brought
+    /// in, a whole piece at a time through `fetch`, by the first access that
+    /// needs it ([`Ram::read`], [`Ram::write`], [`Ram::cmpxchg`], an
+    /// instruction fetch, a device's DMA), or by [`Ram::lazy_give`] (the
+    /// host's background download), or all at once by
+    /// [`Ram::lazy_complete`] (a save, a hash). The guest cannot tell: its time
+    /// is its instruction count, and an access completes only once the page
+    /// holds its snapshot bytes. Nothing else may use the RAM meanwhile.
+    pub fn lazy_arm(&self, index: LazyIndex, fetch: LazyFetch) -> vetro_snapshot::Result<()> {
+        if index.data_len != self.size() {
+            return Err(vetro_snapshot::Error::invalid(format!(
+                "RAM of {} bytes in the side file, {} in the machine",
+                index.data_len,
+                self.size()
+            )));
+        }
+        self.lazy_cancel();
+        // A deferred save in progress no longer describes this RAM.
+        self.trap.epoch.fetch_add(1, Ordering::SeqCst);
+        self.trap_disarm();
+        let len = self.bytes.len;
+        let mut n = 0;
+        for i in 0..self.pages() {
+            // SAFETY: the restore has the RAM to itself (see above).
+            let p = unsafe { self.bytes.get_mut_shared(i * 4096, (len - i * 4096).min(4096)) };
+            if index.piece_of(i).is_some() {
+                // Debug builds: a poison pattern, so that a read of an
+                // absent page by a path that bypasses the checks (a raw
+                // pointer) shows up as a different run.
+                if cfg!(debug_assertions) {
+                    p.fill(POISON);
+                }
+                self.bytes.absent[i / 64].fetch_or(1 << (i % 64), Ordering::SeqCst);
+                n += 1;
+            } else if !vetro_snapshot::is_zero(p) {
+                p.fill(0);
+            }
+        }
+        let loader = vetro_snapshot::lazy::Loader::new(index);
+        let done = loader.left() == 0;
+        *lock(&self.lazy) = (!done).then_some(LazyState { loader, fetch, faults: 0 });
+        self.bytes.left.store(n, Ordering::SeqCst);
+        self.touch(0, len);
+        Ok(())
+    }
+
+    /// Ends a lazy restore without filling the absent pages (another restore
+    /// overwrites the whole RAM): their bits cleared.
+    fn lazy_cancel(&self) {
+        let mut g = lock(&self.lazy);
+        *g = None;
+        for a in &self.bytes.absent {
+            a.store(0, Ordering::SeqCst);
+        }
+        self.bytes.left.store(0, Ordering::SeqCst);
+    }
+
+    /// True if the page at RAM offset `o` is absent (tests).
+    #[cfg(test)]
+    pub(crate) fn is_absent_for_test(&self, o: usize) -> bool {
+        self.bytes.is_absent(o >> 12)
+    }
+
+    /// Pages still absent (0: no lazy restore in progress).
+    #[inline]
+    pub fn lazy_left(&self) -> usize {
+        self.bytes.left.load(Ordering::Acquire)
+    }
+
+    /// The counters of the lazy restore in progress (zero without one).
+    pub fn lazy_stats(&self) -> LazyStats {
+        let g = lock(&self.lazy);
+        let pages_left = self.lazy_left();
+        g.as_ref().map_or(LazyStats { pages_left, ..LazyStats::default() }, |s| LazyStats {
+            pages_left,
+            pieces_left: s.loader.left(),
+            faults: s.faults,
+            fetched: s.loader.fetched,
+            fetched_bytes: s.loader.fetched_bytes,
+            kept_bytes: s.loader.kept_bytes(),
+        })
+    }
+
+    /// Up to `max` pieces still to fetch, in the side file's order (first use,
+    /// then file order): `(piece, offset in the snapshot, length)`.
+    pub fn lazy_next(&self, max: usize) -> Vec<(u32, u64, u32)> {
+        let g = lock(&self.lazy);
+        let Some(s) = g.as_ref() else { return Vec::new() };
+        let ix = &s.loader.index;
+        ix.fetch_order()
+            .into_iter()
+            .filter(|&p| !s.loader.is_filled(p))
+            .take(max)
+            .map(|p| (p, ix.pieces[p as usize].at, ix.pieces[p as usize].len))
+            .collect()
+    }
+
+    /// Fills piece `p` with `bytes` fetched by the host (checked against its
+    /// SHA-256 first); a copy whose source is in another piece may still
+    /// fetch that one. Returns the pages written (0 if it was filled already).
+    pub fn lazy_give(&self, p: u32, bytes: Vec<u8>) -> Result<usize, String> {
+        let mut g = lock(&self.lazy);
+        let Some(s) = g.as_mut() else { return Ok(0) };
+        if p as usize >= s.loader.index.pieces.len() {
+            return Err(format!("no piece {p}"));
+        }
+        let mut given = Some(bytes);
+        let LazyState { loader, fetch, .. } = s;
+        let mut f = |q: u32, piece: &LazyPiece| match given.take() {
+            Some(b) if q == p => Ok(b),
+            other => {
+                given = other;
+                fetch(q, piece)
+            }
+        };
+        let n = loader.fill(p, &mut f, &mut |i, d| self.bytes.fill(i, d)).map_err(|e| e.to_string())?;
+        if loader.left() == 0 {
+            *g = None;
+        }
+        Ok(n)
+    }
+
+    /// Brings in every absent page (blocking): before a save, a hash, a
+    /// comparison, which read the whole RAM.
+    pub fn lazy_complete(&self) -> Result<(), String> {
+        if self.lazy_left() == 0 {
+            return Ok(());
+        }
+        let mut g = lock(&self.lazy);
+        if let Some(s) = g.as_mut() {
+            let LazyState { loader, fetch, .. } = s;
+            for p in loader.index.fetch_order() {
+                loader.fill(p, &mut **fetch, &mut |i, d| self.bytes.fill(i, d)).map_err(|e| e.to_string())?;
+            }
+            *g = None;
+        }
+        Ok(())
+    }
+
+    fn complete_or_stop(&self) {
+        if let Err(e) = self.lazy_complete() {
+            panic!("lazy restore: the RAM cannot be completed: {e}");
+        }
+    }
+
+    /// Before an access to `[o, o+len)`: brings in its absent pages.
+    #[inline]
+    fn ensure(&self, o: usize, len: usize) {
+        if len != 0 && self.bytes.left.load(Ordering::Acquire) != 0 {
+            self.ensure_cold(o, len);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ensure_cold(&self, o: usize, len: usize) {
+        for i in o >> 12..=(o + len - 1) >> 12 {
+            if self.bytes.is_absent(i) {
+                self.fault(i);
+            }
+        }
+    }
+
+    /// Page `i` is absent: its piece is fetched (blocking) and filled. A
+    /// piece that cannot be had (network given up, SHA-256 different, a side
+    /// file contradicted by the snapshot) stops the machine: going on would
+    /// give the guest other bytes than its own.
+    #[cold]
+    fn fault(&self, i: usize) {
+        let mut g = lock(&self.lazy);
+        if !self.bytes.is_absent(i) {
+            return; // filled meanwhile by another core
+        }
+        let s = g.as_mut().expect("an absent page without a lazy restore");
+        s.faults += 1;
+        let LazyState { loader, fetch, .. } = s;
+        let p = loader.index.piece_of(i).expect("an absent page is written by a piece");
+        if let Err(e) = loader.fill(p, &mut **fetch, &mut |k, d| self.bytes.fill(k, d)) {
+            panic!("lazy restore: page {i} (piece {p}): {e}");
+        }
+        assert!(!self.bytes.is_absent(i), "lazy restore: page {i} not written by its piece {p}");
+        if loader.left() == 0 {
+            *g = None;
         }
     }
 
@@ -283,6 +580,8 @@ impl Ram {
     /// directly (the JIT's software TLB) must stop doing so for pages with
     /// the bit set ([`Ram::write_trapped`]).
     pub fn trap_arm(&self) -> u64 {
+        // The save reads every page: a lazy restore is completed first.
+        self.complete_or_stop();
         self.trap_disarm();
         let pages = self.pages();
         for (w, a) in self.trap.bits.iter().enumerate() {
@@ -363,6 +662,12 @@ impl Ram {
     /// `[from, to)`: kept, or read now (and no longer trapped). `None` if a
     /// restore came after the trap started at `epoch`, or the trap is not on.
     pub fn trap_take(&self, epoch: u64, from: usize, to: usize, out: &mut Vec<u8>) -> Option<()> {
+        // A deferred save starts after a lazy restore is complete; this is
+        // only the guarantee that it never reads an absent page.
+        let (a, b) = (from.min(self.pages()), to.min(self.pages()));
+        if b > a {
+            self.ensure(a * 4096, ((b - a) * 4096).min(self.bytes.len - a * 4096));
+        }
         let mut kept = lock(&self.trap.kept);
         if self.trap.epoch.load(Ordering::SeqCst) != epoch {
             return None;
@@ -405,12 +710,14 @@ impl Ram {
     /// [`chunks`](Self::chunks)).
     pub fn bytes(&self) -> &[u8] {
         assert!(self.bytes.len <= isize::MAX as usize, "RAM beyond isize::MAX: use Ram::chunks");
+        self.complete_or_stop();
         self.bytes.get(0, self.bytes.len)
     }
 
     /// The RAM in pieces of [`RAM_CHUNK`] bytes (the last one shorter), in
     /// order: beyond 2 GiB on wasm32 there is no slice of the whole RAM.
     pub fn chunks(&self) -> impl Iterator<Item = &[u8]> {
+        self.complete_or_stop();
         let len = self.bytes.len;
         (0..len.div_ceil(RAM_CHUNK))
             .map(move |i| self.bytes.get(i * RAM_CHUNK, (len - i * RAM_CHUNK).min(RAM_CHUNK)))
@@ -441,6 +748,7 @@ impl Ram {
     /// calls give the same bytes.
     pub fn save_chunks(&self, level: vetro_snapshot::Level, emit: &mut dyn FnMut(&[u8])) {
         const PAGE: usize = vetro_snapshot::BLOCK;
+        self.complete_or_stop();
         let len = self.bytes.len;
         vetro_snapshot::blocks::encode(
             len,
@@ -522,6 +830,7 @@ impl Ram {
     /// outside RAM.
     pub fn write_watched(&self, pa: u64, data: &[u8]) -> Option<bool> {
         let o = self.range(pa, data.len())?;
+        self.ensure(o, data.len());
         self.before_write(o, data.len());
         self.bytes.store(o, data);
         Some(self.touch(o, data.len()))
@@ -538,7 +847,12 @@ impl Ram {
     /// [`Ram::word`]).
     #[inline]
     pub(crate) fn page_offset(&self, pa: u64) -> Option<usize> {
-        self.range(pa & !0xfff, 4096)
+        let o = self.range(pa & !0xfff, 4096)?;
+        // The page's words are then read with `word`, without checks: it is
+        // brought in now (and a page never becomes absent again until the
+        // next restore, which drops the cached offset with every whole step).
+        self.ensure(o, 4096);
+        Some(o)
     }
 
     /// The aligned 32-bit word at offset `o` (inside a page from
@@ -547,6 +861,7 @@ impl Ram {
     pub(crate) fn word(&self, o: usize) -> u32 {
         let p = self.bytes.ptr.wrapping_add(o);
         assert!(p.addr().is_multiple_of(4) && o + 4 <= self.bytes.len);
+        self.bytes.check(o, 4);
         // SAFETY: inside the bytes, aligned (checked above).
         unsafe { AtomicU32::from_ptr(p.cast()).load(Ordering::Relaxed) }
     }
@@ -554,6 +869,7 @@ impl Ram {
     pub fn read(&self, pa: u64, buf: &mut [u8]) -> bool {
         match self.range(pa, buf.len()) {
             Some(o) => {
+                self.ensure(o, buf.len());
                 self.bytes.load(o, buf);
                 true
             }
@@ -579,6 +895,7 @@ impl Ram {
             v[..n].copy_from_slice(b);
             u64::from_le_bytes(v)
         };
+        self.ensure(o, n);
         self.before_write(o, n);
         let ok = self.bytes.cmpxchg(o, n, le(old), le(new));
         if ok {
@@ -587,7 +904,8 @@ impl Ram {
         Some(ok)
     }
 
-    /// Host address of the RAM bytes (for the JIT's software TLB).
+    /// Host address of the RAM bytes (for the JIT's software TLB). Raw: whoever
+    /// uses it must leave absent pages alone ([`Ram::lazy_left`], ADR 0078).
     pub fn host_ptr(&self) -> *mut u8 {
         self.bytes.ptr
     }
@@ -646,7 +964,9 @@ impl Ram {
     /// [`RamSource`]. Nothing else may use the RAM meanwhile.
     pub fn restore_from(&self, r: &mut dyn RamSource) -> vetro_snapshot::Result<()> {
         const PAGE: usize = vetro_snapshot::BLOCK;
-        // A deferred save in progress no longer describes this RAM.
+        // A lazy restore in progress is replaced (its absent pages are
+        // written now) and a deferred save no longer describes this RAM.
+        self.lazy_cancel();
         self.trap.epoch.fetch_add(1, Ordering::SeqCst);
         self.trap_disarm();
         struct Src<'a>(&'a mut dyn RamSource);
@@ -1322,6 +1642,15 @@ impl SysPhys for Phys<'_> {
     }
     fn ram_region(&mut self) -> Option<(u64, *mut u8, usize)> {
         let r = &self.cell.ram;
+        // With a lazy restore in progress (ADR 0078) the region stays: the
+        // JIT fills a software TLB entry for a page only right after an
+        // access to that page through `ram_read`/`ram_write` succeeded
+        // (`SysHost::ld`/`st`), and those bring an absent page in first; a
+        // page never becomes absent again before the next restore, which
+        // empties the software TLB (new TLB epoch). So translated code never
+        // reaches an absent page directly, at full speed. A JIT that filled
+        // entries some other way (ahead of an access) would break this:
+        // `machine::lazy` tests run the JIT over poisoned absent pages.
         Some((map::RAM_BASE, r.bytes.ptr, r.bytes.len))
     }
 }
