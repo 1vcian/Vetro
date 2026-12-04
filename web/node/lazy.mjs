@@ -516,12 +516,14 @@ export class PieceStore {
 
 /**
  * The fetcher Worker's loop: `order` ([{ piece, at, len }]) fetched in that
- * order, contiguous claimable pieces merged up to `maxGroup` bytes,
+ * order, contiguous claimable pieces merged up to `maxGroup` bytes (512 KiB:
+ * a fault on a piece on its way waits for its whole request; with 4 MiB the
+ * longest wait at 20 Mbit/s was 4.9 s on the build VM),
  * `inFlight` requests at a time, each piece put in `store`; `onArrived(pieces)`
  * after each request. Resolves when every piece is fetched or taken by
  * someone else.
  */
-export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 4 << 20, fetch: f = (...a) => globalThis.fetch(...a), onArrived = () => {} }) {
+export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 512 << 10, fetch: f = (...a) => globalThis.fetch(...a), onArrived = () => {} }) {
   let i = 0;
   const next = () => {
     // The next run of contiguous pieces this fetcher could claim.
