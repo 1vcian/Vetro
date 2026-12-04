@@ -13,10 +13,12 @@
 //   opens its page.
 // Without the feature the page stays landscape and both checks fail.
 //
-// Heavy (a phone in Chrome, the published image, the catalog's APK): on the
-// build VM only, inside its measurement lock, on port 8080 (the bucket's
-// CORS answers only that local origin):
-//   flock ~/vm-measure.lock timeout 2400 node tests/web/browser-rotation.mjs [--shots DIR]
+// Heavy (a phone in Chrome, the catalog's APK): on the build VM only,
+// through its queue (tools/remote/README.md), the phone from the VM's mirror:
+//   tools/remote/vm-run.sh --no-artifacts functional OWNER 30 -- tools/remote/with-app.sh --build \
+//     sh -c 'VETRO_ROTATE_PROFILE=light node tests/web/browser-rotation.mjs --shots $HOME/rotate-out/light'
+// (VETRO_ROTATE_PROFILE=phone-light for the portrait phone). Outside a job
+// it serves the app itself on port 8080 with the published image.
 // Needs the release wasm builds and Chrome (VETRO_CHROME); SKIP without
 // Chrome unless VETRO_REQUIRE_BROWSER=1.
 
