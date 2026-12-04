@@ -118,6 +118,21 @@ and opened the same profile twice more, with V8's compile trace on:
   `max-age` alike, Worker and page. Compiled flags: `--wasm-lazy-compilation`
   on, `--wasm-compilation-hints` off (Chrome 154's defaults, printed with
   `--print-flag-values`).
+- **Desktop Chrome on macOS, the same result** (2026-12-04, Apple M2 Pro,
+  Chrome 158.0.8127.108, the 7.5 MB module in a dedicated Worker, one
+  persistent profile for visits 1–3 in a scratch directory, V8's compile
+  trace): in a normal window and headless, served `no-cache` with 304 and
+  served as GitHub Pages serves the site (`max-age=600`, ETag, 304), visit 1
+  compiled the 12,000 functions with Liftoff then TurboFan and Chrome wrote
+  32.6–33.3 MB in `Code Cache/wasm`; visits 2 and 3 compiled all 12,000
+  again with Liftoff, their first calls as slow as visit 1's (215–262 ms
+  against 223–257 ms). So the VM result was not headless mode, Linux,
+  Chrome 154 or a lost profile (the probe always kept one profile across
+  the three visits; the only differences from Pages are none for the
+  `-pages` variant, which has its caching headers, and the origin:
+  `http://127.0.0.1` instead of HTTPS). ADR 0063's 12 → 0.7 ms was not
+  reproduced with V8's own trace; the trace, not a timing, is what says
+  whether code was compiled.
 - So the precompiled module gives no TurboFan code across visits here; its
   gain is the translation and module creation it skips, and the regions it
   makes available at once.
@@ -249,10 +264,10 @@ Not proposed. What it would take:
 - Before that, the part that would pay (~16% of the Worker: lazy Liftoff
   compilation and Liftoff code) needs V8 to keep TurboFan code across
   visits. Chrome 154 wrote its code cache and did not reuse it in our
-  probe; a desktop Chrome (macOS, ADR 0079's environment) may behave
-  differently and is the next thing to measure with
-  `tools/wasm-cache-probe/run.mjs`. With reuse, a module of fewer, hotter
-  regions (the ones that tiered up) would be smaller and worth publishing.
+  probe, and desktop Chrome 158 on macOS behaved the same (above). Until a
+  Chrome reuses it, publishing the module does not pay. With reuse, a
+  module of fewer, hotter regions (the ones that tiered up) would be
+  smaller and worth publishing.
 
 ## Maintenance burden
 

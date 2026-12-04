@@ -3,6 +3,9 @@
 // A variant is where-mode-size[-maxage|-wait0]: where worker|main, mode
 // stream|cachestorage|bytes|sync, size small|mid|big. With VETRO_CHROME_STDOUT
 // and VETRO_JS_FLAGS=--trace-wasm-compilation-times V8 says what it compiled.
+// `-pages`: served as GitHub Pages serves the site (max-age=600, ETag, 304).
+// PROBE_HEADFUL=1: a normal Chrome window instead of headless. PROBE_DIR:
+// where the profiles go (kept; default /tmp, removed after each variant).
 import { createServer } from 'node:http';
 import { readFileSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -64,7 +67,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const dirSize = (d) => { if (!existsSync(d)) return 0; let s = 0; for (const e of readdirSync(d, { withFileTypes: true })) s += e.isDirectory() ? dirSize(join(d, e.name)) : statSync(join(d, e.name)).size; return s; };
 const chrome = findChrome();
 async function visit(profile, o) {
-  const { proc, cdp } = await launch(chrome, profile);
+  const { proc, cdp } = await launch(chrome, profile, { headless: process.env.PROBE_HEADFUL !== '1' });
   const { page } = await openPage(cdp, base + '/');
   await new Promise((ok) => setTimeout(ok, 500));
   const r = await page.eval(`run(${JSON.stringify(o)})`);
@@ -76,16 +79,16 @@ const f = (x) => (x == null ? '-' : x.toFixed(1));
 const variants = (process.argv[2] ?? 'worker-stream-mid,main-stream-mid,worker-stream-small,worker-stream-big,worker-cachestorage-mid,worker-bytes-mid,worker-stream-mid-maxage,worker-stream-mid-wait0').split(',');
 for (const v of variants) {
   const [where, mode, size, extra] = v.split('-');
-  const profile = `/tmp/aot-probe-${process.pid}-${v}`;
+  const profile = `${process.env.PROBE_DIR ?? '/tmp'}/aot-probe-${process.pid}-${v}${process.env.PROBE_HEADFUL === '1' ? '-headful' : ''}`;
   rmSync(profile, { recursive: true, force: true });
-  const cc = extra === 'maxage' ? '?cc=' + encodeURIComponent('max-age=3600') : '';
+  const cc = extra === 'maxage' ? '?cc=' + encodeURIComponent('max-age=3600') : extra === 'pages' ? '?cc=' + encodeURIComponent('max-age=600') : '';
   const o = { url: `${base}/m/${size}.wasm${cc}`, mode, n: nOf[size], where, wait: extra === 'wait0' ? 0 : 8000 };
   const a = await visit(profile, { ...o, heat: 400 });
   const cache = dirSize(join(profile, 'Default/Code Cache/wasm'));
   const b = await visit(profile, { ...o, heat: 0 });
   const c = await visit(profile, { ...o, heat: 0 });
   console.log(`${v}: visit1 compile ${f(a.compile)} first ${f(a.first)} second ${f(a.second)} heated-pass ${f(a.heated?.after)} ms | code cache ${(cache / 1e6).toFixed(2)} MB | visit2 compile ${f(b.compile)} first ${f(b.first)} second ${f(b.second)} | visit3 first ${f(c.first)} second ${f(c.second)} ${a.error ?? b.error ?? ''}`);
-  rmSync(profile, { recursive: true, force: true });
+  if (!process.env.PROBE_DIR) rmSync(profile, { recursive: true, force: true });
 }
 server.close();
 process.exit(0);

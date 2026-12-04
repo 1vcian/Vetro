@@ -121,10 +121,12 @@ export function findChrome() {
  * (ANGLE), the same rasteriser on every host, for the rendering tests of the
  * accelerated path (ADR 0037); otherwise the GPU is off.
  */
-export async function launch(chrome, profile, { webgl = false } = {}) {
-  const gpu = webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu'];
+export async function launch(chrome, profile, { webgl = false, headless = true } = {}) {
+  // `headless: false`: a normal window with the machine's own GPU (ADR 0077's
+  // code cache check on desktop Chrome).
+  const gpu = !headless ? [] : webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu'];
   const proc = spawn(chrome, [
-    '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
+    ...(headless ? ['--headless=new'] : []), '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', ...gpu, '--window-size=1400,1000',
     // VETRO_CHROME_ARGS: extra flags, space-separated (profiling, e.g.
     // `--no-sandbox --js-flags=--perf-basic-prof` for Linux perf, ADR 0062).
