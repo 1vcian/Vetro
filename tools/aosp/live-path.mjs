@@ -56,7 +56,9 @@ const VISIT = arg('visit', existsSync(PROFILE) ? 'second' : 'first');
 const MINUTES = Number(arg('minutes', 8));
 const TRACE = arg('trace', null);
 const CATALOG_APP = arg('app', 'minesweeper');
-const WEBGL = process.argv.includes('--webgl');
+// --gpu-native: Chrome with the host's own GPU (Metal on a Mac) instead of
+// SwiftShader, for the graphics measurements (ADR 0080).
+const WEBGL = process.argv.includes('--gpu-native') ? 'native' : process.argv.includes('--webgl');
 // --guest-phases: the guest's CPU time per process before and after the
 // install and the opening, and the guest's log of both (guestCpu, guestLog).
 const GUEST_PHASES = process.argv.includes('--guest-phases');
@@ -91,7 +93,45 @@ async function stats() {
     // Every JIT counter (cumulative: an action's are the difference).
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
-    save: s.save ?? null };
+    save: s.save ?? null,
+    // Host time of the graphics (ADR 0080): cumulative, see gpuDelta.
+    gpuTime: s.gpuTime ?? null,
+    // The other cores' waits at the horizon (cumulative, see holdDelta).
+    holdTime: s.holdTime ?? null };
+}
+
+/**
+ * The graphics' share of the machine Worker's wall time between two stats()
+ * (ADR 0080): the GPU's service (gfxstream's decoding and the WebGL calls,
+ * under the board's lock) and the executor's WebGL calls, with their
+ * synchronous points; per core, the waits for the board's lock and those
+ * behind the GPU. Milliseconds, and shares of the Worker's wall time.
+ */
+function gpuDelta(a, b) {
+  if (!a || !b || !a.host || !b.host) return null;
+  const wall = b.wallMs - a.wallMs;
+  const d = (k) => (b.exec[k] ?? 0) - (a.exec[k] ?? 0);
+  const r = (x) => Math.round(x * 10) / 10;
+  const pct = (x) => Math.round((1000 * x) / (wall || 1)) / 10;
+  const gpuMs = b.host.gpuMs - a.host.gpuMs;
+  return {
+    renderer: b.renderer ?? null, wallMs: r(wall), gpuMs: r(gpuMs), gpuPct: pct(gpuMs), gpuRuns: b.host.gpuRuns - a.host.gpuRuns,
+    execMs: r(d('execMs')), execPct: pct(d('execMs')), readMs: r(d('readMs')), reads: d('reads'), checkMs: r(d('checkMs')),
+    linkMs: r(d('linkMs')), links: d('links'), presentMs: r(d('presentMs')),
+    cores: b.host.cores.map((c, i) => {
+      const p = a.host.cores[i] ?? { waitMs: 0, waits: 0, waitGpuMs: 0, waitsGpu: 0 };
+      return { waitMs: r(c.waitMs - p.waitMs), waitPct: pct(c.waitMs - p.waitMs), waits: c.waits - p.waits,
+        waitGpuMs: r(c.waitGpuMs - p.waitGpuMs), waitGpuPct: pct(c.waitGpuMs - p.waitGpuMs), waitsGpu: c.waitsGpu - p.waitsGpu };
+    }),
+  };
+}
+
+/** The other cores' horizon waits between two stats(), ms by core 0's phase. */
+function holdDelta(a, b) {
+  if (!a || !b) return null;
+  const r = (x) => Math.round(x * 10) / 10;
+  const d = (k) => Object.fromEntries(Object.keys(b[k]).map((p) => [p, r(b[k][p] - (a[k][p] ?? 0))]));
+  return { runMs: r(b.runMs - a.runMs), phaseMs: d('phaseMs'), heldMs: d('heldMs'), holds: d('holds') };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
@@ -106,6 +146,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   diskWaitS: s1.waitS - s0.waitS, httpReads: s1.requests - s0.requests, httpMiB: s1.mib - s0.mib, guestS: s1.guest - s0.guest,
   mips: (s1.steps - s0.steps) / 1e6 / ((s1.wall - s0.wall) || 1), steps: s1.steps - s0.steps, jit: jitDelta(s0, s1),
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
+  gpu: gpuDelta(s0.gpuTime, s1.gpuTime),
+  hold: holdDelta(s0.holdTime, s1.holdTime),
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -217,7 +259,7 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
   }
   if (check) a.check = await check().catch((e) => `error: ${e.message}`);
   result.actions.push(a);
-  log(`${name}: first frame ${frame?.toFixed(0)} ms, changed ${changed} ms${until ? `, done ${done} ms` : ''}, settled ${settled} ms, ${a.mips?.toFixed(1)} MIPS, guest ${a.guestS?.toFixed(1)} s in ${a.wallS.toFixed(1)} s, disk wait ${a.diskWaitS?.toFixed(1)} s, ${a.httpReads} HTTP reads (${a.httpMiB?.toFixed(1)} MiB)${a.check ? `, ${a.check}` : ''}`);
+  log(`${name}: first frame ${frame?.toFixed(0)} ms, changed ${changed} ms${until ? `, done ${done} ms` : ''}, settled ${settled} ms, ${a.mips?.toFixed(1)} MIPS, guest ${a.guestS?.toFixed(1)} s in ${a.wallS.toFixed(1)} s, disk wait ${a.diskWaitS?.toFixed(1)} s, ${a.httpReads} HTTP reads (${a.httpMiB?.toFixed(1)} MiB)${a.check ? `, ${a.check}` : ''}${a.gpu ? `, GPU ${a.gpu.gpuPct}% of the Worker (WebGL ${a.gpu.execPct}%, read-back ${a.gpu.readMs} ms, checks ${a.gpu.checkMs} ms, links ${a.gpu.linkMs} ms), lock waits behind the GPU ${a.gpu.cores.map((c) => `${c.waitGpuPct}%`).join('/')}` : ''}`);
   await shot(name.replace(/\W+/g, '-'));
   save();
   return a;
@@ -473,6 +515,17 @@ try {
     log(`setup (${result.setup.ms} ms, ${(result.setup.afterStartMs / 1000).toFixed(1)} s after Start): ${arg('setup')}: ${out}`);
     await sleep(Number(arg('setup-settle', 0)) * 1000);
   }
+  // --idle-secs N (ADR 0080): N seconds on the home screen without input,
+  // measured like an action (after a 10 s settle), before the path.
+  if (arg('idle-secs', null)) {
+    await sleep(10_000);
+    const s0 = await stats();
+    await sleep(Number(arg('idle-secs')) * 1000);
+    const s1 = await stats();
+    result.idle = { secs: Number(arg('idle-secs')), frames: (s1?.frames ?? 0) - (s0?.frames ?? 0), ...costs(s0, s1) };
+    log(`home idle ${result.idle.secs} s: ${result.idle.frames} frames${result.idle.gpu ? `, GPU ${result.idle.gpu.gpuPct}% of the Worker, lock waits behind the GPU ${result.idle.gpu.cores.map((c) => `${c.waitGpuPct}%`).join('/')}` : ''}`);
+    save();
+  }
   if (arg('cpu-profile', null)) await profileWorker('idle-home', Number(arg('cpu-profile')));
   // --probe FILE: adb shell commands (one per line) run now, outputs in <out>/<visit>-probe.txt.
   if (arg('probe', null)) {
@@ -501,6 +554,17 @@ try {
   // its opening is still measured (the time includes `am` itself).
   if (!/settings/i.test(result.actions.at(-1).check ?? '')) {
     await timed('start Settings (am start)', () => sh('am start -a android.settings.SETTINGS >/dev/null 2>&1 &'), { minChange: 0.3, limitMs: LONG, check: focus });
+  }
+  // --scroll (ADR 0080): three swipes up in Settings' list, then one down,
+  // measured as one action (the scrolling's frames).
+  if (process.argv.includes('--scroll') && /settings/i.test(result.actions.at(-1).check ?? '')) {
+    await timed('scroll Settings', async () => {
+      for (let i = 0; i < 3; i++) {
+        await swipe(W * 0.5, H * 0.8, W * 0.5, H * 0.3, 250);
+        await sleep(400);
+      }
+      await swipe(W * 0.5, H * 0.3, W * 0.5, H * 0.8, 250);
+    }, { minChange: 0.05, stillMs: 2000, limitMs: 60_000 });
   }
   // Home: the page's Home key where the page has one (the tablet taskbar does
   // not recognise the swipe up from the bottom edge), else that swipe.

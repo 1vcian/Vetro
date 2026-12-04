@@ -489,7 +489,10 @@ async function build(c, sources) {
   // saved with another core count).
   feeder?.close();
   m = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
-  if (glExec) m.glEnable();
+  if (glExec) {
+    m.glEnable();
+    m.hostTimingOn();
+  }
   feeder = new DiskFeeder(m);
   for (const [i, d] of (c.disks ?? []).entries()) await openDisk(d, i, sources);
 }
@@ -549,6 +552,7 @@ function showCores(cores, parallel) {
 
 /** Machine snapshot in OPFS, together with the overlays (saved first). */
 async function saveSnapshot(why) {
+  m?.hostPhase(5);
   await pauseCores();
   try {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
@@ -1770,6 +1774,7 @@ async function loop() {
     if (realtime && !input && !relayed) {
       const ahead = aheadMs();
       if (ahead > AHEAD_MS) {
+        m.hostPhase(3);
         await rest(Math.min(ahead - AHEAD_MS, 50));
         adjustSpeed(performance.now());
         continue;
@@ -1798,6 +1803,7 @@ async function loop() {
       if (stop === 'Blocked') {
         activity();
         const w = performance.now();
+        m.hostPhase(4);
         await feeder.serve();
         clock.paused += performance.now() - w;
         continue;
@@ -1818,6 +1824,8 @@ async function loop() {
       if (stop !== 'Budget' || performance.now() - slice > SLICE_MS) break;
       if (realtime && aheadMs() > AHEAD_MS) break;
     }
+    // The page's bookkeeping until the next run (the other cores' horizon waits are charged to it).
+    m.hostPhase(2);
     if (mode === 'paused') continue;
     adjustSpeed(performance.now());
     if (flush()) activity();
@@ -1887,6 +1895,13 @@ async function loop() {
         timeCores: m.timeCores,
         // ADR 0074: the cores brought online (or parked) after adb connected.
         coresOnline,
+        // Host time of the graphics (ADR 0080's measurement, cumulative ms):
+        // this thread's clock, the executor's WebGL calls and synchronous
+        // points, the GPU's service and the board lock's waits per core.
+        // The other cores' waits at the horizon by core 0's phase (cumulative ms).
+        holdTime: m.holdTiming(),
+        gpuTime: glExec ? { wallMs: performance.now(), exec: { ...glExec.timing }, host: m.hostTiming(cfg.cpus ?? 1),
+          renderer: (glExec.rendererName ??= (({ unmaskedRenderer, renderer }) => unmaskedRenderer ?? renderer)(glExec.deviceInfo())) } : null,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

@@ -554,6 +554,7 @@ impl ParCore {
         self.flush(cores);
         let slot = &cores.slots[self.idx];
         let seen = slot.kick.load(Ordering::SeqCst);
+        let timed = crate::hosttime::hold_start();
         slot.held.store(true, Ordering::SeqCst);
         {
             let g = crate::board::lock_slot(&slot.sleep);
@@ -567,6 +568,7 @@ impl ParCore {
             }
         }
         slot.held.store(false, Ordering::SeqCst);
+        crate::hosttime::hold_end(timed);
     }
 
     /// Core 0 no longer counts as waiting ([`ParCore::parked`]).
@@ -795,7 +797,12 @@ impl Core {
     /// host asks the cores to stop or the machine stops).
     pub fn run(&mut self, budget: u64) -> Stop {
         let board = self.board.clone();
-        self.core.run(&board, budget, false)
+        let t0 = crate::hosttime::now_ns();
+        let stop = self.core.run(&board, budget, false);
+        if let Some(t0) = t0 {
+            crate::hosttime::core_run(crate::hosttime::now_ns().unwrap_or(t0).saturating_sub(t0));
+        }
+        stop
     }
 
     /// True once the host asked the cores to stop ([`Machine::request_stop`]):
@@ -1027,10 +1034,19 @@ impl Machine {
     pub(super) fn run_parallel(&mut self, budget: u64) -> Stop {
         let board = self.board.clone();
         let cores = &board.cores;
-        let mut left = budget;
         // Like the cores in turns, a quantum is a stretch of the clock.
         let end = cores.clock.load(Ordering::SeqCst).saturating_add(budget);
         cores.set_horizon(end);
+        crate::hosttime::set_phase(crate::hosttime::phase::RUN);
+        let stop = self.run_parallel_quantum(&board, budget, end);
+        crate::hosttime::set_phase(crate::hosttime::phase::BETWEEN);
+        stop
+    }
+
+    fn run_parallel_quantum(&mut self, board: &Arc<BoardCell>, budget: u64, end: u64) -> Stop {
+        let board = board.clone();
+        let cores = &board.cores;
+        let mut left = budget;
         loop {
             // The network stack (core 0's duty) and the devices it feeds.
             let clock = cores.clock.load(Ordering::SeqCst);
