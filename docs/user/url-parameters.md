@@ -37,6 +37,7 @@ the address, joined with `&`, for example
 | `files=<a,b>` | The folders the file manager shows first; `nofiles=1` turns the file manager off. |
 | `threads=1` | The shared-memory engine even with one core (needs a cross-origin isolated page). |
 | `webgpu=1` | Draws the screen with WebGPU instead of a 2D canvas, if the browser has it. |
+| `pace=<x>` | For testing: guest time against the real clock, in guest seconds per real second (default 1). Below 1 a slow computer is paced like a fast one: `pace=0.1` reproduced on the build VM the install freeze of 2026-12-04 that the live site showed on a fast Mac (ADR 0042, amendment of 2026-12-04). The phone runs that much slower. |
 | `gldiag=0`, `gldiag=ops` | Graphics diagnostics (ADR 0071, on by default with `gpu=webgl`): `0` turns off the GL error checks, the ring of recent drawing commands and the capture after the first error; `ops` checks after every command instead of once per batch (slow: names every failing command at once). |
 
 ## For measurements only
