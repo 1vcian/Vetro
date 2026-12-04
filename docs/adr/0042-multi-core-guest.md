@@ -375,6 +375,26 @@ busy core now runs at 0.65-0.92 of that pace instead of 0.59-0.69.
   for a disk block, saving) the whole guest waits, as in turns. A held core
   does not count as waiting in WFI (the all-idle jumps stop at the horizon
   anyway). Test: `parallel::tests::other_cores_wait_for_the_host_at_the_horizon`.
+- **The cost, measured** (build VM, pace 1, the published 4-core phone,
+  origin/main 1d6ee81 against it with the fix): the five actions of the
+  user path (drawer, Settings, Home, the catalog install, opening the app)
+  with 2 cores online, three interleaved runs each: 73.2 s on average
+  (71.8–75.4) before, 82.7 s (78.8–86.5) after, +13%; the install itself
+  about the same (27–32 s). A cold boot with 4 cores, one run each: before,
+  the boot finished at about 790 s (guest time 180 s); after, still in
+  system_server at 840 s (guest time 140 s at 790 s). Cores 1..n now stop at
+  every host quantum (3 ms of wall time or a million clock steps, reached
+  after about 250 thousand steps of each core with four running) and wait
+  whenever core 0 is out of `Machine::run`: the page's slice bookkeeping
+  (frames, adb, stats), its real-time rest and, above all, a wait for a disk
+  block (`Stop::Blocked`, frequent in a cold boot). The fix ships as it is:
+  the phone with 2 or 4 cores and the fix is still faster than with one,
+  and it does not freeze.
+- **Follow-up (the cost):** each with its own proof that the lead over the
+  host stays bounded: (1) a bounded slack past the horizon (10–20 ms of
+  guest time) before a core waits; (2) the horizon set per page slice
+  (12 ms) instead of per quantum; (3) the other cores go on, up to that
+  slack, while core 0 waits for a disk block.
 - **`?pace=`**, a measurement knob: guest seconds per real second (default
   1). Below 1 a slow host is paced like a fast one, which reproduced the
   freeze on the build VM.
