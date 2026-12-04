@@ -3082,6 +3082,8 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
 
 test('screen rotation: the watcher\'s lines', () => {
   eq(['rotation 0', 'rotation 3', 'rotation 3\r', 'rotation 4', 'x rotation 1', ''].map(parseRotationLine), [0, 3, 3, null, null, null], 'lines');
+  eq(['V/WindowManager(  608): Display id=0 rotation changed to 3 from 0, lastOrientation=1', 'Display id=2 rotation changed to 1 from 0, lastOrientation=1',
+    'Display id=0 selected orientation SCREEN_ORIENTATION_PORTRAIT (1), got rotation ROTATION_270 (3)'].map(parseRotationLine), [3, null, null], 'WindowManager\'s text log');
 });
 
 run(async () => {

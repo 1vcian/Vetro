@@ -122,7 +122,7 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
-import { ROTATION_DEX_PATH, ROTATION_WATCH, rotationDex } from '../node/rotation-watch.mjs';
+import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_WATCH, rotationDex } from '../node/rotation-watch.mjs';
 import { parseRotationLine } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
@@ -1293,8 +1293,9 @@ function androidTick() {
 function watchRotation(a) {
   const adb = a.adb;
   const w = { adb };
-  adb.push(ROTATION_DEX_PATH, rotationDex())
-    .then(() => adb.lines(ROTATION_WATCH, (line) => {
+  const log = cfg.rotate === 'log';
+  (log ? Promise.resolve() : adb.push(ROTATION_DEX_PATH, rotationDex()))
+    .then(() => adb.lines(log ? ROTATION_LOG : ROTATION_WATCH, (line) => {
       const r = parseRotationLine(line);
       if (r === null || a.adb !== adb) return;
       // The first line always goes to the page (the watcher runs); then changes.

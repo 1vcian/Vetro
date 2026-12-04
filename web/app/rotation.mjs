@@ -110,10 +110,13 @@ export function systemNavBar(width, height, density, rotation, { landscapeKeys =
 }
 
 /**
- * The rotation in a line of the guest's rotation watcher (ROTATION_WATCH):
- * `rotation <n>`; null for anything else.
+ * The rotation in a line of the guest's rotation source: the watcher's
+ * `rotation <n>` (ROTATION_WATCH), or WindowManager's own text log of the
+ * default display (`Display id=0 rotation changed to <n> from <m>, ...`,
+ * WM_DEBUG_ORIENTATION, DisplayRotation.updateRotationUnchecked); null for
+ * anything else (another display, another line).
  */
 export function parseRotationLine(line) {
-  const m = /^rotation ([0-3])\s*$/.exec(line);
+  const m = /^rotation ([0-3])\s*$/.exec(line) ?? /\bDisplay id=0 rotation changed to ([0-3]) from [0-3]\b/.exec(line);
   return m ? Number(m[1]) : null;
 }

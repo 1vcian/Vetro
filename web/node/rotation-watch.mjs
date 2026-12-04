@@ -33,3 +33,16 @@ export function rotationDex() {
   for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
   return out;
 }
+
+/**
+ * The other source being evaluated (`rotate=log`, ADR 0081): WindowManager's
+ * own text log of rotation changes (ProtoLog group WM_DEBUG_ORIENTATION
+ * turned to logcat, a debug switch kept until the system restarts), the
+ * current rotation read once first (`rotation <n>`), then only the lines
+ * logged from now on (`-T` with the guest's time, so no old line), filtered
+ * in logcat.
+ */
+export const ROTATION_LOG = 'cmd window logging enable-text WM_DEBUG_ORIENTATION >/dev/null; '
+  + "t=$(date +'%m-%d %H:%M:%S.000'); "
+  + "dumpsys window displays | grep -o 'mRotation=[0-3]' | head -n 1 | sed 's/mRotation=/rotation /'; "
+  + "exec logcat -v raw -T \"$t\" -s WindowManager:V -e 'Display id=0 rotation changed to'";

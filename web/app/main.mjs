@@ -96,7 +96,8 @@ let pointerKind = 'tablet';
  * (worker.mjs, `rotation` messages); the frame stays physical, the canvas
  * is turned (web/app/rotation.mjs). Off: always 0, the page as before.
  */
-const ROTATE = new URLSearchParams(location.search).get('rotate') === '1';
+const ROTATE_SOURCE = { 1: 'watch', log: 'log' }[new URLSearchParams(location.search).get('rotate')] ?? null;
+const ROTATE = !!ROTATE_SOURCE;
 let rotation = 0;
 /** The dpi the system uses (the profile's), for systemNavBar; null: not Android. */
 let screenDensity = null;
@@ -1242,7 +1243,8 @@ async function start() {
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
-    rotate: ROTATE,
+    // (`rotate=log`: WindowManager's own text log instead, being evaluated.)
+    rotate: ROTATE_SOURCE,
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file

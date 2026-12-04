@@ -73,7 +73,7 @@ run(async () => {
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-rotation-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
   try {
-    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}&rotate=1`);
+    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}&rotate=${process.env.VETRO_ROTATE_SOURCE ?? '1'}`);
     const ev = (e) => page.eval(e);
     const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
     const shot = async (name) => {
