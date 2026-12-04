@@ -22,7 +22,7 @@ the address, joined with `&`, for example
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two; [Speed and cores](speed-and-cores.md#a-ready-made-phone-not-a-boot)). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
-| `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 4 to 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; never in an embedded phone). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). |
+| `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 4 to 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; never in an embedded phone). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). For now `auto` gives the phone one core: with several cores online an app install can freeze the phone, which is being fixed. |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
 
 ## For developers
