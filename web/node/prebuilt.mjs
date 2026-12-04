@@ -10,7 +10,9 @@
 //                                  metadata the app keeps with a snapshot
 //   <image>/snapshots/<key>.snap   the snapshot file, as the app stores it
 //   <image>/snapshots/<key>.blocks.json  optional: the disk blocks a restored
-//                                  guest reads first (prefetch list)
+//                                  guest reads first (prefetch list); the
+//                                  info file's `prefetch` says whether there
+//                                  is one (`infoPrefetch`)
 //   <image>/snapshots/<key>.jit    optional: the JIT's hot region starts when
 //                                  the snapshot was taken (ADR 0063, 0064),
 //                                  seeded at restore; not part of the key
@@ -388,6 +390,31 @@ export const PREFETCH_RECHECK_MS = 7 * 24 * 3600_000;
 export function prefetchDue(noPrefetch, now = Date.now()) {
   const t = typeof noPrefetch === 'string' ? Date.parse(noPrefetch) : NaN;
   return !Number.isFinite(t) || t > now || now - t >= PREFETCH_RECHECK_MS;
+}
+
+/**
+ * What a prebuilt snapshot's info file says about its prefetch list: its
+ * `prefetch` field, written by the phone maker since 2026-12-04, true when
+ * `<key>.blocks.json` is published next to the snapshot, false when it is
+ * not (then the page does not ask for it, and no 404 appears in the
+ * console); null when the info file does not say (made before the field, or
+ * not a boolean): the page asks as before, once a week at most
+ * (`prefetchDue`).
+ */
+export const infoPrefetch = (info) => (typeof info?.prefetch === 'boolean' ? info.prefetch : null);
+
+/**
+ * The record of a missing prefetch list (`SnapshotStore.saveNoPrefetch`) to
+ * keep for a phone downloaded with info file `info`, at time `now`: an ISO
+ * time when the info file says there is no list (the first restore does not
+ * ask; a list published later is still found within PREFETCH_RECHECK_MS),
+ * null (cleared) when it says there is one, undefined (leave the record as
+ * it is) when it does not say.
+ */
+export function noPrefetchRecord(info, now = Date.now()) {
+  const p = infoPrefetch(info);
+  if (p === null) return undefined;
+  return p ? null : new Date(now).toISOString();
 }
 
 /**
