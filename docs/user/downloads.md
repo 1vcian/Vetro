@@ -32,8 +32,9 @@ Serve `mirror/` over HTTPS with Range requests and CORS for your page's
 origin, and open `app/?manifest=<your URL>/aosp/<version>/manifest.json`
 ([Address options](url-parameters.md)): the page boots from your server and
 restores the ready-made phone for its profile and core count from there. A
-ready-made phone only fits the Vetro build it was made for; with another
-build the page boots the phone from scratch instead.
+ready-made phone fits as long as the page's machine (profile, cores), its
+snapshot format and the image are the ones it was made with; otherwise the
+page boots the phone from scratch instead.
 
 ## Check a download
 
