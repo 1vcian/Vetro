@@ -1319,7 +1319,7 @@ export class Machine {
   }
 
   /**
-   * The cores guest time is shared by (ADR 0074, proposed): in turns the
+   * The cores guest time is shared by (ADR 0074): in turns the
    * cores that are on, so a core parked with CPU hotplug does not count
    * (ABI 23).
    */

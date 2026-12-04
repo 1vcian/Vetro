@@ -179,7 +179,7 @@ pub struct Machine {
     /// `tcores * speed` steps of the clock. In turns, the cores that are on
     /// (PSCI), so a core parked with CPU_OFF (Linux CPU hotplug) costs no
     /// guest time: with one core on of four, guest time runs as on a one-core
-    /// machine (ADR 0074, proposed). `ncpu` with the cores in parallel, which
+    /// machine (ADR 0074). `ncpu` with the cores in parallel, which
     /// share the clock by the cores that run (`parallel::share`).
     tcores: u64,
     /// Guest CPU speed (ADR 0051): instructions per core in a nominal one
@@ -290,7 +290,7 @@ impl GuestClock {
     }
 
     /// The cores guest time is shared by change at instruction count
-    /// `steps` (ADR 0074, proposed), as [`GuestClock::set_speed`].
+    /// `steps` (ADR 0074), as [`GuestClock::set_speed`].
     pub fn set_cores(&mut self, steps: u64, cores: u64) {
         let nominal = self.nominal(steps);
         self.cores = cores.max(1);
@@ -448,7 +448,7 @@ impl Machine {
     }
 
     /// Shares guest time among `k` cores from this instruction on (ADR
-    /// 0074, proposed): like a change of speed, the counter goes on from
+    /// 0074): like a change of speed, the counter goes on from
     /// where it was, and from here a nominal step is `k * speed` steps.
     pub(crate) fn set_time_cores(&mut self, k: u64) {
         if k == self.tcores {

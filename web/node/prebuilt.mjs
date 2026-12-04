@@ -389,7 +389,7 @@ export function prefetchDue(noPrefetch, now = Date.now()) {
 
 /**
  * A visitor's phone saved before the Android machine got a fixed core count
- * (ADR 0074, proposed): `legacy` is [{ cpus, key }] (the machine key the
+ * (ADR 0074): `legacy` is [{ cpus, key }] (the machine key the
  * same start had with that many cores). Only when no phone is saved under
  * the current key: an existing phone always wins over downloading the new
  * one, and is restored with the core count it was made with. Returns

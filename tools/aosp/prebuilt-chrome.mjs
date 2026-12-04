@@ -57,7 +57,7 @@
 //                   parallel (`cpus=N`: cross-origin isolation through the
 //                   app's service worker); the machine always has 4 (ADR 0074)
 //   --park          with --cpus=4: one ready-made phone for every core count
-//                   (ADR 0074, proposed): everything as above with the 4 cores
+//                   (ADR 0074): everything as above with the 4 cores
 //                   online, then, right before the save, cores 1-3 parked with
 //                   Linux CPU hotplug (`su 0`, sysfs) and --park-settle=S
 //                   seconds (default 60) on one core; the page brings cores

@@ -198,3 +198,12 @@ owner chose to keep them apart rather than merge the two phones.
   (the lookup, Home after restore, one demo phone for Home, Minesweeper
   and Flowit in both orders, the live page's markup) and
   `tests/web/pages.mjs` (the live page's frame and snippet).
+
+## Amendment of 2026-12-04: the same phone with any core count (ADR 0074)
+
+The plain, demo and app phones are those of the 4-core machine for every
+start; an embedded phone (never cross-origin isolated) runs it with one
+core online and the others parked, the same phone the full page runs with
+2 or 4. The storage keys above are unchanged in form (the machine key is
+the 4-core one); a phone saved with 1 or 2 cores before is found under its
+old key and kept.

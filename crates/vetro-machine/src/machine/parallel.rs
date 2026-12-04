@@ -1637,7 +1637,7 @@ mod tests {
         assert_eq!(m.now() - t0, 5_000, "one core on: 8 instructions are 5 ticks, as on a one-core machine");
     }
 
-    /// CPU hotplug with the cores in parallel (ADR 0074, proposed): core 1
+    /// CPU hotplug with the cores in parallel (ADR 0074): core 1
     /// powers itself off, core 0 times a loop meanwhile and starts it again.
     /// The parked core costs no guest time (the loop takes the one-core
     /// time, give or take core 1's few instructions), CPU_ON works again

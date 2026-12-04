@@ -4,7 +4,8 @@
   the cores in parallel, the clock's cache line: see "Amendment"; the
   review's fixes and a core Worker that dies: "Amendment, second part"), and again
   2026-12-03 (the core count in Chrome on 8 threads, cores in turns, the
-  user's path from multi-core snapshots). Carries out the three steps of ADR 0038
+  user's path from multi-core snapshots), and 2026-12-04 (one 4-core
+  Android machine with cores parked, the clock in turns: ADR 0074). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
   0024, 0036 (JIT), 0019 (record & replay), 0028 (Android in the browser).
   Measurements: `docs/progress/M4.md` (2026-10-02).
@@ -320,3 +321,24 @@ the host's pauses stop it whatever the share; sha256 with two cores landed
 there in three of four runs). The one-core pace of the same loop on this
 host is 1.3: with core 0 waiting at the host, the guest's time with one
 busy core now runs at 0.65-0.92 of that pace instead of 0.59-0.69.
+
+## Amendment (2026-12-04): one 4-core Android machine, cores parked with CPU hotplug (ADR 0074)
+
+- **The Android machine always has 4 cores**, whatever the host; the page
+  brings online as many as it runs in parallel (`cpus`, default `auto`)
+  after adb connects and leaves the others parked with Linux CPU hotplug
+  (PSCI CPU_OFF), one where the page is not isolated. `cpus=auto` is the
+  form's default. The core count is no longer a choice of the snapshot key
+  for Android ("Prebuilt snapshots exist per core count" above no longer
+  holds for it).
+- **Guest time in turns is shared by the cores that are on**: `clock /
+  cores` above counted every core, off ones included; with one core on of
+  four, guest time ran at a quarter of the one-core pace. CPU_ON and
+  CPU_OFF re-base the clock as a change of speed does (ADR 0051); with every
+  core on nothing changes. In parallel the rule of the first amendment
+  holds (all cores, steps scaled by `cores / running`); a switch between
+  the two re-bases the clock so the counter neither jumps nor goes back.
+- **Core 0's JIT across switches**: the hot region starts are kept and
+  seeded again after the mode change (the hint was empty after any
+  parallel stretch), and back in turns its abort flag is a fresh one (it
+  stayed raised: no JIT in turns after the first parallel stretch).

@@ -1,4 +1,4 @@
-# ADR 0074 (proposed): CPU hotplug in the guest, through the page's adb
+# ADR 0074: CPU hotplug in the guest, through the page's adb
 # (tools/aosp/live-path.mjs --probe tools/aosp/hotplug/probe.txt --probe-only).
 # The page's adb shell is uid shell: the sysfs writes need `su 0`.
 id

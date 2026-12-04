@@ -1,5 +1,5 @@
 #!/bin/sh
-# One snapshot for every core count (ADR 0074, proposed): the user's path
+# One snapshot for every core count (ADR 0074): the user's path
 # (tools/aosp/live-path.mjs) from a published ready-made `light` snapshot of
 # 1, 2 or 4 cores, with the 4-core machine's extra cores parked or brought
 # back with Linux CPU hotplug through the page's adb before the path.

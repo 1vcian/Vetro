@@ -286,7 +286,7 @@ pub(super) mod tests {
         assert_eq!(m.cpu_of(1).map(|c| c.sys.cfg.mpidr), Some(0x8000_0001));
         // The counter is that of steps / 2: core 0 read it near the end. The
         // few instructions before CPU_ON, with only core 0 on, count whole
-        // (ADR 0074, proposed).
+        // (ADR 0074).
         let cntvct = word(&m, 0x830);
         let half = m.steps / 2;
         assert!(cntvct <= half / 8 * 5 + 20 && cntvct + 1000 > half / 8 * 5, "{cntvct} vs {} steps", m.steps);
@@ -444,7 +444,7 @@ pub(super) mod tests {
     }
 
     /// Cores that are off (never started, or parked with CPU_OFF) cost no
-    /// guest time in turns (ADR 0074, proposed): with only core 0 on, a
+    /// guest time in turns (ADR 0074): with only core 0 on, a
     /// machine of four cores counts the same guest time for the same
     /// instructions as a machine of one. Before, CNTPCT was the counter of
     /// `steps / 4` and guest time ran four times slower.
