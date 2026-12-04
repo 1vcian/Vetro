@@ -248,6 +248,17 @@ impl ParCore {
     /// requests, applying its own meanwhile (two cores may wait for each
     /// other). Gives up only if the host stops the cores.
     fn wait_acks(&mut self, cores: &Cores) {
+        let timed = self.idx == 0 && !cores.acked(&self.waits);
+        if timed {
+            crate::hosttime::set_phase(crate::hosttime::phase::ACKS);
+        }
+        self.wait_acks_inner(cores);
+        if timed {
+            crate::hosttime::set_phase(crate::hosttime::phase::RUN);
+        }
+    }
+
+    fn wait_acks_inner(&mut self, cores: &Cores) {
         let mut spins = 0u32;
         while !cores.acked(&self.waits) {
             self.service(cores);
@@ -612,7 +623,9 @@ impl ParCore {
             if main && cores.host_due.load(Ordering::SeqCst) {
                 // A device another core touched that only this thread may
                 // service (the WebGL-backed GPU, ADR 0069).
+                crate::hosttime::set_phase(crate::hosttime::phase::SYNC);
                 self.sync(cell);
+                crate::hosttime::set_phase(crate::hosttime::phase::RUN);
             }
             if cores.stop.load(Ordering::SeqCst) {
                 self.flush(cores);
@@ -1062,7 +1075,9 @@ impl Machine {
             // The network stack (core 0's duty) and the devices it feeds.
             let clock = cores.clock.load(Ordering::SeqCst);
             self.steps = self.steps_of(clock);
+            crate::hosttime::set_phase(crate::hosttime::phase::SYNC);
             self.par_sync(counter(clock / self.rate()));
+            crate::hosttime::set_phase(crate::hosttime::phase::RUN);
             let mut core0 = self.par.take().expect("parallel");
             // The network's deadline is on the clock: in core 0's steps, its
             // share of the distance.

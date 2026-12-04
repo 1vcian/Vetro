@@ -140,7 +140,13 @@ pub mod phase {
     pub const OTHER: u8 = 5;
     /// Inside `Machine::run`, core 0 waiting in WFI (its naps included).
     pub const WFI: u8 = 6;
-    pub const COUNT: usize = 7;
+    /// Inside `Machine::run`, core 0 servicing devices and the network stack
+    /// (`par_sync`, its `sync` for the host's slots).
+    pub const SYNC: u8 = 7;
+    /// Inside `Machine::run`, core 0 waiting for the other cores to apply its
+    /// broadcast TLBIs.
+    pub const ACKS: u8 = 8;
+    pub const COUNT: usize = 9;
 }
 
 struct Holds {

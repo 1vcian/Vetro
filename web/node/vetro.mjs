@@ -507,16 +507,16 @@ export class Machine {
    * The other cores' waits at the horizon (wall ms, cumulative; on with
    * `hostTimingOn()`), by what core 0's host thread was doing: { runMs (the
    * cores' time in their runs), phaseMs, heldMs, holds } with the phases
-   * run (core 0 executing), between, slice, rest, disk, other, wfi (core 0 in WFI inside run). Null from an older build.
+   * run (core 0 executing), between, slice, rest, disk, other, wfi (core 0 in WFI inside run), sync (core 0 servicing devices inside run), acks (core 0 waiting for TLBI acknowledgements). Null from an older build.
    */
   holdTiming() {
     if (!this.#x.vetro_hold_timing) return null;
-    const N = 7;
+    const N = 9;
     const p = this.#scratch(8 * (1 + 3 * N + 8));
     const n = this.#x.vetro_hold_timing(p, 1 + 3 * N + 8);
     if (n < 1 + 3 * N + 8) return null;
     const v = Array.from(new BigUint64Array(this.#x.memory.buffer, p, n), Number);
-    const names = ['run', 'between', 'slice', 'rest', 'disk', 'other', 'wfi'];
+    const names = ['run', 'between', 'slice', 'rest', 'disk', 'other', 'wfi', 'sync', 'acks'];
     const pick = (o, f) => Object.fromEntries(names.map((k, i) => [k, f(v[1 + o * N + i])]));
     return { runMs: v[0] / 1e6, runCoreMs: v.slice(1 + 3 * N, 1 + 3 * N + 8).map((x) => x / 1e6), phaseMs: pick(0, (x) => x / 1e6), heldMs: pick(1, (x) => x / 1e6), holds: pick(2, (x) => x) };
   }
