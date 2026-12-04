@@ -184,6 +184,21 @@ function progressNote(kind, text) {
   vetroState.progressNote = all || null;
 }
 
+/** The pages a lazily restored phone lacked at first (ADR 0078). */
+let lazyPages = 0;
+/**
+ * A lazily restored phone (`?lazy=1`, ADR 0078) says, under the progress
+ * line, that it is still arriving and how much of its memory is here; the
+ * note goes once all of it is.
+ */
+function lazyNote(l) {
+  lazyPages = Math.max(lazyPages, l.pagesLeft ?? 0);
+  if (l.failed) return progressNote('lazy', 'The rest of the phone could not be downloaded: reload the page.');
+  if (l.done || !l.pagesLeft || !lazyPages) return progressNote('lazy', null);
+  const pct = Math.floor(100 * (1 - l.pagesLeft / lazyPages));
+  progressNote('lazy', `The phone is still arriving (${pct}% of its memory here): a screen it has not shown yet may pause for a moment.`);
+}
+
 // ---- Embedded phone (ADR 0052) ------------------------------------------------
 
 const embedded = () => document.documentElement.classList.contains('embed');
@@ -1325,6 +1340,7 @@ async function start() {
         vetroState.disks = msg.disks;
         vetroState.memory = Math.max(vetroState.memory ?? 0, msg.memory ?? 0);
         vetroState.stats = msg;
+        if (msg.lazy) lazyNote(msg.lazy);
         if (msg.jitProfile) vetroState.jitProfile = { at: performance.now(), text: msg.jitProfile };
         if (msg.input) perf.input = msg.input;
         break;

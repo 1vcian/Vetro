@@ -922,8 +922,14 @@ async function start(c) {
     running = false;
     post({ type: 'error', text: e.stack ?? String(e) });
   });
-  if (restored && android) startPrefetch(sources[0]);
   if (lazyPhone && c.lazyBackground !== false) finishLazy();
+  // The disk's prefetch list waits for the RAM of a lazily restored phone
+  // (ADR 0078): one line, and a missing RAM page stops a core, a missing
+  // disk block only the request that reads it.
+  if (restored && android) {
+    if (lazyDone) lazyDone.then(() => startPrefetch(sources[0]), () => {});
+    else if (!lazyPhone) startPrefetch(sources[0]);
+  }
   if (android && c.opfs) forgetRetiredImages().catch((e) => status(`old images' data not deleted: ${e.message ?? e}`));
 }
 
@@ -1134,6 +1140,7 @@ function finishLazy() {
     status(`the phone has fully arrived (${(lp.stats.completeMs / 1000).toFixed(1)} s, ${lp.stats.waits} waits for ${(lp.stats.waitMs / 1000).toFixed(1)} s)`);
     post({ type: 'lazy', state: 'done', stats: { ...lp.stats } });
   }, (e) => {
+    lp.stats.failed = String(e.message ?? e);
     status(`the rest of the phone could not be downloaded: ${e.message ?? e}`);
     post({ type: 'lazy', state: 'failed', error: String(e.message ?? e) });
     throw e;
