@@ -30,7 +30,7 @@ import {
 } from '../../web/node/catalog.mjs';
 import {
   DEFAULT_PROFILE, parseProfile, parseProfileReport, PROFILE_REPORT, profileAdbCommands, profileAndroidParams, profileBootParams, ProfileError,
-  profileMachine, profileMismatches, profileUrl, STARTER_PROFILES,
+  PREBUILT_PROFILES, profileMachine, profileMismatches, profileUrl, STARTER_PROFILES,
 } from '../../web/node/profiles.mjs';
 import { parseRange, serve } from '../../tools/web-serve.mjs';
 import { absAxis, BUTTONS, evdevCode } from '../../web/app/keymap.mjs';
@@ -1478,6 +1478,37 @@ test('user guide Markdown (tools/pages/markdown.mjs)', () => {
       if (anchor) check(ids(target).has(anchor), `${name}: no #${anchor} in ${target}`);
     }
   }
+  // Every page is one click from the guide's index.
+  const index = guide.get('index.html').html;
+  for (const name of guide.keys()) {
+    if (name !== 'index.html') check(index.includes(`href="${name}"`), `docs/user/README.md does not link ${name}`);
+  }
+});
+
+test('the guide\'s ready-made phones are the published ones (docs/user/speed-and-cores.md, web/site/downloads/data.json)', () => {
+  // The table "Which ready-made phones exist": one row per profile (and the
+  // demo phone), "yes"/"no" per core count. It must say exactly what the
+  // image release lists, and its one-core profiles are the app's
+  // PREBUILT_PROFILES (what the page promises a ready-made phone for).
+  const md = readFileSync(join(root, 'docs/user/speed-and-cores.md'), 'utf8');
+  const section = md.slice(md.indexOf('## Which ready-made phones exist'), md.indexOf('## One core or more'));
+  const lines = section.split('\n').filter((l) => l.startsWith('|'));
+  const cores = lines[0].split('|').slice(2, -1).map((c) => Number.parseInt(c, 10));
+  check(cores.length && cores.every(Number.isInteger), `core columns: ${lines[0]}`);
+  const documented = new Set();
+  for (const row of lines.slice(2)) {
+    const cells = row.split('|').slice(1, -1).map((c) => c.trim());
+    const id = /demo phone/i.test(cells[0]) ? 'phone-light+demo' : /^`([a-z-]+)`/.exec(cells[0])?.[1];
+    check(id, `row without a profile: ${row}`);
+    cells.slice(1).forEach((c, i) => {
+      check(c === 'yes' || c === 'no', `${id}: "${c}"`);
+      if (c === 'yes') documented.add(`${id}/${cores[i]}`);
+    });
+  }
+  const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
+  const published = new Set(data.image.phones.map((p) => `${p.profile}${p.variant ? `+${p.variant}` : ''}/${p.cores}`));
+  eq([...documented].sort(), [...published].sort(), 'ready-made phones in the guide against the release');
+  eq(PREBUILT_PROFILES.slice().sort(), [...documented].filter((k) => k.endsWith('/1') && !k.includes('+')).map((k) => k.split('/')[0]).sort(), 'one-core profiles against PREBUILT_PROFILES');
 });
 
 test('APK: ZIP and binary manifest (testdata/tocco-manifest.axml)', async () => {

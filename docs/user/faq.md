@@ -20,15 +20,28 @@ Not from inside Vetro: there is no Play Store. You can install any APK file
 you have by dragging it onto the page. Apps that require Play Integrity (or
 the original Play Services) will not work.
 
+## Where does the phone run?
+
+On your own computer, in the browser tab: your processor does all the
+work, and no server runs anything for you. The same phone can also be
+embedded in another site (it still runs on the visitor's computer), or run
+by Vetro Connect on your computer with QEMU. See
+[Where the phone runs](where-it-runs.md).
+
 ## Why is it slower than my phone?
 
 Every instruction of the emulated processor is translated and executed by
-your browser, in WebAssembly (on one core by default; `?cpus=2` or
-`?cpus=4` runs two or four in parallel, each on its own thread, see
-[Address options](url-parameters.md)). Vetro favours doing exactly what
-a real processor does over speed. Snapshots avoid the slowest part (the
-boot), and the JIT keeps the rest usable. See
-[Troubleshooting](troubleshooting.md#the-phone-is-slow).
+your browser, in WebAssembly, on one core by default. Vetro favours doing
+exactly what a real processor does over speed. Ready-made phones avoid the
+slowest part (the boot), and the JIT keeps the rest usable. See
+[Speed and cores](speed-and-cores.md) for the measured times, and
+[Troubleshooting](troubleshooting.md#the-phone-is-slow) for tips.
+
+## Can the phone use more cores?
+
+Yes: `?cpus=2` or `?cpus=4` in the address (or `?cpus=auto`, which picks
+by your computer's threads). The page reloads once to allow it. See
+[One core or more](speed-and-cores.md#one-core-or-more).
 
 ## Why do apps say they are offline?
 

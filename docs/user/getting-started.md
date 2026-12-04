@@ -24,7 +24,11 @@ Go to [1vcian.me/Vetro](https://1vcian.me/Vetro/) and click
 by itself, with the settings that suit most people (the current system
 image, the light landscape screen, one processor core; `?cpus=2` or
 `?cpus=4` in the address gives it more, see
-[Address options](url-parameters.md)).
+[Speed and cores](speed-and-cores.md#one-core-or-more)).
+
+The phone runs on your computer, inside the tab: nothing runs on a server.
+For the other places it can run (embedded in a site, or on your computer
+through Vetro Connect), see [Where the phone runs](where-it-runs.md).
 
 The app's own address, [1vcian.me/Vetro/app/](https://1vcian.me/Vetro/app/),
 does the same: bookmark it to go straight to the phone.
@@ -50,6 +54,10 @@ screen, about 0.7 GB.
 The phone's disk is not downloaded as a whole: Vetro reads the pieces the
 system needs, when it needs them, and keeps them. The first time you open
 an app you may notice a short wait while its files arrive.
+
+Ready-made phones exist for some profiles and core counts only; the list,
+and what happens with the others, is in
+[Speed and cores](speed-and-cores.md#which-ready-made-phones-exist).
 
 ## Later visits
 
@@ -120,4 +128,5 @@ pieces the system reads, but it takes about 15 minutes before the home
 screen with one core (about 10 with two; longer on a slower computer). The boot phases under Tools show each one as it happens (kernel,
 init, zygote, graphics, system_server, boot finished, home screen). When the
 home screen is up, Vetro saves the machine, and later visits resume from
-there as usual.
+there as usual. Measured times are in
+[Speed and cores](speed-and-cores.md#measured).

@@ -44,7 +44,8 @@ changes the machine: the old snapshot is not used, and the first start
 downloads (or boots) a fresh one.
 
 The number of cores (`?cpus=`) is part of the machine too: the phone with
-one core and the phone with two are separate saved phones. And for the same
+one core and the phone with two are separate saved phones
+([Speed and cores](speed-and-cores.md#one-core-or-more)). And for the same
 profile and cores, each ready-made phone you start from is kept apart: the
 plain phone, the demo phone (`?demo=1`, also used by `?app=minesweeper` and
 `?app=flowit`), and the phone of each other catalog app you open with
