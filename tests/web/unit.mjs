@@ -59,7 +59,7 @@ import {
 } from '../../web/node/prebuilt.mjs';
 
 import {
-  BUCKET_AOSP, ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
+  BUCKET_AOSP, checkUrl, ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
   siteConnectData, siteImageData, tarEntries, tarHeader, tarSize, writeTar,
 } from '../../tools/release/lib.mjs';
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -2657,6 +2657,13 @@ test('image release: phones made with cores parked (tools/release, ADR 0074)', (
   const notes = releaseNotes(index);
   check(notes.includes('| `ready-light-4core-33333333` (2 online) | pass |') && notes.includes('(embed) | FAIL: x |') && notes.includes('every core count'), 'notes: one row per run');
   eq(siteImageData(index).phones.map((p) => p.parked), [3, 3], 'site data says parked');
+  // check-phones.mjs's addresses: the embedded run names the phone's profile
+  // (an embed without it starts phone-light: the light phone cold booted).
+  const at = { app: 'http://127.0.0.1:1/app/', manifest: 'http://127.0.0.1:1/m.json' };
+  const q = (u) => Object.fromEntries(new URL(u).searchParams);
+  eq(q(checkUrl(plan.phones[0], { embed: true }, at)), { manifest: at.manifest, embed: '1', profile: 'light' }, 'light, embedded: profile named');
+  eq(q(checkUrl(plan.phones[0], { cpus: 2 }, at)), { manifest: at.manifest, cpus: '2' }, 'light with 2 cores');
+  eq(q(checkUrl(plan.phones[1], { embed: true }, at)), { manifest: at.manifest, embed: '1', profile: 'phone-light', demo: '1' }, 'the demo phone, embedded');
 });
 
 test('image release: the sources archive is plain, reproducible ustar (tools/release/lib.mjs)', async () => {

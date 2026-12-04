@@ -38,7 +38,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
-import { phoneUrl } from './lib.mjs';
+import { checkUrl } from './lib.mjs';
 import { ANDROID_TUNING, setupMark, TUNING_PROP, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -116,11 +116,7 @@ const onlineList = (n) => (n === 1 ? '0' : `0-${n - 1}`);
  */
 async function checkPhone(phone, version, run = null) {
   const s = run?.embed ? plain : srv;
-  const extra = { manifest: run?.embed ? plainManifest : manifest };
-  if (run?.cpus) extra.cpus = String(run.cpus);
-  // An embedded phone defaults to the phone-light profile: named here.
-  if (run?.embed) Object.assign(extra, { embed: '1', profile: phone.profile });
-  const url = phoneUrl(phone, { app: `${s.url}/app/`, extra });
+  const url = checkUrl(phone, run, { app: `${s.url}/app/`, manifest: run?.embed ? plainManifest : manifest });
   const online = run ? (run.embed ? 1 : run.cpus) : phone.cores;
   const label = run ? (run.embed ? 'embed' : `${run.cpus} online`) : null;
   const r = { name: phone.name, run: label, key: phone.key, sha256: phone.sha256, url: url.replace(s.url, ''), pass: false, why: null };
