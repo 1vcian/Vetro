@@ -147,6 +147,14 @@ second matches `4c-par-4on`.
   machine is as fast as the real 2- and 4-core ones** (67–74 s against
   71–73 s; 53–54 s against 56 s), and a parked core's Worker costs about
   0.3% of a host thread.
+- **The page's own step** (`?hotplug=1`, prototype build, one run each,
+  from the same published 4-core snapshot, the page setting the cores
+  after adb by itself): `cpus=4` online 0-3 38 s after Start, five actions
+  52.8 s (install 23.6 s); `cpus=2` online 0-1, 69.6 s (25.2 s); `cpus=1`
+  (in turns, the snapshot's cores 1–3 parked by the page, 51 s after
+  Start: the command ran in turns with 4 cores on) 94.0 s (31.8 s). The
+  same as the real machines and the hand-parked variants above; a hint
+  was saved in all three (135–412 KB).
 - The Settings icon tap misses in every run (the drawer's layout on this
   snapshot), so Settings is the intent fallback in all variants; the
   comparisons are like for like.
@@ -285,7 +293,11 @@ On this branch (`smp/one-snapshot`), off by default:
    same start had with 1 and 2 cores are looked up in OPFS (no network);
    a hit is restored on a machine rebuilt with that core count (and the
    rest of the start as before, `snapshotKey.legacy` says so); otherwise the
-   new phone is downloaded. A phone saved with 4 cores under the old
+   new phone is downloaded. Checked in Chrome: a visit with `cpus=1`
+   saved a one-core phone (key `273917ce…`); the next visit of the same
+   profile with `cpus=4&hotplug=1` restored it from OPFS in 9.9 s
+   (`snapshotKey.legacy` 1, nothing downloaded), a one-core machine
+   (`_NPROCESSORS_CONF` 1). A phone saved with 4 cores under the old
    `cpus=4` page is the same key: it is resumed and its cores set by the
    page. Tests: `tests/web/unit.mjs` (ADR 0074 test),
    `smp::tests::config_hash_for_other_core_counts`.
