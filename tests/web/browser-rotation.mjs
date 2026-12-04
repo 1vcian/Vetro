@@ -189,7 +189,24 @@ run(async () => {
       L = await layout();
       expectShown(L, Number(/mRotation=([13])\b/.exec(guest)[1]), 'Flowit');
       await shot('rotation-light-flowit');
-      for (const [u, v] of [[0.2, 0.15], [0.8, 0.7]]) await pressAt(u, v, 'turned for Flowit');
+      for (const [u, v] of [[0.2, 0.15], [0.8, 0.3]]) await pressAt(u, v, 'turned for Flowit');
+      // End to end in the app: its START arrow where the visitor sees it
+      // (Flowit draws it itself, at about 40 % across and 42 % down of the
+      // turned screen; SETTINGS and EXIT are below it). It opens Flowit's
+      // level packs, another activity; EXIT would leave the app.
+      const focusBefore = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+      L = await layout();
+      const start = { x: L.wrap.x + L.wrap.w * 0.4, y: L.wrap.y + L.wrap.h * 0.42 };
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, button: 'left', clickCount: 1 }, page.s);
+      await sleep(100);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...start, button: 'left', clickCount: 1 }, page.s);
+      const opened = await page.waitFor('START opened Flowit\'s next screen', async () => {
+        const f = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+        return f !== focusBefore && f.includes(FLOWIT) && !f.includes('flowitgame.Main') ? f : null;
+      }, 3 * 60_000);
+      log(`pressed START at its shown place: ${opened}`);
+      await drawn('Flowit after START');
+      await shot('rotation-light-flowit-start');
 
       // Home: the launcher is landscape, the page turns back.
       await sh('input keyevent KEYCODE_HOME');
@@ -215,7 +232,11 @@ run(async () => {
       if (i) await sh('input keyevent KEYCODE_BACK');
       await sh('am start -W -n com.android.settings/.Settings');
       await page.waitFor('Settings in front', async () => (await sh('dumpsys window | grep mCurrentFocus')).includes('com.android.settings/'), 3 * 60_000);
-      await sh(`wm user-rotation lock ${r}`);
+      // Fixed to the user rotation: the display takes it whatever the app
+      // asks (on light, Settings and the launcher keep the natural rotation
+      // under a plain user rotation: job 00019).
+      await sh(`wm fixed-to-user-rotation enabled; wm user-rotation lock ${r}`);
+      log(`set rotation ${r}: ${(await sh("dumpsys window displays | grep -E 'mRotation=[0-9]|mUserRotation|mFixedToUserRotation'")).trim().replace(/\s+/g, ' ')}`);
       try {
         await until(`the page turned for Settings (${r})`, `window.vetroState.rotation === ${r}`, 3 * 60_000);
         await sleep(8000);
@@ -251,7 +272,7 @@ run(async () => {
         // could open it when released).
         await pressAt(0.3, 0.8, `Settings at rotation ${r}`);
       } finally {
-        await sh('wm user-rotation lock 0; input keyevent KEYCODE_HOME');
+        await sh('wm user-rotation lock 0; wm fixed-to-user-rotation default; input keyevent KEYCODE_HOME');
       }
       await until('the page turned back again', 'window.vetroState.rotation === 0', 3 * 60_000);
       await sleep(3000);
