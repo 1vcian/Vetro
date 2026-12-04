@@ -200,6 +200,37 @@ export function phoneOnlineCores({ chosen, auto = false, turns = false }) {
 }
 export const LEGACY_CORES = [1, 2];
 
+/** How many CPUs a Linux CPU list names (`0-1,3`: 3), or null if it is not one. */
+export function cpuListCount(list) {
+  if (typeof list !== 'string' || !/^\d+(-\d+)?(,\d+(-\d+)?)*$/.test(list)) return null;
+  let n = 0;
+  for (const part of list.split(',')) {
+    const [a, b = a] = part.split('-').map(Number);
+    if (b < a) return null;
+    n += b - a + 1;
+  }
+  return n;
+}
+
+/**
+ * The status line about the guest's cores (ADR 0042, 0074), true at every
+ * moment. `cores`: the machine's; `parallel`: whether they run in their own
+ * Workers; `hotplug`: the 4-core phone, whose cores the page brings online
+ * after adb connects (`wanted` of them); `online`: the guest's online list
+ * read back then (null before). On the phone every core has its Worker, but
+ * only the online ones run the guest's work: before adb the page cannot know
+ * which are online (a ready-made phone has one, a phone the visitor saved
+ * may have more), so it says what it is doing, not "4 cores in parallel".
+ * Null: nothing to say (one core in turns, the machine without hotplug).
+ */
+export function coresStatus({ cores, parallel, hotplug = false, wanted = cores, online = null }) {
+  if (!hotplug) return parallel && cores > 1 ? `${cores} cores in parallel` : null;
+  if (online === null) return parallel ? `bringing ${wanted} of the phone's ${cores} cores online` : null;
+  const n = cpuListCount(online);
+  if (n === null) return `guest cores online: ${online}`;
+  return `${n} of the phone's ${cores} cores online${parallel && n > 1 ? ', in parallel' : ''}`;
+}
+
 /**
  * Root shell command (adb's shell is uid shell: `su 0`) that leaves cores
  * 1..online-1 online and parks the others, then prints `online=<list>`.

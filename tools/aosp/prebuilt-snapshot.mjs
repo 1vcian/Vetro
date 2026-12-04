@@ -417,7 +417,8 @@ async function main() {
   const hint = m.jitHot();
   if (hint.length) writeFileSync(join(outDir, `${key}.jit`), hint);
   measures.jitHint = { starts: hint.length / JIT_HINT_ENTRY, bytes: hint.length };
-  const info = { format: PREBUILT_FORMAT, version: 1, key, parts, size, sha256: hash.digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };
+  // `prefetch`: no list is published with a new snapshot (ADR 0044).
+  const info = { format: PREBUILT_FORMAT, version: 1, key, parts, size, sha256: hash.digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures, prefetch: false };
   writeFileSync(join(outDir, `${key}.json`), `${JSON.stringify(info, null, 1)}\n`);
   log(`snapshot ${mib(size)} MiB (${size} bytes) in ${(measures.saveMs / 1000).toFixed(1)} s: ${snapPath}`);
   st.adb?.close?.();

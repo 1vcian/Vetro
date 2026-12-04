@@ -293,9 +293,22 @@ export async function hashName(text) {
  * Block cache in OPFS (Origin Private File System), only in a
  * dedicated Worker: `FileSystemSyncAccessHandle` reads and writes
  * synchronously. Two files per disk, with the name derived from the key of the
- * source (URL, size, ETag) and from the block size: `.img`
- * (the blocks in their place, a sparse file) and `.map` (one bit per block
- * present). At restart the blocks already downloaded are read from here.
+ * source (URL, size, ETag; for a disk map its SHA-256) and from the block
+ * size: `.img` (the blocks in their place, a sparse file) and `.map` (one bit
+ * per block present, block b in bit b&7 of byte b>>3). At restart the blocks
+ * already downloaded are read from here.
+ *
+ * The map is written one byte at a time where a block's bit is (`put`), so
+ * it is as long as the byte of the highest block written so far, not the
+ * whole disk: `open` reads whatever is there (until 2026-12-04 a map shorter
+ * than the whole disk's was ignored, and every visit downloaded again what
+ * it had). What `open` trusts, and why a damaged cache never gives wrong
+ * bytes for a block it has: a block's bytes are written and flushed before
+ * its bit (`put`), so a bit is never set for bytes that were not written;
+ * a bit past the end of the `.img` file (a truncated data file) or past the
+ * disk's last block is dropped (the block is downloaded again); a missing
+ * or short map only loses bits. The bytes themselves carry no checksum: a
+ * block is as good as the storage that kept it.
  */
 export class OpfsCache {
   stats = { hits: 0, puts: 0 };
@@ -313,14 +326,25 @@ export class OpfsCache {
     return n;
   }
 
-  static async open(key, blockSize, blocks) {
+  /**
+   * The cache of source `key` with `blocks` blocks of `blockSize` bytes
+   * (`size` bytes in all: the last block may be shorter). Throws if OPFS
+   * is not there or the files are open elsewhere (another Worker or tab:
+   * a sync access handle is exclusive), with nothing left open.
+   */
+  static async open(key, blockSize, blocks, size = blocks * blockSize) {
     const root = await navigator.storage.getDirectory();
     const dir = await root.getDirectoryHandle('vetro-disks', { create: true });
     const name = await hashName(`${key}|${blockSize}`);
     const data = await (await dir.getFileHandle(`${name}.img`, { create: true })).createSyncAccessHandle();
-    const map = await (await dir.getFileHandle(`${name}.map`, { create: true })).createSyncAccessHandle();
-    const bits = new Uint8Array(Math.ceil(blocks / 8));
-    if (map.getSize() >= bits.length) map.read(bits, { at: 0 });
+    let map;
+    try {
+      map = await (await dir.getFileHandle(`${name}.map`, { create: true })).createSyncAccessHandle();
+    } catch (e) {
+      data.close();
+      throw e;
+    }
+    const bits = readBlockMap(map, data.getSize(), blockSize, blocks, size);
     return new OpfsCache(data, map, bits, blockSize, name);
   }
 
@@ -355,10 +379,34 @@ export class OpfsCache {
     this.map.flush();
   }
 
+  /** Releases the files (the next `open` of the same disk needs it). Idempotent. */
   close() {
+    if (this.closed) return;
+    this.closed = true;
     this.data.close();
     this.map.close();
   }
+}
+
+/**
+ * The bits of a block cache's map (`OpfsCache`) that can be trusted: those
+ * the map file holds (it may be shorter than the disk's map: missing bytes
+ * are blocks not there), except blocks past the disk's last one and blocks
+ * whose bytes do not all lie inside the data file (`dataSize`).
+ */
+export function readBlockMap(map, dataSize, blockSize, blocks, size = blocks * blockSize) {
+  const bits = new Uint8Array(Math.ceil(blocks / 8));
+  const n = Math.min(map.getSize(), bits.length);
+  if (n > 0) map.read(bits.subarray(0, n), { at: 0 });
+  if (blocks & 7) bits[bits.length - 1] &= (1 << (blocks & 7)) - 1;
+  for (let i = 0; i < bits.length; i++) {
+    if (!bits[i]) continue;
+    for (let k = 0; k < 8; k++) {
+      const b = i * 8 + k;
+      if (bits[i] & (1 << k) && Math.min((b + 1) * blockSize, size) > dataSize) bits[i] &= ~(1 << k);
+    }
+  }
+  return bits;
 }
 
 /** Contiguous blocks merged into one request, at most. */
@@ -454,6 +502,11 @@ export class DiskFeeder {
     const index = this.#m.addDisk(size, { blockSize, maxBlocks, readOnly });
     this.disks[index] = { source, cache, blockSize, size, readahead, blocks: Math.ceil(size / blockSize), given: new Set(), inflight: new Map(), trace: [] };
     return index;
+  }
+
+  /** Releases the disks' caches (OpfsCache files), before another DiskFeeder opens them again. */
+  close() {
+    for (const d of this.disks) d?.cache?.close?.();
   }
 
   #blockLen(d, b) {

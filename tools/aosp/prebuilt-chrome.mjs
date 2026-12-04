@@ -448,7 +448,9 @@ try {
     ...(behind.length ? { apps: appIds, front: 'launcher' } : appId ? { app: appId } : {}), ...(target ? { package: target.package, appOnly } : {}) };
   // The key's parts as the page computed them (androidKeyParts, in the Worker).
   const keyParts = await ev('window.vetroState.snapshotKey ?? null');
-  const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };
+  const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures,
+    // No prefetch list is published with a new phone (ADR 0044): the page does not ask for one.
+    prefetch: false };
   writeFileSync(join(outDir, `${key}.json`), `${JSON.stringify(info, null, 1)}\n`);
   const shot = await ev("document.getElementById('screen').toDataURL('image/png')");
   writeFileSync(join(outDir, `${key}.png`), Buffer.from(shot.split(',')[1], 'base64'));
