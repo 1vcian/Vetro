@@ -1555,3 +1555,6 @@ html[data-turn='270'] { --screen-turn: 270deg; }
 html.keys-rule[data-keys='system'] #nav { display: none !important; }
 html.keys-rule.embed[data-keys='page'] #nav { display: flex !important; }
 
+/* The embedded strip with the page's keys: the link at its right end, short. */
+html.keys-rule.embed[data-keys='page'] #embed-badge { position: absolute; }
+html.keys-rule.embed[data-keys='page'] .embed-badge-long { display: none; }

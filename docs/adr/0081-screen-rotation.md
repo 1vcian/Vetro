@@ -1,62 +1,178 @@
 # ADR 0081 — The page follows the guest display's rotation
 
-- Status: proposed (M10, 2026-12-04), behind `?rotate=1`. Extends ADR 0035
-  (device profiles) and ADR 0052 (the embedded phone: the strip, the
-  portrait and landscape rule). Interfaces: the page's URL and the embed
-  protocol (`docs/user/embedding.md`, a new `vetro:screen` message).
+- Status: proposed (M10, 2026-12-04), behind `?rotate=1` (off by default).
+  Extends ADR 0035 (device profiles) and ADR 0052 (the embedded phone: the
+  strip, the portrait and landscape rule). Interfaces: the page's URL and
+  the embed protocol (`docs/user/embedding.md`: a new `vetro:screen`
+  message, sent only with `rotate=1`).
 
 ## Context
 The default profile is a landscape screen (`light`, 960 x 600). A
 portrait-only app (the catalog's Flowit, most phone apps) makes Android turn
-its display for the app. The scanout keeps its physical size: the system
-composes the turned content into the same 960 x 600 buffer, and the page
-showed it sideways. The mirror case: on the portrait profiles
-(`phone-light`, what `/live/` and embeds use) a landscape-only app is drawn
-sideways. The owner expects the phone on the page to turn, as a real phone
-or an emulator window does.
+its display for the app, and the page showed it sideways. The mirror case:
+on the portrait profiles (`phone-light`, what `/live/` and embeds use) a
+landscape-only app is drawn sideways. The owner expects the phone on the
+page to turn, as a real phone or an emulator window does.
 
-What the guest does, measured on the build VM (FACTS below): ...
+## What the guest does (measured)
+On the build VM, headless Chrome 154 with WebGL2 (SwiftShader), the
+published light phone of image fc198d7 restored on the main page
+(`?profile=light`, one core online), Flowit and Minesweeper installed and
+opened from the catalog panel (`tests/web/rotation-probe.mjs`,
+`probe` steps kept with the run logs):
+
+- Home: `mRotation=0`, `cur=960x600`, input viewport `orientation=0`.
+- Flowit (portrait only): `mRotation=3` (ROTATION_270), `cur=600x960
+  app=600x960`, config `port`, the touchscreen's viewport
+  `orientation=3 logicalFrame=[0,0,600,960]`. The scanout stays 960 x 600
+  (`wm size`: Physical size 960x600; the page's canvas 960 x 600): the
+  system composes the turned app into the same buffer, so the frame is the
+  app turned a quarter counterclockwise (its title reads bottom to top).
+- Back to Home: `mRotation=0` again.
+- Minesweeper: not locked to portrait; its first screen fills the
+  landscape screen, `mRotation=0`.
+- The graphics pipeline carries no rotation: the guest composes
+  (SurfaceFlinger, the ranchu HWC on DRM); host composition
+  (`rcCompose`) is not used and answers -1 (`vetro-gfxstream`, gl.rs).
+- The touchscreen needs nothing: InputReader maps the physical touch into
+  the turned display (`dumpsys input`: viewport orientation 3). A touch at
+  the physical point where the visitor sees a button reaches that button.
 
 ## Decision
 
 1. **The frame stays physical; the page turns the canvas.** The scanout,
-   the touchscreen's calibration and the guest's input stack are left as
-   they are: the guest turns touches itself (InputReader's viewport
-   orientation), as on a phone turned in the hand. The page turns the
-   canvas with CSS (`data-turn`, `rotate(-90deg * rotation)`), gives the box
-   the shown aspect ratio (`--screen-ratio`), and maps each pointer
-   position on the shown screen back to the physical one
-   (`web/app/rotation.mjs`, `toPhysical`) before it becomes a touch: taps,
-   drags, long presses, several fingers and the wheel's drag. Nothing the
-   guest sees changes when the page turns, so there is no loop: the page
-   can turn and turn back as often as the system does.
+   the touchscreen and the guest's input are left as they are. The page
+   turns the canvas with CSS (`data-turn`, `rotate(-90deg * rotation)`:
+   ROTATION_270 shows the canvas turned 90 degrees clockwise), gives the box
+   the shown aspect ratio (`--screen-ratio`; the canvas sized with container
+   units), and maps each pointer position on the shown screen back to the
+   physical one (`web/app/rotation.mjs`, `toPhysical`) before it becomes a
+   touch: taps, drags, long presses, several fingers and the wheel's drag.
+   Nothing the guest sees changes when the page turns, so there is no
+   layout loop: the page turns and turns back as often as the system does
+   (Home turns it back). Screenshots of the canvas (`toDataURL`, the
+   graphics capture) stay the physical frame; a screenshot of the page shows
+   the screen upright.
 2. **How the page learns the rotation: a watcher in the guest, called back
-   by WindowManager.** A 2 KiB dex (`web/node/rotation-watch/`) run with
-   `app_process` on one long-lived adb stream registers with
-   `IWindowManager.watchRotation` and prints `rotation <n>` at start and on
-   every change. Between changes nothing runs. The Worker pushes the dex and
-   starts it once adb is ready (`watchRotation` in `worker.mjs`), stops a
-   watcher a restored phone left behind (by process name), and posts each
-   change to the page. Costs and the other candidates are below.
-3. **Saved with the phone.** The rotation is kept in the snapshot's
-   metadata (`meta.rotation`, only when not 0): a phone saved turned shows
+   by WindowManager.** A 2 KiB dex (`web/node/rotation-watch/`, built by its
+   `build.sh` on the AOSP machine against the image's framework classes) run
+   with `app_process` on one long-lived adb stream (`AdbClient.lines`)
+   registers with `IWindowManager.watchRotation` (the call scrcpy uses) and
+   prints `rotation <n>` at start and on every change. Between changes
+   nothing runs. The Worker pushes the dex and starts it once adb is ready
+   (`watchRotation` in `worker.mjs`), stops by name a watcher a restored
+   phone left behind, starts it again if it ends, and posts each change to
+   the page. See the measured candidates below.
+3. **Saved with the phone.** The rotation goes into the snapshot's
+   metadata (`meta.rotation`, only when not 0, so the ready-made phones and
+   every phone saved at Home are unchanged): a phone saved turned is shown
    turned as soon as it is restored, before adb.
-4. **The page's keys.** The rule stays the one of ADR 0052, applied to the
-   screen as shown: the strip's Back, Home and Recents when the shown
-   screen is landscape. (See "Navigation bar" for the system's own keys.)
+4. **The page's keys: one rule, from what the image draws** (`systemNavBar`
+   in rotation.mjs; with `?rotate=1`, or always for an image marked
+   `landscapeNavKeys` in ANDROID_VERSIONS). The page shows its Back, Home
+   and Recents exactly when the system shows none. On image fc198d7: a
+   naturally portrait phone screen (phone-light, phone, small-phone) has the
+   system's keys in every rotation; a naturally landscape one (light,
+   default) never has them, turned or not (see "Navigation keys"); a tablet
+   (600 dp) has the taskbar's. Without `rotate=1` the rule of ADR 0052 is
+   unchanged.
 5. **Embedded frames.** The frame's box is fixed by the host page. The
-   phone keeps the turned screen whole inside it (smaller, with black
-   margins, never cropped), and posts `{ type: 'vetro:screen', width,
-   height, rotation }` to the host page when the shown size changes, so a
-   host can turn its frame too.
+   phone keeps the turned screen whole inside it (smaller, centred, black
+   margins, never cropped) and posts `{ type: 'vetro:screen', width,
+   height, rotation }` to the host page whenever the shown size changes, so
+   a host can give its frame the turned proportions.
 
-## Candidates for learning the rotation (measured)
+## Candidates for learning the rotation
 
-| Source | Event-driven | Guest CPU | Notes |
+Guest CPU in jiffies (10 ms of guest time), light phone, one core online;
+idle baseline: 98 jiffies in 30 s of guest time (3 %).
+
+| Source | Event-driven | Cost | Verdict |
 |---|---|---|---|
+| virtio-gpu / gfxstream (what the composer tells the host) | — | — | nothing to read: the guest composes, the frame is always physical |
+| Polling `dumpsys window displays` | no | 84–86 jiffies (0.85 s) per call, 460 ms of guest time | every second = most of a core: refused |
+| Polling `dumpsys input` / `dumpsys display` / `wm size` / `settings get` | no | 86 / 91 / 103 / 103 jiffies per call | same |
+| Event log (`logcat -b events`) | partly | — | no tag for the display's rotation; `wm_set_requested_orientation` only for `setRequestedOrientation`, not for an activity's manifest orientation (Flowit) |
+| ProtoLog text (`cmd window logging enable-text WM_DEBUG_ORIENTATION`, then `logcat -s WindowManager`) | yes | COST_PROTOLOG | the group logs every orientation evaluation (noisy, formatted in system_server), and the setting is lost when the system restarts |
+| **Watcher (`watchRotation`, app_process)** | **yes** | **start: 643 jiffies in the watcher (6.4 s; 12.7 s of the whole guest in the window), then 0 over 10 minutes and two rotations; RSS 127 MB (PSS PSS_WATCHER)** | **chosen** |
+
+The watcher's start is the price: a JVM started outside the zygote on the
+emulated CPU. It is paid once per page session, right after adb is ready
+(in parallel with the page's own setup, which it competes with).
+Possible later savings, not done: start it a little later (when the phone
+is idle after the restore), or keep it running in the saved phone so a
+restore only reconnects (its adb stream does not survive a restore today).
 
 ## Alternative: do not rotate (`wm set-ignore-orientation-request true`)
 
+IGNORE_RESULT
+
+## Navigation keys (the owner's question of 2026-12-04)
+
+On light (and default: both 533 dp wide, naturally landscape) the system is
+in three-button mode (`navigation_mode=0`) and its navigation bar is
+Launcher3's taskbar window (the taskbar/navbar unification,
+`com.android.wm.shell.enable_taskbar_navbar_unification`, ENABLED and
+READ_ONLY in `build/release/aconfig/bp1a`, so not changeable at run time).
+The bar is there, 54 pixels (48 dp) at the bottom (`InsetsSource
+navigationBars frame=[0,546][960,600]`), and empty: Launcher3 chooses the
+buttons' layout by `DeviceProfile.isLandscape` (landscape: a vertical bar
+along the side) and the bar's window by the display's rotation (0: along the
+bottom). On a phone whose natural orientation is portrait the two agree; on
+a naturally landscape one they never do: turned for Flowit the bar is a
+54-pixel column on the left (`frame=[0,0][54,960] sideHint=LEFT`), empty
+again (the horizontal layout in a vertical window). phone-light draws its
+three keys at the bottom. Re-enabling the three-button overlay explicitly
+changes nothing (and costs 1049 jiffies); gesture mode draws a handle but
+no keys.
+
+**The image change** (`docs/adr/0081-launcher3-landscape-keys.patch`, not
+applied; to ship it, put it under
+`guest/aosp/patches/packages/apps/Launcher3/` for `tools/aosp/sync.sh`):
+two conditions in Launcher3 (`packages/apps/Launcher3`, project at
+5a7ed4b5), choosing by the rotation, as the window already does:
+- `quickstep/src/com/android/launcher3/taskbar/navbutton/NavButtonLayoutFactory.kt`:
+  the horizontal (portrait) layout in rotations 0 and 180, the side
+  layouts in 90 (landscape) and 270 (seascape), instead of
+  `!deviceProfile.isLandscape`;
+- `quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java`,
+  `setTaskbarWindowSize`: the bar's size is its width only in rotations 90
+  and 270.
+What it affects: only phone-mode three-button navigation (sw < 600 dp) on a
+screen whose natural orientation is landscape (light, default). For a
+naturally portrait screen (phone-light, phone, small-phone, the embedded
+phone) `isLandscape` is true exactly in rotations 90 and 270, so every
+branch is the same as today; tablets (sw >= 600) and gesture mode do not
+use these branches. On light the keys appear in the existing 54-pixel bar
+(no app loses space: the inset is already there), in a 54-pixel column when
+turned. The taskbar's other parts, gestures and insets are unchanged.
+Build: the `Launcher3QuickStep` module (system_ext priv-app, with its
+dexpreopt) and so `system_ext.img`, `super.img` and the published disk:
+an incremental `m` with the tree's `out/` kept, but a new image version, so
+every ready-made phone (light, default, phone-light, the demo phone) is
+remade for it, as for any image. Not built or tested: an untested patch.
+The page is ready for it: the image's entry in ANDROID_VERSIONS gets
+`landscapeNavKeys: true`, and the page hides its keys on every profile
+(`systemNavBar`), tested in `tests/web/unit.mjs`.
+
+Rejected: a different density at run time (`wm density 160` makes light a
+600 dp tablet with the tablet taskbar's keys, but changes every app's
+layout and the UI's size, and the ready-made phones would have to be
+remade); keys drawn by the page over the empty bar (the owner wants the
+system's own keys).
+
 ## Consequences
+- With `?rotate=1` a portrait app on the landscape profile is shown
+  upright in a portrait box, and turns back at Home; taps land where the
+  visitor sees them (`tests/web/browser-rotation.mjs`).
+- Each session pays the watcher's start once (above).
+- Record and replay: the rotation is read from the guest through adb,
+  which does not run during a replay; a replay keeps the rotation the page
+  had when it started. The recording does not carry it yet.
 
 ## Not done yet
+- Vetro Connect's local phone viewer (`relay/py/vetro_connect/viewer`,
+  noVNC) has its own layout code; it would need the same turn and mapping
+  (it can reuse rotation.mjs and the watcher through its adb).
+- The live page (`web/site/live/`) keeps its fixed 360 x 680 frame; it does
+  not listen to `vetro:screen` yet.

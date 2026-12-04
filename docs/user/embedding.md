@@ -74,6 +74,25 @@ function ask(msg) {
 }
 ```
 
+## When the app turns the screen (preview)
+
+With `&rotate=1` in the frame's address, the phone follows an app that
+turns the screen (a landscape-only app on the portrait light phone): the
+screen is shown upright, whole, inside your frame, so in a frame made for
+the portrait phone it is smaller, with black margins. The phone then posts
+`{ type: 'vetro:screen', width, height, rotation }` to your page whenever
+the shown size changes (`width` and `height` are the screen as shown, in
+the phone's pixels), so you can give the frame the turned proportions:
+
+```js
+addEventListener('message', (e) => {
+  if (e.origin !== 'https://1vcian.me' || e.data?.type !== 'vetro:screen') return;
+  const frame = document.querySelector('iframe');
+  const width = 360;
+  frame.style.height = `${Math.round(width * e.data.height / e.data.width) + 40}px`;
+});
+```
+
 ## What visitors get
 
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then
