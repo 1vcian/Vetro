@@ -2,7 +2,7 @@
 // no npm dependencies), shared by the browser tests (browser.mjs, pages.mjs).
 
 import { spawn } from 'node:child_process';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, openSync, rmSync } from 'node:fs';
 import { Fail } from './lib.mjs';
 
 const CANDIDATES = [
@@ -129,7 +129,11 @@ export async function launch(chrome, profile, { webgl = false } = {}) {
     // VETRO_CHROME_ARGS: extra flags, space-separated (profiling, e.g.
     // `--no-sandbox --js-flags=--perf-basic-prof` for Linux perf, ADR 0062).
     ...(process.env.VETRO_CHROME_ARGS ?? '').split(' ').filter(Boolean),
-  ], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    // VETRO_JS_FLAGS: V8 flags, space-separated, as one --js-flags (ADR 0077).
+    ...(process.env.VETRO_JS_FLAGS ? [`--js-flags=${process.env.VETRO_JS_FLAGS}`] : []),
+    // VETRO_CHROME_STDOUT: a file for Chrome's standard output, where V8's
+    // `--js-flags=--trace-*` flags print (ADR 0077); otherwise dropped.
+  ], { stdio: ['ignore', process.env.VETRO_CHROME_STDOUT ? openSync(process.env.VETRO_CHROME_STDOUT, 'a') : 'ignore', 'pipe'], detached: true });
   const url = await new Promise((ok, ko) => {
     let err = '';
     // 60 s: a hosted runner's first Chrome start once took more than 30 s
