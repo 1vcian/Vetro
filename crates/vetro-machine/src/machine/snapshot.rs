@@ -439,10 +439,10 @@ impl Machine {
     /// the core or device whose access needs it). The machine can run at once:
     /// every page arrives, checked against its SHA-256, before anything reads
     /// or writes it ([`crate::board::Ram::lazy_arm`]), so it runs exactly as
-    /// after [`Machine::load_state_stream`] of the same file. The checks of the
-    /// file's own checksum is the host's, once the whole file has arrived
-    /// (the head and the side file must belong to the same snapshot: magic,
-    /// version, configuration, length and checksum fields are compared).
+    /// after [`Machine::load_state_stream`] of the same file. Checking the
+    /// file's own checksum is the host's job, once the whole file has arrived;
+    /// here the head and the side file must belong to the same snapshot
+    /// (magic, version, configuration, length and checksum fields compared).
     pub fn load_state_lazy(
         &mut self,
         head: &[u8],
