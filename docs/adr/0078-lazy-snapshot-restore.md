@@ -80,6 +80,12 @@ the snapshot writes and zeroes the others. Then:
   access goes on. The guest cannot tell: its time is its instruction count,
   and the access completes with the snapshot's bytes. No instruction is
   restarted, so the CPU's fault paths are untouched;
+- a copy (encoding 2) whose source's piece has not arrived yet is written
+  when that piece is filled, not fetched for: the first browser run fetched
+  12 684 pieces for 9516 before this (every cross-piece copy fetched its
+  source's piece again); now each piece is fetched once in any order
+  (`pieces_in_any_order_give_the_ram`). An access to such a page fills at
+  most two pieces, its own and the source's;
 - `Ram::lazy_give` fills a piece fetched by the host in the background;
   `Ram::lazy_next` lists the next missing pieces in the side file's order;
 - one lock serialises fills (and the fetches they make); a page's bytes are

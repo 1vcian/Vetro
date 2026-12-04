@@ -544,6 +544,7 @@ try {
       await sleep(Math.min(30_000, hold - (Date.now() - t0)));
       if (Date.now() - t0 < hold) await timed(`idle tap ${++k}`, () => tap(W * 0.5, H * 0.45), { minChange: 0, stillMs: 1000, limitMs: 15_000 });
     }
+    if (hold) result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
     // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace).
     result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
     throw Object.assign(new Error('short path'), { done: true });

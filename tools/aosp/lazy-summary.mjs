@@ -11,7 +11,7 @@ import { join } from 'node:path';
 
 const json = process.argv.includes('--json');
 const rows = [];
-for (const dir of process.argv.slice(2).filter((a) => !a.startsWith('--'))) {
+for (const dir of process.argv.includes('--touched') ? [] : process.argv.slice(2).filter((a) => !a.startsWith('--'))) {
   let r;
   try {
     r = JSON.parse(readFileSync(join(dir, 'measurements-first.json'), 'utf8'));
@@ -40,6 +40,27 @@ for (const dir of process.argv.slice(2).filter((a) => !a.startsWith('--'))) {
     completeS: lazy?.completeMs ? lazy.completeMs / 1000 : null,
     cores: r.coresOnline ?? null,
   });
+}
+// --touched DIR: a run with `?lazybg=0`: the RAM the phone touched (MiB of
+// non-zero snapshot pages brought in) 30 s, 2 min and 5 min after it was
+// ready; --order FILE writes its trace (pieces in the order of first use).
+const ti = process.argv.indexOf('--touched');
+if (ti > 0) {
+  const r = JSON.parse(readFileSync(join(process.argv[ti + 1], 'measurements-first.json'), 'utf8'));
+  const t = r.timeline.filter((x) => x.lazy);
+  const total = Math.max(...t.map((x) => x.lazy.pagesLeft));
+  const ready = r.ready.atS;
+  for (const s of [30, 120, 300]) {
+    const at = t.filter((x) => x.wall <= ready + s).at(-1);
+    if (at) console.log(`${s} s after ready: ${((total - at.lazy.pagesLeft) * 4096 / 2 ** 20).toFixed(0)} MiB touched (${(100 * (total - at.lazy.pagesLeft) / total).toFixed(1)}% of ${(total * 4096 / 2 ** 20).toFixed(0)} MiB), ${at.lazy.faults} waits`);
+  }
+  const oi = process.argv.indexOf('--order');
+  if (oi > 0) {
+    const trace = r.lazy?.trace ?? [];
+    (await import('node:fs')).writeFileSync(process.argv[oi + 1], trace.join('\n') + '\n');
+    console.log(`order: ${trace.length} pieces -> ${process.argv[oi + 1]}`);
+  }
+  process.exit(0);
 }
 if (json) for (const x of rows) console.log(JSON.stringify(x));
 else {
