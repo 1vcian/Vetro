@@ -58,7 +58,7 @@ import {
 } from '../../web/node/prebuilt.mjs';
 
 import {
-  BUCKET_AOSP, checkUrl, ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
+  BUCKET_AOSP, checkUrl, ghCommand, guideTable, imageAssetName, withGuideTable, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
   siteConnectData, siteImageData, tarEntries, tarHeader, tarSize, writeTar,
 } from '../../tools/release/lib.mjs';
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -1523,6 +1523,16 @@ test('user guide Markdown (tools/pages/markdown.mjs)', () => {
   }
 });
 
+test('image-release.mjs --guide writes the guide\'s table from the release: the same table the guide has (tools/release/lib.mjs)', () => {
+  const md = readFileSync(join(root, 'docs/user/speed-and-cores.md'), 'utf8');
+  const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
+  const table = guideTable({ phones: data.image.phones });
+  eq(withGuideTable(md, table), md, 'regenerated from data.json: unchanged');
+  const older = guideTable({ phones: [{ profile: 'light', cores: 1 }, { profile: 'light', cores: 2 }, { profile: 'phone-light', cores: 1, variant: 'demo' }] });
+  eq(older, '| Profile | 1 core | 2 cores |\n|---|---|---|\n| `light` (the default, 960 x 600) | yes | yes |\n| The demo phone (`phone-light` with Minesweeper and Flowit running, `demo=1`) | yes | no |', 'a release of several core counts');
+  check(withGuideTable(md, older).includes('| 1 core | 2 cores |') && withGuideTable(md, older).split('## Which ready-made phones exist')[0] === md.split('## Which ready-made phones exist')[0], 'only the table changes');
+});
+
 test('the guide\'s ready-made phones are the published ones (docs/user/speed-and-cores.md, web/site/downloads/data.json)', () => {
   // The table "Which ready-made phones exist": one row per profile (and the
   // demo phone), "yes"/"no" per core count. It must say exactly what the
@@ -2676,6 +2686,8 @@ test('image release: phones made with cores parked (tools/release, ADR 0074)', (
   const notes = releaseNotes(index);
   check(notes.includes('| `ready-light-4core-33333333` (2 online) | pass |') && notes.includes('(embed) | FAIL: x |') && notes.includes('every core count'), 'notes: one row per run');
   eq(siteImageData(index).phones.map((p) => p.parked), [3, 3], 'site data says parked');
+  const noted = releaseIndex(plan, { verification: { ...verification, note: 'Checked with parallel cores held at one by default.' } });
+  check(noted.verification.note && releaseNotes(noted).includes('Checked with parallel cores held at one by default.'), 'the verification note reaches the notes');
   // check-phones.mjs's addresses: the embedded run names the phone's profile
   // (an embed without it starts phone-light: the light phone cold booted).
   const at = { app: 'http://127.0.0.1:1/app/', manifest: 'http://127.0.0.1:1/m.json' };

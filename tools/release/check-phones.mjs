@@ -26,6 +26,8 @@
 //   --manifest URL instead of --mirror: the image as published (the bucket;
 //                  its CORS allows http://127.0.0.1:8080 only: --port 8080)
 //   --commit SHA   the Vetro commit of the app being run (default: git HEAD)
+//   --note TEXT    recorded with the results and printed in the release notes
+//                  (e.g. what the page's defaults were when the phones were checked)
 //
 // Needs the release wasm builds (vetro_wasm.wasm, and the threads build for
 // more than one core: tools/wasm-threads.sh) and Chrome (VETRO_CHROME).
@@ -256,7 +258,7 @@ async function checkPhone(phone, version, run = null) {
   return r;
 }
 
-const result = { date: new Date().toISOString(), vetroCommit: commit, chrome: null, host: hostname(), source: mirror ? 'the release files, laid out by fetch-image.mjs' : manifest, phones: [] };
+const result = { date: new Date().toISOString(), vetroCommit: commit, ...(opt('note') ? { note: opt('note') } : {}), chrome: null, host: hostname(), source: mirror ? 'the release files, laid out by fetch-image.mjs' : manifest, phones: [] };
 const version = {};
 try {
   for (const phone of index.phones) {
