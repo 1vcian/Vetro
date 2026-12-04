@@ -198,3 +198,21 @@ owner chose to keep them apart rather than merge the two phones.
   (the lookup, Home after restore, one demo phone for Home, Minesweeper
   and Flowit in both orders, the live page's markup) and
   `tests/web/pages.mjs` (the live page's frame and snippet).
+
+## Amendment of 2026-12-04: the same phone with any core count (ADR 0074)
+
+The plain, demo and app phones are those of the 4-core machine for every
+start; an embedded phone (not cross-origin isolated before ADR 0076) runs
+it with one core online and the others parked, the same phone the full page runs with
+2 or 4. The storage keys above are unchanged in form (the machine key is
+the 4-core one); a phone saved with 1 or 2 cores before is found under its
+old key and kept.
+
+## Amendment of 2026-12-04: embedded phones isolated (ADR 0076)
+
+In Chrome and Edge 137 and later the phone's frame makes itself
+cross-origin isolated with Document-Isolation-Policy (added by the app's
+service worker to frame navigations), so `auto` gives it the cores it gives
+the full page, `app=` and `demo=1` included. The first visit in a frame
+reloads once before the app starts; `vetro:ready` is posted once, after it.
+`dip=0` keeps the old behaviour (one core, no reload).

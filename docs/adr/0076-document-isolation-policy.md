@@ -1,9 +1,10 @@
 # ADR 0076 — Document-Isolation-Policy: parallel cores in an embedded phone
 
-- Status: proposed (M4, 2026-12-04; branch `web/document-isolation-policy`,
-  a feasibility spike behind `?dip=1`). Would amend ADR 0042 (isolation:
-  coi-serviceworker is no longer vendored unmodified) and ADR 0052
-  (embedded phones get more than one core). Measurements below and in
+- Status: accepted (M4, 2026-12-04). Spike on branch
+  `web/document-isolation-policy` behind `?dip=1`, then the default on top
+  of ADR 0074's one 4-core phone (`smp/one-phone-default`). Amends ADR 0042
+  (coi-serviceworker is no longer vendored unmodified) and ADR 0052
+  (embedded phones run more than one core). Measurements below and in
   `docs/progress/M4.md` (2026-12-04).
 
 ## Context
@@ -74,7 +75,7 @@ all work. The service worker added the header only to navigations whose
 `request.destination` is `'iframe'`, which is how the app could tell a frame
 from a top-level page without a flag.
 
-### 2. Vetro behind `?dip=1` (`tests/web/browser-dip-embed.mjs`)
+### 2. Vetro behind `?dip=1` (the spike)
 
 The prototype (below) with the Linux guest, the app's server without
 isolation headers (as Pages), the phone in a cross-site frame of a host page
@@ -93,7 +94,7 @@ DIP's parallel cores run exactly as COOP/COEP's do. (Two busy shells are
 slower on two cores than on one, on both paths: the known cost of a shell
 loop with the cores in parallel, M4 log 2026-12-03, not DIP's.)
 
-### 3. Android, an embedded phone on the build VM
+### 3. Android, an embedded phone on the build VM (the spike, before ADR 0074)
 
 `tools/aosp/live-path.mjs --embed --webgl` (new option: the app in a
 cross-site frame filling a host page on 127.0.0.1 with no isolation
@@ -126,57 +127,74 @@ page's 2-core gain (ADR 0074's context: 76-118 s with 1 core, 46-49 s with
 2, on the light profile). One run per case: the numbers carry the VM's
 noise; the gain needs repeating before it is quoted to users.
 
-## Decision (recommended)
+### 4. The default (`tests/web/browser-dip-embed.mjs`, `tests/web/pages.mjs`)
 
-1. **Embedded phones use DIP; the standalone page keeps COOP/COEP.** The
-   service worker adds `Document-Isolation-Policy: isolate-and-require-corp`
-   (the same subresource rule as today's COEP `require-corp`) to a
-   navigation whose destination is a frame, and COOP/COEP to top-level
-   pages as today. `isolation.js` registers the worker in a frame only where
-   DIP is shipped: `navigator.userAgentData` with a `Chromium` brand at
-   version 137 or later, not mobile. Elsewhere (Chrome before 137, other
-   browsers) nothing changes: no worker in the frame, one core, no wasted
-   reload. `crossOriginIsolated` after the reload stays the real answer
-   (main.mjs already falls back to one core without it).
-2. **Not on the standalone page.** Measured, it changes nothing there: the
-   reload stays (the header still comes from the worker on Pages), the cores
-   run the same, and COOP/COEP works in every browser Vetro might ever
-   support while DIP is Chromium-only. The app embeds no frames, so COEP's
-   one restriction DIP would lift (frames need COEP or CORP) costs nothing.
-   Dropping COOP would only matter for popups, which the app does not use.
-3. **Kept off by default until the Android run below is repeated on the
-   hosted runners and the default rule (1) replaces the `?dip=1` flag.**
+On top of ADR 0074's default, the Linux guest embedded with no core
+parameter (`auto`), Chrome 158 on the Mac (12 threads, so `auto` = 4; the
+M3 kernel uses two of them, CONFIG_NR_CPUS=2), 2026-12-04:
+
+| Page | isolated | navigation | app loaded | cores in parallel | two busy shells |
+|---|---|---|---|---|---|
+| embedded, default | yes | one reload | once | 4 | 6.9 s |
+| embedded, `dip=0` | no | no reload | once | 1 | 2.2-2.4 s |
+| standalone, COOP/COEP from the server | yes | — | — | 4 | 6.7-6.9 s |
+
+With start.mjs not waiting for `vetroIsolation`, the same test fails: the
+frame loaded the app twice (it started, fetched the profiles and started
+its machine Worker before the reload). pages.mjs: the live demo's phone
+frame is cross-origin isolated in a page that is not.
+
+ANDROID-DEFAULT
+
+## Decision
+
+1. **Frames get DIP, top-level pages keep COOP/COEP.** The service worker
+   adds `Document-Isolation-Policy: isolate-and-require-corp` (the same
+   subresource rule as COEP `require-corp`) to a navigation whose
+   `request.destination` is `iframe` (or `frame`), with no COOP/COEP; a
+   top-level navigation gets COOP/COEP as before. `dip=0` in the frame's
+   address: COOP/COEP as before (one core).
+2. **Who registers the worker** (`isolation.js`): the rule of ADR 0074's
+   default (`threads=1`, `cpus` above 1, `auto` on 4+ threads; never
+   Connect's local phone), and in a frame only where DIP is shipped:
+   `navigator.userAgentData` with a `Chromium` brand at version 137 or
+   later, not mobile, and not with `dip=0`. Elsewhere (Chrome or Edge
+   before 137, other browsers, `dip=0`) the frame registers nothing and
+   does not reload: one core, as before. `crossOriginIsolated` after the
+   reload stays the real answer: `auto` gives cores only to an isolated
+   page (main.mjs), and the page brings that many of the parked cores
+   online (ADR 0074), `app=` and `demo=1` included.
+3. **Nothing starts before the reload.** `isolation.js` exposes
+   `vetroIsolation`, a promise that start.mjs awaits before it loads the
+   app: at once where no worker is needed or the page is isolated; never
+   while coi-serviceworker's reload (or the `controllerchange` reload) is
+   under way; otherwise once it is clear none comes (the worker refused:
+   no service workers in that frame or window; or the page is controlled
+   and still not isolated), at most 20 s. So the first visit fetches no
+   phone, starts no machine and posts no `vetro:ready` before the reload;
+   `vetro:ready` is posted once, by the reloaded page. A `postMessage` from
+   the host before `vetro:ready` is lost, as the embedding guide already
+   said (wait for `vetro:ready`). This also applies to the standalone
+   page's first visit, which used to start a one-core phone and reload
+   under it.
+4. **Not on the standalone page.** Measured (spike, above), DIP changes
+   nothing there: the reload stays, the cores run the same, and COOP/COEP
+   is not tied to one engine. The app embeds no frames and opens no
+   popups, so what DIP would lift costs nothing.
 
 ## Consequences
 
-- The vendored coi-serviceworker gets a Vetro branch (the DIP header for
-  `dip=1` navigations in the prototype; for frame navigations in the
-  default). ADR 0042 said "vendored unmodified": amended.
-- Each isolated embedded phone gets a renderer process of its own (DIP's
-  isolation is by process); the phone already uses several hundred MB, so
-  this is small beside it.
-- A host page cannot reach into the frame synchronously anyway (cross-site):
-  the embed API is `postMessage` and works unchanged (measured).
-- Chrome's Local Network Access (Vetro Connect on 127.0.0.1 from a public
-  site) is not affected by DIP but was not measured here (the test's two
-  sites were both loopback).
+- The vendored coi-serviceworker has a Vetro branch for frame navigations;
+  ADR 0042's "vendored unmodified" is amended.
+- An isolated frame is its own agent cluster: the live demo page (same
+  origin as the app) can no longer read the frame's `window` synchronously;
+  it never did except in tests (pages.mjs now reads the frame through its
+  own target). Its API is `postMessage`, which works unchanged.
+- Each isolated embedded phone gets a renderer process of its own; the
+  phone already uses several hundred MB.
+- Not run by us: Edge (the support claim rests on Microsoft's release
+  notes), and Chrome's Local Network Access from an isolated frame to Vetro
+  Connect on 127.0.0.1 (the platform test's two sites were both loopback).
+  The guides say so.
 - Safari's negative position means DIP may never be cross-browser; Vetro is
-  desktop Chrome/Edge only, so this does not limit it today.
-
-## What remains to make it the default
-
-- Replace the flag with the frame rule (1): `request.destination ===
-  'iframe'` in the worker, `vetroDipSupported()` in `isolation.js`.
-- Compose with `web/auto-cores-main` (auto as default; it never registers
-  the worker for `embed=1`): its `embed=1 → false` becomes `embed=1 &&
-  !vetroDipSupported() → false`; its `autoChoice` then sees an isolated
-  frame and picks cores, but it keeps one core for `app=` (ready-made app
-  snapshots are one-core), and the demo phone has only a one-core
-  ready-made snapshot: most embeds would still get one core.
-- `smp/one-snapshot` (ADR 0074, one 4-core snapshot with cores parked)
-  removes that limit: an embedded demo or app phone restored with its cores
-  parked could unpark them when the frame is isolated. Its diff touches
-  main.mjs and the worker, not isolation.js or the service worker: no
-  conflict with this one.
-- Docs: `docs/user/embedding.md` ("An embedded phone runs one core") and
-  `docs/user/speed-and-cores.md` ("Why more cores need a reload").
+  desktop Chrome/Edge only.

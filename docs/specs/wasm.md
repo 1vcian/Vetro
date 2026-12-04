@@ -94,6 +94,8 @@ incompatible change to the signatures or codes below; the JS loader
   ready when `vetro_jit.compile` returns.
 - 22 (M4): imports `vetro_jit.share` and `vetro_jit.adopt`: the JIT code
   of the cores in parallel is shared between their Workers (ADR 0068).
+- 23 (M4): `vetro_time_cores` and `vetro_snapshot_config_hash_cpus`: one
+  ready-made phone for every core count (ADR 0074).
 
 ### Memory
 
@@ -219,6 +221,8 @@ The round trip with a network disk:
 | Export | Signature | Meaning |
 |---|---|---|
 | `vetro_snapshot_version` | `() -> u32` | snapshot format version (4 today): it goes into cache keys, so a snapshot of another version is not even tried |
+| `vetro_snapshot_config_hash_cpus` | `(vm, cpus: u32) -> u64` | ABI 23 (ADR 0074): the configuration hash this machine would have with `cpus` cores and everything else the same: the key of a visitor's phone saved with another core count |
+| `vetro_time_cores` | `(vm) -> u32` | ABI 23 (ADR 0074): the cores guest time is shared by: in turns the cores that are on (PSCI), all of them with the cores in parallel; the page's automatic speed divides the host's rate by it |
 | `vetro_snapshot_config_hash` | `(vm) -> u64` | ABI 13 (ADR 0031): the machine configuration hash its snapshots carry in their header (RAM, devices, disks, virtio slots); read after the disks are added, for snapshot keys (the prebuilt Android snapshot) |
 | `vetro_snapshot_set_level` | `(vm, level: u32) -> u32` | ABI 13 (ADR 0031): compression of the next saves, 0 = fast (default), 1 = small (`lzh` frames: several times slower to save, about a third smaller, for downloaded snapshots). Restoring accepts both. Returns 1 for an unknown level (nothing changes) |
 | `vetro_snapshot_save` | `(vm) -> usize` | saves the whole machine into an internal buffer and returns its length. Read the console first: output already taken from the UART and not delivered to JS is not included |

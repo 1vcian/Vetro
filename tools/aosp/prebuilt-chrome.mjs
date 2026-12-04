@@ -53,9 +53,15 @@
 //   --site=URL      run against a published Vetro (https://1vcian.me/Vetro/)
 //                   instead of this checkout: the snapshot then fits the
 //                   engine visitors get, with no Rust build
-//   --cpus=N        guest cores (ADR 0042; default 1), in parallel in the page
-//                   (`cpus=N`: cross-origin isolation through the app's
-//                   service worker); the snapshot's key changes with N
+//   --cpus=N        guest cores online in the page (ADR 0042; default 4), in
+//                   parallel (`cpus=N`: cross-origin isolation through the
+//                   app's service worker); the machine always has 4 (ADR 0074)
+//   --park          with --cpus=4: one ready-made phone for every core count
+//                   (ADR 0074): everything as above with the 4 cores
+//                   online, then, right before the save, cores 1-3 parked with
+//                   Linux CPU hotplug (`su 0`, sysfs) and --park-settle=S
+//                   seconds (default 60) on one core; the page brings cores
+//                   online again at run time (`?hotplug=1`)
 //   --hint-only     the JIT hint of the snapshot already published for this
 //                   vetro-wasm and profile (ADR 0064), not a new snapshot: the
 //                   page restores the prebuilt snapshot instead of a cold
@@ -84,7 +90,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
-import { ANDROID_COMPACT, ANDROID_WARMUP, DEFAULT_MANIFEST, openAppCommand } from '../../web/node/android.mjs';
+import { ANDROID_COMPACT, ANDROID_CORES, ANDROID_TUNING, ANDROID_WARMUP, coresOnlineCommand, DEFAULT_MANIFEST, openAppCommand, setupMark, TUNING_PROP } from '../../web/node/android.mjs';
 import { JIT_HINT_ENTRY, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, snapshotApps } from '../../web/node/prebuilt.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -103,7 +109,7 @@ const settleMs = Number(arg('settle', 0)) * 1000;
 const settleLoad = Number(arg('settle-load', 3));
 const warm = flag('warm');
 const compact = !flag('no-compact');
-const cpus = String(Number(arg('cpus', 1)));
+const cpus = String(Number(arg('cpus', ANDROID_CORES)));
 const keepProfile = arg('chrome-profile', null);
 const probe = flag('probe');
 const appArg = arg('app', null);
@@ -124,6 +130,9 @@ if (appOnly && !appId && !apkArg) throw new Error('--app-only needs --app or --a
 if (appOnly && appIds.length > 1) throw new Error('--app-only pins one app: give one --app');
 const site = arg('site', null);
 const hintOnly = flag('hint-only');
+const park = flag('park');
+const parkSettleMs = Number(arg('park-settle', 60)) * 1000;
+if (park && cpus !== String(ANDROID_CORES)) throw new Error(`--park needs --cpus=${ANDROID_CORES}`);
 if (hintOnly && (appId || apkArg)) throw new Error('--hint-only: not with --app or --apk');
 /** Launcher apps that stay with --app-only: settings, the file picker, microG (apps may need them). */
 const APP_ONLY_KEEP = ['com.android.settings', 'com.android.documentsui', 'com.google.android.gms'];
@@ -324,6 +333,23 @@ try {
     Object.assign(measures.app, { openMs: Date.now() - ta, focus });
     log(`app open: ${focus}`);
   }
+  if (park) {
+    // ADR 0074: the snapshot with one core online; apps, pools and caches
+    // were made with four (parking from the boot would size them for one).
+    const tp = Date.now();
+    const online = (await sh(coresOnlineCommand(1))).trim().split('\n').at(-1);
+    if (online !== '0') throw new Error(`cores 1-3 not parked: online ${online}`);
+    await sleep(parkSettleMs);
+    const after = (await sh('cat /sys/devices/system/cpu/online; cat /dev/cpuset/top-app/effective_cpus')).trim().split('\n');
+    if (after[0] !== '0') throw new Error(`a parked core came back: online ${after[0]}`);
+    measures.park = { ms: Date.now() - tp, online: after[0], topApp: after[1] };
+    log(`cores 1-3 parked (online ${after[0]}, top-app ${after[1]}), ${((Date.now() - tp) / 1000).toFixed(0)} s`);
+  }
+  // The guest tuning (ADR 0070, 0075) applied by the page after adb: saved
+  // with its mark, a visitor's first start runs none of it.
+  const tuning = (await sh(`getprop ${TUNING_PROP}`)).trim();
+  if (tuning !== setupMark(ANDROID_TUNING)) throw new Error(`${TUNING_PROP} is "${tuning}", not ${setupMark(ANDROID_TUNING)}: the tuning did not finish`);
+  measures.tuning = tuning;
   const n = await ev('(window.vetroState.snapshots ?? []).length');
   await ev("document.getElementById('save').click()");
   await until('the requested snapshot', `window.vetroState.snapshots.length > ${n}`, 2000);
@@ -360,9 +386,17 @@ try {
     for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
     return btoa(s);
   })()`), 'base64');
-  if (!hint.length || hint.length % JIT_HINT_ENTRY) throw new Error(`the page saved no usable JIT hint (${hint.length} bytes)`);
-  writeFileSync(join(outDir, `${key}.jit`), hint);
-  measures.jitHint = { starts: hint.length / JIT_HINT_ENTRY, bytes: hint.length };
+  if (hint.length % JIT_HINT_ENTRY) throw new Error(`the page saved a damaged JIT hint (${hint.length} bytes)`);
+  if (hint.length) {
+    writeFileSync(join(outDir, `${key}.jit`), hint);
+    measures.jitHint = { starts: hint.length / JIT_HINT_ENTRY, bytes: hint.length };
+  } else if (Number(cpus) > 1) {
+    // With the cores in parallel each core's JIT lives in its own Worker and
+    // the page saves no hint (ADR 0064): the snapshot is published without.
+    log('no JIT hint with the cores in parallel: the snapshot is published without one');
+  } else {
+    throw new Error('the page saved no JIT hint');
+  }
   log(`JIT hint: ${hint.length / JIT_HINT_ENTRY} region starts (${hint.length} bytes)`);
   if (hintOnly) {
     // The published info file as it is (upload-snapshot.sh checks its sha256 against R2's).

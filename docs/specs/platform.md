@@ -202,6 +202,11 @@ RAM does not go through the MMIO bus: the CPU/MMU memory handles it.
   recorded for replay: the bias is set so that the nominal steps, and with
   them CNTPCT and guest time, go on from their value, and from then on `k`
   instructions per core make one. Refused while the cores run in parallel.
+  `cores` is the cores that are on (PSCI), at least one, with the cores in
+  turns (ADR 0074): CPU_ON and CPU_OFF change it with the bias
+  set the same way, so a core parked with CPU hotplug, or not yet started,
+  costs no guest time; with the cores in parallel it is all of them, and
+  each running core adds its steps times `cores / running` (ADR 0042).
 - **virtio-mmio** (version 2, virtio 1.2 §4.2.2): VendorID `0x554D4551`
   like QEMU; registers below 0x100 only 32-bit aligned, write-only
   registers read as 0; transport features VERSION_1

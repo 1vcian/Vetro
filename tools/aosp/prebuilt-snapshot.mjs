@@ -43,7 +43,7 @@
 //                    Without it: ANDROID_MACHINE and ANDROID_PARAMS (the same
 //                    as the default profile).
 //
-//   --cpus=N         guest cores (ADR 0042; default 1): the snapshot key
+//   --cpus=N         guest cores (ADR 0042; default 4, the app's machine, ADR 0074): the snapshot key
 //                    changes with the number (the configuration hash).
 //   --parallel       with --cpus=N and the threads build (--wasm=...threads):
 //                    cores 1..N in worker_threads while booting, back in turns
@@ -99,7 +99,7 @@ const profileArg = arg('profile', null);
 const profile = profileArg === null ? null
   : parseProfile(readFileSync(STARTER_PROFILES.includes(profileArg) ? join(root, 'web/app/profiles', `${profileArg}.json`) : profileArg, 'utf8'));
 // ADR 0042: --cpus=N guest cores (deterministic turns on one thread).
-const machine = { ...(profile ? profileMachine(profile) : ANDROID_MACHINE), cpus: Number(arg('cpus', 1)) };
+const machine = { ...(profile ? profileMachine(profile) : ANDROID_MACHINE), cpus: Number(arg('cpus', ANDROID_MACHINE.cpus)) };
 const params = profile ? profileBootParams(profile) : ANDROID_PARAMS;
 const setup = profile ? profileAdbCommands(profile) : [];
 

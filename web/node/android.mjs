@@ -165,7 +165,29 @@ export const DEFAULT_GPU = 'webgl';
  * contains it. `files`: virtio-vsock for the file manager (on by default in
  * the app).
  */
-export const ANDROID_MACHINE = { ramMiB: 2048, width: 1280, height: 800, pointer: 'multitouch', net: true, files: true };
+/**
+ * One ready-made phone for every core count (ADR 0074): with
+ * `hotplug`, the Android machine always has ANDROID_CORES cores and the
+ * snapshots are made with cores 1.. parked (Linux CPU hotplug); the page
+ * brings online as many as the host runs in parallel, the others stay
+ * parked. LEGACY_CORES: the core counts of phones visitors saved before.
+ */
+export const ANDROID_CORES = 4;
+export const LEGACY_CORES = [1, 2];
+
+/**
+ * Root shell command (adb's shell is uid shell: `su 0`) that leaves cores
+ * 1..online-1 online and parks the others, then prints `online=<list>`.
+ * `before`: commands run first in the same root shell (the clock).
+ */
+export function coresOnlineCommand(online, { cores = ANDROID_CORES, before = '' } = {}) {
+  const n = Math.max(1, Math.min(cores, online | 0));
+  const writes = [];
+  for (let i = 1; i < cores; i++) writes.push(`echo ${i < n ? 1 : 0} > /sys/devices/system/cpu/cpu${i}/online`);
+  return `su 0 sh -c '${before ? `${before}; ` : ''}${writes.join('; ')}; echo online=$(cat /sys/devices/system/cpu/online)'`;
+}
+
+export const ANDROID_MACHINE = { ramMiB: 2048, width: 1280, height: 800, pointer: 'multitouch', net: true, files: true, cpus: ANDROID_CORES };
 
 /**
  * The disk of the AOSP image in the app (the `web/disk.json` map): 1 MiB
@@ -459,9 +481,15 @@ export function adbSetupCommands(graphics = 'light', profileSetup = []) {
   return [ANDROID_WAKE, ANDROID_GRAPHICS[graphics] ?? ANDROID_GRAPHICS.light, ...profileSetup];
 }
 
+/** The WebView's background download jobs turned off by ANDROID_TUNING (ADR 0075). */
+export const WEBVIEW_BACKGROUND = [
+  'org.chromium.android_webview.services.AwVariationsSeedFetcher',
+  'org.chromium.android_webview.nonembedded.AwComponentUpdateService',
+];
+
 /**
  * Guest settings that cut work the emulated CPU does not need to do (ADR
- * 0070), kept apart from the setup above so that changing them does not
+ * 0070, 0075), kept apart from the setup above so that changing them does not
  * change its mark (a changed mark runs the whole setup again after every
  * prebuilt restore, ~33 s, until the prebuilt is made again):
  * - no compaction of cached apps (CachedAppOptimizer): an app that goes to
@@ -472,7 +500,17 @@ export function adbSetupCommands(graphics = 'light', profileSetup = []) {
  *   kernel still swaps under memory pressure, and the freezer still stops
  *   cached apps.
  */
-export const ANDROID_TUNING = ['device_config put activity_manager use_compaction false'];
+export const ANDROID_TUNING = [
+  'device_config put activity_manager use_compaction false',
+  // ADR 0075: the WebView's variations seed and component updater (jobs that
+  // download, unpack and verify field trials and optional components) ran
+  // in the visitor's first minutes online, next to the first pages: their
+  // own TLS handshakes took 12-37 s on one core and a page's 22 s. Pages do
+  // not need them. (A component of a system app: refused to the shell user,
+  // so tuningCommand runs it again as root. A phone without that WebView
+  // counts as done: `pm path` finds no package, and the mark is set.)
+  ...WEBVIEW_BACKGROUND.map((c) => `pm disable com.android.webview/${c} >/dev/null 2>&1 || ! pm path com.android.webview >/dev/null 2>&1`),
+];
 export const TUNING_PROP = 'debug.vetro.tuning';
 
 /**

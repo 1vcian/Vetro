@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 22;
+export const ABI_VERSION = 23;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
 
@@ -652,6 +652,14 @@ export class Machine {
 
   get snapshotConfigHash() {
     return BigInt.asUintN(64, this.#x.vetro_snapshot_config_hash(this.#vm));
+  }
+
+  /**
+   * The configuration hash this machine would have with `cpus` cores (ADR
+   * 0074, ABI 23).
+   */
+  snapshotConfigHashFor(cpus) {
+    return BigInt.asUintN(64, this.#x.vetro_snapshot_config_hash_cpus(this.#vm, cpus));
   }
 
   /**
@@ -1308,6 +1316,15 @@ export class Machine {
    */
   get speed() {
     return this.#x.vetro_speed(this.#vm) >>> 0;
+  }
+
+  /**
+   * The cores guest time is shared by (ADR 0074): in turns the
+   * cores that are on, so a core parked with CPU hotplug does not count
+   * (ABI 23).
+   */
+  get timeCores() {
+    return this.#x.vetro_time_cores(this.#vm) >>> 0;
   }
 
   /**

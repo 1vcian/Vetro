@@ -283,8 +283,11 @@ jobs:
   # 2026-12-03; a branch-only commit may add
   # .github/android-snapshot.args, e.g. "--app-only" or "--apk=URL") cold
   # boots that starter profile in headless Chrome (tools/aosp/prebuilt-chrome.mjs:
-  # settle, warm-up, compaction) and attaches <key>.snap, <key>.json and
-  # <key>.jit (the JIT hint, ADR 0064) to a prerelease `snapshot-<profile>-<key>`. The owner downloads them and
+  # settle, warm-up, compaction; the 4-core machine with cores 1-3 parked
+  # before the save, ADR 0074) and attaches <key>.snap, <key>.json and
+  # <key>.jit (the JIT hint, ADR 0064) to a draft release
+  # `snapshot-<profile>-<key>` (not public: the phones' public home is the
+  # image release, ADR 0073). The owner downloads them and
   # publishes them on R2 with tools/aosp/upload-snapshot.sh (no R2 credentials
   # in CI). Delete the branch afterwards.
   android-snapshot:
@@ -301,6 +304,8 @@ jobs:
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      # The threads build: the phone boots with its 4 cores in parallel (ADR 0042, 0074).
+      - run: tools/wasm-threads.sh
       - name: Cold boot in Chrome and the snapshot
         run: |
           set -o pipefail
@@ -309,8 +314,8 @@ jobs:
           app=""; [ "$name" != "$profile" ] && app="--app=${name#*--}"
           # A branch-only commit can add options (--apk=URL --app-only --site=URL).
           extra=""; [ -f .github/android-snapshot.args ] && extra=$(cat .github/android-snapshot.args)
-          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" $app $extra --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
-      - name: Prerelease with the snapshot
+          node --max-old-space-size=8192 tools/aosp/prebuilt-chrome.mjs --profile="$profile" --cpus=4 --park $app $extra --settle=1800 --warm --minutes=320 2>&1 | tee snapshot.log
+      - name: Draft release with the snapshot
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -319,7 +324,7 @@ jobs:
           key=$(basename "$info" .json)
           # A shared snapshot's apps are comma-separated: not in a tag.
           tag=$(printf '%s' "$name" | tr ',' '_')
-          gh release create "snapshot-$tag-$key-$GITHUB_RUN_ID" --prerelease --target "$GITHUB_SHA" \
+          gh release create "snapshot-$tag-$key-$GITHUB_RUN_ID" --draft --target "$GITHUB_SHA" \
             --title "Prebuilt snapshot: $name ($key)" \
             --notes "Made by the android-snapshot job for upload to R2 (tools/aosp/upload-snapshot.sh). Not a Vetro release." \
             "$info" "${info%.json}.snap" $(ls "${info%.json}.jit" 2>/dev/null)

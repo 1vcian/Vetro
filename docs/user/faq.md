@@ -31,7 +31,9 @@ by Vetro Connect on your computer with QEMU. See
 ## Why is it slower than my phone?
 
 Every instruction of the emulated processor is translated and executed by
-your browser, in WebAssembly, on one core by default. Vetro favours doing
+your browser, in WebAssembly, on as many of the phone's four cores as your
+computer can run in parallel (half its threads, at most four; one in an
+embedded phone). Vetro favours doing
 exactly what a real processor does over speed. Ready-made phones avoid the
 slowest part (the boot), and the JIT keeps the rest usable. See
 [Speed and cores](speed-and-cores.md) for the measured times, and
@@ -39,8 +41,11 @@ slowest part (the boot), and the JIT keeps the rest usable. See
 
 ## Can the phone use more cores?
 
-Yes: `?cpus=2` or `?cpus=4` in the address (or `?cpus=auto`, which picks
-by your computer's threads). The page reloads once to allow it. See
+Yes, by itself: the phone has four cores, and the page runs half your
+computer's threads' worth of them (two from 4 threads, four from 8),
+switching them on a few seconds after the phone appears. The first visit
+reloads the page once to allow it. `?cpus=1`, `2` or `4` in the address
+chooses; an embedded phone runs one. See
 [One core or more](speed-and-cores.md#one-core-or-more).
 
 ## Why do apps say they are offline?

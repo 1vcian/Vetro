@@ -28,8 +28,8 @@ Everything else, in your browser's private storage for the site (OPFS),
 which other sites cannot read:
 
 - the saved phones: their memory, their disk changes, the apps you
-  installed and their data. There is one for each device profile, each
-  number of cores and each ready-made phone you started from (the plain
+  installed and their data. There is one for each device profile and each
+  ready-made phone you started from, whatever the number of cores (the plain
   phone, the demo phone, a catalog app's phone), about 1 GB each;
 - the pieces of the disk already downloaded;
 - your recordings.

@@ -169,3 +169,12 @@ box (`&cold=1`) for advanced users.
 - Every change of snapshot format or machine configuration needs a new
   prebuilt snapshot (about an hour on the Mac, then the upload), or the site
   cold boots Android and the nightly job is red.
+
+## Amendment (2026-12-04): one ready-made phone for every core count (ADR 0074)
+
+The machine in the key is the 4-core Android machine for every visitor
+(`ANDROID_MACHINE.cpus`), so each profile has one ready-made phone, made
+with cores 1–3 parked just before the save (`prebuilt-chrome.mjs --cpus=4
+--park`); the page brings online as many as it runs in parallel. A phone a
+visitor saved with 1 or 2 cores before is still found (its key with that
+core count, in OPFS only) and restored with them.

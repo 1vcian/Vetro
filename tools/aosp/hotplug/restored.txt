@@ -1,0 +1,6 @@
+# After a restore of a phone saved with cores parked (ADR 0074).
+cat /sys/devices/system/cpu/online; nproc; getconf _NPROCESSORS_CONF
+for g in /dev/cpuset /dev/cpuset/top-app; do echo "$g cpus=$(cat $g/cpus) effective=$(cat $g/effective_cpus)"; done
+dmesg | grep -E 'psci|Booted secondary' | tail -4
+su 0 sh -c 'for c in 1 2 3; do echo 1 > /sys/devices/system/cpu/cpu$c/online; done' 2>&1; cat /sys/devices/system/cpu/online
+sleep 20; cat /proc/stat | grep ^cpu

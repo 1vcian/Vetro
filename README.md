@@ -59,7 +59,7 @@ does the emulation.
 |---|---|---|---|
 | Who computes | The visitor's processor, in WebAssembly with a JIT | Your computer, in QEMU | The visitor's processor, as in the tab |
 | What you need | Desktop Chrome or Edge, 8 GB of memory | [Vetro Connect](docs/user/internet.md) 0.1.1-rc.4 or later and QEMU | One `<iframe>` on your page |
-| Cores | 1 by default; 2 or 4 with `?cpus=` | Half the computer's cores, 2 to 4 | 1 |
+| Cores | The same four-core phone for everyone; half the computer's threads run (at most 4), 1 where the page is not isolated | Half the computer's cores, 2 to 4 | As in the tab in Chrome and Edge 137+ (the frame isolates itself); 1 in older browsers |
 | Speed | Slower than a real phone ([measured](#speed-and-cores)) | ARM64 hosts run the guest on the processor itself (KVM, HVF or WHPX; a Raspberry Pi 4 included); x64 hosts emulate it with QEMU's TCG, slower. Not measured through Connect yet | As in the tab |
 | Choose it to | Try the phone or an app, nothing installed | Run the phone with an ARM64 machine's hardware virtualization | Show an app to your site's visitors |
 
@@ -79,16 +79,19 @@ minutes on the machines measured below, so the first visit does not boot: it dow
 screen (about 0.7 GB, once, every piece checked with SHA-256), and
 restores it. Later visits resume the phone saved in the browser.
 
-The phone gets **one core** by default. `?cpus=2` or `?cpus=4` gives it
-more, each core in its own Web Worker, in parallel, sharing the code the
-JIT compiles; `?cpus=auto` picks 4 cores with 8 threads or more, 2 with 4
-to 7, otherwise 1. Cores in parallel share memory between threads, which
-browsers allow only on a cross-origin isolated page: the page installs a
-small service worker that makes it so and reloads once. Ready-made phones
-exist with 1 core for the `light`, `phone-light` and `default` profiles
-and the demo phone, with 2 cores for `light` and `phone-light`, and with 4
-for `light`; any other combination boots from scratch the first time. The JIT translates the phone's hot code into
-WebAssembly modules, and a small hint file published with each one-core
+Everyone gets the same phone, with **four cores**: the page runs as many
+as the computer can in parallel (`auto`, the default: 4 with 8 threads or
+more, 2 with 4 to 7, otherwise 1; `?cpus=1|2|4` chooses), each in its own
+Web Worker, sharing the code the JIT compiles, and leaves the others
+parked inside the phone's system. The ready-made phones are made with
+three cores parked; the page switches the extra ones on a few seconds
+after the phone appears. Cores in parallel share memory between threads,
+which browsers allow only on a cross-origin isolated page: the page
+installs a small service worker that makes it so and reloads once; an
+embedded phone's frame isolates itself the same way (Chrome and Edge 137
+and later; one core in older browsers). The same saved phone comes
+back whatever the number of cores. The JIT translates the phone's hot code
+into WebAssembly modules, and a small hint file published with each
 ready-made phone tells it what to compile first.
 
 Measured (wall time; method and runs in the linked records):
@@ -98,6 +101,7 @@ Measured (wall time; method and runs in the linked records):
 | Cold boot to the home screen | 907, 937 s | 615, 584 s | — | GitHub hosted runners (4 threads), headless Chrome, 2026-12-03 ([ADR 0069](docs/adr/0069-webgl-gpu-with-parallel-cores.md)) |
 | Cold boot to the home screen | 1709, 1679 s | 1097, 1003, 993 s | 800, 816 s | Build VM (8 threads, no GPU), Chrome 154, 2026-12-03 ([ADR 0042](docs/adr/0042-multi-core-guest.md)) |
 | Five actions from a ready-made phone (app drawer, Settings, Home, an app opened, Home) | 76-118 s | 46-49 s | 36-42 s | Build VM, Chrome 154, 2026-12-03 ([ADR 0042](docs/adr/0042-multi-core-guest.md)) |
+| The same path, the four-core phone with the other cores parked (another run set: Settings opened by intent) | 93.9, 92.5 s | 73.5, 67.3 s | 54.1, 53.3 s | Build VM, Chrome 154, 2026-12-03 ([ADR 0074](docs/adr/0074-one-snapshot-cores-parked-with-hotplug.md)) |
 | Restore of the phone saved in the browser | 7.1-7.3 s | | | Build VM, Chrome, 2026-12-02 ([ADR 0066](docs/adr/0066-image-native-code-armv8.0.md)) |
 | A catalog app installed, then opened | 9.7-11.9 s, then 6.3-8.5 s | | | Hosted runners, Chrome, 2026-12-03 ([ADR 0067](docs/adr/0067-install-without-dex2oat.md)) |
 

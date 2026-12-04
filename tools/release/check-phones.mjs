@@ -7,6 +7,15 @@
 // and the graphics must report no GL error but the one known open item (one
 // unnamed `INVALID_OPERATION` batch per session, ADR 0072, docs/progress/M10.md),
 // which is recorded. On the demo phone both apps must be installed and running.
+// A phone made with cores parked (ADR 0074: `parked` in phones.json) is
+// checked four times: with 4, 2 and 1 cores asked for (`cpus=`), and as an
+// embedded phone (`embed=1`, served without cross-origin isolation, as in a
+// frame of an ordinary site): each time the page must bring exactly that
+// many cores online (1 in the embed), with 4 configured.
+// Every phone must also carry the guest tuning already applied (ADR 0070,
+// 0075): right after the restore `debug.vetro.tuning` is the digest of this
+// app's list, so no tuning command runs at a visitor's first start, and the
+// WebView's background download services are disabled.
 //
 //   node tools/release/check-phones.mjs --assets DIR/assets --mirror MIRROR \
 //        [--out results.json] [--only NAME,...] [--port N] [--minutes N] [--shots DIR] [--commit SHA]
@@ -30,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { phoneUrl } from './lib.mjs';
+import { ANDROID_TUNING, setupMark, TUNING_PROP, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2);
@@ -72,6 +82,10 @@ const mounts = appMounts();
 if (mirror) mounts.unshift(['/mirror/', resolve(mirror)]);
 const srv = await serve({ mounts, port: Number(opt('port', 0)) });
 const manifest = manifestArg ?? `${srv.url}/mirror/aosp/${index.image.version}/manifest.json`;
+// The embedded phone's server: no cross-origin isolation (a frame of an
+// ordinary site never has it), so its manifest is its own (same origin).
+const plain = await serve({ mounts, port: 0, isolation: false });
+const plainManifest = manifestArg ?? `${plain.url}/mirror/aosp/${index.image.version}/manifest.json`;
 for (const w of ['vetro_wasm.wasm', 'vetro_wasm_threads.wasm']) {
   if (!existsSync(join(root, 'target/wasm32-unknown-unknown/release', w))) throw new Error(`target/wasm32-unknown-unknown/release/${w} missing`);
 }
@@ -93,9 +107,22 @@ const COLORS = `(() => {
   return seen.size;
 })()`;
 
-async function checkPhone(phone, version) {
-  const url = phoneUrl(phone, { app: `${srv.url}/app/`, extra: { manifest } });
-  const r = { name: phone.name, key: phone.key, sha256: phone.sha256, url: url.replace(srv.url, ''), pass: false, why: null };
+/** The guest's online list for `n` cores (`/sys/devices/system/cpu/online`). */
+const onlineList = (n) => (n === 1 ? '0' : `0-${n - 1}`);
+
+/**
+ * `run`: null for a phone made with every core on; for a parked one (ADR
+ * 0074), { cpus } or { embed: true }.
+ */
+async function checkPhone(phone, version, run = null) {
+  const s = run?.embed ? plain : srv;
+  const extra = { manifest: run?.embed ? plainManifest : manifest };
+  if (run?.cpus) extra.cpus = String(run.cpus);
+  if (run?.embed) extra.embed = '1';
+  const url = phoneUrl(phone, { app: `${s.url}/app/`, extra });
+  const online = run ? (run.embed ? 1 : run.cpus) : phone.cores;
+  const label = run ? (run.embed ? 'embed' : `${run.cpus} online`) : null;
+  const r = { name: phone.name, run: label, key: phone.key, sha256: phone.sha256, url: url.replace(s.url, ''), pass: false, why: null };
   const profileDir = mkdtempSync(join(tmpdir(), 'vetro-check-phone-'));
   const { proc, cdp } = await launch(chrome, profileDir, { webgl: true });
   version.chrome ??= (await cdp.send('Browser.getVersion')).product;
@@ -121,13 +148,29 @@ async function checkPhone(phone, version) {
     if (key !== phone.key) throw new Error(`the page's key is ${key}, the phone's ${phone.key}`);
     await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'");
     r.readySecs = (Date.now() - t0) / 1000;
+    // First, before the page's own tuning (which ends with setprop) could
+    // have finished: the mark the phone was saved with.
+    r.tuning = (await sh(`getprop ${TUNING_PROP}`)).trim();
+    if (r.tuning !== setupMark(ANDROID_TUNING)) throw new Error(`${TUNING_PROP} is "${r.tuning}", this app's tuning is ${setupMark(ANDROID_TUNING)}: a visitor's first start would run it`);
+    const pkg = await sh('dumpsys package com.android.webview');
+    r.webviewDisabled = WEBVIEW_BACKGROUND.filter((c) => new RegExp(`disabledComponents:[\\s\\S]*${c.replaceAll('.', '\\.')}`).test(pkg));
+    if (r.webviewDisabled.length !== WEBVIEW_BACKGROUND.length) throw new Error(`WebView services disabled: ${r.webviewDisabled.join(', ') || 'none'}`);
     log(`${phone.name}: restored in ${r.restoreSecs.toFixed(0)} s, adb after ${r.readySecs.toFixed(0)} s`);
     const gpu = await ev('window.vetroState.gpu?.mode ?? null');
     if (gpu !== 'webgl') throw new Error(`graphics ${gpu}, not webgl`);
+    if (run) {
+      // ADR 0074: the page's own step after adb, then the guest's view.
+      const step = await until('the cores set online', 'window.vetroState.stats?.coresOnline ?? null');
+      r.coresOnline = step;
+      if (step.online !== onlineList(online)) throw new Error(`the page left ${step.online} online, expected ${onlineList(online)}`);
+      const conf = Number((await sh('getconf _NPROCESSORS_CONF')).trim());
+      if (conf !== phone.cores) throw new Error(`${conf} cores configured, the phone has ${phone.cores}`);
+    }
     r.cores = Number((await sh('nproc')).trim());
-    if (r.cores !== phone.cores) throw new Error(`the guest has ${r.cores} cores, the phone ${phone.cores}`);
+    if (r.cores !== online) throw new Error(`the guest has ${r.cores} cores online, expected ${online}`);
     r.parallel = await ev('window.vetroState.stats?.parallelCores ?? null');
-    if (phone.cores > 1 && r.parallel !== phone.cores) throw new Error(`${r.parallel} cores in parallel, expected ${phone.cores}`);
+    if (online > 1 && r.parallel !== phone.cores) throw new Error(`${r.parallel} cores in parallel, expected ${phone.cores}`);
+    if (online === 1 && run && r.parallel !== 1) throw new Error(`${r.parallel} cores in parallel with one online`);
     const size = (await sh('wm size')).trim();
     if (!size.includes(`${phone.width}x${phone.height}`)) throw new Error(`screen ${size}, expected ${phone.width}x${phone.height}`);
     if (phone.variant === 'demo') {
@@ -161,17 +204,17 @@ async function checkPhone(phone, version) {
     r.glKnown = kinds.filter((k) => !unknown.includes(k)).map((k) => `${k.key} x${k.count}`);
     if (shots) {
       const png = await ev("document.getElementById('screen').toDataURL('image/png')");
-      writeFileSync(join(shots, `${phone.name}-settings.png`), Buffer.from(png.split(',')[1], 'base64'));
+      writeFileSync(join(shots, `${phone.name}${label ? `-${label.replace(/\W+/g, '-')}` : ''}-settings.png`), Buffer.from(png.split(',')[1], 'base64'));
     }
     await sh('input keyevent KEYCODE_HOME');
     if (r.frames < 1) throw new Error('no frame drawn after Settings was opened');
     if (r.colors < 4) throw new Error(`the screen has ${r.colors} colours`);
     if (r.glErrors) throw new Error(`GL errors: ${r.glKinds.join('; ')}`);
     r.pass = true;
-    log(`${phone.name}: PASS (Settings in ${r.settingsSecs.toFixed(1)} s, ${r.frames} frames, ${r.colors} colours, no GL error${r.glKnown.length ? `; known: ${r.glKnown.join(', ')}` : ''})`);
+    log(`${phone.name}${label ? ` (${label})` : ''}: PASS (Settings in ${r.settingsSecs.toFixed(1)} s, ${r.frames} frames, ${r.colors} colours, no GL error${r.glKnown.length ? `; known: ${r.glKnown.join(', ')}` : ''})`);
   } catch (err) {
     r.why = err.message;
-    log(`${phone.name}: FAIL: ${err.message}`);
+    log(`${phone.name}${label ? ` (${label})` : ''}: FAIL: ${err.message}`);
   } finally {
     r.wallSecs = (Date.now() - t0) / 1000;
     await closeChrome(proc, cdp, profileDir);
@@ -184,12 +227,14 @@ const version = {};
 try {
   for (const phone of index.phones) {
     if (only && !only.includes(phone.name) && !only.includes(phone.id)) continue;
-    result.phones.push(await checkPhone(phone, version));
+    const runs = phone.parked ? [{ cpus: 4 }, { cpus: 2 }, { cpus: 1 }, { embed: true }] : [null];
+    for (const run of runs) result.phones.push(await checkPhone(phone, version, run));
     result.chrome = version.chrome?.replace(/^HeadlessChrome\//, '') ?? null;
     writeFileSync(outFile, `${JSON.stringify(result, null, 1)}\n`);
   }
 } finally {
   await srv.close();
+  await plain.close();
 }
 const failed = result.phones.filter((r) => !r.pass);
 log(`${result.phones.length - failed.length}/${result.phones.length} phones pass; ${outFile}`);

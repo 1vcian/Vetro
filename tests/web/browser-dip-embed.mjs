@@ -1,21 +1,20 @@
 #!/usr/bin/env node
-// An embedded phone with two cores in parallel (ADR 0076, proposed): the app
+// An embedded phone with its cores in parallel by default (ADR 0076): the app
 // in a cross-site frame (`localhost`) on a host page (`127.0.0.1`) that sends
 // no isolation headers, the app's server without COOP/COEP (as GitHub Pages).
 //
-//   1. `?os=linux&embed=1&cpus=2` (today): the frame is never isolated (the
-//      worker's COOP/COEP cannot isolate a frame in a page that is not), so
-//      the phone starts with one core and says so.
-//   2. The same with `&dip=1`: the service worker adds
-//      Document-Isolation-Policy to the frame's navigation, the frame reloads
-//      once and is cross-origin isolated, the M3 kernel boots with core 1 in
-//      a Worker of its own, the guest sees two processors and the cores run
-//      in parallel. Two busy shells are timed in both cases (one core in 1,
-//      two in 2).
-//   3. For comparison, the standalone page with two cores and one, isolated
-//      by COOP/COEP from the server, and with `dip=1` on the server without
-//      headers (DIP instead of COOP/COEP at the top level). (The embed API's `vetro:ready` is Android's: the Android
-//      run checks it, tools/aosp/dip-embed.mjs.)
+//   1. `?os=linux&embed=1` (the default `cpus=auto`): the app's service worker
+//      adds Document-Isolation-Policy to the frame's navigation, the frame
+//      reloads once before the app starts (main.mjs loaded once, by the
+//      reloaded page: nothing heavy fetched, no machine started before), it is cross-origin isolated, auto picks
+//      the cores the standalone page would (navigator.hardwareConcurrency),
+//      the M3 kernel boots with them in Workers of their own, the guest sees
+//      them and they run in parallel.
+//   2. The same with `&dip=0`: no worker, no reload, not isolated, one core,
+//      as before ADR 0076.
+//   3. For comparison, the standalone page isolated by COOP/COEP from the
+//      server with the same core count: two busy shells take as long as in
+//      the embedded phone (DIP's cores run as COOP/COEP's do).
 //
 // Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
@@ -26,9 +25,14 @@
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import os from 'node:os';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openFramed, openPage, serveHost } from './chrome.mjs';
+
+// The app's module loaded by the frame (the server sees each load): once,
+// after the isolation reload; twice if the page started before it.
+let appLoads = 0;
 
 const BUSY = '(i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done) & (i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done) & wait';
 
@@ -62,16 +66,18 @@ async function phoneRun(cdp, hostUrl, url, cores) {
   await frame.waitFor('the app in the frame', async () => (await frame.eval("!!document.getElementById('console') && !!window.vetroState").catch(() => false)) || null, 60_000);
   let at = await frame.until('# ');
   const prompt = (Date.now() - t0) / 1000;
-  const state = await frame.eval('({ coi: crossOriginIsolated, ctrl: !!navigator.serviceWorker?.controller, status: document.getElementById("status").textContent })');
+  const state = await frame.eval(`({ coi: crossOriginIsolated, ctrl: !!navigator.serviceWorker?.controller, nav: performance.getEntriesByType('navigation')[0]?.type,
+    threads: navigator.hardwareConcurrency, status: document.getElementById('status').textContent })`);
   await type(host, frame, 'echo VETRO-NPROC-$(nproc)');
-  at = await frame.until(`VETRO-NPROC-${cores}`, at);
+  // The M3 kernel is built for two processors at most (CONFIG_NR_CPUS=2).
+  at = await frame.until(`VETRO-NPROC-${Math.min(cores, 2)}`, at);
   // After the snapshot at the prompt (saved in the background), warm the
   // shell once, then time the two busy loops three times; the median.
   // (The needles are computed by the shell: the echoed command line must not match.)
   await frame.waitFor('snapshot at the prompt', async () => (await frame.state())?.snapshots?.[0], 120_000);
   // The snapshot is saved with the cores in turns; then they go parallel again.
-  if (cores === 2) {
-    await frame.waitFor('cores in parallel', async () => (await frame.state())?.stats?.parallelCores === 2 || null, 120_000)
+  if (cores > 1) {
+    await frame.waitFor('cores in parallel', async () => (await frame.state())?.stats?.parallelCores === cores || null, 120_000)
       .catch(async (e) => {
         throw new Fail(`${e.message}: status "${await frame.eval("document.getElementById('status').textContent")}"`);
       });
@@ -101,11 +107,11 @@ run(async () => {
   }
   check(existsSync(join(root, 'target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm')), 'the threads build is missing: tools/wasm-threads.sh');
   check(existsSync(join(root, 'target/guest-kernel/Image')), 'the guest kernel is missing: target/guest-kernel');
-  const app = await serve({ mounts: appMounts(), isolation: false });
+  const app = await serve({ mounts: appMounts(), isolation: false, onRequest: (r) => { if (r.path === '/app/main.mjs' && r.method === 'GET') appLoads++; } });
   const appPort = new URL(app.url).port;
   const hostSrv = await serveHost();
   const hostUrl = hostSrv.url;
-  const q = new URLSearchParams({ os: 'linux', embed: '1', cpus: '2', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
+  const q = new URLSearchParams({ os: 'linux', embed: '1', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
   const frameUrl = (extra) => `http://localhost:${appPort}/app/?${q}${extra}`;
   // Each case in a fresh profile: nothing saved by the other one.
   const fresh = async (fn) => {
@@ -118,39 +124,36 @@ run(async () => {
       await closeChrome(proc, cdp, profile);
     }
   };
+  // auto's rule (main.mjs autoCpus): half the threads, even, at most 4.
+  const threads = os.availableParallelism();
+  const auto = Math.max(1, Math.min(4, Math.floor(threads / 4) * 2));
+  check(auto > 1, `${threads} threads: auto picks one core here, the test needs at least 4`);
   try {
-    const one = await fresh((cdp) => phoneRun(cdp, hostUrl, frameUrl(''), 1));
-    const product = one.product;
-    console.log(`${product}, embedded, cpus=2 without dip: isolated ${one.coi}, ${one.parallel || 1} core, prompt in ${one.prompt.toFixed(1)} s, two busy shells ${one.busy.toFixed(1)} s`);
-    check(!one.coi, 'without dip=1 the frame is isolated: the control is wrong');
+    appLoads = 0;
+    const emb = await fresh((cdp) => phoneRun(cdp, hostUrl, frameUrl(''), auto));
+    const product = emb.product;
+    console.log(`${product}, embedded, default: isolated ${emb.coi}, controlled ${emb.ctrl}, navigation "${emb.nav}", ${emb.parallel} cores in parallel (auto, ${emb.threads} threads), app loaded ${appLoads}x, prompt in ${emb.prompt.toFixed(1)} s, two busy shells ${emb.busy.toFixed(1)} s`);
+    check(emb.coi && emb.ctrl, 'the embedded phone is not cross-origin isolated by the service worker');
+    check(emb.nav === 'reload', `the embedded phone was not reloaded once (navigation "${emb.nav}")`);
+    check(appLoads === 1, `the app was loaded ${appLoads} times: it started before the isolation reload`);
+    check(emb.parallel === auto, `${emb.parallel} cores in parallel, auto picks ${auto}`);
 
-    const two = await fresh((cdp) => phoneRun(cdp, hostUrl, frameUrl('&dip=1'), 2));
-    console.log(`${product}, embedded, cpus=2 with dip=1: isolated ${two.coi}, controlled ${two.ctrl}, ${two.parallel} cores in parallel, prompt in ${two.prompt.toFixed(1)} s, two busy shells ${two.busy.toFixed(1)} s`);
-    check(two.coi && two.ctrl, 'with dip=1 the frame is not cross-origin isolated by the service worker');
-    check(two.parallel === 2, 'with dip=1 the cores are not in parallel');
-    // For comparison: the standalone page isolated by COOP/COEP from the
-    // server, the same machine with two cores, then with one. The embedded
-    // phone with DIP must run its two cores as the standalone one does.
+    appLoads = 0;
+    const off = await fresh((cdp) => phoneRun(cdp, hostUrl, frameUrl('&dip=0'), 1));
+    console.log(`${product}, embedded, dip=0: isolated ${off.coi}, controlled ${off.ctrl}, navigation "${off.nav}", ${off.parallel || 1} core, app loaded ${appLoads}x, two busy shells ${off.busy.toFixed(1)} s`);
+    check(!off.coi && !off.ctrl && off.nav === 'navigate', 'dip=0: a worker, a reload or isolation');
+
     const iso = await serve({ mounts: appMounts() });
-    const standalone = {};
+    let top;
     try {
-      for (const cpus of ['2', '1']) {
-        const top = new URLSearchParams({ os: 'linux', cpus, cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
-        const r = await fresh((cdp) => phoneRun(cdp, null, `${iso.url}/app/?${top}`, Number(cpus)));
-        standalone[cpus] = r.busy;
-        console.log(`${product}, standalone with COOP/COEP, cpus=${cpus}: ${r.parallel || 1} core(s), two busy shells ${r.busy.toFixed(1)} s`);
-      }
+      const tq = new URLSearchParams({ os: 'linux', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
+      top = await fresh((cdp) => phoneRun(cdp, null, `${iso.url}/app/?${tq}`, auto));
     } finally {
       await iso.close();
     }
-    // The standalone page on a server without headers (GitHub Pages) with
-    // dip=1: isolated by DIP instead of COOP/COEP, same single reload.
-    const topDip = new URLSearchParams({ os: 'linux', cpus: '2', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1', dip: '1' });
-    const td = await fresh((cdp) => phoneRun(cdp, null, `${app.url}/app/?${topDip}`, 2));
-    console.log(`${product}, standalone without server headers, cpus=2 with dip=1: isolated ${td.coi}, controlled ${td.ctrl}, ${td.parallel} cores in parallel, two busy shells ${td.busy.toFixed(1)} s`);
-    check(td.coi && td.ctrl && td.parallel === 2, 'standalone with dip=1: not isolated or not in parallel');
-    check(two.busy < 1.5 * standalone['2'], `two busy shells: embedded with DIP ${two.busy} s, standalone with COOP/COEP ${standalone['2']} s`);
-    console.log(`embedded phone: two cores in parallel with Document-Isolation-Policy from the service worker, two busy shells in ${two.busy.toFixed(1)} s (standalone with COOP/COEP: ${standalone['2'].toFixed(1)} s)`);
+    console.log(`${product}, standalone with COOP/COEP, default: ${top.parallel} cores in parallel, two busy shells ${top.busy.toFixed(1)} s`);
+    check(emb.busy < 1.5 * top.busy, `two busy shells: embedded ${emb.busy} s, standalone ${top.busy} s`);
+    console.log(`embedded phone: ${auto} cores in parallel by default (Document-Isolation-Policy from the service worker, one reload before the start), one with dip=0`);
   } finally {
     await app.close();
     await hostSrv.close();

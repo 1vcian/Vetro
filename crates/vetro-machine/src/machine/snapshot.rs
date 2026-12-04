@@ -25,10 +25,10 @@ use vetro_snapshot::{Error, Reader, Snapshot, Writer};
 use super::{Devices, Machine, MachineConfig, Pointer};
 
 /// The configuration content that the hash identifies.
-fn config_bytes(m: &Machine) -> Vec<u8> {
+fn config_bytes(m: &Machine, cpus: u32) -> Vec<u8> {
     let mut w = Writer::new();
     w.str("vetro-machine");
-    let MachineConfig { ram_size, now_secs, seed, cpus } = m.cfg;
+    let MachineConfig { ram_size, now_secs, seed, cpus: _ } = m.cfg;
     w.u64(ram_size);
     w.u64(now_secs);
     w.u64(seed);
@@ -117,7 +117,15 @@ impl Machine {
     /// occupancy. A snapshot applies only to a machine with the same
     /// hash.
     pub fn config_hash(&self) -> u64 {
-        vetro_snapshot::hash64(&config_bytes(self))
+        vetro_snapshot::hash64(&config_bytes(self, self.cfg.cpus))
+    }
+
+    /// The configuration hash this machine would have with `cpus` cores and
+    /// everything else the same (ADR 0074): how the page finds a
+    /// visitor's phone saved with another core count before the Android
+    /// machine got a fixed one.
+    pub fn config_hash_for_cpus(&self, cpus: u32) -> u64 {
+        vetro_snapshot::hash64(&config_bytes(self, cpus.max(1)))
     }
 
     /// Saves the complete machine state (see the module). Changes
@@ -262,6 +270,12 @@ impl Machine {
                 w.u64(self.bias as u64);
             });
         }
+        // The cores guest time is shared by (ADR 0074): only when
+        // some are off (CPU hotplug), so every other snapshot is the file it
+        // always was, and snapshots made before read as all cores.
+        if self.tcores != self.ncpu {
+            w.section(b"TCOR", |w| w.u64(self.tcores));
+        }
         w.section(b"CPU ", |w| w.put(&self.cpu));
         if let Some(s) = &self.smp {
             w.section(b"SMP ", |w| s.save(w));
@@ -302,6 +316,9 @@ impl Machine {
 
     /// The sections before the RAM.
     fn load_head(&mut self, r: &mut Reader<'_>) -> Result<(), Error> {
+        // Another state: the hot starts kept for the previous one are not its own.
+        self.hot_carry.clear();
+        self.hot_seed.clear();
         let mut s = r.section(b"MACH")?;
         self.steps = s.u64()?;
         self.timer_deadline = s.opt_u64()?;
@@ -325,6 +342,16 @@ impl Machine {
             }
             self.speed = speed;
             self.bias = s.u64()? as i64;
+            s.finish()?;
+        }
+        self.tcores = self.ncpu;
+        if r.peek_tag() == Some(*b"TCOR") {
+            let mut s = r.section(b"TCOR")?;
+            let k = s.u64()?;
+            if k == 0 || k > self.ncpu {
+                return Err(vetro_snapshot::Error::invalid(format!("guest time shared by {k} cores")));
+            }
+            self.tcores = k;
             s.finish()?;
         }
         let mut s = r.section(b"CPU ")?;

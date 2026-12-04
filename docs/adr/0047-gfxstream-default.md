@@ -103,3 +103,7 @@ after it was missing for f08b79e) and `phone-light` (`fa689ac7…`), plus the
 shared demo snapshot of the catalog apps under `apps/demo/` (ADR 0052), each
 with its JIT hint (ADR 0064); all made by the android-snapshot job on hosted
 runners.
+
+Multi-core snapshots (ADR 0042, amended 2026-12-03; no JIT hint with the cores
+in parallel): `light` for 2 cores (`06e3996b…`) and 4 cores (`562c41b8…`), made
+on the build VM; `phone-light` for 2 cores from the android-snapshot job.

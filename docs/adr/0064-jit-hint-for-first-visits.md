@@ -117,3 +117,13 @@ default: a first visit asks R2 for nothing new. Turning it on is
   upload per published snapshot (~290 KB each, owner's go-ahead).
 - A hint from the maker's longer session (the full live path after the
   warm-up) instead of the warm-up alone.
+
+## Amendment (2026-12-04): the hint with several cores (ADR 0074)
+
+With the cores in parallel the page saved no hint (0 bytes): leaving
+parallel mode to save changed core 0's JIT's mode, which forgot every
+block, and a hint seeded at the restore was likewise forgotten when the
+cores went parallel. Core 0's hot starts are now kept across the switch and
+seeded again after it: measured, a 135–149 KB hint saved with the cores in
+parallel and all of it seeded at the next restore. The ready-made phones
+are made with cores 1–3 parked, so their hint is core 0's whole session.

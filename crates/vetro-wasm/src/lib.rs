@@ -102,7 +102,9 @@ use display::WebDisplay;
 /// ADR 0038 and 0063).
 /// 22: imports `vetro_jit.share` and `vetro_jit.adopt` (JIT code shared by
 /// the cores in parallel, ADR 0068).
-pub const ABI_VERSION: u32 = 22;
+/// 23: `vetro_time_cores` and `vetro_snapshot_config_hash_cpus` (one
+/// ready-made phone for every core count, ADR 0074).
+pub const ABI_VERSION: u32 = 23;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -966,6 +968,15 @@ pub unsafe extern "C" fn vetro_speed(vm: *const Vm) -> u32 {
     unsafe { &*vm }.m.speed()
 }
 
+/// The cores guest time is shared by (ADR 0074): in turns the
+/// cores that are on (PSCI), all of them with the cores in parallel. The
+/// page's automatic speed divides the host's rate by it (ABI 23).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_time_cores(vm: *const Vm) -> u32 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    unsafe { &*vm }.m.time_cores()
+}
+
 /// Changes the guest CPU speed from this instruction on (ABI 19, ADR 0051):
 /// the guest's clock goes on from its value and then needs `speed` times the
 /// instructions per tick. A host input, recorded for replay. 0 if done, 1 if
@@ -1548,6 +1559,16 @@ pub unsafe extern "C" fn vetro_snapshot_config_hash(vm: *mut Vm) -> u64 {
     // SAFETY: `vm` comes from `vetro_machine_new`.
     let vm = unsafe { &mut *vm };
     vm.machine().config_hash()
+}
+
+/// The configuration hash this machine would have with `cpus` cores (ADR
+/// 0074): the key of a visitor's phone saved with another core
+/// count (ABI 23).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_config_hash_cpus(vm: *mut Vm, cpus: u32) -> u64 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    vm.machine().config_hash_for_cpus(cpus)
 }
 
 /// ABI 13 (ADR 0031): how the next snapshots compress RAM and disks: 0 =

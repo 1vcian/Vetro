@@ -252,18 +252,29 @@ export async function openFramed(cdp, hostUrl, frameUrl) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   await cdp.send('Page.enable', {}, sessionId);
+  const host = new Page(cdp, sessionId);
+  const { frame, done } = await followFrame(cdp, host);
+  await cdp.send('Page.navigate', { url: `${hostUrl}?frame=${encodeURIComponent(frameUrl)}` }, sessionId);
+  const t0 = Date.now();
+  while (!frame.s && Date.now() - t0 < 30_000) await new Promise((ok) => setTimeout(ok, 100));
+  if (!frame.s) throw new Fail('the frame never got a target of its own (not out of process?)');
+  return { host, frame, targetId, done };
+}
+
+/**
+ * The out-of-process frame of `page` (the latest one attached), as a Page
+ * that follows it across reloads: `frame.s` is null until it exists.
+ * Returns `{ frame, done() }`; `done()` stops following.
+ */
+export async function followFrame(cdp, page) {
   const frame = new FramePage(cdp, null);
-  const onAttach = (method, params) => {
-    if (method === 'Target.attachedToTarget' && params.targetInfo.type === 'iframe') {
+  const onAttach = (method, params, session) => {
+    if (method === 'Target.attachedToTarget' && session === page.s && params.targetInfo.type === 'iframe') {
       frame.s = params.sessionId;
       cdp.send('Runtime.runIfWaitingForDebugger', {}, params.sessionId).catch(() => {});
     }
   };
   cdp.events.add(onAttach);
-  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
-  await cdp.send('Page.navigate', { url: `${hostUrl}?frame=${encodeURIComponent(frameUrl)}` }, sessionId);
-  const t0 = Date.now();
-  while (!frame.s && Date.now() - t0 < 30_000) await new Promise((ok) => setTimeout(ok, 100));
-  if (!frame.s) throw new Fail('the frame never got a target of its own (not out of process?)');
-  return { host: new Page(cdp, sessionId), frame, targetId, done: () => cdp.events.delete(onAttach) };
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, page.s);
+  return { frame, done: () => cdp.events.delete(onAttach) };
 }

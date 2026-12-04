@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_CORES, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -53,12 +53,12 @@ import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.m
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
 import {
-  ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
+  BUCKET_AOSP, ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
   siteConnectData, siteImageData, tarEntries, tarHeader, tarSize, writeTar,
 } from '../../tools/release/lib.mjs';
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -349,6 +349,25 @@ test('persistence: MemFile, snapshot cache, keys', async () => {
   const b = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 2 });
   const c = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 3 });
   eq(a === b && a !== c && a.length === 32, true, 'key stable with respect to order, different for one value');
+});
+
+test('one phone for every core count: cores online, phones saved before (ADR 0074)', async () => {
+  eq(ANDROID_CORES, 4, 'the Android machine has 4 cores');
+  eq(coresOnlineCommand(1), "su 0 sh -c 'echo 0 > /sys/devices/system/cpu/cpu1/online; echo 0 > /sys/devices/system/cpu/cpu2/online; echo 0 > /sys/devices/system/cpu/cpu3/online; echo online=$(cat /sys/devices/system/cpu/online)'", 'one: the others parked');
+  eq(coresOnlineCommand(2, { before: 'date -u @5' }), "su 0 sh -c 'date -u @5; echo 1 > /sys/devices/system/cpu/cpu1/online; echo 0 > /sys/devices/system/cpu/cpu2/online; echo 0 > /sys/devices/system/cpu/cpu3/online; echo online=$(cat /sys/devices/system/cpu/online)'", 'two, after the clock');
+  check(coresOnlineCommand(9).includes('echo 1 > /sys/devices/system/cpu/cpu3/online') && coresOnlineCommand(0).includes('echo 0 > /sys/devices/system/cpu/cpu1/online'), 'clamped to 1..4');
+  const manifest = 'https://r2.example/aosp/v1/manifest.json';
+  const [k4, k1, k2] = ['a', 'b', 'c'].map((c) => c.repeat(32));
+  const legacy = [{ cpus: 1, key: k1 }, { cpus: 2, key: k2 }];
+  const store = SnapshotStore.memory();
+  eq(await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest }), null, 'nothing saved: the new phone is downloaded');
+  await store.save(k1, { why: 'home' }, new Uint8Array(4));
+  const one = await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest });
+  eq([one?.cpus, one?.key, !!one?.meta], [1, k1, true], 'a one-core phone saved before is used, with one core');
+  const app = await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest, base: 'https://r2.example/aosp/v1/apps/flowit/', app: 'flowit' });
+  eq(app, null, 'an app start does not take the plain one-core phone');
+  await store.save(k4, { why: 'home' }, new Uint8Array(4));
+  eq(await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest }), null, 'a phone under the new key wins');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {
@@ -1936,6 +1955,16 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
   check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
 });
 
+test('guest tuning: the WebView\'s background downloads off (ADR 0075)', () => {
+  eq(WEBVIEW_BACKGROUND, ['org.chromium.android_webview.services.AwVariationsSeedFetcher', 'org.chromium.android_webview.nonembedded.AwComponentUpdateService'], 'variations seed and component updater');
+  for (const c of WEBVIEW_BACKGROUND) {
+    check(ANDROID_TUNING.some((t) => t.startsWith('pm disable ') && t.includes(`com.android.webview/${c}`)), `${c} disabled`);
+  }
+  const cmd = tuningCommand();
+  check(cmd.indexOf('AwComponentUpdateService') < cmd.indexOf(`setprop ${TUNING_PROP}`), 'before the mark (set only once they are applied)');
+  check(!ANDROID_TUNING.some((t) => /rkpd|statementservice/.test(t)), 'key provisioning and app-link verification stay (apps see them)');
+});
+
 test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel.mjs)', () => {
   // A trackpad's first events (a pixel or two on a 680-pixel screen) do not
   // put the contact down: down and up within Android's touch slop is a tap
@@ -2364,29 +2393,42 @@ test('guest tuning: the mark only after every setting applied, as the shell user
 getprop() { echo "$prop"; }
 setprop() { prop=$2; }
 su() { shift; root=1; "$@"; r=$?; root=; return $r; }
-device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
+device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok|nowebview|pmfail) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
+pm() { ran="$ran pm-$1\${root:+(root)}"; case ${mode} in nowebview) return 1 ;; pmfail) [ "$1" = path ] ;; *) [ "$1" = path ] || [ -n "$root" ] ;; esac; }
 `;
     return execFileSync('sh', ['-c', `${fakes}${tuningCommand()}\necho "prop=$prop ran=$ran"`], { encoding: 'utf8' }).trim();
   };
   const mark = setupMark(ANDROID_TUNING);
-  eq(sh('ok'), `prop=${mark} ran= device_config`, 'as the shell user');
-  eq(sh('root'), `prop=${mark} ran= device_config device_config(root)`, 'refused to the shell user: as root');
+  // The WebView's components (ADR 0075): pm refuses them to the shell user,
+  // root disables them; without the WebView package they count as done; a
+  // refusal even as root leaves the mark unset (tried at the next start).
+  const pms = ' pm-disable pm-path pm-disable(root)'.repeat(WEBVIEW_BACKGROUND.length);
+  eq(sh('ok'), `prop=${mark} ran= device_config${pms}`, 'as the shell user');
+  eq(sh('root'), `prop=${mark} ran= device_config device_config(root)${pms}`, 'refused to the shell user: as root');
+  eq(sh('nowebview'), `prop=${mark} ran= device_config${' pm-disable pm-path'.repeat(WEBVIEW_BACKGROUND.length)}`, 'no WebView package: done, the mark set');
+  eq(sh('pmfail'), 'prop= ran= device_config pm-disable pm-path pm-disable(root) pm-path', 'refused as root too: no mark, the command ends');
   eq(sh('fail'), 'prop= ran= device_config device_config(root)', 'failed: no mark, tried again next time');
   eq(sh('fail', mark), `prop=${mark} ran=`, 'applied already: nothing runs');
 });
 
 test('Vetro Connect\'s local phone never registers the isolation service worker (web/app/isolation.js)', async () => {
   const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
-  const decide = (url, { nav = 'navigate', stored = null, blocked = false } = {}) => {
+  const decide = (url, { nav = 'navigate', stored = null, blocked = false, threads = 8 } = {}) => {
     const u = new URL(url);
     const window = {};
+    window.top = window;
     const sessionStorage = { getItem: (k) => { if (blocked) throw new Error('blocked'); return k === 'vetro.local-key' ? stored : null; } };
     const performance = { getEntriesByType: (t) => (t === 'navigation' ? [{ type: nav }] : []) };
-    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage, performance });
+    const navigator = { hardwareConcurrency: threads };
+    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage, performance, navigator });
     return window.coi.shouldRegister();
   };
   check(decide('https://1vcian.me/Vetro/app/?cpus=2'), 'two cores: isolation');
-  check(!decide('https://1vcian.me/Vetro/app/'), 'one core: none');
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=1'), 'one core: none');
+  check(decide('https://1vcian.me/Vetro/app/'), 'the default (auto) from 4 threads: isolation');
+  check(!decide('https://1vcian.me/Vetro/app/', { threads: 2 }), 'auto below 4 threads: none');
+  check(decide('https://1vcian.me/Vetro/app/?embed=1&cpus=4'), 'embed=1 opened at the top level: isolation as any page (frames: the DIP test below)');
+  check(!decide('https://1vcian.me/Vetro/app/#local=abc'), 'Connect\'s local phone with auto: none');
   check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
   check(!decide('https://1vcian.me/Vetro/app/?threads=1#local=abc'), 'Connect\'s local phone with threads: none');
   check(decide('https://1vcian.me/Vetro/app/?cpus=2#other'), 'another fragment: isolation');
@@ -2404,42 +2446,80 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   }
 });
 
-test('Document-Isolation-Policy behind ?dip=1 (ADR 0076): the gate in isolation.js, the header from coi-serviceworker.js', async () => {
+test('Document-Isolation-Policy in frames (ADR 0076): who registers the worker (isolation.js), which headers it adds (coi-serviceworker.js)', async () => {
   const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
-  const decide = (url, { framed = false, brands = null, mobile = false } = {}) => {
+  const decide = (url, { framed = false, brands = null, mobile = false, threads = 8 } = {}) => {
     const u = new URL(url);
     const window = {};
     window.top = framed ? {} : window;
-    const navigator = brands ? { userAgentData: { brands, mobile } } : {};
+    const navigator = { hardwareConcurrency: threads, ...(brands ? { userAgentData: { brands, mobile } } : {}) };
     const performance = { getEntriesByType: () => [{ type: 'navigate' }] };
     runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage: { getItem: () => null }, performance });
     return window.coi.shouldRegister();
   };
   const chromium = (v) => [{ brand: 'Not.A/Brand', version: '99' }, { brand: 'Chromium', version: String(v) }, { brand: 'Google Chrome', version: String(v) }];
-  const embed = 'https://1vcian.me/Vetro/app/?embed=1&cpus=2';
-  check(decide(`${embed}&dip=1`, { framed: true, brands: chromium(137) }), 'framed, Chromium 137: the worker (it adds the header)');
-  check(!decide(`${embed}&dip=1`, { framed: true, brands: chromium(136) }), 'framed, Chromium 136: no worker, no wasted reload');
-  check(!decide(`${embed}&dip=1`, { framed: true }), 'framed, no client hints (not Chromium): no worker');
-  check(!decide(`${embed}&dip=1`, { framed: true, brands: chromium(158), mobile: true }), 'framed, mobile: no worker');
-  check(decide(embed, { framed: true }), 'without the flag: unchanged (the worker as before)');
-  check(decide('https://1vcian.me/Vetro/app/?cpus=2&dip=1', { brands: chromium(120) }), 'top level, old browser: COOP/COEP as before');
+  const edge = (v) => [{ brand: 'Microsoft Edge', version: String(v) }, { brand: 'Chromium', version: String(v) }];
+  const embed = 'https://1vcian.me/Vetro/app/?embed=1';
+  check(decide(embed, { framed: true, brands: chromium(137) }), 'a frame, Chromium 137, auto: the worker (it adds DIP)');
+  check(decide(`${embed}&app=minesweeper`, { framed: true, brands: chromium(158) }), 'a frame with app=: the worker');
+  check(decide(`${embed}&demo=1`, { framed: true, brands: edge(140) }), 'a frame in Edge 140 with demo=1: the worker');
+  check(!decide(`${embed}&dip=0`, { framed: true, brands: chromium(158) }), 'dip=0: no worker, one core, no reload');
+  check(!decide(embed, { framed: true, brands: chromium(136) }), 'Chromium 136: no worker, no wasted reload');
+  check(!decide(embed, { framed: true }), 'no client hints (not Chromium): no worker');
+  check(!decide(embed, { framed: true, brands: chromium(158), mobile: true }), 'mobile: no worker');
+  check(!decide(embed, { framed: true, brands: chromium(158), threads: 2 }), 'auto below 4 threads: no worker, as at the top level');
+  check(!decide(`${embed}&cpus=1`, { framed: true, brands: chromium(158) }), 'cpus=1: no worker');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { brands: chromium(120) }), 'top level, old browser: COOP/COEP as before');
+  check(decide('https://1vcian.me/Vetro/app/?dip=0'), 'top level: dip=0 changes nothing');
 
-  // The service worker: a navigation with dip=1 gets the header and no COOP/COEP; everything else as before.
+  // The service worker: a frame's navigation gets DIP and no COOP/COEP; a
+  // top-level one COOP/COEP; dip=0 COOP/COEP; subresources as before.
   const sw = readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8');
   const handlers = {};
   const self = { addEventListener: (t, f) => (handlers[t] = f) };
   runInNewContext(sw, { self, fetch: async () => new Response('x', { headers: { 'Content-Type': 'text/html' } }), Request, Response, Headers, URL, console });
-  const headers = async (url, mode) => {
+  const headers = async (url, mode, destination) => {
     let p;
-    handlers.fetch({ request: { url, mode, cache: 'default' }, respondWith: (x) => (p = x) });
-    return Object.fromEntries((await p).headers);
+    handlers.fetch({ request: { url, mode, destination, cache: 'default' }, respondWith: (x) => (p = x) });
+    const h = Object.fromEntries((await p).headers);
+    return [h['document-isolation-policy'], h['cross-origin-embedder-policy'], h['cross-origin-opener-policy']];
   };
-  const dip = await headers('https://1vcian.me/Vetro/app/?embed=1&cpus=2&dip=1', 'navigate');
-  eq([dip['document-isolation-policy'], dip['cross-origin-embedder-policy'], dip['cross-origin-opener-policy']], ['isolate-and-require-corp', undefined, undefined], 'dip=1 navigation');
-  const plain = await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate');
-  eq([plain['document-isolation-policy'], plain['cross-origin-embedder-policy'], plain['cross-origin-opener-policy']], [undefined, 'require-corp', 'same-origin'], 'navigation without the flag');
-  const sub = await headers('https://1vcian.me/Vetro/app/main.mjs?dip=1', 'cors');
-  eq([sub['document-isolation-policy'], sub['cross-origin-resource-policy']], [undefined, 'cross-origin'], 'a subresource');
+  eq(await headers(embed, 'navigate', 'iframe'), ['isolate-and-require-corp', undefined, undefined], 'a frame');
+  eq(await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate', 'document'), [undefined, 'require-corp', 'same-origin'], 'the top level');
+  eq(await headers(`${embed}&dip=0`, 'navigate', 'iframe'), [undefined, 'require-corp', 'same-origin'], 'a frame with dip=0');
+  eq(await headers('https://1vcian.me/Vetro/app/main.mjs', 'cors', 'script'), [undefined, 'require-corp', 'same-origin'], 'a subresource');
+});
+
+test('the app waits for the isolation reload before it starts (isolation.js vetroIsolation, ADR 0076)', async () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  // `sw`: what the browser's service worker container does: 'refused'
+  // (register rejects), 'reload' (uncontrolled; coi-serviceworker reloads),
+  // 'stale' (controlled, still not isolated), null (no service workers).
+  const outcome = async ({ sw, isolated = false, framed = true }) => {
+    const window = { crossOriginIsolated: isolated, isSecureContext: true };
+    window.top = framed ? {} : window;
+    let reloads = 0;
+    const listeners = {};
+    const container = sw && {
+      controller: sw === 'stale' ? {} : null,
+      register: () => (sw === 'refused' ? Promise.reject(new Error('denied')) : Promise.resolve({})),
+      ready: Promise.resolve({}),
+      addEventListener: (t, f) => (listeners[t] = f),
+    };
+    const navigator = { hardwareConcurrency: 8, userAgentData: { brands: [{ brand: 'Chromium', version: '158' }], mobile: false }, ...(container ? { serviceWorker: container } : {}) };
+    const u = new URL('https://1vcian.me/Vetro/app/?embed=1');
+    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash, href: u.href, reload: () => reloads++ }, document: { currentScript: { src: 'https://1vcian.me/Vetro/app/isolation.js' } }, URLSearchParams, URL, sessionStorage: { getItem: () => null, setItem: () => {} }, performance: { getEntriesByType: () => [] }, setTimeout, Promise });
+    if (sw === 'reload') setTimeout(() => window.coi.doReload(), 10);
+    const r = await Promise.race([window.vetroIsolation.then(() => 'started'), new Promise((ok) => setTimeout(() => ok('waiting'), 1500))]);
+    return { r, reloads };
+  };
+  eq(await outcome({ sw: 'reload' }), { r: 'waiting', reloads: 1 }, 'a reload under way: the app is not started');
+  eq(await outcome({ sw: 'refused' }), { r: 'started', reloads: 0 }, 'service workers refused in the frame: started at once, no reload');
+  eq(await outcome({ sw: null }), { r: 'started', reloads: 0 }, 'no service workers: started at once');
+  eq(await outcome({ sw: 'stale' }), { r: 'started', reloads: 0 }, 'controlled and not isolated: started after a moment');
+  eq(await outcome({ sw: 'reload', isolated: true }), { r: 'started', reloads: 0 }, 'already isolated: started at once');
+  const start = readFileSync(join(root, 'web/app/start.mjs'), 'utf8');
+  check(/await globalThis\.vetroIsolation;\s*await import\('\.\/main\.mjs'\)/.test(start), 'start.mjs waits for it before it loads the app');
 });
 
 test('product strings: the cold boot\'s measured time, Vetro never presented as Android (web/app)', () => {
@@ -2468,7 +2548,7 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   eq(sh(true), '', 'AlarmManager set it: nothing else');
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(worker.includes('adb.shell([clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join(\'; \'))'), 'the page sets it after every adb connection');
+  check(worker.includes('adb.shell([cores, clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join(\'; \'))'), 'the page sets it after every adb connection (after the cores, ADR 0074)');
 });
 
 test('no requests that can only fail: no prebuilt lookup without WebGL2, a missing prefetch list not asked again for a week (web/app/worker.mjs)', async () => {
@@ -2520,6 +2600,8 @@ test('the progress line in plain words: why a cold boot, no early download estim
   check(/asked for software graphics \(gpu=swiftshader\)/.test(coldBootReason({ reason: 'x', gpu: null })), 'gpu=swiftshader');
   eq(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl' }), 'There is no ready-made phone for this version of Vetro yet', 'no jargon');
   check(!/vetro-wasm/.test(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl' })), 'no "vetro-wasm"');
+  eq(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl', profile: 'My tablet', prebuilt: false }), 'There is no ready-made phone for the "My tablet" device profile', 'the cause is the profile, not the version');
+  eq(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl', profile: 'Light', prebuilt: true }), 'There is no ready-made phone for this version of Vetro yet', 'a published profile: the version');
   // The same reason from the app's folder and the image's is said once.
   const f = async (url) => ({ ok: false, status: 404, url });
   const r = await findPrebuiltIn(['https://r2.example/aosp/v1/apps/demo/', 'https://r2.example/aosp/v1/manifest.json'], 'k'.repeat(32), { fetch: f });
@@ -2624,6 +2706,35 @@ test('image release: names, plan, index, sums, notes, site data (tools/release, 
   eq([connect.version, connect.prerelease, connect.sums, connect.stable.version], ['1.0.0-rc.1', true, 's', '0.9.0'], 'Connect release');
 });
 
+test('image release: phones made with cores parked (tools/release, ADR 0074)', () => {
+  const V = 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7';
+  const k = (c) => c.repeat(32);
+  const info = (key, profile, extra = {}) => ({
+    key, size: 104, sha256: k('c').repeat(2), chunk: 16 << 20, chunks: ['x'],
+    parts: { android: V, width: profile === 'light' ? 960 : 540, height: profile === 'light' ? 600 : 960, config: 'cfg', format: 4, disk: { sha256: k('d').repeat(2), size: 1 } },
+    meta: { savedAt: '2026-12-04T11:00:00.000Z', ...extra.meta }, measures: { profile, cpus: 4, park: { online: '0', ms: 60000, topApp: '0' }, jitHint: { bytes: 9 } },
+  });
+  const def = { version: V, revision: 2, phones: [{ key: k('3'), folder: 'snapshots', jit: true }, { key: k('4'), folder: 'apps/demo/snapshots', jit: true, variant: 'demo', aliases: ['apps/flowit/snapshots'] }] };
+  const infos = { [`${k('3')}@snapshots`]: info(k('3'), 'light'), [`${k('4')}@apps/demo/snapshots`]: info(k('4'), 'phone-light', { meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } }) };
+  const manifest = { version: V, files: [{ path: 'boot.img', size: 5, sha256: k('e').repeat(2) }, { path: 'sources/README', size: 600, sha256: k('9').repeat(2) }] };
+  const plan = planRelease(def, manifest, infos);
+  eq([plan.tag, plan.phones.map((p) => [p.name, p.parked])], ['image-fc198d7-r2', [['ready-light-4core-33333333', 3], ['ready-phone-light-4core-demo-44444444', 3]]], 'four cores, three parked');
+  eq(plan.phones.map((p) => phoneUrl(p)), ['https://1vcian.me/Vetro/app/', 'https://1vcian.me/Vetro/app/?demo=1&profile=phone-light'], 'start links leave the cores to the page');
+  check(/3 of them parked/.test(plan.phones[0].what) && /started by default|starts by default/.test(plan.phones[0].what), `described: ${plan.phones[0].what}`);
+  for (const a of plan.assets) a.sha256 ??= k('0').repeat(2), a.size ??= 1;
+  const run = (name, label, pass = true) => ({ name, run: label, pass, why: pass ? null : 'x', readySecs: 30, settingsSecs: 2, frames: 40, glErrors: 0 });
+  const runs = ['4 online', '2 online', '1 online', 'embed'];
+  const verification = { date: '2026-12-04T23:00:00.000Z', vetroCommit: 'abc1234', chrome: '154', host: 'vm', source: 'release files', phones: [
+    ...runs.map((r) => run(plan.phones[0].name, r)), ...runs.map((r, i) => run(plan.phones[1].name, r, i !== 3)),
+  ] };
+  const index = releaseIndex(plan, { verification });
+  eq(index.phones.map((p) => [p.verified.pass, p.verified.runs.length]), [[true, 4], [false, 4]], 'every run counts');
+  check(!index.verification.passed, 'one failed run: not publishable');
+  const notes = releaseNotes(index);
+  check(notes.includes('| `ready-light-4core-33333333` (2 online) | pass |') && notes.includes('(embed) | FAIL: x |') && notes.includes('every core count'), 'notes: one row per run');
+  eq(siteImageData(index).phones.map((p) => p.parked), [3, 3], 'site data says parked');
+});
+
 test('image release: the sources archive is plain, reproducible ustar (tools/release/lib.mjs)', async () => {
   const dir = join(root, 'target/tmp/release-tar');
   mkdirSync(join(dir, 'in'), { recursive: true });
@@ -2650,6 +2761,21 @@ test('image release: the sources archive is plain, reproducible ustar (tools/rel
   let deep = false;
   try { tarHeader(`${'p/'.repeat(90)}${'n'.repeat(101)}`, 1); } catch { deep = true; }
   check(deep, 'a path ustar cannot hold is refused');
+});
+
+test('the Downloads data has no link to a folder of the bucket, which has no listing (web/site/downloads/data.json, tools/release/lib.mjs)', () => {
+  const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
+  const links = [];
+  const walk = (v) => {
+    if (typeof v === 'string' && /^https?:\/\//.test(v)) links.push(v);
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(data);
+  const bucketHost = new URL(BUCKET_AOSP).host;
+  eq(links.filter((u) => new URL(u).host === bucketHost && u.endsWith('/')), [], 'bucket links end in a file');
+  check(links.some((u) => u.endsWith('/manifest.json') && new URL(u).host === bucketHost), 'the image\'s manifest on the bucket is linked');
+  const page = readFileSync(join(root, 'web/site/downloads/index.html'), 'utf8');
+  check(page.includes('m.bucketManifest') && !page.includes('m.bucket}'), 'the page links the manifest');
 });
 
 test('the Downloads page renders from its data, links on this site only for the app (web/site/downloads)', () => {

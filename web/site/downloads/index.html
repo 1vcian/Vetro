@@ -299,7 +299,7 @@ certutil -hashfile vetro-connect-windows-x64.exe SHA256   # Windows</pre>
     function renderImage(m) {
       $('image-short').textContent = m.short;
       $('image-meta').append('Version ', el('code', { text: m.version }), '. Release ', el('a', { href: m.release, rel: 'noopener', text: m.tag }), '. ',
-        el('a', { href: m.sums, rel: 'noopener', 'data-sums': 'image', text: 'SHA256SUMS' }), ', ', el('a', { href: m.index, rel: 'noopener', text: 'phones.json' }), '. Mirror: ', el('a', { href: `${m.bucket}manifest.json`, rel: 'noopener', text: 'the project\'s bucket' }), '.');
+        el('a', { href: m.sums, rel: 'noopener', 'data-sums': 'image', text: 'SHA256SUMS' }), ', ', el('a', { href: m.index, rel: 'noopener', text: 'phones.json' }), '. Mirror: ', el('a', { href: m.bucketManifest, rel: 'noopener', text: 'the image\'s manifest.json on the project\'s bucket' }), ' (the files are beside it).');
       const body = $('image-files').tBodies[0];
       for (const f of m.files) {
         body.append(el('tr', { 'data-file': f.name },

@@ -11,7 +11,12 @@ import { peekLocalKey } from './local-key.mjs';
 
 const gateway = new URLSearchParams(location.search).get('gateway');
 const local = /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(gateway ?? '') && /^local=|^$/.test(location.hash.slice(1)) && peekLocalKey() !== '';
-if (!local) await import('./main.mjs');
+if (!local) {
+  // A first visit that asks for cores is reloaded once under the isolation
+  // worker (isolation.js, ADR 0042 and 0076): start nothing before it.
+  await globalThis.vetroIsolation;
+  await import('./main.mjs');
+}
 else {
   try {
     // Chrome asks once whether this site may reach this computer (the

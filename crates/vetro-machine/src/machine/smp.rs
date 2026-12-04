@@ -140,7 +140,7 @@ impl Smp {
 
 #[cfg(test)]
 pub(super) mod tests_support {
-    pub(in crate::machine) use super::tests::{machine, to_power_off, word};
+    pub(in crate::machine) use super::tests::{HOTPLUG, PACE, machine, to_power_off, with_code, word};
 }
 
 #[cfg(test)]
@@ -284,10 +284,12 @@ pub(super) mod tests {
         assert_eq!(word(&m, 0x848), 0x8000_0001, "MPIDR_EL1 of core 1");
         assert!(m.cpu_on(1));
         assert_eq!(m.cpu_of(1).map(|c| c.sys.cfg.mpidr), Some(0x8000_0001));
-        // The counter is that of steps / 2: core 0 read it near the end.
+        // The counter is that of steps / 2: core 0 read it near the end. The
+        // few instructions before CPU_ON, with only core 0 on, count whole
+        // (ADR 0074).
         let cntvct = word(&m, 0x830);
         let half = m.steps / 2;
-        assert!(cntvct <= half / 8 * 5 + 5 && cntvct + 1000 > half / 8 * 5, "{cntvct} vs {} steps", m.steps);
+        assert!(cntvct <= half / 8 * 5 + 20 && cntvct + 1000 > half / 8 * 5, "{cntvct} vs {} steps", m.steps);
     }
 
     /// Where the host cuts its quanta does not change the interleaving: the
@@ -365,6 +367,142 @@ pub(super) mod tests {
         let mut r = Machine::with_devices(&cfg, &Devices::none());
         r.replay_from(&log, 200_000).unwrap();
         assert_eq!(replay(&mut r, 4_093), end, "from a keyframe");
+    }
+
+    /// Core 0 reads CNTVCT around a loop of 100 000 iterations (200 000
+    /// instructions), stores the difference at R+0x900 and powers off
+    /// (encodings from `tools/a64asm.sh`).
+    pub(in crate::machine) const PACE: [u32; 12] = [
+        0xd2a80014, // mov x20, #0x40000000
+        0xd53be047, // mrs x7, CNTVCT_EL0
+        0xd290d409, // mov x9, #0x86a0
+        0xf2a00029, // movk x9, #0x1, lsl #16
+        0xf1000529, // subs x9, x9, #0x1
+        0x54ffffe1, // b.ne 0x10 <loop>
+        0xd53be048, // mrs x8, CNTVCT_EL0
+        0xcb070108, // sub x8, x8, x7
+        0xf9048288, // str x8, [x20, #0x900]
+        0xd2800100, // mov x0, #0x8
+        0xf2b08000, // movk x0, #0x8400, lsl #16
+        0xd4000002, // hvc #0
+    ];
+
+    /// Core 0 starts core 1, which powers itself off at once (PSCI CPU_OFF,
+    /// what Linux's CPU hotplug does); core 0 waits for AFFINITY_INFO to say
+    /// off, times the loop of [`PACE`] (R+0x900), starts core 1 again (the
+    /// result at R+0x918, the first at R+0x910) and powers off.
+    pub(in crate::machine) const HOTPLUG: [u32; 36] = [
+        0xd2a80014, // mov x20, #0x40000000
+        0xd2800060, // mov x0, #0x3
+        0xf2b88000, // movk x0, #0xc400, lsl #16
+        0xd2800021, // mov x1, #0x1
+        0x100003a2, // adr x2, 0x84 <sec>
+        0xd2800003, // mov x3, #0x0
+        0xd4000002, // hvc #0
+        0xf9048a80, // str x0, [x20, #0x910]
+        0xd2800080, // mov x0, #0x4
+        0xf2b88000, // movk x0, #0xc400, lsl #16
+        0xd2800021, // mov x1, #0x1
+        0xd2800002, // mov x2, #0x0
+        0xd4000002, // hvc #0
+        0xf100041f, // cmp x0, #0x1
+        0x54ffff41, // b.ne 0x20 <wait>
+        0xd53be047, // mrs x7, CNTVCT_EL0
+        0xd290d409, // mov x9, #0x86a0
+        0xf2a00029, // movk x9, #0x1, lsl #16
+        0xf1000529, // subs x9, x9, #0x1
+        0x54ffffe1, // b.ne 0x48 <loop>
+        0xd53be048, // mrs x8, CNTVCT_EL0
+        0xcb070108, // sub x8, x8, x7
+        0xf9048288, // str x8, [x20, #0x900]
+        0xd2800060, // mov x0, #0x3
+        0xf2b88000, // movk x0, #0xc400, lsl #16
+        0xd2800021, // mov x1, #0x1
+        0x100000e2, // adr x2, 0x84 <sec>
+        0xd2800003, // mov x3, #0x0
+        0xd4000002, // hvc #0
+        0xf9048e80, // str x0, [x20, #0x918]
+        0xd2800100, // mov x0, #0x8
+        0xf2b08000, // movk x0, #0x8400, lsl #16
+        0xd4000002, // hvc #0
+        0xd2800040, // mov x0, #0x2
+        0xf2b08000, // movk x0, #0x8400, lsl #16
+        0xd4000002, // hvc #0
+    ];
+
+    pub(in crate::machine) fn with_code(cpus: u32, code: &[u32]) -> Machine {
+        let cfg = MachineConfig { ram_size: 1 << 20, cpus, ..MachineConfig::default() };
+        let mut m = Machine::with_devices(&cfg, &Devices::none());
+        {
+            let b = m.board.borrow_mut();
+            for (i, w) in code.iter().enumerate() {
+                assert!(b.ram.write(R + 4 * i as u64, &w.to_le_bytes()));
+            }
+        }
+        m.cpu.pc = R;
+        m
+    }
+
+    /// Cores that are off (never started, or parked with CPU_OFF) cost no
+    /// guest time in turns (ADR 0074): with only core 0 on, a
+    /// machine of four cores counts the same guest time for the same
+    /// instructions as a machine of one. Before, CNTPCT was the counter of
+    /// `steps / 4` and guest time ran four times slower.
+    #[test]
+    fn cores_off_cost_no_guest_time() {
+        let mut one = with_code(1, &PACE);
+        to_power_off(&mut one, 1 << 20);
+        let ticks = word(&one, 0x900);
+        assert!(ticks > 100_000, "{ticks}");
+        let mut four = with_code(4, &PACE);
+        assert_eq!(four.time_cores(), 1);
+        to_power_off(&mut four, 1 << 20);
+        assert_eq!(word(&four, 0x900), ticks, "the same guest time as one core");
+    }
+
+    /// CPU hotplug: a core switched off with CPU_OFF stops counting in
+    /// guest time and can be switched on again; the counter never goes back.
+    #[test]
+    fn cpu_off_then_on_again() {
+        let mut one = with_code(1, &PACE);
+        to_power_off(&mut one, 1 << 20);
+        let mut m = with_code(2, &HOTPLUG);
+        to_power_off(&mut m, 1 << 20);
+        assert_eq!(word(&m, 0x910) as i64, 0, "CPU_ON: SUCCESS");
+        assert_eq!(word(&m, 0x900), word(&one, 0x900), "core 1 off: time as with one core");
+        assert_eq!(word(&m, 0x918) as i64, 0, "CPU_ON again after CPU_OFF: SUCCESS");
+        assert_eq!(m.time_cores(), 2, "core 1 on again");
+    }
+
+    /// A snapshot taken while cores are off carries the cores guest time is
+    /// shared by (`TCOR`) and continues identically; with every core on the
+    /// file has no such section.
+    #[test]
+    fn snapshot_with_cores_off() {
+        let mut a = with_code(4, &PACE);
+        assert_eq!(a.run(100_003), Stop::Budget);
+        let snap = a.save();
+        assert!(snap.windows(4).any(|w| w == b"TCOR"), "the section is there");
+        let mut b = with_code(4, &PACE);
+        b.load_state(&snap).unwrap();
+        assert_eq!(b.time_cores(), 1);
+        assert_eq!(b.save(), snap, "same state");
+        to_power_off(&mut a, 1 << 20);
+        to_power_off(&mut b, 4093);
+        assert_eq!((a.steps, a.digest(), word(&a, 0x900)), (b.steps, b.digest(), word(&b, 0x900)));
+        let mut all = machine(2);
+        to_power_off(&mut all, 1 << 20);
+        assert_eq!(all.time_cores(), 2);
+        assert!(!all.save().windows(4).any(|w| w == b"TCOR"), "every core on: no section");
+    }
+
+    /// The configuration hash with another core count is that machine's.
+    #[test]
+    fn config_hash_for_other_core_counts() {
+        let four = machine(4);
+        for n in [1, 2, 4] {
+            assert_eq!(four.config_hash_for_cpus(n), machine(n).config_hash(), "{n} cores");
+        }
     }
 
     /// The machine is idle only when every core that is on waits with

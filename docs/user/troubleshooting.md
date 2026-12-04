@@ -58,13 +58,15 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
   again.
 - **"There is no ready-made phone for this version of Vetro yet"** means
   the site has no ready-made phone for this exact combination of Vetro
-  version, system image, device profile and number of cores, so the phone
-  boots from scratch (about 15 minutes with one core, about 10 with two).
-  It happens right after a new version is published, before its ready-made
-  phones are uploaded, and with any profile or core count that has none
-  (the table is in
+  version, system image and device profile, so the phone boots from
+  scratch (about 15 minutes with one core, about 10 with two). It happens
+  right after a new version is published, before its ready-made phones are
+  uploaded. **"There is no ready-made phone for the … device profile"**
+  means the profile has none (a profile of your own, or one without; the
+  table is in
   [Which ready-made phones exist](speed-and-cores.md#which-ready-made-phones-exist)).
-  Leaving it to finish is fine: the next start is fast.
+  The number of cores never matters. Leaving it to finish is fine: the next
+  start is fast.
 - A cold boot shows each phase under **Tools**. Long pauses in
   "system_server" and before the home screen are normal on an emulated
   processor.
@@ -72,17 +74,19 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
 ## The phone is slow
 
 Vetro emulates an ARM processor instruction by instruction, in WebAssembly;
-it is much slower than a real phone, and by default a single emulated core
-does all the work. [Speed and cores](speed-and-cores.md) explains why and
+it is much slower than a real phone. The phone has four emulated cores;
+how many run depends on your computer and the page. [Speed and cores](speed-and-cores.md) explains why and
 shows the measured times.
 
 - The JIT is always on in the normal page (only the developer form,
   `?advanced=1`, can turn it off): it translates the phone's code into
   WebAssembly ([The JIT](speed-and-cores.md#the-jit)).
-- With a computer of at least 4 threads, `?cpus=2` in the address gives the
-  phone two cores in parallel (with at least 8, `?cpus=4` gives it four).
-  The page reloads once the first time, and the `light` profile has
-  ready-made phones for both, so the first start is not a cold boot
+- On a computer with at least 4 threads the page runs two of the phone's
+  cores in parallel (four with at least 8 threads), a few seconds after
+  the phone appears; it reloads once on the first visit for that. With
+  fewer threads, in an embedded phone, or where the page cannot be
+  cross-origin isolated (some private windows), one core runs. The status
+  line says how many are online
   ([One core or more](speed-and-cores.md#one-core-or-more)).
 - Keep the tab in the foreground: browsers slow down background tabs.
 - The first time an app opens, its files are still arriving: the second

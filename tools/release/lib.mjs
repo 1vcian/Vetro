@@ -79,14 +79,17 @@ export function phoneBaseName({ profile, cores, variant = null, key }) {
 }
 
 /** What a phone is, in one sentence. */
-export function phoneWhat({ profile, cores, variant, width, height, apps = [] }) {
+export function phoneWhat({ profile, cores, variant, width, height, apps = [], parked = 0 }) {
   const p = PROFILE_NAMES[profile] ?? `Profile ${profile}`;
-  const c = cores === 1 ? '1 core' : `${cores} cores in parallel`;
+  // ADR 0074: made with cores parked, the phone for every core count.
+  const c = parked ? `${cores} cores, ${parked} of them parked until the page switches on as many as it runs (every core count)`
+    : cores === 1 ? '1 core' : `${cores} cores in parallel`;
   if (variant === 'demo') {
     return `${p}, ${width} x ${height}, ${c}, with ${apps.map(appName).join(' and ')} installed and running: the live demo's phone.`;
   }
-  const role = profile === 'light' && cores === 1 ? ': the phone the site starts by default'
-    : profile === 'phone-light' && cores === 1 ? ': what embedded phones start from' : '';
+  const first = cores === 1 || parked > 0;
+  const role = profile === 'light' && first ? ': the phone the site starts by default'
+    : profile === 'phone-light' && first ? ': what embedded phones start from' : '';
   return `${p}, ${width} x ${height}, ${c}, at the home screen${role}.`;
 }
 
@@ -98,7 +101,8 @@ export function phoneUrl(phone, { app = SITE_APP, extra = {} } = {}) {
   const q = new URLSearchParams(extra);
   if (phone.variant === 'demo') q.set('demo', '1');
   if (phone.profile !== 'light' || phone.variant === 'demo') q.set('profile', phone.profile);
-  if (phone.cores > 1) q.set('cpus', String(phone.cores));
+  // A phone made with cores parked (ADR 0074) is every core count's: the page's own choice.
+  if (phone.cores > 1 && !phone.parked && !q.has('cpus')) q.set('cpus', String(phone.cores));
   const s = q.toString();
   return s ? `${app}?${s}` : app;
 }
@@ -158,12 +162,14 @@ export function planRelease(def, manifest, infos, { diskJsonSha = null, diskHead
     const apps = info.meta?.apps ?? (info.meta?.app ? [info.meta.app] : []);
     if (p.variant === 'demo' && apps.length < 2) throw new Error(`${p.key}: the demo phone has no apps (meta.apps)`);
     if (diskJsonSha && info.parts?.disk?.sha256 !== diskJsonSha) throw new Error(`${p.key}: made for another disk map`);
+    // ADR 0074: made with cores 1.. parked (prebuilt-chrome.mjs --park records it).
+    const parked = m.park?.online === '0' ? cores - 1 : 0;
     const base = phoneBaseName({ profile, cores, variant: p.variant ?? null, key: p.key });
     const dir = `${p.folder.replace(/\/$/, '')}/`;
     const phone = {
-      id: base.replace(/^ready-/, '').replace(/-[0-9a-f]{8}$/, ''), name: base, profile, profileName: PROFILE_NAMES[profile] ?? profile, cores,
+      id: base.replace(/^ready-/, '').replace(/-[0-9a-f]{8}$/, ''), name: base, profile, profileName: PROFILE_NAMES[profile] ?? profile, cores, parked,
       variant: p.variant ?? null, apps, front: info.meta?.app ?? null, key: p.key, width: info.parts.width, height: info.parts.height,
-      what: p.what ?? phoneWhat({ profile, cores, variant: p.variant, width: info.parts.width, height: info.parts.height, apps }),
+      what: p.what ?? phoneWhat({ profile, cores, variant: p.variant, width: info.parts.width, height: info.parts.height, apps, parked }),
       bucketPath: `${dir}${p.key}`, size: info.size, sha256: info.sha256, savedAt: info.meta?.savedAt ?? null,
       config: info.parts.config, snapshotFormat: info.parts.format, madeWith: info.meta?.vetro ?? null,
       assets: { snap: `${base}.snap`, info: `${base}.json`, jit: null, aliases: [] },
@@ -219,7 +225,14 @@ export function parseSums(text) {
 
 /** The release index (phones.json). `verification` is check-phones.mjs's result, or null. */
 export function releaseIndex(plan, { verification = null, buildInfo = {} } = {}) {
-  const byKey = new Map((verification?.phones ?? []).map((r) => [r.name, r]));
+  // A parked phone (ADR 0074) is checked once per core count and embedded:
+  // it passes when every run passes; the runs are kept.
+  const byKey = new Map();
+  for (const r of verification?.phones ?? []) {
+    const prev = byKey.get(r.name);
+    if (!prev) byKey.set(r.name, r.run ? { ...r, runs: [r] } : r);
+    else byKey.set(r.name, { ...prev, pass: prev.pass && r.pass, why: prev.why ?? r.why, runs: [...(prev.runs ?? [prev]), r] });
+  }
   return {
     format: RELEASE_FORMAT, version: 1, tag: plan.tag, revision: plan.revision, title: plan.title,
     image: { version: plan.version, short: plan.short, builtBy: buildInfo.vetro_rev ?? plan.short, buildId: buildInfo.build_id ?? null, manifestTag: buildInfo.manifest_tag ?? null, bucket: plan.bucket },
@@ -240,7 +253,7 @@ export function releaseNotes(index, { repo = REPO } = {}) {
   L.push('');
   L.push('## The phone image');
   L.push('');
-  L.push(`\`${image.version}\`: AOSP 15 (${image.manifestTag ?? 'android-15.0.0_r36'}, build ${image.buildId ?? 'BP1A.250505.005.D1'}) with microG, built by Vetro commit ${image.builtBy}, with native code for plain ARMv8.0 (ADR 0066). The same files are on the project's bucket: ${image.bucket}`);
+  L.push(`\`${image.version}\`: AOSP 15 (${image.manifestTag ?? 'android-15.0.0_r36'}, build ${image.buildId ?? 'BP1A.250505.005.D1'}) with microG, built by Vetro commit ${image.builtBy}, with native code for plain ARMv8.0 (ADR 0066). The same files are on the project's bucket, beside its manifest: ${new URL('manifest.json', image.bucket).href}`);
   L.push('');
   L.push('| File | Size | What it is |');
   L.push('|---|---|---|');
@@ -255,7 +268,7 @@ export function releaseNotes(index, { repo = REPO } = {}) {
   L.push('');
   L.push('## Ready-made phones');
   L.push('');
-  L.push('Each phone is three files: `.snap` (the snapshot), `.json` (its info file: key, size, sha256, the sha256 of every 16 MiB piece) and, for one core, `.jit` (where the JIT starts, so the first minutes are faster). The page finds a phone by its key, which it computes from the machine it is about to start (profile, cores, memory, devices), its snapshot format and the image: a phone restores on every Vetro build that keeps those the same, otherwise the page cold boots.');
+  L.push('Each phone is three files: `.snap` (the snapshot), `.json` (its info file: key, size, sha256, the sha256 of every 16 MiB piece) and, when the phone has one, `.jit` (where the JIT starts, so the first minutes are faster). The page finds a phone by its key, which it computes from the machine it is about to start (profile, cores, memory, devices), its snapshot format and the image: a phone restores on every Vetro build that keeps those the same, otherwise the page cold boots.' + (phones.some((p) => p.parked) ? ' The phones made with cores parked are every core count\'s: the page starts the four-core machine everywhere and switches on as many cores as it runs (ADR 0074).' : ''));
   L.push('');
   L.push('| Phone | Size | What it is | Start it on the live site |');
   L.push('|---|---|---|---|');
@@ -271,7 +284,9 @@ export function releaseNotes(index, { repo = REPO } = {}) {
     for (const p of phones) {
       const r = p.verified;
       if (!r) L.push(`| \`${p.name}\` | not checked | | | | | | |`);
-      else L.push(`| \`${p.name}\` | ${r.pass ? 'pass' : `FAIL: ${r.why}`} | ${r.restoreSecs?.toFixed(0) ?? '?'} s | ${r.readySecs?.toFixed(0) ?? '?'} s | ${r.settingsSecs?.toFixed(1) ?? '?'} s | ${r.frames ?? '?'} | ${r.glErrors ?? '?'} | ${r.glKnown?.length ? r.glKnown.join(', ') : 'none'} |`);
+      for (const x of r ? (r.runs ?? [r]) : []) {
+        L.push(`| \`${p.name}\`${x.run ? ` (${x.run})` : ''} | ${x.pass ? 'pass' : `FAIL: ${x.why}`} | ${x.restoreSecs?.toFixed(0) ?? '?'} s | ${x.readySecs?.toFixed(0) ?? '?'} s | ${x.settingsSecs?.toFixed(1) ?? '?'} s | ${x.frames ?? '?'} | ${x.glErrors ?? '?'} | ${x.glKnown?.length ? x.glKnown.join(', ') : 'none'} |`);
+      }
     }
     L.push('');
   } else {
@@ -311,10 +326,11 @@ export function siteImageData(index, { repo = REPO } = {}) {
   const asset = (name) => index.assets.find((x) => x.name === name);
   return {
     tag: index.tag, title: index.title, release: `https://github.com/${repo}/releases/tag/${index.tag}`, version: index.image.version, short: index.image.short,
-    sums: releaseUrl(index.tag, 'SHA256SUMS', repo), index: releaseUrl(index.tag, 'phones.json', repo), bucket: index.image.bucket,
+    // The bucket has no folder listing: its link is the image's manifest (every file it lists is beside it).
+    sums: releaseUrl(index.tag, 'SHA256SUMS', repo), index: releaseUrl(index.tag, 'phones.json', repo), bucketManifest: new URL('manifest.json', index.image.bucket).href,
     files: index.assets.filter((x) => x.kind === 'image').map(pick),
     phones: index.phones.map((p) => ({
-      name: p.name, profile: p.profile, profileName: p.profileName, cores: p.cores, variant: p.variant, what: p.what, url: p.url, width: p.width, height: p.height,
+      name: p.name, profile: p.profile, profileName: p.profileName, cores: p.cores, ...(p.parked ? { parked: p.parked } : {}), variant: p.variant, what: p.what, url: p.url, width: p.width, height: p.height,
       snap: pick(asset(p.assets.snap)), info: pick(asset(p.assets.info)), jit: p.assets.jit ? pick(asset(p.assets.jit)) : null,
       verified: p.verified ? { pass: p.verified.pass, date: index.verification?.date ?? null, vetroCommit: index.verification?.vetroCommit ?? null } : null,
     })),

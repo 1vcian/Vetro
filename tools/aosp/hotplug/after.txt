@@ -1,0 +1,7 @@
+# After the path (live-path --after): cores, cpusets, crashes and ANRs.
+cat /sys/devices/system/cpu/online; nproc; getconf _NPROCESSORS_CONF
+for g in /dev/cpuset /dev/cpuset/*/; do echo "$g cpus=$(cat $g/cpus) effective=$(cat $g/effective_cpus 2>/dev/null)"; done
+cat /proc/stat | grep ^cpu
+logcat -d -b events | grep -E 'am_anr|am_crash' | tail -5; ls /data/anr 2>&1 | tail -3
+logcat -d | grep -iE 'ANR in|FATAL EXCEPTION|watchdog' | tail -5
+dmesg | grep -iE "cpu|psci" | grep -vE "audit|avc" | tail -10
