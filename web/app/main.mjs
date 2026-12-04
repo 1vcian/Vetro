@@ -1182,6 +1182,9 @@ async function start() {
     // counters of region calls, chains and exits, without the per-step class
     // profile (ADR 0049: that one costs ~15% of the Worker).
     jitCount: q.get('jitcount') === '1',
+    // Research (docs/research/no-emulated-kernel.md, live-path.mjs): kernel
+    // and user instruction counters in the stats (`stats.kstats`).
+    kstats: q.get('kstats') === '1',
     // Graphics diagnostics (ADR 0071): GL error checks, the ring of recent
     // batches and the capture after the first error; ?gldiag=0 turns them
     // off, ?gldiag=ops checks after every op (slow: for developers).

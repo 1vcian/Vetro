@@ -217,6 +217,8 @@ let feeder = null;
 /** The JIT's host side (web/node/jit-engine.mjs): its compile times go into the stats. */
 let jitHost = null;
 let jitProfileOn = false;
+// ?kstats=1 (research): kernel and user counters in the stats.
+let kstatsOn = false;
 let cfg = null;
 let running = false;
 const inbox = [];
@@ -887,6 +889,9 @@ async function start(c) {
   // ?jitprofile=1 and ?jitcount=1 name the regions and count their calls,
   // chains and exits (ADR 0041, 0049); only ?jitprofile=1 counts the classes.
   if (c.jit) m.setJit(c.jitThreshold ?? JIT_THRESHOLD, c.jitBatch ?? JIT_BATCH, { profile: !!c.jitProfile, names: !!(c.jitProfile || c.jitCount) });
+  // ?kstats=1 (research): kernel and user counters from here on.
+  kstatsOn = !!c.kstats;
+  if (kstatsOn) m.kstatsEnable();
   // ADR 0063: the region starts that were hot when the snapshot was saved
   // are compiled the first time they are entered.
   if (c.jit && c.jitHot && restored && store) {
@@ -1870,6 +1875,10 @@ async function loop() {
         // The blocks fetched from the network, in order (prefetch lists, tools/aosp/live-path.mjs).
         diskTrace: feeder.disks.map((d) => d.trace),
         jit: m.jitStats(),
+        // ?kstats=1 (research): kernel and user counters (Machine::kstats_flat) and
+        // the machine's step counters.
+        kstats: kstatsOn ? Array.from(m.kstatsRaw() ?? [], Number) : undefined,
+        perf: kstatsOn ? m.perf() : undefined,
         jitHost: jitHost?.stats ?? null,
         jitHint,
         // The network gateway (ADR 0048): state, lanes, connections, counters.

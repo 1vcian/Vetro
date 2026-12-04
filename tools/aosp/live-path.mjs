@@ -91,7 +91,10 @@ async function stats() {
     // Every JIT counter (cumulative: an action's are the difference).
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
-    save: s.save ?? null };
+    save: s.save ?? null,
+    // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
+    // and user counters and the machine's step counters (cumulative).
+    kstats: s.kstats ?? null, perf: s.perf ?? null };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
@@ -106,6 +109,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   diskWaitS: s1.waitS - s0.waitS, httpReads: s1.requests - s0.requests, httpMiB: s1.mib - s0.mib, guestS: s1.guest - s0.guest,
   mips: (s1.steps - s0.steps) / 1e6 / ((s1.wall - s0.wall) || 1), steps: s1.steps - s0.steps, jit: jitDelta(s0, s1),
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
+  kstats: s0.kstats && s1.kstats ? s1.kstats.map((v, i) => v - (s0.kstats[i] ?? 0)) : null,
+  perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -504,6 +509,10 @@ try {
   }
   // Home: the page's Home key where the page has one (the tablet taskbar does
   // not recognise the swipe up from the bottom edge), else that swipe.
+  // --scroll N (research): N swipes up through Settings, each one an action.
+  for (let i = 0; i < Number(arg('scroll', 0)); i++) {
+    await timed(`scroll Settings ${i + 1}`, () => swipe(W * 0.6, H * 0.8, W * 0.6, H * 0.3, 400), { minChange: 0.02, stillMs: 1500, limitMs: 60_000 });
+  }
   const hasHomeKey = await ev("!!document.getElementById('nav-home')");
   const goHome = () => (hasHomeKey ? ev("document.getElementById('nav-home').click()") : swipe(W * 0.5, H - 2, W * 0.5, H * 0.5, 200));
   const HOME = hasHomeKey ? 'home (key)' : 'home (swipe up)';

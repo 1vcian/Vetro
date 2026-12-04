@@ -15,6 +15,7 @@ use crate::hooks::{Breakpoint, GuestView, Hooks, Tracer};
 use crate::net::{self, NetLink, NetSetup, NetStack, TappedFrame};
 use crate::psci::{self, Call};
 
+pub mod kstats;
 mod parallel;
 mod record;
 pub mod smp;
@@ -170,6 +171,8 @@ pub struct Machine {
     hooks: Hooks,
     /// Counters for measurements (not in snapshots, no effect on execution).
     perf: Perf,
+    /// Kernel and user accounting (research; off unless enabled; not state).
+    kstats: Option<Box<kstats::KStats>>,
     /// The other cores and their round robin, with more than one core
     /// (ADR 0042); `cpu`, `interp` and `wfi_pending` are the running core's.
     smp: Option<Box<smp::Smp>>,
@@ -385,6 +388,7 @@ impl Machine {
             replay_status: None,
             hooks: Hooks::default(),
             perf: Perf::default(),
+            kstats: None,
             smp: (cfg.cpus > 1).then(|| Box::new(smp::Smp::new(cfg.cpus as usize))),
             ncpu: u64::from(cfg.cpus),
             // Only core 0 is on at first.
@@ -583,6 +587,25 @@ impl Machine {
     /// Measurement counters ([`Perf`]).
     pub fn perf(&self) -> Perf {
         self.perf
+    }
+
+    /// Starts kernel and user accounting ([`kstats::KStats`]; research, no
+    /// effect on execution). The counters start from zero.
+    pub fn kstats_enable(&mut self) {
+        self.kstats = Some(Box::default());
+    }
+
+    /// The kernel and user counters, if enabled.
+    pub fn kstats(&self) -> Option<&kstats::KStats> {
+        self.kstats.as_deref()
+    }
+
+    /// The kernel and user counters as one list ([`kstats::KStats::flat`])
+    /// followed by the MMU's table walks (EL0, EL1), if enabled.
+    pub fn kstats_flat(&self) -> Option<Vec<u64>> {
+        let mut v = self.kstats.as_deref()?.flat();
+        v.extend_from_slice(&self.mmu.walks);
+        Some(v)
     }
 
     /// JIT counters, if active.
@@ -1167,8 +1190,13 @@ impl Machine {
                 let cntvoff = self.board.borrow().virt.timer().cntvoff;
                 jit.set_time(vetro_jit::Clock { div: rate, ..vetro_jit::Clock::new(clock, cntvoff) });
                 let mut phys = Phys::single(&self.board, core, &mut self.waits);
+                let el = self.cpu.sys.el;
                 let r = jit.run(&mut self.cpu, &mut self.mmu, &mut phys, limit);
                 self.steps += r.steps;
+                if let Some(k) = self.kstats.as_deref_mut() {
+                    // One EL per run: exceptions and ERET end it.
+                    k.ran(core, el, r.steps, false);
+                }
                 self.interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
                 if r.steps > 0 {
                     continue;
@@ -1205,6 +1233,9 @@ impl Machine {
             self.steps += 1;
             self.perf.interp_steps += 1;
             self.perf.interp_cold += (self.interp == Next::Cold) as u64;
+            if let Some(k) = self.kstats.as_deref_mut() {
+                k.step(core, old_el, self.cpu.sys.el, &ev, self.cpu.x[8]);
+            }
             // Only the steps of interest: a breakpoint at the PC, or an
             // EL change (SVC from EL0, ERET to EL0).
             if hooked && (pre.is_some() || old_el != self.cpu.sys.el) {
@@ -1310,9 +1341,13 @@ impl Machine {
                 ram.word(offset + (pa & 0xffc) as usize)
             }
         };
+        let old_el = self.cpu.sys.el;
         let mut bus = MmuBus::new(&mut self.mmu, &mut phys);
         let ev = self.cpu.exec_plain(&mut bus, raw)?;
         let mmio = phys.mmio;
+        if let Some(k) = self.kstats.as_deref_mut() {
+            k.step(core, old_el, self.cpu.sys.el, &ev, self.cpu.x[8]);
+        }
         self.steps += 1;
         self.perf.interp_steps += 1;
         self.perf.interp_cold += 1;

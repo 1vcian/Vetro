@@ -1260,6 +1260,26 @@ export class Machine {
     return this.#u64s(this.#x.vetro_perf, ['interpSteps', 'wfiSteps', 'wfis', 'syncs', 'services', 'interpCold', 'interpPlain']);
   }
 
+  /** Starts the kernel and user accounting (research; no effect on execution). */
+  kstatsEnable() {
+    this.#x.vetro_kstats_enable(this.#vm);
+  }
+
+  /**
+   * Kernel and user counters (`Machine::kstats_flat`) as a BigUint64Array, or
+   * null when not enabled (or an older build).
+   */
+  kstatsRaw() {
+    const x = this.#x;
+    if (!x.vetro_kstats) return null;
+    const cap = 2048;
+    const p = x.vetro_alloc(8 * cap) >>> 0;
+    const n = x.vetro_kstats(this.#vm, p, cap) >>> 0;
+    const out = n ? new BigUint64Array(x.memory.buffer, p, Math.min(n, cap)).slice() : null;
+    x.vetro_free(p, 8 * cap);
+    return out;
+  }
+
   /** JIT counters (`SysJitStats`), or null without JIT. The `ld*`/`st*` reasons follow `vetro_jit::sys::Why` (ADR 0060). */
   jitStats() {
     const x = this.#x;
