@@ -31,9 +31,16 @@ esac
 mkdir -p "$out"
 node tools/aosp/shaped-serve.mjs --port 8080 --image "$image" --mbit "$mbit" --rtt "$rtt" --log "$out/requests.jsonl" > "$out/server.log" 2>&1 &
 server=$!
-profile=$(mktemp -d "${TMPDIR:-/tmp}/lazy-chrome-XXXXXX")
-rmdir "$profile"
-trap 'kill $server 2>/dev/null; rm -rf "$profile"' EXIT
+# VETRO_PROFILE: a Chrome profile kept for a second visit (VETRO_VISIT=second).
+if [ -n "${VETRO_PROFILE:-}" ]; then
+  profile=$VETRO_PROFILE
+  trap 'kill $server 2>/dev/null' EXIT
+else
+  profile=$(mktemp -d "${TMPDIR:-/tmp}/lazy-chrome-XXXXXX")
+  rmdir "$profile"
+  trap 'kill $server 2>/dev/null; rm -rf "$profile"' EXIT
+fi
 sleep 1
-url="http://127.0.0.1:8080/app/?os=android&profile=light&gpu=webgl&manifest=http://127.0.0.1:8080/img/aosp/$version/manifest.json$extra"
-node tools/aosp/live-path.mjs --url "$url" --profile "$profile" --out "$out" --visit first --webgl --short "$@"
+# VETRO_EXTRA: more of the address (`&cpus=2`, ...).
+url="http://127.0.0.1:8080/app/?os=android&profile=light&gpu=webgl&manifest=http://127.0.0.1:8080/img/aosp/$version/manifest.json$extra${VETRO_EXTRA:-}"
+node tools/aosp/live-path.mjs --url "$url" --profile "$profile" --out "$out" --visit "${VETRO_VISIT:-first}" --webgl --short "$@"

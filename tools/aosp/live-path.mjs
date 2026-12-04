@@ -489,6 +489,20 @@ try {
     await probe(arg('probe'), 'probe');
     if (process.argv.includes('--probe-only')) throw Object.assign(new Error('probe only'), { done: true });
   }
+  // --save-after-adb: the page's Save state pressed now (ADR 0078: with a
+  // lazily restored phone the save waits for the rest of it); the time to
+  // the saved snapshot is in `saveAfterAdb`, the path goes on meanwhile.
+  if (process.argv.includes('--save-after-adb')) {
+    const n0 = (await ev('window.vetroState.snapshots.length')) | 0;
+    const ts = Date.now();
+    await ev("document.getElementById('save').click()");
+    (async () => {
+      while ((await ev('window.vetroState.snapshots.length')) === n0) await sleep(500);
+      result.saveAfterAdb = { ms: Date.now() - ts, atS: (Date.now() - t0) / 1000, snapshot: await ev('window.vetroState.snapshots.at(-1)') };
+      log(`save pressed after adb done in ${((Date.now() - ts) / 1000).toFixed(1)} s`);
+      save();
+    })().catch(() => {});
+  }
   log(`focus: ${await focus()}`);
 
   // 1. Taps on an empty part of the home screen.
