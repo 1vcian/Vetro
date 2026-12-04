@@ -116,7 +116,7 @@
 // WebGL2 at save time, uploaded to a fresh context at restore); their key
 // differs from the SwiftShader path's (devices and boot parameters).
 
-import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
+import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
@@ -127,6 +127,7 @@ import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, coresOnlineCommand, LE
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
+import { LazyPhone, lazyIndexUrl } from '../node/lazy.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
@@ -233,6 +234,12 @@ let snapKey = null;
  * write of the snapshot and its JIT hint uses it.
  */
 let phoneKey = null;
+/**
+ * A ready-made phone restored lazily (`?lazy=1`, ADR 0078): its RAM still
+ * arriving (web/node/lazy.mjs LazyPhone), and the promise of its end.
+ */
+let lazyPhone = null;
+let lazyDone = null;
 /** The catalog apps of the saved phone's prebuilt snapshot (`meta.apps`), kept in its later saves. */
 let phoneApps = null;
 /** Where the restored prebuilt snapshot came from (its prefetch list is there too). */
@@ -522,6 +529,8 @@ async function resumeCores() {
     // of coi-serviceworker where it provides the isolation (core-worker.mjs).
     const n = await m.startParallel({
       jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null,
+      // ADR 0078: a core that needs a page still absent fetches it itself.
+      lazy: lazyPhone && !lazyPhone.done ? { url: lazyPhone.url } : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
     });
     status(`${n + 1} cores in parallel`);
@@ -532,6 +541,13 @@ async function resumeCores() {
 
 /** Machine snapshot in OPFS, together with the overlays (saved first). */
 async function saveSnapshot(why) {
+  // A save reads the whole RAM: with a lazily restored phone it waits for
+  // the rest to arrive in the background (otherwise the module would fetch
+  // every missing piece at once, blocking, ADR 0078).
+  if (lazyPhone && !lazyPhone.done) {
+    status('the save waits for the phone to finish arriving');
+    await lazyDone?.catch(() => {});
+  }
   await pauseCores();
   try {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
@@ -780,8 +796,16 @@ async function start(c) {
           ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin(phone.meta));
         } else if (phone.found) {
           times.prebuiltLookup = times.read;
-          meta = await fetchPrebuilt(times, phone.found);
-          if (meta) prebuilt = true;
+          // `?lazy=1` (ADR 0078): the phone starts before its RAM has
+          // arrived, if the side file is published next to it.
+          const lazy = c.lazy ? await lazyPrebuilt(times, phone.found) : null;
+          if (lazy) {
+            prebuilt = true;
+            restored = { meta: lazy, size: lazy.size, prebuilt: true, lazy: true };
+          } else {
+            meta = await fetchPrebuilt(times, phone.found);
+            if (meta) prebuilt = true;
+          }
         } else if (phone.missing) {
           times.prebuiltLookup = times.read;
           // The page says why in plain words (coldBootReason).
@@ -899,6 +923,7 @@ async function start(c) {
     post({ type: 'error', text: e.stack ?? String(e) });
   });
   if (restored && android) startPrefetch(sources[0]);
+  if (lazyPhone) finishLazy();
   if (android && c.opfs) forgetRetiredImages().catch((e) => status(`old images' data not deleted: ${e.message ?? e}`));
 }
 
@@ -1052,6 +1077,66 @@ async function fetchPrebuilt(times, found) {
     post({ type: 'prebuilt', state: 'failed', error: String(e.message ?? e) });
     throw Object.assign(new Error(`downloading the prebuilt snapshot failed (${e.message ?? e}): reload the page to resume the download, or choose a cold boot`), { prebuilt: true });
   }
+}
+
+/**
+ * `?lazy=1` (ADR 0078): the ready-made phone restored before its RAM has
+ * arrived. The side file next to it (`<key>.lazy`) is fetched; without one
+ * (null) the phone is downloaded whole as before. Downloads and checks the
+ * chunks holding the part before the RAM, restores the machine from them,
+ * and returns the metadata the cache will keep once the rest is in
+ * (finishLazy).
+ */
+async function lazyPrebuilt(times, found) {
+  const t0 = performance.now();
+  const { base, info } = found;
+  let index = null;
+  try {
+    index = await withTimeout(FETCH_TIMEOUT_MS, 'the lazy-restore side file', async (signal) => {
+      const r = await fetch(lazyIndexUrl(base, snapKey), { cache: 'no-cache', signal });
+      return r.ok ? new Uint8Array(await r.arrayBuffer()) : null;
+    });
+  } catch {}
+  if (!index) {
+    status('no side file for a lazy restore: the whole phone is downloaded');
+    return null;
+  }
+  ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
+  if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
+  const target = await store.downloadTarget(phoneKey);
+  const lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file });
+  post({ type: 'prebuilt', state: 'downloading', size: lp.headLen, lazy: true, key: snapKey });
+  status(`downloading the phone's first ${(lp.headLen / 2 ** 20).toFixed(0)} MiB (of ${(info.size / 2 ** 20).toFixed(0)}); the rest arrives while it runs`);
+  try {
+    await lp.restore();
+  } catch (e) {
+    target.close();
+    post({ type: 'prebuilt', state: 'failed', error: String(e.message ?? e) });
+    throw Object.assign(new Error(`downloading the prebuilt snapshot failed (${e.message ?? e}): reload the page to try again`), { prebuilt: true });
+  }
+  setLazySource(lp.source());
+  times.prebuilt = performance.now() - t0;
+  times.lazyHead = lp.stats.headMs;
+  post({ type: 'prebuilt', state: 'done', size: info.size, bytes: lp.headLen, ms: times.prebuilt, lazy: true });
+  lazyPhone = lp;
+  lp.target = target;
+  lp.meta = { ...info.meta, image: android.manifest.version, from: base };
+  return { ...lp.meta, size: info.size };
+}
+
+/** The rest of a lazily restored phone, in the background; then kept as a whole in the cache. */
+function finishLazy() {
+  const lp = lazyPhone;
+  lazyDone = lp.run().then(async () => {
+    setLazySource(null);
+    await lp.target.finish(lp.meta);
+    status(`the phone has fully arrived (${(lp.stats.completeMs / 1000).toFixed(1)} s, ${lp.stats.waits} waits for ${(lp.stats.waitMs / 1000).toFixed(1)} s)`);
+    post({ type: 'lazy', state: 'done', stats: { ...lp.stats } });
+  }, (e) => {
+    status(`the rest of the phone could not be downloaded: ${e.message ?? e}`);
+    post({ type: 'lazy', state: 'failed', error: String(e.message ?? e) });
+    throw e;
+  });
 }
 
 /**
@@ -1842,6 +1927,8 @@ async function loop() {
         feeder: feeder.stats,
         // The blocks fetched from the network, in order (prefetch lists, tools/aosp/live-path.mjs).
         diskTrace: feeder.disks.map((d) => d.trace),
+        // ADR 0078: the lazy restore's waits and what is still missing.
+        lazy: lazyPhone ? { ...lazyPhone.stats, done: lazyPhone.done, ...(lazyPhone.done ? {} : m.lazyStats()) } : null,
         jit: m.jitStats(),
         jitHost: jitHost?.stats ?? null,
         jitHint,

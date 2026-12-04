@@ -105,7 +105,8 @@ use display::WebDisplay;
 /// 23: `vetro_time_cores` and `vetro_snapshot_config_hash_cpus` (one
 /// ready-made phone for every core count, ADR 0074).
 /// 24: lazy restore (ADR 0078): `vetro_snapshot_restore_lazy`,
-/// `vetro_lazy_next`, `vetro_lazy_give`, `vetro_lazy_stats`; import
+/// `vetro_lazy_next`, `vetro_lazy_give`, `vetro_lazy_stats`,
+/// `vetro_lazy_trace`; import
 /// `vetro_host.lazy_fetch`.
 pub const ABI_VERSION: u32 = 24;
 
@@ -2052,6 +2053,21 @@ pub unsafe extern "C" fn vetro_lazy_give(vm: *mut Vm, piece: u32, data: *const u
             -1
         }
     }
+}
+
+/// The pieces the guest's accesses waited for since the lazy restore, in
+/// order (ABI 24): at most `max` u32 into `out`; returns how many there are
+/// in all (the order of first use, for the side file).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_trace(vm: *mut Vm, out: *mut u32, max: usize) -> usize {
+    // SAFETY: `vm` from `vetro_machine_new`, `out` valid for `max` values.
+    let vm = unsafe { &mut *vm };
+    let t = vm.m.board.ram().lazy_trace();
+    let n = t.len().min(max);
+    if n > 0 && !out.is_null() {
+        unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&t[..n]);
+    }
+    t.len()
 }
 
 /// Counters of the lazy restore (ABI 24) into `out` (6 u64): pages left,

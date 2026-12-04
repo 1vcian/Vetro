@@ -1157,6 +1157,9 @@ async function start() {
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
+    // ADR 0078 (prototype, off by default): a ready-made phone starts before
+    // its RAM has arrived; the rest comes on demand and in the background.
+    lazy: q.get('lazy') === '1',
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file

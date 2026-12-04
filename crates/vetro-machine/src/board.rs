@@ -300,6 +300,11 @@ pub struct Ram {
     /// A lazy restore in progress (ADR 0078): where the absent pages come
     /// from. Its lock also makes fills one at a time.
     lazy: Mutex<Option<LazyState>>,
+    /// The pieces the accesses waited for, in order (the order of first
+    /// use, for the side file; kept after the restore completes).
+    lazy_trace: Mutex<Vec<u32>>,
+    /// The counters of the last lazy restore once it completed.
+    lazy_last: Mutex<LazyStats>,
 }
 
 /// How the pieces of a lazily restored RAM are fetched: blocking, on the
@@ -374,6 +379,8 @@ impl Ram {
                 epoch: AtomicU64::new(0),
             },
             lazy: Mutex::new(None),
+            lazy_trace: Mutex::new(Vec::new()),
+            lazy_last: Mutex::new(LazyStats::default()),
         }
     }
 
@@ -419,6 +426,8 @@ impl Ram {
                 p.fill(0);
             }
         }
+        lock(&self.lazy_trace).clear();
+        *lock(&self.lazy_last) = LazyStats::default();
         let loader = vetro_snapshot::lazy::Loader::new(index);
         let done = loader.left() == 0;
         *lock(&self.lazy) = (!done).then_some(LazyState { loader, fetch, faults: 0 });
@@ -450,18 +459,36 @@ impl Ram {
         self.bytes.left.load(Ordering::Acquire)
     }
 
-    /// The counters of the lazy restore in progress (zero without one).
-    pub fn lazy_stats(&self) -> LazyStats {
-        let g = lock(&self.lazy);
-        let pages_left = self.lazy_left();
-        g.as_ref().map_or(LazyStats { pages_left, ..LazyStats::default() }, |s| LazyStats {
-            pages_left,
+    /// A lazy restore complete: its state dropped, its counters kept.
+    fn lazy_end(&self, g: &mut Option<LazyState>) {
+        if let Some(s) = g.take() {
+            *lock(&self.lazy_last) = LazyStats { pages_left: 0, pieces_left: 0, ..Self::stats_of(&s) };
+        }
+    }
+
+    fn stats_of(s: &LazyState) -> LazyStats {
+        LazyStats {
+            pages_left: 0,
             pieces_left: s.loader.left(),
             faults: s.faults,
             fetched: s.loader.fetched,
             fetched_bytes: s.loader.fetched_bytes,
             kept_bytes: s.loader.kept_bytes(),
-        })
+        }
+    }
+
+    /// The counters of the lazy restore in progress, or of the last one once
+    /// complete (zero without one).
+    pub fn lazy_stats(&self) -> LazyStats {
+        let g = lock(&self.lazy);
+        let pages_left = self.lazy_left();
+        g.as_ref().map_or(*lock(&self.lazy_last), |s| LazyStats { pages_left, ..Self::stats_of(s) })
+    }
+
+    /// The pieces accesses waited for since the last lazy restore, in order
+    /// (each once): the order of first use, for a side file's order list.
+    pub fn lazy_trace(&self) -> Vec<u32> {
+        lock(&self.lazy_trace).clone()
     }
 
     /// Up to `max` pieces still to fetch, in the side file's order (first use,
@@ -498,7 +525,7 @@ impl Ram {
         };
         let n = loader.fill(p, &mut f, &mut |i, d| self.bytes.fill(i, d)).map_err(|e| e.to_string())?;
         if loader.left() == 0 {
-            *g = None;
+            self.lazy_end(&mut g);
         }
         Ok(n)
     }
@@ -515,7 +542,7 @@ impl Ram {
             for p in loader.index.fetch_order() {
                 loader.fill(p, &mut **fetch, &mut |i, d| self.bytes.fill(i, d)).map_err(|e| e.to_string())?;
             }
-            *g = None;
+            self.lazy_end(&mut g);
         }
         Ok(())
     }
@@ -558,12 +585,18 @@ impl Ram {
         s.faults += 1;
         let LazyState { loader, fetch, .. } = s;
         let p = loader.index.piece_of(i).expect("an absent page is written by a piece");
+        {
+            let mut t = lock(&self.lazy_trace);
+            if t.len() < 1 << 20 {
+                t.push(p);
+            }
+        }
         if let Err(e) = loader.fill(p, &mut **fetch, &mut |k, d| self.bytes.fill(k, d)) {
             panic!("lazy restore: page {i} (piece {p}): {e}");
         }
         assert!(!self.bytes.is_absent(i), "lazy restore: page {i} not written by its piece {p}");
         if loader.left() == 0 {
-            *g = None;
+            self.lazy_end(&mut g);
         }
     }
 

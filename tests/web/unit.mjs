@@ -51,6 +51,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
+import { groupPieces, LazyPhone, lazyIndexHead, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
@@ -991,7 +992,7 @@ test('the published JIT hint is asked for only where one is published: one core 
   const wants = new Function('c', body);
   eq([wants({ jitPrebuiltHint: true }), wants({ jitPrebuiltHint: true, cpus: 1 }), wants({ jitPrebuiltHint: true, cpus: 2 }), wants({ jitPrebuiltHint: null, cpus: 1 }), wants({ jitPrebuiltHint: 'https://x/y.jit', cpus: 4 })],
     [true, true, false, false, true], 'one core: yes; more cores: no; off: no; an explicit URL: yes');
-  check((w.match(/wantsPrebuiltHint\((c|cfg)\)/g) ?? []).length === 3 && !/cfg\.jitHot && cfg\.jitPrebuiltHint\)/.test(w), 'both the fetch and the restore ask it');
+  check((w.match(/wantsPrebuiltHint\((c|cfg)\)/g) ?? []).length === 4 && !/cfg\.jitHot && cfg\.jitPrebuiltHint\)/.test(w), 'the fetches (whole or lazy, ADR 0078) and the restore ask it');
 });
 
 test('opening an app: the launcher resolved and started in one shell, then remembered (web/node/android.mjs, worker.mjs)', () => {
@@ -2712,6 +2713,108 @@ test('the Downloads page renders from its data, links on this site only for the 
     check(data.image.phones.length === 7 && data.image.phones.every((p) => p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: seven phones, release links');
     check(new Set(data.image.phones.map((p) => p.name)).size === 7, 'phone names unique');
   }
+});
+
+test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, background download (web/node/lazy.mjs, ADR 0078)', async () => {
+  const r = new Ranges();
+  r.add(10, 20);
+  r.add(30, 40);
+  r.add(20, 25);
+  eq(r.list, [[10, 25], [30, 40]], 'merged');
+  check(r.has(12, 25) && !r.has(24, 31), 'has');
+  eq(r.gaps(0, 50), [[0, 10], [25, 30], [40, 50]], 'gaps');
+  r.add(0, 50);
+  eq(r.gaps(0, 50), [], 'no gaps');
+  eq(groupPieces([{ piece: 3, at: 100, len: 10 }, { piece: 4, at: 110, len: 10 }, { piece: 9, at: 500, len: 5 }, { piece: 5, at: 120, len: 10 }], 25).map((g) => [g.at, g.len, g.pieces.length]),
+    [[100, 20, 2], [500, 5, 1], [120, 10, 1]], 'contiguous pieces in order, at most 25 bytes');
+
+  // A file of 3 chunks of 16 MiB + a tail: head = the first 20 MiB + 7 bytes,
+  // then pieces of 1 MiB to the end.
+  const size = 3 * PREBUILT_CHUNK + 12345;
+  const snap = new Uint8Array(size);
+  for (let i = 0; i < size; i += 4096) snap[i] = (i / 4096) & 255;
+  const headLen = 20 * 2 ** 20 + 7;
+  const side = new Uint8Array(60);
+  side.set(new TextEncoder().encode('VETROLZY'));
+  const dv = new DataView(side.buffer);
+  dv.setUint32(8, 1, true);
+  dv.setBigUint64(12, BigInt(size), true);
+  dv.setBigUint64(36, BigInt(headLen), true);
+  eq(lazyIndexHead(side), { snapLen: size, headLen }, 'side file head');
+  let bad = false;
+  try {
+    lazyIndexHead(new Uint8Array(60));
+  } catch {
+    bad = true;
+  }
+  check(bad, 'not a side file');
+  const chunks = [];
+  for (let a = 0; a < size; a += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(snap.subarray(a, Math.min(size, a + PREBUILT_CHUNK))).digest('hex'));
+  const info = { size, chunks };
+  const pieces = [];
+  for (let at = headLen + 16, i = 0; at < size; at += 2 ** 20, i++) pieces.push({ piece: i, at, len: Math.min(2 ** 20, size - at) });
+  // The module, as far as the download sees it: pieces in an order of first
+  // use (backwards), each given once with the right bytes.
+  const given = new Map();
+  let restored = null;
+  const m = {
+    snapshotRestoreLazy: (head, index) => (restored = { head: head.slice(), index }),
+    lazyNext: (max) => pieces.slice().reverse().filter((p) => !given.has(p.piece)).slice(0, max),
+    lazyGive: (piece, bytes) => {
+      const p = pieces[piece];
+      check(Buffer.compare(Buffer.from(bytes), Buffer.from(snap.subarray(p.at, p.at + p.len))) === 0, `piece ${piece}: its bytes`);
+      check(!given.has(piece), `piece ${piece} given twice`);
+      given.set(piece, true);
+      return 1;
+    },
+  };
+  const requests = [];
+  const fetchRange = async (url, { headers }) => {
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range);
+    requests.push([+a, +b + 1]);
+    return { status: 206, arrayBuffer: async () => snap.slice(+a, +b + 1).buffer };
+  };
+  const file = new MemFile();
+  const lp = new LazyPhone({ m, info, url: 'https://example.invalid/x.snap', index: side, file, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex') });
+  await lp.restore();
+  check(restored && restored.head.length === headLen && Buffer.compare(Buffer.from(restored.head), Buffer.from(snap.subarray(0, headLen))) === 0, 'restored from the head');
+  eq(requests, [[0, PREBUILT_CHUNK], [PREBUILT_CHUNK, 2 * PREBUILT_CHUNK]], 'whole checked chunks for the head');
+  // A fault on the machine's thread: a blocking fetch, kept in the target.
+  class FakeXhr {
+    open(_m, _u, async) {
+      check(async === false, 'synchronous');
+    }
+    setRequestHeader(_n, v) {
+      [, this.a, this.b] = /bytes=(\d+)-(\d+)/.exec(v).map(Number);
+    }
+    send() {
+      this.status = 206;
+      this.response = snap.slice(this.a, this.b + 1).buffer;
+    }
+  }
+  const src = lp.source(FakeXhr);
+  check(given.has(0) && pieces.filter((p) => p.at + p.len <= 2 * PREBUILT_CHUNK).every((p) => given.has(p.piece)), 'pieces inside the head\'s chunks given at once');
+  const p0 = pieces.find((p) => p.at >= 2 * PREBUILT_CHUNK);
+  const view = new Uint8Array(p0.len);
+  check(src(p0.piece, p0.at, view) && view[4096 - ((p0.at) % 4096)] === snap[p0.at + 4096 - (p0.at % 4096)], 'blocking fetch');
+  given.set(p0.piece, true); // the module filled it from those bytes
+  eq(lp.stats.waits, 1, 'one wait');
+  requests.length = 0;
+  await lp.run();
+  check(lp.done && given.size === pieces.length, 'every piece given');
+  check(requests.length && requests[0][0] === pieces[pieces.length - 1].at, 'in the order of first use');
+  check(!requests.some(([a, b]) => a < p0.at + p0.len && b > p0.at && a >= p0.at), 'the faulted piece not fetched again');
+  check(Buffer.compare(Buffer.from(file.bytes()), Buffer.from(snap)) === 0, 'the whole file kept, checked');
+  // A broken connection for a blocking fetch: retried, then given up.
+  let calls = 0;
+  class DeadXhr extends FakeXhr {
+    send() {
+      calls++;
+      throw new Error('offline');
+    }
+  }
+  const dead = syncRangeFetcher({ url: 'x', xhr: DeadXhr, giveUpMs: 300 });
+  check(!dead(0, new Uint8Array(8)) && calls >= 2, `given up after ${calls} attempts`);
 });
 
 run(async () => {

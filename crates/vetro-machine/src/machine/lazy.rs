@@ -241,6 +241,11 @@ mod tests {
                 let stats = m.board.ram().lazy_stats();
                 if background == 0 {
                     assert!(stats.pages_left > 0, "{what}: the sweep does not touch every page: {stats:?}");
+                    let mut t = m.board.ram().lazy_trace();
+                    assert_eq!(t.len() as u64, stats.faults, "{what}: one trace entry per wait");
+                    t.sort();
+                    t.dedup();
+                    assert_eq!(t.len() as u64, stats.faults, "{what}: each piece waited for once");
                 }
                 assert_eq!(outcome(&m, 1), want, "{what}: outcome");
                 // `hash` completed the RAM: nothing absent, same file.
@@ -249,6 +254,59 @@ mod tests {
                 assert!(count.load(Ordering::SeqCst) > 0, "{what}: pieces fetched on demand");
             }
         }
+    }
+
+    /// The order of first use (ADR 0078, point 4): a side file whose order
+    /// is the trace of an earlier session makes the background download
+    /// bring the pieces before they are needed. Accesses to the snapshot's
+    /// pages in a scattered order, one piece given in the background
+    /// between two accesses: with the order of the first session almost no
+    /// access waits; in file order most do. The bytes read are the same.
+    #[test]
+    fn the_order_of_first_use_saves_waits() {
+        use crate::board::Ram;
+        let file = snapshot(1, 30_000, Level::Fast);
+        let eager = Machine::restore(&cfg(1), &Devices::none(), &file).unwrap();
+        let ix = Index::build(&file, TARGET).unwrap();
+        // Pages written by the snapshot, in a scattered order.
+        let mut pages: Vec<usize> = (0..ix.pages()).filter(|&p| ix.piece_of(p).is_some()).collect();
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        for i in (1..pages.len()).rev() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            pages.swap(i, (x % (i as u64 + 1)) as usize);
+        }
+        let count = Arc::new(AtomicU64::new(0));
+        let session = |order: Option<&[u32]>, background: bool| {
+            let mut ix = ix.clone();
+            if let Some(o) = order {
+                ix.set_order(o);
+            }
+            let ram = Ram::new(RAM);
+            ram.lazy_arm(ix, fetch_from(file.clone(), count.clone())).unwrap();
+            for &p in &pages {
+                let mut got = [0u8; 4096];
+                let mut want = [0u8; 4096];
+                assert!(ram.read(R + p as u64 * 4096, &mut got));
+                assert!(eager.board.borrow().ram.read(R + p as u64 * 4096, &mut want));
+                assert!(got == want, "page {p}");
+                if background {
+                    for (q, at, len) in ram.lazy_next(1) {
+                        ram.lazy_give(q, file[at as usize..at as usize + len as usize].to_vec()).unwrap();
+                    }
+                }
+            }
+            (ram.lazy_stats().faults, ram.lazy_trace())
+        };
+        let (_, trace) = session(None, false);
+        assert!(trace.len() > 30, "pieces: {}", trace.len());
+        let (unordered, _) = session(None, true);
+        let (ordered, _) = session(Some(&trace), true);
+        assert!(
+            ordered <= 2 && unordered > 10,
+            "waits with the order of first use {ordered}, in file order {unordered}"
+        );
     }
 
     /// A save while pages are absent completes them first: its file is the
