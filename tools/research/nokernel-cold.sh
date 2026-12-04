@@ -4,6 +4,10 @@
 # inside a vm-run.sh job wrapped in tools/remote/with-app.sh.
 set -u
 mkdir -p out/nokernel
+# The restored phone's kernel symbols (for the CPU profiles' r1_<pc> regions).
+node tools/aosp/live-path.mjs --url "$VETRO_APP_URL&cpus=1" --webgl --probe tools/research/kallsyms.txt --probe-only \
+  --profile "$VETRO_RUN_TMP/chrome-ks" --out out/nokernel/ks > out/nokernel/ks.log 2>&1
+echo "kallsyms probe exit $?"
 node tools/aosp/kstats-cold.mjs --url "$VETRO_APP_URL&cpus=1" --webgl --minutes "${MIN:-55}" --after 60 \
   --profile "$VETRO_RUN_TMP/chrome-k1" --out out/nokernel/cold-c1.json > out/nokernel/cold-c1.log 2>&1 &
 a=$!
