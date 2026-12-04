@@ -80,7 +80,10 @@ opened from the catalog panel (`tests/web/rotation-probe.mjs`,
    phone keeps the turned screen whole inside it (smaller, centred, black
    margins, never cropped) and posts `{ type: 'vetro:screen', width,
    height, rotation }` to the host page whenever the shown size changes, so
-   a host can give its frame the turned proportions.
+   a host can give its frame the turned proportions. The live page does
+   (`web/site/live/`: the screen's long side 640 pixels plus the strip,
+   `tests/web/browser-live.mjs`), and passes its own `?rotate=1` to the
+   phone.
 
 ## Candidates for learning the rotation
 
@@ -189,5 +192,3 @@ system's own keys).
 - Vetro Connect's local phone viewer (`relay/py/vetro_connect/viewer`,
   noVNC) has its own layout code; it would need the same turn and mapping
   (it can reuse rotation.mjs and the watcher through its adb).
-- The live page (`web/site/live/`) keeps its fixed 360 x 680 frame; it does
-  not listen to `vetro:screen` yet.
