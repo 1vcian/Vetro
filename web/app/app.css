@@ -61,6 +61,13 @@ body[data-mode='simple'] #status {
   color: #ff7b72;
 }
 
+#progress-note {
+  flex-basis: 100%;
+  color: var(--dim);
+  font-size: 13px;
+}
+#progress-note[hidden] { display: none; }
+
 #progress-bar {
   width: 14rem;
   max-width: 100%;
@@ -1493,6 +1500,7 @@ html.embed #embed-note #progress-line {
   width: min(300px, 100%);
 }
 html.embed #embed-note #progress-bar { width: 100%; }
+html.embed #embed-note #progress-note { flex-basis: auto; color: #aab4bf; }
 html.embed #embed-note #progress-line[data-kind='error'] { color: #ff9b9b; }
 html.embed #embed-note #blocked-help { color: #fff; text-decoration: underline; }
 /* Once the guest draws: a pill near the top of the screen (below the status

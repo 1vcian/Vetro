@@ -2,15 +2,17 @@
 
 Vetro is a complete arm64 phone system that runs inside a browser tab. It
 boots Vetro's own build of the Android Open Source Project (AOSP 15, with
-microG instead of Google services) on an emulated ARM64 processor, and it
-lets you watch what apps do from the outside: their network traffic, the
-files they write, and a recording you can replay instruction by
-instruction.
+microG instead of Google services) on an emulated ARM64 processor, and runs
+real apps on it. You can also look at what
+those apps do from the outside: their network traffic, the files they
+write, and a recording you can replay instruction by instruction.
 
-Nothing is sent to a server: the whole machine runs in your browser, and
-what it saves stays in your browser's private storage. The phone itself
-needs nothing installed; to give it internet access you run one small
-program on your computer ([Internet for the phone](internet.md)).
+By default the whole machine runs on your own computer, in your browser,
+and what it saves stays in your browser's private storage: nothing needs to
+be installed, and nothing runs on a server. Two other ways exist: the
+same phone embedded in any web page, and the same phone run by Vetro
+Connect, a small program on your computer
+([Where the phone runs](where-it-runs.md)).
 
 > Vetro is an independent project. It is not affiliated with or endorsed by
 > Google. Android is a trademark of Google LLC.
@@ -19,10 +21,20 @@ program on your computer ([Internet for the phone](internet.md)).
 
 1. [Getting started](getting-started.md): open the site, what the first
    visit downloads, and why later visits are fast.
-2. [Using the phone](using-the-phone.md): touch, keyboard, the power
+2. [Where the phone runs](where-it-runs.md): in the browser tab, on your
+   computer with Vetro Connect, or embedded in a site; who does the
+   computing in each, and how to choose.
+3. [Speed and cores](speed-and-cores.md): ready-made phones, one core or
+   more (`cpus=`), the JIT, and measured times.
+4. [Using the phone](using-the-phone.md): touch, keyboard, the power
    button, installing an APK by drag and drop, and the adb line.
-3. [Internet for the phone](internet.md): Vetro Connect, the small program
-   on your own computer that puts the phone online.
+5. [Internet for the phone](internet.md): Vetro Connect, the small program
+   on your own computer that puts the phone online, and can also run the
+   phone itself.
+6. [Put a live phone on your site](embedding.md): an iframe that shows one
+   app in a real phone, for your visitors; the live demo.
+7. [Downloads](downloads.md): Vetro Connect, the phone image, its
+   ready-made phones and their sources, with checksums.
 
 ## Looking inside
 
@@ -39,8 +51,6 @@ program on your computer ([Internet for the phone](internet.md)).
   and how to start over.
 - [Device profiles](device-profiles.md): phone, small phone or tablet:
   screen size, density, memory and device name.
-- [Put a live phone on your site](embedding.md): an iframe that shows one
-  app in a real phone, for your visitors.
 - [Address options](url-parameters.md): every option you can add to the
   page's address (profile, app, internet, graphics, ...).
 - [Privacy](privacy.md): what stays in your browser (everything) and the
@@ -54,8 +64,11 @@ program on your computer ([Internet for the phone](internet.md)).
 
 ## Status
 
-Vetro is under active development. The phone system, drag and drop
-installation, the network inspector, the file manager and record and
-replay all work in the browser today; some pieces are still being finished
-and are marked as such in these pages. The project plan and its progress
-are in the repository: [github.com/1vcian/Vetro](https://github.com/1vcian/Vetro).
+Vetro is under active development, and the current work is on the phone
+itself: speed, stability and the apps it runs. The phone system, the app
+catalog, drag and drop installation, embedded phones, the network
+inspector, the file manager and record and replay all work in the browser
+today. Reading HTTPS in clear text in the page, and reporting every access
+to sensitive data, are still in progress; those pieces are marked as such
+in these pages. The project plan and its progress are in the repository:
+[github.com/1vcian/Vetro](https://github.com/1vcian/Vetro).

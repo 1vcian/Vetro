@@ -144,7 +144,7 @@ and, where required, its source published next to the image:
 
 | App | Source | Licence | Notes |
 |---|---|---|---|
-| **Jenny** (local-first AI agent) | https://github.com/flagdizero/jenny-android-ai-agent (release APK, v0.11.0 as of 2026-09-27) | AGPL-3.0 | We redistribute it unmodified: publish the exact source tag with the image. It may want network access and an API key or a local model; check it runs in the emulator (CPU features, 64-bit only, RAM). |
+| ~~**Jenny** (local-first AI agent)~~ | https://github.com/flagdizero/jenny-android-ai-agent (release APK, v0.11.0 as of 2026-09-27) | AGPL-3.0 | **Removed from the catalog on 2026-12-03 at the owner's request** (it needs internet access and an API key or a local model to be useful; ADR 0033, amendment). Before that: redistributed unmodified with the exact source tag linked. |
 | **Chromium** (latest stable) | official Chromium builds for Android arm64 (e.g. the Chromium snapshot `ChromePublic.apk`), or a trusted open build | BSD-3 plus third-party notices | Large APK and heavy at runtime (its own JIT): measure the effect on image size, snapshot size and speed. Name it Chromium, never Chrome. Keep the version current with each image release. |
 | **A couple of games** | to be chosen later; prefer open-source games (F-Droid) with redistributable licences and 64-bit arm64 builds | per game | Pick light 2D games that run well with software rendering (SwiftShader) and one CPU. |
 
@@ -170,7 +170,8 @@ in-page ADB client (the same path as drag and drop), with a progress bar.
 - Only redistributable apps; AGPL/GPL apps show the source link in the card.
 - Nothing is preinstalled beyond the system components (microG). Jenny,
   Chromium and games are all offered through the catalog ("advanced" for
-  heavy ones). The table above lists the catalog's first entries.
+  heavy ones). The table above lists the catalog's first entries (Jenny was
+  removed from the catalog on 2026-12-03 at the owner's request).
 - Plans: Free gets the basic catalog; Pro gets curated analysis sets.
 
 **Done (2026-09-27, ADR 0033):** the Apps panel in the Android mode and
@@ -182,6 +183,12 @@ implying endorsement), Flowit 4.3 (GPL-3.0-only) and Minesweeper 1.2.3
 (Privacy Friendly, GPL-3.0-or-later) from F-Droid with the exact source
 tarball linked, and Chromium 155.0.8059.0 (BSD-3-Clause, snapshot 1697569
 at the 155 stable branch point, 364 MiB, "advanced").
+
+**Update (2026-12-03):** Jenny removed from the catalog at the owner's
+request (it needs internet access and an API key to be useful);
+`tools/catalog/remove.mjs` takes an entry out of `catalog/v1.json` (its APK
+and icon stay on R2). The catalog now offers Flowit, Minesweeper and, under
+"Advanced apps", Chromium (ADR 0033, amendment of 2026-12-03).
 
 ## Product track: open core, server and plans (decided 2026-09-26)
 

@@ -485,8 +485,9 @@ export const ANDROID_TUNING = [
   // in the visitor's first minutes online, next to the first pages: their
   // own TLS handshakes took 12-37 s on one core and a page's 22 s. Pages do
   // not need them. (A component of a system app: refused to the shell user,
-  // so tuningCommand runs it again as root.)
-  ...WEBVIEW_BACKGROUND.map((c) => `pm disable com.android.webview/${c} >/dev/null 2>&1`),
+  // so tuningCommand runs it again as root. A phone without that WebView
+  // counts as done: `pm path` finds no package, and the mark is set.)
+  ...WEBVIEW_BACKGROUND.map((c) => `pm disable com.android.webview/${c} >/dev/null 2>&1 || ! pm path com.android.webview >/dev/null 2>&1`),
 ];
 export const TUNING_PROP = 'debug.vetro.tuning';
 
@@ -516,6 +517,25 @@ export function tuningCommand(commands = ANDROID_TUNING) {
 export function clockCommand(ms) {
   const t = Math.floor(ms);
   return `cmd alarm set-time ${t} >/dev/null 2>&1 || su 0 date -u @${Math.floor(t / 1000)}`;
+}
+
+/** An IANA time zone name as it may go into a shell command: letters, digits, `_`, `+`, `-`, up to three `/`. */
+const TIME_ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,3}$/;
+
+/**
+ * Sets the guest's time zone to the visitor's (`tz`, an IANA name such as
+ * `Europe/Rome`, from `Intl.DateTimeFormat().resolvedOptions().timeZone`),
+ * so the status bar shows the visitor's time and not UTC: through
+ * AlarmManager (`cmd alarm set-timezone`, allowed to adb's shell user on
+ * Android 15 and applied at once, with automatic time zone detection on),
+ * again as root if that fails. `tz` reaches a shell: anything but a plain
+ * zone name gives null (nothing to run). An unknown zone is ignored by
+ * Android (the zone stays as it was).
+ */
+export function timeZoneCommand(tz) {
+  if (typeof tz !== 'string' || tz.length > 64 || !TIME_ZONE.test(tz)) return null;
+  const c = `cmd alarm set-timezone ${tz} >/dev/null 2>&1`;
+  return `{ ${c} || su 0 ${c}; }`;
 }
 
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */

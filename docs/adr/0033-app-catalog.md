@@ -1,6 +1,7 @@
 # ADR 0033 — App catalog: suggested apps installed from the page
 
-- Status: accepted (M6, 2026-09-27). Builds on ADR 0028 (Android in the
+- Status: accepted (M6, 2026-09-27; amended 2026-12-03: Jenny removed from
+  the catalog, `tools/catalog/remove.mjs`). Builds on ADR 0028 (Android in the
   browser: ADB client, dropped APKs) and ADR 0031 (prebuilt snapshot). Plan:
   `docs/PLAN.md`, "Suggested apps"; measurements: `docs/progress/M6.md`.
 
@@ -87,3 +88,22 @@ curated analysis sets. No limit exists today. When one is needed:
 - Chromium comes from the snapshot builds at the stable branch point, not
   from the stable branch itself (no official stable arm64 APK of Chromium
   exists); its card says so. Name: Chromium, never Chrome.
+
+## Amendment of 2026-12-03: Jenny removed, and how an entry is removed
+At the owner's request Jenny is no longer offered: an AI agent that needs
+internet access and an API key (or a local model) to be useful is a poor
+default for a phone running in a browser tab. The catalog keeps Flowit,
+Minesweeper and, under "Advanced apps", Chromium.
+
+Removing an entry is `node tools/catalog/remove.mjs <id>`: it reads
+`catalog/v1.json` from R2, takes the entry out with `removeEntry`
+(`web/node/catalog.mjs`, unit tested: the other entries unchanged and in
+order, `updated` refreshed), checks the result with `parseCatalog` (the
+page's parser) and uploads `catalog/v1.json` only. `--dry-run` reads the
+public catalog instead, needs no credentials and writes the old and new JSON
+locally. The entry's APK and icon stay on R2 (immutable keys; a page that
+still holds the old catalog can finish an install, and the owner decides
+separately whether to delete them); the tool lists them. Users who already
+installed Jenny keep it in their saved phone: the panel only stops offering
+it. The format is unchanged (no `v2.json`): pages of any age simply see one
+entry fewer.

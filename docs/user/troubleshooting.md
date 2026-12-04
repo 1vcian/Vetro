@@ -56,14 +56,15 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
   at the top. If it stops ("The download stopped"), reload the page: it
   resumes where it stopped, and pieces already checked are not downloaded
   again.
-- **"No ready-made snapshot for this version"** means there is none for
-  this exact version of Vetro, system image and device profile, so the phone
+- **"There is no ready-made phone for this version of Vetro yet"** means
+  the site has no ready-made phone for this exact combination of Vetro
+  version, system image, device profile and number of cores, so the phone
   boots from scratch (about 15 minutes with one core, about 10 with two).
-  This happens right after a new version is published, before its snapshot
-  is uploaded, and always with a profile other than light, full resolution
-  and light phone, or with a core count that has no ready-made snapshot
-  (see `cpus` in [Address options](url-parameters.md)). Leaving it to
-  finish is fine: the next start is fast.
+  It happens right after a new version is published, before its ready-made
+  phones are uploaded, and with any profile or core count that has none
+  (the table is in
+  [Which ready-made phones exist](speed-and-cores.md#which-ready-made-phones-exist)).
+  Leaving it to finish is fine: the next start is fast.
 - A cold boot shows each phase under **Tools**. Long pauses in
   "system_server" and before the home screen are normal on an emulated
   processor.
@@ -71,18 +72,18 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
 ## The phone is slow
 
 Vetro emulates an ARM processor instruction by instruction, in WebAssembly;
-it is much slower than a real phone, and by default a single emulated
-processor does all the work.
+it is much slower than a real phone, and by default a single emulated core
+does all the work. [Speed and cores](speed-and-cores.md) explains why and
+shows the measured times.
 
 - The JIT is always on in the normal page (only the developer form,
   `?advanced=1`, can turn it off): it translates the phone's code into
-  WebAssembly and is several times faster.
+  WebAssembly ([The JIT](speed-and-cores.md#the-jit)).
 - With a computer of at least 4 threads, `?cpus=2` in the address gives the
-  phone two cores in parallel (with at least 8, `?cpus=4` gives it four):
-  a cold boot takes about a third less time, and apps and Settings open
-  sooner. The light and light phone profiles have ready-made snapshots with
-  two cores, and light with four too, so the first start with them is not a
-  cold boot.
+  phone two cores in parallel (with at least 8, `?cpus=4` gives it four).
+  The page reloads once the first time, and the `light` profile has
+  ready-made phones for both, so the first start is not a cold boot
+  ([One core or more](speed-and-cores.md#one-core-or-more)).
 - Keep the tab in the foreground: browsers slow down background tabs.
 - The first time an app opens, its files are still arriving: the second
   time is faster.

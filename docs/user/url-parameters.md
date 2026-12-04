@@ -19,10 +19,10 @@ the address, joined with `&`, for example
 | `net=offline` | No internet: the phone's traffic stays inside the browser (useful for analysis). |
 | `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default); its first start is a cold boot. |
 | `graphics=full` | Android's own animations and blurs (slower to draw); light graphics are the default. |
-| `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two). |
+| `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two; [Speed and cores](speed-and-cores.md#a-ready-made-phone-not-a-boot)). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
-| `cpus=<n>`, `cpus=auto` | The number of virtual cores (default 1). With more than one they run in parallel, each in its own thread; the page reloads once to become cross-origin isolated, which they need. `auto` picks half of this computer's threads, at most 4 (4 from 8 threads, 2 from 4, otherwise 1). Ready-made snapshots exist with 1 core for `light`, `default` and `phone-light`, with 2 for `light` and `phone-light`, with 4 for `light`; any other combination makes the first start a cold boot. |
+| `cpus=<n>`, `cpus=auto` | The number of virtual cores: `1` (default), `2` or `4`; `auto` picks 4 with 8 or more threads, 2 with 4 to 7, otherwise 1. With more than one the page reloads once to become cross-origin isolated, and a core count without a ready-made phone makes the first start a cold boot ([Speed and cores](speed-and-cores.md#one-core-or-more)). |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
 
 ## For developers

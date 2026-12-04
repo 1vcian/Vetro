@@ -1,0 +1,196 @@
+#!/usr/bin/env node
+// Every ready-made phone of an image release works (ADR 0073): each one is
+// restored by this checkout's app in headless Chrome with WebGL2, from the
+// release's own files laid out like the bucket (fetch-image.mjs), with its
+// profile and core count; then adb must answer, Settings must open and come
+// to the front, the screen must draw frames with more than a few colours,
+// and the graphics must report no GL error but the one known open item (one
+// unnamed `INVALID_OPERATION` batch per session, ADR 0072, docs/progress/M10.md),
+// which is recorded. On the demo phone both apps must be installed and running.
+//
+//   node tools/release/check-phones.mjs --assets DIR/assets --mirror MIRROR \
+//        [--out results.json] [--only NAME,...] [--port N] [--minutes N] [--shots DIR] [--commit SHA]
+//
+//   --assets DIR   image-release.mjs's assets/ (phones.json and the info files)
+//   --mirror DIR   fetch-image.mjs's --out: served at /mirror/, and the page
+//                  opened with ?manifest=<that>/aosp/<version>/manifest.json
+//   --manifest URL instead of --mirror: the image as published (the bucket;
+//                  its CORS allows http://127.0.0.1:8080 only: --port 8080)
+//   --commit SHA   the Vetro commit of the app being run (default: git HEAD)
+//
+// Needs the release wasm builds (vetro_wasm.wasm, and the threads build for
+// more than one core: tools/wasm-threads.sh) and Chrome (VETRO_CHROME).
+// Exits 1 if a phone fails; the results file has every phone either way.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { hostname, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { appMounts, serve } from '../web-serve.mjs';
+import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
+import { phoneUrl } from './lib.mjs';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const args = process.argv.slice(2);
+const opt = (n, d = null) => {
+  const a = args.find((x) => x === `--${n}` || x.startsWith(`--${n}=`));
+  if (!a) return d;
+  return a.includes('=') ? a.slice(a.indexOf('=') + 1) : args[args.indexOf(a) + 1];
+};
+const assets = resolve(opt('assets') ?? '');
+const index = JSON.parse(readFileSync(join(assets, 'phones.json'), 'utf8'));
+const mirror = opt('mirror');
+const manifestArg = opt('manifest');
+if (!mirror === !manifestArg) throw new Error('--mirror DIR or --manifest URL');
+const only = opt('only')?.split(',') ?? null;
+const outFile = resolve(opt('out', 'check-phones.json'));
+const shots = opt('shots');
+const limitMs = Number(opt('minutes', 15)) * 60_000;
+let commit = opt('commit');
+if (!commit) {
+  try {
+    commit = execFileSync('git', ['-C', root, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+  } catch {
+    throw new Error('--commit SHA: no git here');
+  }
+}
+if (shots) mkdirSync(shots, { recursive: true });
+
+/**
+ * GL error kinds known and tracked as an open item, with how many a session
+ * may have: the one batch with INVALID_OPERATION that the probe cannot name
+ * (ADR 0072, "what it hid"). Anything else, or more of it, fails the phone.
+ */
+const KNOWN_GL = new Map([['batch INVALID_OPERATION', 1]]);
+
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const t00 = Date.now();
+const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
+
+const mounts = appMounts();
+if (mirror) mounts.unshift(['/mirror/', resolve(mirror)]);
+const srv = await serve({ mounts, port: Number(opt('port', 0)) });
+const manifest = manifestArg ?? `${srv.url}/mirror/aosp/${index.image.version}/manifest.json`;
+for (const w of ['vetro_wasm.wasm', 'vetro_wasm_threads.wasm']) {
+  if (!existsSync(join(root, 'target/wasm32-unknown-unknown/release', w))) throw new Error(`target/wasm32-unknown-unknown/release/${w} missing`);
+}
+const chrome = findChrome();
+if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
+
+/** Distinct colours on a 16 x 16 grid of the screen canvas. */
+const COLORS = `(() => {
+  const c = document.getElementById('screen');
+  const o = new OffscreenCanvas(c.width, c.height);
+  const g = o.getContext('2d');
+  g.drawImage(c, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height).data;
+  const seen = new Set();
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    const i = (Math.floor((y + 0.5) * c.height / 16) * c.width + Math.floor((x + 0.5) * c.width / 16)) * 4;
+    seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+  }
+  return seen.size;
+})()`;
+
+async function checkPhone(phone, version) {
+  const url = phoneUrl(phone, { app: `${srv.url}/app/`, extra: { manifest } });
+  const r = { name: phone.name, key: phone.key, sha256: phone.sha256, url: url.replace(srv.url, ''), pass: false, why: null };
+  const profileDir = mkdtempSync(join(tmpdir(), 'vetro-check-phone-'));
+  const { proc, cdp } = await launch(chrome, profileDir, { webgl: true });
+  version.chrome ??= (await cdp.send('Browser.getVersion')).product;
+  const t0 = Date.now();
+  try {
+    const { page } = await openPage(cdp, url);
+    const ev = (e) => page.eval(e);
+    const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
+    const until = async (what, expr, every = 2000) => {
+      for (;;) {
+        const v = await ev(expr).catch(() => null);
+        if (v) return v;
+        const s = await ev("document.getElementById('progress-line')?.dataset.kind === 'error' ? (window.vetroState?.progress ?? 'error') : ''").catch(() => '');
+        if (s) throw new Error(`the page stopped: ${s}`);
+        if (Date.now() - t0 > limitMs) throw new Error(`gave up waiting for ${what}`);
+        await sleep(every);
+      }
+    };
+    const boot = await until('the restore', 'window.vetroState?.boot ?? null');
+    r.restoreSecs = (Date.now() - t0) / 1000;
+    const key = await ev('window.vetroState.snapshotKey?.key ?? null');
+    if (boot.mode !== 'snapshot' || !boot.prebuilt) throw new Error(`not restored from the ready-made phone (boot ${boot.mode}, prebuilt ${boot.prebuilt})`);
+    if (key !== phone.key) throw new Error(`the page's key is ${key}, the phone's ${phone.key}`);
+    await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'");
+    r.readySecs = (Date.now() - t0) / 1000;
+    log(`${phone.name}: restored in ${r.restoreSecs.toFixed(0)} s, adb after ${r.readySecs.toFixed(0)} s`);
+    const gpu = await ev('window.vetroState.gpu?.mode ?? null');
+    if (gpu !== 'webgl') throw new Error(`graphics ${gpu}, not webgl`);
+    r.cores = Number((await sh('nproc')).trim());
+    if (r.cores !== phone.cores) throw new Error(`the guest has ${r.cores} cores, the phone ${phone.cores}`);
+    r.parallel = await ev('window.vetroState.stats?.parallelCores ?? null');
+    if (phone.cores > 1 && r.parallel !== phone.cores) throw new Error(`${r.parallel} cores in parallel, expected ${phone.cores}`);
+    const size = (await sh('wm size')).trim();
+    if (!size.includes(`${phone.width}x${phone.height}`)) throw new Error(`screen ${size}, expected ${phone.width}x${phone.height}`);
+    if (phone.variant === 'demo') {
+      const info = JSON.parse(readFileSync(join(assets, phone.assets.info), 'utf8'));
+      const pkgs = [...(info.measures?.app?.behind ?? []), info.measures?.app?.package].filter(Boolean);
+      if (pkgs.length !== phone.apps.length) throw new Error(`the info file names ${pkgs.length} packages for ${phone.apps.length} apps`);
+      r.apps = {};
+      for (const p of pkgs) {
+        const listed = (await sh(`pm list packages ${p}`)).split('\n').some((l) => l.trim() === `package:${p}`);
+        const pid = (await sh(`pidof ${p}`)).trim();
+        r.apps[p] = { installed: listed, pid: pid || null };
+        if (!listed || !pid) throw new Error(`${p}: installed ${listed}, running ${pid || 'no'}`);
+      }
+      log(`${phone.name}: ${pkgs.join(', ')} installed and running`);
+    }
+    const f0 = await ev('window.vetroState.perf.frames');
+    const ts = Date.now();
+    const started = (await sh('am start -W -n com.android.settings/.Settings')).trim();
+    r.settingsSecs = (Date.now() - ts) / 1000;
+    if (!/Status: ok/.test(started)) throw new Error(`Settings: ${started.split('\n').join(' | ')}`);
+    await sleep(15_000);
+    const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+    if (!focus.includes('com.android.settings')) throw new Error(`Settings not in front: ${focus}`);
+    r.frames = (await ev('window.vetroState.perf.frames')) - f0;
+    r.colors = await ev(COLORS);
+    const e = await ev('window.vetroState.gpu?.errors ?? null');
+    const kinds = e?.kinds ?? [];
+    const unknown = kinds.filter((k) => !(KNOWN_GL.has(k.key) && k.count <= KNOWN_GL.get(k.key)));
+    r.glErrors = unknown.reduce((n, k) => n + k.count, 0);
+    r.glKinds = unknown.map((k) => `${k.key} x${k.count}`);
+    r.glKnown = kinds.filter((k) => !unknown.includes(k)).map((k) => `${k.key} x${k.count}`);
+    if (shots) {
+      const png = await ev("document.getElementById('screen').toDataURL('image/png')");
+      writeFileSync(join(shots, `${phone.name}-settings.png`), Buffer.from(png.split(',')[1], 'base64'));
+    }
+    await sh('input keyevent KEYCODE_HOME');
+    if (r.frames < 1) throw new Error('no frame drawn after Settings was opened');
+    if (r.colors < 4) throw new Error(`the screen has ${r.colors} colours`);
+    if (r.glErrors) throw new Error(`GL errors: ${r.glKinds.join('; ')}`);
+    r.pass = true;
+    log(`${phone.name}: PASS (Settings in ${r.settingsSecs.toFixed(1)} s, ${r.frames} frames, ${r.colors} colours, no GL error${r.glKnown.length ? `; known: ${r.glKnown.join(', ')}` : ''})`);
+  } catch (err) {
+    r.why = err.message;
+    log(`${phone.name}: FAIL: ${err.message}`);
+  } finally {
+    r.wallSecs = (Date.now() - t0) / 1000;
+    await closeChrome(proc, cdp, profileDir);
+  }
+  return r;
+}
+
+const result = { date: new Date().toISOString(), vetroCommit: commit, chrome: null, host: hostname(), source: mirror ? 'the release files, laid out by fetch-image.mjs' : manifest, phones: [] };
+const version = {};
+try {
+  for (const phone of index.phones) {
+    if (only && !only.includes(phone.name) && !only.includes(phone.id)) continue;
+    result.phones.push(await checkPhone(phone, version));
+    result.chrome = version.chrome?.replace(/^HeadlessChrome\//, '') ?? null;
+    writeFileSync(outFile, `${JSON.stringify(result, null, 1)}\n`);
+  }
+} finally {
+  await srv.close();
+}
+const failed = result.phones.filter((r) => !r.pass);
+log(`${result.phones.length - failed.length}/${result.phones.length} phones pass; ${outFile}`);
+process.exit(failed.length ? 1 : 0);

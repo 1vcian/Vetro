@@ -22,7 +22,8 @@ address (`app/?profile=phone`), or open the full setup form with
 With a profile other than the light ones and full resolution, the
 **first start is a cold boot** of about 15 minutes (less with more
 cores, more on a slower computer), because ready-made
-snapshots are published only for those three. From then on that profile resumes in seconds like any
+snapshots are published only for those three
+([Which ready-made phones exist](speed-and-cores.md#which-ready-made-phones-exist)). From then on that profile resumes in seconds like any
 other: each profile keeps its own saved phone (see
 [Snapshots and saved data](snapshots-and-data.md)).
 

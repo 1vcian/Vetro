@@ -219,6 +219,7 @@
         <a href="#features">Features</a>
         <a href="#internet">Internet</a>
         <a href="#docs">Docs</a>
+        <a href="downloads/">Downloads</a>
       </nav>
       <span class="actions">
         <a class="btn btn-ghost btn-sm" href="https://github.com/1vcian/Vetro" rel="noopener" aria-label="Source code on GitHub">
@@ -236,7 +237,7 @@
         <div>
           <p class="eyebrow"><i></i>Runs on your machine, in a tab</p>
           <h1>A whole phone in a <span class="g">browser tab</span>.</h1>
-          <p class="lede">Vetro is an <b>ARM64 emulator</b> written in Rust and compiled to WebAssembly. It boots a complete phone system, its own build of AOSP 15 with microG, and lets you see what apps do from the outside. <b>Nothing to install, no account, nothing sent to a server.</b></p>
+          <p class="lede">Vetro is an <b>ARM64 emulator</b> written in Rust and compiled to WebAssembly. It boots a complete phone system, its own build of AOSP 15 with microG, and runs real apps on it; you can also see what they do from the outside. <b>Nothing to install, no account, nothing sent to a server.</b></p>
           <div class="cta">
             <a class="button" href="app/">Launch Vetro</a>
             <a class="btn btn-ghost" href="live/">Try an app live</a>
@@ -283,7 +284,7 @@
           <li><b>The phone arrives once</b><span>About 700 MiB, checked and kept in the browser. Later visits download nothing.</span></li>
           <li><b>Use it</b><span>Touch with the mouse, type with your keyboard, install apps from the catalog or drop an APK on the screen.</span></li>
         </ol>
-        <p class="expect"><b>What to expect.</b> This is an emulator, so it is slower than the phone in your pocket. On the machines we measure on, menus open in a second or two and an app takes around ten seconds to open the first time. It is for looking closely at what apps do, not for playing games.</p>
+        <p class="expect"><b>What to expect.</b> This is an emulator, so it is slower than the phone in your pocket. On the machines we measure on, a newly installed app opens in 6 to 9 seconds, and Settings in 8 to 60 seconds depending on the number of cores. It is for trying apps and looking at what they do, not for playing games. <a href="docs/speed-and-cores.html">Measured times</a></p>
       </div>
     </section>
 
@@ -346,10 +347,10 @@
             <li><b>Nothing kept.</b> It shows counters while it runs and remembers nothing when you quit.</li>
           </ul>
           <div class="cta">
-            <a class="btn btn-primary" href="https://github.com/1vcian/Vetro/releases" rel="noopener">Get Vetro Connect</a>
+            <a class="btn btn-primary" href="downloads/#connect">Get Vetro Connect</a>
             <a class="btn btn-ghost" href="docs/internet.html">How it works</a>
           </div>
-          <p class="fine">Windows and macOS (Apple silicon). Anywhere else with Python 3.10 or newer: <code>python3 relay/py/connect.py</code> from the source.</p>
+          <p class="fine">Windows, macOS and Linux, on Intel, AMD or ARM. Anywhere else with Python 3.10 or newer: <code>python3 relay/py/connect.py</code> from the source.</p>
         </div>
         <div class="term" aria-hidden="true">
           <div class="term-bar"><i></i>Vetro Connect</div>
@@ -372,6 +373,8 @@ Refused       0</pre>
         <div class="grid g2">
           <a class="doclink" href="docs/getting-started.html"><span><b>Getting started</b><small>The first visit, what it downloads, why later visits are fast</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
           <a class="doclink" href="docs/"><span><b>User guide</b><small>Every page: using the phone, inspecting it, your data</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
+          <a class="doclink" href="docs/where-it-runs.html"><span><b>Where the phone runs</b><small>In the tab, on your computer with Vetro Connect, or embedded in a site</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
+          <a class="doclink" href="docs/speed-and-cores.html"><span><b>Speed and cores</b><small>Ready-made phones, one core or more, measured times</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
           <a class="doclink" href="docs/privacy.html"><span><b>Privacy</b><small>What stays in your browser, and the little that does not</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
           <a class="doclink" href="docs/troubleshooting.html"><span><b>Troubleshooting</b><small>A black screen, a slow start, a page that will not load</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
           <a class="doclink" href="https://github.com/1vcian/Vetro" rel="noopener"><span><b>Source on GitHub</b><small>The emulator, the web app, the tests, the decisions behind them</small></span><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M8 7h9v9"/></svg></a>
@@ -426,7 +429,8 @@ Refused       0</pre>
           <a href="live/">Live demo and embedding</a>
           <a href="docs/">User guide</a>
           <a href="https://github.com/1vcian/Vetro" rel="noopener">Source code</a>
-          <a href="https://github.com/1vcian/Vetro/releases" rel="noopener">Vetro Connect</a>
+          <a href="downloads/">Downloads</a>
+          <a href="https://github.com/1vcian/Vetro/releases" rel="noopener">All releases</a>
           <a href="sources/">GPL sources</a>
           <a href="#support">Support</a>
         </nav>

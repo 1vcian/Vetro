@@ -23,14 +23,14 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
-  CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
+  CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
 } from '../../web/node/catalog.mjs';
 import {
   DEFAULT_PROFILE, parseProfile, parseProfileReport, PROFILE_REPORT, profileAdbCommands, profileAndroidParams, profileBootParams, ProfileError,
-  profileMachine, profileMismatches, profileUrl, STARTER_PROFILES,
+  PREBUILT_PROFILES, profileMachine, profileMismatches, profileUrl, STARTER_PROFILES,
 } from '../../web/node/profiles.mjs';
 import { parseRange, serve } from '../../tools/web-serve.mjs';
 import { absAxis, BUTTONS, evdevCode } from '../../web/app/keymap.mjs';
@@ -54,9 +54,13 @@ import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, phoneOrigin, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
+  DEMO_PHONE, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
+import {
+  ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
+  siteConnectData, siteImageData, tarEntries, tarHeader, tarSize, writeTar,
+} from '../../tools/release/lib.mjs';
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
 let count = 0;
 const cases = [];
@@ -1474,6 +1478,37 @@ test('user guide Markdown (tools/pages/markdown.mjs)', () => {
       if (anchor) check(ids(target).has(anchor), `${name}: no #${anchor} in ${target}`);
     }
   }
+  // Every page is one click from the guide's index.
+  const index = guide.get('index.html').html;
+  for (const name of guide.keys()) {
+    if (name !== 'index.html') check(index.includes(`href="${name}"`), `docs/user/README.md does not link ${name}`);
+  }
+});
+
+test('the guide\'s ready-made phones are the published ones (docs/user/speed-and-cores.md, web/site/downloads/data.json)', () => {
+  // The table "Which ready-made phones exist": one row per profile (and the
+  // demo phone), "yes"/"no" per core count. It must say exactly what the
+  // image release lists, and its one-core profiles are the app's
+  // PREBUILT_PROFILES (what the page promises a ready-made phone for).
+  const md = readFileSync(join(root, 'docs/user/speed-and-cores.md'), 'utf8');
+  const section = md.slice(md.indexOf('## Which ready-made phones exist'), md.indexOf('## One core or more'));
+  const lines = section.split('\n').filter((l) => l.startsWith('|'));
+  const cores = lines[0].split('|').slice(2, -1).map((c) => Number.parseInt(c, 10));
+  check(cores.length && cores.every(Number.isInteger), `core columns: ${lines[0]}`);
+  const documented = new Set();
+  for (const row of lines.slice(2)) {
+    const cells = row.split('|').slice(1, -1).map((c) => c.trim());
+    const id = /demo phone/i.test(cells[0]) ? 'phone-light+demo' : /^`([a-z-]+)`/.exec(cells[0])?.[1];
+    check(id, `row without a profile: ${row}`);
+    cells.slice(1).forEach((c, i) => {
+      check(c === 'yes' || c === 'no', `${id}: "${c}"`);
+      if (c === 'yes') documented.add(`${id}/${cores[i]}`);
+    });
+  }
+  const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
+  const published = new Set(data.image.phones.map((p) => `${p.profile}${p.variant ? `+${p.variant}` : ''}/${p.cores}`));
+  eq([...documented].sort(), [...published].sort(), 'ready-made phones in the guide against the release');
+  eq(PREBUILT_PROFILES.slice().sort(), [...documented].filter((k) => k.endsWith('/1') && !k.includes('+')).map((k) => k.split('/')[0]).sort(), 'one-core profiles against PREBUILT_PROFILES');
 });
 
 test('APK: ZIP and binary manifest (testdata/tocco-manifest.axml)', async () => {
@@ -1746,6 +1781,38 @@ test('catalog: parsing and validation (ADR 0033)', () => {
   }
 });
 
+test('catalog: removing an entry (tools/catalog/remove.mjs)', () => {
+  const base = 'https://r2.example/catalog/v1.json';
+  const jenny = catalogEntry({ id: 'jenny', package: 'com.example.jenny', apk: 'apks/jenny/jenny-16.apk', icon: 'icons/jenny-16.svg' });
+  const mines = catalogEntry({ id: 'minesweeper', package: 'org.example.mines', apk: 'apks/minesweeper/m-100.apk', icon: 'icons/minesweeper-100.png' });
+  const chromium = catalogEntry({ id: 'chromium', package: 'org.chromium.chrome', advanced: true, icon: null, apk: 'apks/chromium/c.apk' });
+  const old = { format: CATALOG_FORMAT, apps: [jenny, catalogEntry(), mines, chromium], updated: '2026-11-30T18:44:48.820Z', extra: 'kept' };
+  const copy = JSON.stringify(old);
+  const { catalog, removed, orphans } = removeEntry(old, 'jenny', '2026-12-03T00:00:00.000Z');
+  eq(JSON.stringify(old), copy, 'the input catalog is not changed');
+  eq(removed, jenny, 'the removed entry');
+  eq(catalog.apps.map((a) => a.id), ['flowit', 'minesweeper', 'chromium'], 'the other entries, in order');
+  eq(JSON.stringify(catalog.apps), JSON.stringify([catalogEntry(), mines, chromium]), 'the other entries unchanged');
+  eq([catalog.format, catalog.updated, catalog.extra], [CATALOG_FORMAT, '2026-12-03T00:00:00.000Z', 'kept'], 'format and unknown fields kept, updated set');
+  eq(orphans, ['apks/jenny/jenny-16.apk', 'icons/jenny-16.svg'], 'APK and icon left behind');
+  const c = parseCatalog(catalog, base);
+  eq([c.apps.length, c.problems.length], [3, 0], 'the result passes the page parser');
+  // An icon still named by another entry is not an orphan; an entry without an icon has only the APK.
+  const shared = removeEntry({ format: 1, apps: [catalogEntry({ id: 'a', icon: 'icons/x.png' }), catalogEntry({ id: 'b', package: 'org.example.b', apk: 'apks/b/b.apk', icon: 'icons/x.png' })] }, 'a');
+  eq(shared.orphans, ['apks/flowit/flowit-403.apk'], 'shared icon kept out of the orphans');
+  eq(removeEntry(old, 'chromium').orphans, ['apks/chromium/c.apk'], 'no icon: only the APK');
+  eq(removeEntry({ format: 1, apps: [catalogEntry()] }, 'flowit').catalog.apps, [], 'the last entry: an empty list');
+  for (const [cat, what, msg] of [[old, 'nothing', 'no entry nothing'], [{ format: 1 }, 'x', 'no app list'], [{ format: 1, apps: [catalogEntry(), catalogEntry()] }, 'flowit', 'more than once']]) {
+    let err = null;
+    try {
+      removeEntry(cat, what);
+    } catch (e) {
+      err = e.message;
+    }
+    check(err?.includes(msg), `removeEntry(${what}): ${err}`);
+  }
+});
+
 test('catalog: minimum image version', () => {
   eq(imageRelease('android-15.0.0_r36-BP1A.250505.005.D1-bd09e2f'), [15, 0, 0, 36], 'release of an image version');
   eq(imageRelease('android-15.0.0_r36'), [15, 0, 0, 36], 'bare release');
@@ -1865,7 +1932,7 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
   const light = profileAdbCommands(parseProfile(readFileSync(join(root, 'web/app/profiles/light.json'), 'utf8')));
   check(!adbSetupCommands('light', light).some((c) => c.includes('use_compaction')), 'the setup and its mark unchanged (no rerun after a prebuilt restore)');
   // The page runs it after every adb connection, the prebuilt tool before its snapshot.
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('${tuningCommand()}'), 'the page applies it');
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('tuningCommand()].filter(Boolean)'), 'the page applies it');
   check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
 });
 
@@ -2307,16 +2374,20 @@ test('guest tuning: the mark only after every setting applied, as the shell user
 getprop() { echo "$prop"; }
 setprop() { prop=$2; }
 su() { shift; root=1; "$@"; r=$?; root=; return $r; }
-device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
-pm() { ran="$ran pm\${root:+(root)}"; [ -n "$root" ]; }
+device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok|nowebview|pmfail) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
+pm() { ran="$ran pm-$1\${root:+(root)}"; case ${mode} in nowebview) return 1 ;; pmfail) [ "$1" = path ] ;; *) [ "$1" = path ] || [ -n "$root" ] ;; esac; }
 `;
     return execFileSync('sh', ['-c', `${fakes}${tuningCommand()}\necho "prop=$prop ran=$ran"`], { encoding: 'utf8' }).trim();
   };
   const mark = setupMark(ANDROID_TUNING);
-  // The WebView's components (ADR 0075): pm refuses them to the shell user.
-  const pms = ' pm pm(root)'.repeat(WEBVIEW_BACKGROUND.length);
+  // The WebView's components (ADR 0075): pm refuses them to the shell user,
+  // root disables them; without the WebView package they count as done; a
+  // refusal even as root leaves the mark unset (tried at the next start).
+  const pms = ' pm-disable pm-path pm-disable(root)'.repeat(WEBVIEW_BACKGROUND.length);
   eq(sh('ok'), `prop=${mark} ran= device_config${pms}`, 'as the shell user');
   eq(sh('root'), `prop=${mark} ran= device_config device_config(root)${pms}`, 'refused to the shell user: as root');
+  eq(sh('nowebview'), `prop=${mark} ran= device_config${' pm-disable pm-path'.repeat(WEBVIEW_BACKGROUND.length)}`, 'no WebView package: done, the mark set');
+  eq(sh('pmfail'), 'prop= ran= device_config pm-disable pm-path pm-disable(root) pm-path', 'refused as root too: no mark, the command ends');
   eq(sh('fail'), 'prop= ran= device_config device_config(root)', 'failed: no mark, tried again next time');
   eq(sh('fail', mark), `prop=${mark} ran=`, 'applied already: nothing runs');
 });
@@ -2375,7 +2446,52 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   const sh = (alarmOk) => execFileSync('sh', ['-c', `cmd() { echo "alarm $3" >&2; return ${alarmOk ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${cmd}`], { encoding: 'utf8' }).trim();
   eq(sh(true), '', 'AlarmManager set it: nothing else');
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('adb.shell(`${clockCommand(Date.now())}; ${tuningCommand()}`)'), 'the page sets it after every adb connection');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(worker.includes('adb.shell([clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join(\'; \'))'), 'the page sets it after every adb connection');
+});
+
+test('no requests that can only fail: no prebuilt lookup without WebGL2, a missing prefetch list not asked again for a week (web/app/worker.mjs)', async () => {
+  const now = Date.parse('2026-12-03T22:00:00Z');
+  check(prefetchDue(null, now) && prefetchDue(undefined, now) && prefetchDue('nonsense', now) && prefetchDue(42, now), 'no record: asked');
+  check(!prefetchDue('2026-12-03T21:00:00.000Z', now), 'missing an hour ago: not asked');
+  check(!prefetchDue(new Date(now - PREFETCH_RECHECK_MS + 1000).toISOString(), now), 'missing six days ago: not asked');
+  check(prefetchDue(new Date(now - PREFETCH_RECHECK_MS).toISOString(), now), 'a week later: asked again (a list published since is found)');
+  check(prefetchDue('2027-01-01T00:00:00Z', now), 'a time in the future (clock changed): asked');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n\s*if \(!prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first');
+  check(w.includes("if (res.status === 404) store?.saveNoPrefetch(key, new Date().toISOString())"), 'a 404 is recorded next to the phone (not only in its next save: a phone restored as downloaded is never saved again)');
+  const store = SnapshotStore.memory();
+  await store.save('k', { size: 1 }, new Uint8Array(1));
+  eq(await store.loadNoPrefetch('k'), null, 'nothing recorded');
+  await store.saveNoPrefetch('k', '2026-12-03T21:00:00.000Z');
+  eq(await store.loadNoPrefetch('k'), '2026-12-03T21:00:00.000Z', 'recorded');
+  eq((await store.entries()).map((e) => e.key), ['k'], 'not a snapshot of its own');
+  await store.saveNoPrefetch('k', null);
+  eq(await store.loadNoPrefetch('k'), null, 'cleared');
+  await store.saveNoPrefetch('k', '2026-12-03T21:00:00.000Z');
+  await store.remove('k');
+  eq(await store.loadNoPrefetch('k'), null, 'deleted with the phone');
+  check(w.includes("download: c.android.prebuilt !== false && c.gpu === 'webgl'"), 'no lookup without WebGL2');
+  check(w.includes("post({ type: 'prebuilt', state: 'missing', reason: 'no ready-made phone without WebGL2 graphics' });"), 'the cold boot still says why');
+  check(!w.includes('status(`cold boot: ${phone.missing}`)'), 'no jargon in the status line');
+  check(/Ready-made phones need the browser's WebGL2 graphics/.test(coldBootReason({ reason: 'no ready-made phone without WebGL2 graphics', gpu: null })), 'said in plain words');
+});
+
+test("the guest's time zone is the visitor's, a checked IANA name only (web/node/android.mjs)", () => {
+  eq(timeZoneCommand('Europe/Rome'), '{ cmd alarm set-timezone Europe/Rome >/dev/null 2>&1 || su 0 cmd alarm set-timezone Europe/Rome >/dev/null 2>&1; }', 'the command');
+  for (const tz of ['UTC', 'America/Argentina/Buenos_Aires', 'Etc/GMT+1', 'Etc/GMT-14', 'America/Port-au-Prince', 'America/North_Dakota/New_Salem']) {
+    check(timeZoneCommand(tz)?.includes(` ${tz} `), `${tz} accepted`);
+  }
+  for (const tz of [undefined, null, '', 'Europe/Rome; reboot', '$(reboot)', '`id`', 'Europe/../x', '/etc/passwd', '-rf', 'Europe Rome', 'a/b/c/d/e', 'Europe/Rome\n', 'x'.repeat(65), 42]) {
+    eq(timeZoneCommand(tz), null, `${JSON.stringify(tz)} refused`);
+  }
+  // In a shell: AlarmManager as adb's user first, as root if refused.
+  const sh = (ok) => execFileSync('sh', ['-c', `cmd() { echo "shell $*"; return ${ok ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${timeZoneCommand('Asia/Tokyo').replaceAll(' >/dev/null 2>&1', '')}`], { encoding: 'utf8' }).trim();
+  eq(sh(true), 'shell alarm set-timezone Asia/Tokyo', 'the shell user sets it');
+  eq(sh(false), 'shell alarm set-timezone Asia/Tokyo\nroot cmd alarm set-timezone Asia/Tokyo', 'refused: as root');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(worker.includes('timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone)'), "the page gives the visitor's zone");
+  check(/time zone/i.test(readFileSync(join(root, 'docs/user/privacy.md'), 'utf8')), 'said in the privacy page');
 });
 
 test('the progress line in plain words: why a cold boot, no early download estimate, the blocked browser in a frame (web/app/launch.mjs)', async () => {
@@ -2410,6 +2526,122 @@ test('the live demo warns phones and small computers before the download (web/si
   check(warnAt > 0 && warnAt < html.indexOf("document.getElementById('start').onclick"), 'decided on load, before Start');
   check(/navigator\.deviceMemory < 8/.test(html) && /userAgentData\?\.mobile/.test(html), 'memory and mobile');
   check(/textContent = 'Start anyway'/.test(html), 'the button says it');
+});
+
+test('image release: names, plan, index, sums, notes, site data (tools/release, ADR 0073)', () => {
+  const V = 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7';
+  eq([imageShort(V), releaseTag(V), releaseTag(V, 2)], ['fc198d7', 'image-fc198d7', 'image-fc198d7-r2'], 'short name and tags');
+  let threw = false;
+  try { releaseTag(V, 0); } catch { threw = true; }
+  check(threw, 'revision 0 refused');
+  eq(['boot.img', 'SHA256SUMS', 'web/disk.json', 'sources/README'].map(imageAssetName), ['boot.img', 'image-SHA256SUMS', 'web-disk.json', null], 'image asset names');
+  const k = (c) => c.repeat(32);
+  eq(phoneBaseName({ profile: 'phone-light', cores: 1, variant: 'demo', key: k('a') }), 'ready-phone-light-1core-demo-aaaaaaaa', 'demo phone');
+  eq(phoneBaseName({ profile: 'light', cores: 4, key: k('b') }), 'ready-light-4core-bbbbbbbb', 'plain phone');
+  const info = (key, profile, cpus, extra = {}) => ({
+    key, size: 100 + cpus, sha256: k('c').repeat(2), chunk: 16 << 20, chunks: ['x'],
+    parts: { android: V, width: profile === 'light' ? 960 : 540, height: profile === 'light' ? 600 : 960, config: 'cfg', format: 4, disk: { sha256: k('d').repeat(2), size: 1 } },
+    meta: { savedAt: '2026-12-03T11:00:00.000Z', ...extra.meta }, measures: { profile, cpus, ...(cpus === 1 ? { jitHint: { bytes: 7 } } : {}) },
+  });
+  const def = {
+    version: V, revision: 1,
+    phones: [
+      { key: k('1'), folder: 'snapshots', jit: true },
+      { key: k('2'), folder: 'snapshots' },
+      { key: k('1'), folder: 'apps/demo/snapshots', jit: true, variant: 'demo', aliases: ['apps/minesweeper/snapshots', 'apps/flowit/snapshots'] },
+    ],
+  };
+  const infos = {
+    [`${k('1')}@snapshots`]: info(k('1'), 'phone-light', 1),
+    [`${k('2')}@snapshots`]: info(k('2'), 'light', 2),
+    [`${k('1')}@apps/demo/snapshots`]: info(k('1'), 'phone-light', 1, { meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } }),
+  };
+  const manifest = { version: V, files: [{ path: 'boot.img', size: 5, sha256: k('e').repeat(2) }, { path: 'SHA256SUMS', size: 3, sha256: k('f').repeat(2) }, { path: 'sources/README', size: 600, sha256: k('9').repeat(2) }] };
+  const plan = planRelease(def, manifest, infos, { diskJsonSha: k('d').repeat(2), diskHead: { size: 2, sha256: k('8').repeat(2) } });
+  eq(plan.tag, 'image-fc198d7', 'tag');
+  eq(plan.assets.map((a) => a.name), [
+    'manifest.json', 'boot.img', 'image-SHA256SUMS', 'web-disk.json', 'web-disk-head.bin', 'gpl-sources-fc198d7.tar',
+    'ready-phone-light-1core-11111111.snap', 'ready-phone-light-1core-11111111.json', 'ready-phone-light-1core-11111111.jit',
+    'ready-light-2core-22222222.snap', 'ready-light-2core-22222222.json',
+    'ready-phone-light-1core-demo-11111111.snap', 'ready-phone-light-1core-demo-11111111.json', 'ready-phone-light-1core-demo-11111111.jit',
+    'ready-phone-light-1core-demo-11111111.minesweeper.json', 'ready-phone-light-1core-demo-11111111.flowit.json',
+  ], 'every asset, flat and unique');
+  const at = (n) => plan.assets.find((a) => a.name === n);
+  eq(at('ready-phone-light-1core-demo-11111111.snap').paths, [`apps/demo/snapshots/${k('1')}.snap`], 'the demo phone on the bucket');
+  eq(at('ready-phone-light-1core-demo-11111111.flowit.json').paths, [`apps/flowit/snapshots/${k('1')}.json`], 'its alias for Flowit');
+  eq(at('ready-phone-light-1core-11111111.jit').size, 7, 'JIT hint size from the info file');
+  eq(at('gpl-sources-fc198d7.tar').size, 512 + 1024 + 1024, 'the sources archive: header, data padded, end blocks');
+  eq(plan.phones.map((p) => phoneUrl(p)), ['https://1vcian.me/Vetro/app/?profile=phone-light', 'https://1vcian.me/Vetro/app/?cpus=2', 'https://1vcian.me/Vetro/app/?demo=1&profile=phone-light'], 'start links');
+  check(/Minesweeper and Flowit installed and running/.test(plan.phones[2].what), `demo phone described: ${plan.phones[2].what}`);
+  // Refusals: a phone of another image, two phones with one name, an asset over 2 GiB.
+  const bad = (f, what) => { let t = false; try { f(); } catch { t = true; } check(t, what); };
+  bad(() => planRelease(def, manifest, { ...infos, [`${k('2')}@snapshots`]: { ...info(k('2'), 'light', 2), parts: { ...info(k('2'), 'light', 2).parts, android: 'other-abcdef0' } } }), 'another image refused');
+  bad(() => planRelease({ ...def, phones: [def.phones[0], { ...def.phones[0] }] }, manifest, infos), 'a duplicate phone refused');
+  bad(() => planRelease(def, { ...manifest, files: [{ path: 'super.img', size: 2 ** 31, sha256: 'x' }] }, infos), 'over 2 GiB refused');
+  bad(() => planRelease(def, manifest, infos, { diskJsonSha: k('7').repeat(2) }), 'a phone for another disk map refused');
+  // Index, sums, notes, gh command, site data.
+  for (const a of plan.assets) a.sha256 ??= k('0').repeat(2), a.size ??= 1;
+  const verification = { date: '2026-12-03T23:00:00.000Z', vetroCommit: '77232fe', chrome: '142', host: 'vm', source: 'release files', phones: plan.phones.map((p) => ({ name: p.name, pass: true, readySecs: 30, settingsSecs: 2, frames: 40, glErrors: 0 })) };
+  const index = releaseIndex(plan, { verification, buildInfo: { vetro_rev: 'fc198d7', build_id: 'BP1A.250505.005.D1' } });
+  check(index.verification.passed && index.phones.every((p) => p.verified?.pass), 'verification recorded per phone');
+  const sums = sha256sums(plan.assets);
+  eq(parseSums(sums).get('boot.img'), k('e').repeat(2), 'SHA256SUMS round trip');
+  check(sums.split('\n').filter(Boolean).length === plan.assets.length, 'one line per asset');
+  const notes = releaseNotes(index);
+  for (const s of ['AOSP 15', 'ready-light-2core-22222222', 'gpl-sources-fc198d7.tar', 'GPL-2.0', 'fetch-image.mjs --tag image-fc198d7', '?manifest=', 'sha256sum -c SHA256SUMS', 'the live site runs', '| `ready-light-2core-22222222` | pass | ? s | 30 s |']) check(notes.includes(s), `notes mention ${s}`);
+  check(!/Android image/i.test(notes), 'the notes do not call it an Android image');
+  const cmd = ghCommand(index, '/s', { target: 'abc' });
+  check(cmd.startsWith("gh release create 'image-fc198d7' --repo '1vcian/Vetro' --target 'abc'") && cmd.includes('--latest=false') && !cmd.includes('--prerelease') && cmd.endsWith("'/s/assets'/*"), cmd);
+  const site = siteImageData(index);
+  eq(site.phones[2].snap.url, 'https://github.com/1vcian/Vetro/releases/download/image-fc198d7/ready-phone-light-1core-demo-11111111.snap', 'site data: GitHub link');
+  eq(site.phones[2].snap.mirror, `https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/${V}/apps/demo/snapshots/${k('1')}.snap`, 'site data: bucket mirror');
+  eq(site.sources.name, 'gpl-sources-fc198d7.tar', 'site data: sources');
+  const connect = siteConnectData({ tagName: 'connect-v1.0.0-rc.1', name: 'Vetro Connect 1.0.0-rc.1', isPrerelease: true, publishedAt: '2026-12-03T20:00:00Z', url: 'u', assets: [
+    { name: 'vetro-connect-linux-x64.tar.gz', size: 3, digest: `sha256:${k('a').repeat(2)}`, url: 'l' }, { name: 'vetro-connect-windows-arm64.exe', size: 2, url: 'w' },
+    { name: 'SHA256SUMS.txt', size: 1, url: 's' }, { name: 'other.bin', size: 1, url: 'o' }] }, { tagName: 'connect-v0.9.0', url: 'st' });
+  eq(connect.files.map((f) => [f.os, f.arch, f.sha256]), [['windows', 'arm64', null], ['linux', 'x64', k('a').repeat(2)]], 'Connect files by platform, digest kept');
+  eq([connect.version, connect.prerelease, connect.sums, connect.stable.version], ['1.0.0-rc.1', true, 's', '0.9.0'], 'Connect release');
+});
+
+test('image release: the sources archive is plain, reproducible ustar (tools/release/lib.mjs)', async () => {
+  const dir = join(root, 'target/tmp/release-tar');
+  mkdirSync(join(dir, 'in'), { recursive: true });
+  const long = `sources/aosp/vetro-patches/${'d'.repeat(60)}/${'e'.repeat(40)}/0001-a-patch-with-a-long-name.patch`;
+  const files = [{ path: 'sources/README', body: 'readme\n' }, { path: long, body: 'x'.repeat(513) }, { path: 'sources/empty', body: '' }];
+  files.forEach((f, i) => writeFileSync(join(dir, 'in', String(i)), f.body));
+  const list = files.map((f, i) => ({ path: f.path, file: join(dir, 'in', String(i)) }));
+  const a = await writeTar(join(dir, 'a.tar'), list);
+  const b = await writeTar(join(dir, 'b.tar'), list);
+  eq(a, b, 'same bytes twice');
+  eq(readFileSync(join(dir, 'a.tar')).length, tarSize(files.map((f) => ({ size: f.body.length }))), 'size as planned');
+  const entries = tarEntries(join(dir, 'a.tar'));
+  eq(entries.map((e) => [e.path, e.size]), files.map((f) => [f.path, f.body.length]), 'entries back, long path through the prefix field');
+  const buf = readFileSync(join(dir, 'a.tar'));
+  eq(buf.subarray(entries[1].offset, entries[1].offset + 513).toString(), 'x'.repeat(513), 'data where the entry says');
+  // The system's tar reads it too.
+  const listed = execFileSync('tar', ['-tf', join(dir, 'a.tar')], { encoding: 'utf8' }).trim().split('\n');
+  eq(listed, files.map((f) => f.path), 'tar -t lists it');
+  const h = tarHeader('sources/README', 7);
+  h[0] ^= 1;
+  let threw = false;
+  try { parseTarHeader(h); } catch { threw = true; }
+  check(threw, 'a damaged header is refused');
+  let deep = false;
+  try { tarHeader(`${'p/'.repeat(90)}${'n'.repeat(101)}`, 1); } catch { deep = true; }
+  check(deep, 'a path ustar cannot hold is refused');
+});
+
+test('the Downloads page renders from its data, links on this site only for the app (web/site/downloads)', () => {
+  const html = readFileSync(join(root, 'web/site/downloads/index.html'), 'utf8');
+  const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
+  check(/fetch\('data\.json'/.test(html) && !/api\.github\.com/.test(html), 'reads data.json, never the GitHub API');
+  check(!/<script[^>]+src=/.test(html) && !/<link[^>]+stylesheet/.test(html), 'nothing loaded from elsewhere');
+  check(data.connect?.files?.length >= 6 && data.connect.files.every((f) => /^[0-9a-f]{64}$/.test(f.sha256) && f.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.connect.tag}/`)), 'Connect: six files with sha256 and release links');
+  check(!/Android image/i.test(html), 'no "Android image" on the page');
+  if (data.image) {
+    check(data.image.phones.length === 7 && data.image.phones.every((p) => p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: seven phones, release links');
+    check(new Set(data.image.phones.map((p) => p.name)).size === 7, 'phone names unique');
+  }
 });
 
 run(async () => {

@@ -16,7 +16,7 @@
 [![Browser](https://img.shields.io/badge/Browser-Chrome_%7C_Edge_desktop-4285f4.svg)](docs/user/getting-started.md)
 [![Privacy](https://img.shields.io/badge/Telemetry-none-brightgreen.svg)](docs/user/privacy.md)
 
-**[Try it](https://1vcian.me/Vetro/)** · [User guide](docs/user/README.md) · [Embed a phone](docs/user/embedding.md) · [Vetro Connect](docs/user/internet.md) · [How it works](#how-it-works) · [Roadmap](#roadmap-and-status) · [Support](#support)
+**[Try it](https://1vcian.me/Vetro/)** · [Live demo](https://1vcian.me/Vetro/live/) · [User guide](docs/user/README.md) · [Where it runs](#where-the-phone-runs) · [Speed and cores](#speed-and-cores) · [Downloads](https://1vcian.me/Vetro/downloads/) · [Roadmap](#roadmap-and-status) · [Support](#support)
 
 </div>
 
@@ -27,80 +27,138 @@
 
 ---
 
-No installation, no root, no server. Vetro runs an unmodified Android Open
-Source Project build (with microG instead of Google services) on an ARM64 CPU
-emulator written in Rust and compiled to WebAssembly. Because all
-observation happens in the emulator, apps have nothing injected into them to
-detect.
+Vetro is a complete ARM64 phone system that runs in a browser tab. It
+boots an unmodified Android Open Source Project build (AOSP 15, with microG
+instead of Google services) on an ARM64 CPU emulator written in Rust and
+compiled to WebAssembly, and real apps run on it, their own code,
+instruction by instruction. In the browser nothing is installed and
+nothing runs on a server: the visitor's own computer does all the work. It is slower than a
+real phone, and the numbers below say by how much.
+
+The second part of the project is analysis: watching what apps do from
+outside the phone, in the emulator, where nothing is injected into them.
+Parts of it work today (network inspector, timeline, file manager, record
+and replay); reading HTTPS in clear text in the page and reporting every
+access to sensitive data are in progress. The current priority is the
+phone itself: speed, stability and the apps it runs.
 
 <img src="docs/assets/icons/rocket.svg" width="20" height="20" alt="">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
-your browser (Chrome or Edge on a desktop): the project's own AOSP 15 image
-with microG, from a prebuilt snapshot. A small Linux guest with a BusyBox
-shell is there too, as a [quick demo](https://1vcian.me/Vetro/app/?os=linux).
+your browser (Chrome or Edge on a desktop) from a ready-made snapshot. A
+small Linux guest with a BusyBox shell is there too, as a
+[quick demo](https://1vcian.me/Vetro/app/?os=linux).
 
-<img src="docs/assets/icons/scan-search.svg" width="20" height="20" alt="">&nbsp;**See what apps do:** a network inspector (HTTP, DNS, TLS), a timeline
-that ties every touch to the files, connections and log lines it caused, a
-file manager that edits the guest's files live, and record and replay down
-to a single instruction. → [Network and timeline](docs/user/network-and-timeline.md)
+> Vetro is an independent project. It is not affiliated with or endorsed by
+> Google. Android is a trademark of Google LLC.
 
-<img src="docs/assets/icons/app-window.svg" width="20" height="20" alt="">&nbsp;**Put a live phone on your site:** one `<iframe>` shows an Android app in a
-real phone that runs in your visitors' browsers, at the screen's own
-proportions, with nothing running on your server. See the
-[live demo](https://1vcian.me/Vetro/live/), which also writes the snippet,
-and the [embedding guide](docs/user/embedding.md) (catalog apps by id, or
-your own app on your own site).
+## Where the phone runs
+
+The same phone image runs in three places. What changes is which computer
+does the emulation.
+
+| | In the browser tab | On your computer, with Vetro Connect | Embedded in any site |
+|---|---|---|---|
+| Who computes | The visitor's processor, in WebAssembly with a JIT | Your computer, in QEMU | The visitor's processor, as in the tab |
+| What you need | Desktop Chrome or Edge, 8 GB of memory | [Vetro Connect](docs/user/internet.md) 0.1.1-rc.4 or later and QEMU | One `<iframe>` on your page |
+| Cores | 1 by default; 2 or 4 with `?cpus=` | Half the computer's cores, 2 to 4 | 1 |
+| Speed | Slower than a real phone ([measured](#speed-and-cores)) | ARM64 hosts run the guest on the processor itself (KVM, HVF or WHPX; a Raspberry Pi 4 included); x64 hosts emulate it with QEMU's TCG, slower. Not measured through Connect yet | As in the tab |
+| Choose it to | Try the phone or an app, nothing installed | Run the phone with an ARM64 machine's hardware virtualization | Show an app to your site's visitors |
+
+With Vetro Connect the Vetro page stays the screen, the app catalog, the
+APK drop box and the tools; record and replay and the analysis hooks need
+the emulator in the tab. A **gateway** (Vetro Connect, or the same gateway
+on a server with `?gateway=URL`) only carries the phone's network traffic,
+since a web page cannot open connections by itself: it does not run the
+phone and does not make it faster. Details:
+[Where the phone runs](docs/user/where-it-runs.md).
+
+## Speed and cores
+
+Booting the phone from nothing on the emulated processor takes 13 to 28
+minutes on the machines measured below, so the first visit does not boot: it downloads a
+**ready-made phone**, a snapshot of the whole machine taken at the home
+screen (about 0.7 GB, once, every piece checked with SHA-256), and
+restores it. Later visits resume the phone saved in the browser.
+
+The phone gets **one core** by default. `?cpus=2` or `?cpus=4` gives it
+more, each core in its own Web Worker, in parallel, sharing the code the
+JIT compiles; `?cpus=auto` picks 4 cores with 8 threads or more, 2 with 4
+to 7, otherwise 1. Cores in parallel share memory between threads, which
+browsers allow only on a cross-origin isolated page: the page installs a
+small service worker that makes it so and reloads once. Ready-made phones
+exist with 1 core for the `light`, `phone-light` and `default` profiles
+and the demo phone, with 2 cores for `light` and `phone-light`, and with 4
+for `light`; any other combination boots from scratch the first time. The JIT translates the phone's hot code into
+WebAssembly modules, and a small hint file published with each one-core
+ready-made phone tells it what to compile first.
+
+Measured (wall time; method and runs in the linked records):
+
+| What | 1 core | 2 cores | 4 cores | Where |
+|---|---|---|---|---|
+| Cold boot to the home screen | 907, 937 s | 615, 584 s | — | GitHub hosted runners (4 threads), headless Chrome, 2026-12-03 ([ADR 0069](docs/adr/0069-webgl-gpu-with-parallel-cores.md)) |
+| Cold boot to the home screen | 1709, 1679 s | 1097, 1003, 993 s | 800, 816 s | Build VM (8 threads, no GPU), Chrome 154, 2026-12-03 ([ADR 0042](docs/adr/0042-multi-core-guest.md)) |
+| Five actions from a ready-made phone (app drawer, Settings, Home, an app opened, Home) | 76-118 s | 46-49 s | 36-42 s | Build VM, Chrome 154, 2026-12-03 ([ADR 0042](docs/adr/0042-multi-core-guest.md)) |
+| Restore of the phone saved in the browser | 7.1-7.3 s | | | Build VM, Chrome, 2026-12-02 ([ADR 0066](docs/adr/0066-image-native-code-armv8.0.md)) |
+| A catalog app installed, then opened | 9.7-11.9 s, then 6.3-8.5 s | | | Hosted runners, Chrome, 2026-12-03 ([ADR 0067](docs/adr/0067-install-without-dex2oat.md)) |
+
+For scale: on an M2 Pro Mac (Chrome, one core, an older image,
+2026-11-27) Settings showed its content in 19.63 s in Vetro and in 1.91 s
+in the Android SDK emulator with hardware virtualization
+([progress log](docs/progress/M4.md)). Everything about cores, ready-made
+phones and the JIT: [Speed and cores](docs/user/speed-and-cores.md).
+
+## What you can do with it
+
+<img src="docs/assets/icons/app-window.svg" width="20" height="20" alt="">&nbsp;**A live demo of an app on your site.** One `<iframe>` with `?embed=1`
+shows an app in a real phone that runs in your visitors' browsers, at the
+screen's own proportions, with nothing running on your server. The
+[live demo](https://1vcian.me/Vetro/live/) uses the demo phone
+(`demo=1`): the home screen in front, with Minesweeper and Flowit already
+open behind it, so its buttons switch between running apps instead of
+installing them; it also writes the snippet. Your page can switch apps in
+the frame with `postMessage`. See the
+[embedding guide](docs/user/embedding.md) (catalog apps by id, or your own
+app on your own site).
 
 <p align="center">
   <img src="docs/assets/readme-live.jpg" alt="The live embed demo: Minesweeper running in a phone inside the page, with the iframe snippet to copy" width="680">
 </p>
 
-<img src="docs/assets/icons/zap.svg" width="20" height="20" alt="">&nbsp;**Faster, with Vetro Connect:** a small optional program for your own
-computer (Windows, macOS, Linux; or `python3 relay/py/connect.py`). It gives
-the phone in the browser real internet, and it can also run the same
-Android image on your computer itself, with its hardware accelerator
-(QEMU with HVF or KVM on ARM64 machines, a Raspberry Pi 4 included; on x64
-computers QEMU emulates the processor with TCG, slower), while the Vetro page
-stays the screen, the app catalog and the tools: on ARM64 much faster than
-the in-browser emulator. Nothing of ours sits in between. See
-[Internet for the phone](docs/user/internet.md).
+<img src="docs/assets/icons/package.svg" width="20" height="20" alt="">&nbsp;**Try an APK without a device.** Drop an APK on the page: it installs
+and opens, and you use it with the mouse and the keyboard. Apps that need
+Google Play Services or Play Integrity do not work (there are none), and
+the phone is 64-bit only. → [Using the phone](docs/user/using-the-phone.md)
+
+<img src="docs/assets/icons/zap.svg" width="20" height="20" alt="">&nbsp;**Run the phone natively on an ARM64 computer.** Vetro Connect
+(Windows, macOS, Linux; or `python3 relay/py/connect.py`) runs the same
+image in QEMU with the computer's hardware virtualization, a Raspberry Pi 4
+included, and also gives the phone in the browser real internet. Nothing
+of ours sits in between. → [Internet for the phone](docs/user/internet.md),
+[Downloads](https://1vcian.me/Vetro/downloads/)
+
+<img src="docs/assets/icons/scan-search.svg" width="20" height="20" alt="">&nbsp;**Look inside.** Working on the phone in the browser today: a network
+inspector (HTTP, DNS, TLS connections; HAR and pcapng export), a timeline
+that ties every touch to the requests, files and log lines it caused, a
+file manager that edits the guest's files live (SQLite and
+SharedPreferences included), and record and replay down to a single
+instruction. In progress: HTTPS in clear text in the page (the TLS hooks
+work in the command-line tools), Binder decoding of every access to
+sensitive data; later, ART method hooks (M9).
+→ [Network and timeline](docs/user/network-and-timeline.md)
 
 <img src="docs/assets/icons/book-open.svg" width="20" height="20" alt="">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
-[docs/](https://1vcian.me/Vetro/docs/)): getting started, using the phone,
-internet with Vetro Connect, the network inspector and timeline, the file
-manager, record and replay, snapshots, device profiles, every
+[docs/](https://1vcian.me/Vetro/docs/)): getting started, where the phone
+runs, speed and cores, using the phone, internet with Vetro Connect,
+embedding, the network inspector and timeline, the file manager, record
+and replay, snapshots, device profiles, every
 [address option](docs/user/url-parameters.md), troubleshooting, privacy and
 FAQ.
-
-> Vetro is an independent project. It is not affiliated with or endorsed by
-> Google. Android is a trademark of Google LLC.
 
 ## Guiding principle
 
 **Fidelity before speed.** An app must execute exactly its own code, even at
 10 fps. Optimisation only comes after behaviour is correct and verified
 against a reference (QEMU).
-
-## Goals for 1.0
-
-- Open a URL in desktop Chrome or Edge and reach the Android home screen in
-  under 15 seconds, starting from a cached snapshot.
-- Drag an APK onto the page: it installs and is usable with mouse and
-  keyboard (simulated touch).
-- A reference set of 30 apps (20 from F-Droid, 10 popular apps that do not
-  require Play Integrity) completes the basic flows: launch, login,
-  navigation.
-- Every network request is visible in clear text, attributed to process and
-  library, and linked on a timeline to the user action that caused it.
-- Every access to sensitive data (location, contacts, clipboard,
-  identifiers, accounts) is recorded by decoding Binder transactions.
-- Sessions export to HAR, pcap and JSON.
-
-**Out of scope for 1.0:** Play Store, original Google Play Services and Play
-Integrity; heavy 3D games at playable frame rates; iPhone and mobile Safari;
-any mandatory cloud component. The only optional piece outside the browser is
-the network gateway: Vetro Connect, a small Python program on the user's own
-computer (which can also run the same image natively with the computer's
-hardware virtualization), or the same gateway on a server.
 
 ## How it works
 
@@ -154,6 +212,28 @@ user's own computer, or on a server they choose.
 First target browsers are desktop Chrome and Edge (SharedArrayBuffer with
 COOP/COEP, WebGPU), then Firefox.
 
+## Goals for 1.0
+
+- Open a URL in desktop Chrome or Edge and reach the Android home screen in
+  under 15 seconds, starting from a cached snapshot.
+- Drag an APK onto the page: it installs and is usable with mouse and
+  keyboard (simulated touch).
+- A reference set of 30 apps (20 from F-Droid, 10 popular apps that do not
+  require Play Integrity) completes the basic flows: launch, login,
+  navigation.
+- Every network request is visible in clear text, attributed to process and
+  library, and linked on a timeline to the user action that caused it.
+- Every access to sensitive data (location, contacts, clipboard,
+  identifiers, accounts) is recorded by decoding Binder transactions.
+- Sessions export to HAR, pcap and JSON.
+
+**Out of scope for 1.0:** Play Store, original Google Play Services and Play
+Integrity; heavy 3D games at playable frame rates; iPhone and mobile Safari;
+any mandatory cloud component. The only optional piece outside the browser is
+the network gateway: Vetro Connect, a small Python program on the user's own
+computer (which can also run the same image natively with the computer's
+hardware virtualization), or the same gateway on a server.
+
 ## Roadmap and status
 
 Each milestone has an exit criterion checked by a command; a milestone is
@@ -173,10 +253,25 @@ done only when that command passes in CI.
 | M9 | Code tracing and scripting | ART method hooks, dynamic dex capture, Frida-like API | — |
 | M10 | Record & replay, 1.0 | deterministic replay; all 30 reference apps; 1.0 goals met | <img src="docs/assets/icons/construction.svg" width="16" height="16" alt=""> in progress |
 
-**Where we are.** Vetro runs unmodified Linux arm64 programs in user mode.
-It has the complete ARMv8.0 integer, SIMD/FP and crypto instruction set of a
-Cortex-A53, and an emulated Linux kernel with processes, threads, signals,
-virtual time and `/proc`. These all match `qemu-aarch64` in CI:
+**Where we are.** Android runs in the browser (M5, M6). The project's AOSP
+15 image reaches the home screen in Chrome from a ready-made snapshot; an
+APK dropped on the page installs and opens; a second start from the
+snapshot saved in the browser takes under 15 seconds. The guest's cores can
+run in parallel, one Web Worker each, sharing their JIT code (ADR 0042,
+0068, 0069). The phone is online when Vetro Connect runs on the same
+computer, and Vetro Connect can also run the phone natively with the
+computer's hardware accelerator (ADR 0050). Any site can embed a phone
+with one app already open (ADR 0052). It is usable and slow: an app takes
+several seconds to open.
+
+In progress: network analysis on Android (M7), Binder and privacy (M8),
+record and replay with the 30 reference apps (M10).
+
+Underneath, the foundations are checked against QEMU. Vetro runs
+unmodified Linux arm64 programs in user mode, with the complete ARMv8.0
+integer, SIMD/FP and crypto instruction set of a Cortex-A53, and an
+emulated Linux kernel with processes, threads, signals, virtual time and
+`/proc`. These all match `qemu-aarch64` in CI:
 - 355 LTP syscall tests;
 - the main BusyBox applets;
 - the RISU instruction tests.
@@ -196,18 +291,6 @@ A block JIT translates guest code to WebAssembly. In V8 it boots the
 kernel faster than the native interpreter (3.9 s against 4.4 s on the CI
 runner), with an identical log and instruction count. Every test runs with
 both the interpreter and the JIT, and the two must agree (ADR 0012, 0013).
-
-Android runs in the browser (M5, M6). The project's AOSP 15 image reaches
-the home screen in Chrome from a prebuilt snapshot; an APK dropped on the
-page installs and opens; a second start from the snapshot saved in the
-browser takes under 15 seconds. The phone is online when Vetro Connect runs
-on the same computer, and Vetro Connect can also run the phone natively
-with the computer's hardware accelerator (ADR 0050). Any site can embed a phone with one app already open
-(ADR 0052).
-
-In progress: network analysis on Android (M7), Binder and privacy (M8),
-record and replay with the 30 reference apps (M10). It is usable and slow:
-an app takes several seconds to open.
 
 Detailed plan and progress log: [`docs/PLAN.md`](docs/PLAN.md),
 [`docs/progress/`](docs/progress/), architecture decisions in

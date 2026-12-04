@@ -39,6 +39,13 @@ bug happens and grows with the session.
   same way frame after frame, so the error comes back while the probe is
   on; the probe stops after the batch where it named an op. An error that
   does not come back is reported by batch ("op not identified").
+  (Amendment, 2026-12-03:) the batch it is reported with is the one that
+  raised it, not the one where the probe ended. A snapshot restore's replay
+  of the objects (from `ResetAll` to `ResetState`) never comes back: the
+  error flag is read at its end and an error left there is reported as the
+  restore's (`restore INVALID_OPERATION`, `phase: 'restore'`; with
+  `?gldiag=ops` each op is named, with the same phase), never blamed on a
+  later batch.
 - **Once per kind.** A kind is the op's name and the error
   (`DrawElements INVALID_OPERATION`), with the op's first 16 argument
   words, the batch and frame where it was first seen, and a count (times

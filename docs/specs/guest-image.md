@@ -180,8 +180,9 @@ configuration:
 Kept: everything an ordinary app needs, sensors, GNSS, vibrator, audio, DRM,
 Wi-Fi service (on Ethernet), USB HAL, microG and every mainline APEX (their
 jars are on the classpaths the preopted code is compiled against). Checked
-with `tools/aosp/qemu-vm.sh idle` and `apps` (the catalog: Jenny, Flowit,
-Minesweeper, Chromium installed with adb and opened); numbers in
+with `tools/aosp/qemu-vm.sh idle` and `apps` (the catalog at the time: Jenny, Flowit,
+Minesweeper, Chromium installed with adb and opened; Jenny left the catalog
+on 2026-12-03); numbers in
 `docs/progress/M5.md` (2026-10-02).
 
 ## Branding (ADR 0030)

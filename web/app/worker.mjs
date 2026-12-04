@@ -123,11 +123,11 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, tuningCommand } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -745,7 +745,10 @@ async function start(c) {
         // the demo's are kept apart although their machine key is the same.
         const phone = await findPhone({
           store, key: snapKey, manifestUrl: android.manifestUrl, base: c.android.prebuiltBase ?? null,
-          fallback: !!c.android.prebuiltFallback, app: c.android.app ?? null, download: c.android.prebuilt !== false,
+          // Without WebGL2 there is no ready-made phone to look for (ADR
+          // 0047, amendment of 2026-12-03: published for WebGL2 only, and
+          // the key says which): no lookup, no 404s in the console.
+          fallback: !!c.android.prebuiltFallback, app: c.android.app ?? null, download: c.android.prebuilt !== false && c.gpu === 'webgl',
         });
         phoneKey = phone.key;
         post({ type: 'saved-phone', key: phoneKey, source: phone.source, local: !!phone.meta });
@@ -759,8 +762,10 @@ async function start(c) {
           if (meta) prebuilt = true;
         } else if (phone.missing) {
           times.prebuiltLookup = times.read;
-          status(`cold boot: ${phone.missing}`);
+          // The page says why in plain words (coldBootReason).
           post({ type: 'prebuilt', state: 'missing', reason: phone.missing });
+        } else if (c.android.prebuilt !== false && c.gpu !== 'webgl') {
+          post({ type: 'prebuilt', state: 'missing', reason: 'no ready-made phone without WebGL2 graphics' });
         }
       } else {
         phoneKey = snapKey;
@@ -902,15 +907,20 @@ async function forgetRetiredImages() {
  * drawer, Settings, an app opened) is fetched into the OPFS block cache in
  * the background, behind the guest's own requests (DiskFeeder.prefetch).
  * Blocks already cached are skipped, so later sessions cost nothing. No list
- * (404) or another disk: nothing happens.
+ * (404) or another disk: nothing happens, and the phone's store remembers it
+ * (`saveNoPrefetch`): its restores in the next days do not ask again (each
+ * 404 is a red line in the browser's console).
  */
 async function startPrefetch(layout) {
+  const key = phoneKey;
+  if (!prefetchDue(await store?.loadNoPrefetch(key).catch(() => null))) return;
   const base = prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl;
   const url = prebuiltBlocksUrl(base, snapKey);
   try {
     // Not awaited by the start; still bounded, like every small file.
     const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {
       const res = await fetch(url, { cache: 'no-cache', signal });
+      if (res.status === 404) store?.saveNoPrefetch(key, new Date().toISOString()).catch(() => {});
       return res.ok ? res.json() : null;
     });
     if (!json) return;
@@ -1135,10 +1145,13 @@ function androidTick() {
         await adb.shell(`setprop ${SETUP_PROP} ${mark}`);
       }
       // A restored VM retains the snapshot's wall clock. TLS certificates
-      // and expiring server sessions must instead use the visitor's time.
-      // In the same shell, the guest tuning once (ADR 0070). Nothing waits
-      // for either (adb is ready meanwhile).
-      adb.shell(`${clockCommand(Date.now())}; ${tuningCommand()}`).catch(() => {});
+      // and expiring server sessions must instead use the visitor's time,
+      // and the status bar the visitor's time zone (its name only, from
+      // Intl; docs/user/privacy.md). In the same shell, the guest tuning
+      // once (ADR 0070). Nothing waits for any of them (adb is ready
+      // meanwhile).
+      const zone = timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
+      adb.shell([clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join('; ')).catch(() => {});
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;
