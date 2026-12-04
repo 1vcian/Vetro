@@ -182,10 +182,14 @@ run(async () => {
       for (let i = 0; i < expected.length; i++) {
         if (Math.abs(expected[i] - (last?.[i] ?? -99)) > 2) { bad++; if (first === null) first = { i, want: expected[i], got: last?.[i] }; }
       }
-      return { bad, first, frames, log: exec.log, got: last ? Array.from(last) : null };
+      return { bad, first, frames, log: exec.log, got: last ? Array.from(last) : null, kinds: exec.errorReport().kinds };
     })()`);
     if (s.got) writeFileSync(join(out, 'snap.png'), png(64, 64, Uint8Array.from(s.got)));
     check(s.log.length === 0, `executor errors after the restore: ${s.log.join('\n')}`);
+    // The restore's replay leaves no GL error (it once re-attached the
+    // textures of deleted framebuffers with none bound: INVALID_OPERATION
+    // after every restore of a phone).
+    check(s.kinds.length === 0, `GL errors at the restore: ${JSON.stringify(s.kinds)}`);
     check(s.bad === 0, `after snapshot and restore the redraw differs in ${s.bad} bytes (first: ${JSON.stringify(s.first)}); see target/gl/snap.png`);
     console.log(`snapshot with GPU resources: ${outs.bytes.length} bytes read back, restored on a fresh WebGL2 context, the guest redraws with its program and textures: identical`);
 
@@ -338,7 +342,9 @@ async function diagnostics(page, out) {
   check(e.one.batchErrors === 2 && e.one.probes === 1 && e.one.version === 1 && e.errorBatch === 1,
     `one report per kind, the other batches counted: ${JSON.stringify(e.one)}, error batch ${e.errorBatch}`);
   const k2 = e.two.kinds;
-  check(k2.length === 1 && k2[0].key === 'batch INVALID_ENUM' && k2[0].note, `an error that does not come back: ${JSON.stringify(e.two)}`);
+  // Reported with the batch that raised it (1), not the one where the probe
+  // ended (65: every restore's error looked like a later batch's).
+  check(k2.length === 1 && k2[0].key === 'batch INVALID_ENUM' && k2[0].note && k2[0].firstBatch === 1, `an error that does not come back: ${JSON.stringify(e.two)}`);
   console.log(`GL errors: '${k[0].key}' named with its arguments (${k[0].args.join(' ')}) after the batch check, reported once; ` +
     `an error that does not recur is reported by batch; one getError per batch costs ${e.checkUs.toFixed(1)} us ` +
     `(with against without: ${e.perBatchUs.toFixed(1)} us per batch)`);

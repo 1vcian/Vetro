@@ -1365,16 +1365,36 @@ fn rebuild(
         for (_, id) in c.tfbs.pairs() {
             create(Kind::TransformFeedback, id, 0);
         }
+        // Only the live objects' records: snapshots written before the
+        // record was pruned at a delete keep the attachments of deleted
+        // framebuffers and the pointers of deleted vertex arrays, whose
+        // replay would bind nothing (WebGL binds the default for an unknown
+        // object) and fail with INVALID_OPERATION. A pointer into a deleted
+        // buffer cannot be rebuilt either (its contents are gone).
+        let fbos: BTreeSet<u32> = c.fbos.pairs().into_iter().map(|(_, id)| id).collect();
+        let vaos: BTreeSet<u32> =
+            c.vaos.pairs().into_iter().map(|(_, id)| id).chain([0, c.default_vao]).collect();
+        let buffers: BTreeSet<u32> = gl
+            .shares
+            .get(&c.share)
+            .map(|s| s.buffers.pairs().into_iter().map(|(_, id)| id).collect())
+            .unwrap_or_default();
         for (&(fbo, _), (code, args)) in &c.fb_ops {
+            if !fbos.contains(&fbo) {
+                continue;
+            }
             o.op(Code::BindFramebuffer, &[0x8CA9, fbo]);
             o.op(*code, args);
         }
         o.op(Code::BindFramebuffer, &[0x8CA9, 0]);
         for (&vao, attrs) in &c.vao_attribs {
+            if !vaos.contains(&vao) {
+                continue;
+            }
             o.op(Code::BindVertexArray, &[vao]);
             for (i, p) in attrs.iter().enumerate() {
                 let i = i as u32;
-                if !p.client && p.buffer != 0 {
+                if !p.client && p.buffer != 0 && buffers.contains(&p.buffer) {
                     o.op(Code::BindBuffer, &[0x8892, p.buffer]);
                     if p.integer {
                         o.op(Code::VertexAttribIPointer, &[i, p.size, p.ty, p.stride, p.offset]);

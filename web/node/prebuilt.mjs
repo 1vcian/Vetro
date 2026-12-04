@@ -368,6 +368,22 @@ export function phoneOrigin(meta) {
   return { apps: Array.isArray(meta?.apps) ? meta.apps : null, from: typeof meta?.from === 'string' ? meta.from : null };
 }
 
+/** How long a saved phone whose prefetch list was not there (404) does not ask for it again. */
+export const PREFETCH_RECHECK_MS = 7 * 24 * 3600_000;
+
+/**
+ * Whether a restore asks for the prebuilt snapshot's prefetch list (published
+ * for some snapshots only, after them: tools/aosp/upload-prefetch.sh): yes,
+ * unless the saved phone's metadata says it was missing (`meta.noPrefetch`,
+ * the ISO time of the 404) less than PREFETCH_RECHECK_MS ago. Each 404 is a
+ * red line in the browser's console; a list published later is still found
+ * within a week.
+ */
+export function prefetchDue(noPrefetch, now = Date.now()) {
+  const t = typeof noPrefetch === 'string' ? Date.parse(noPrefetch) : NaN;
+  return !Number.isFinite(t) || t > now || now - t >= PREFETCH_RECHECK_MS;
+}
+
 /**
  * Downloads the prebuilt snapshot described by `info` from `url` into `file`
  * (FileSystemSyncAccessHandle interface), resuming after the chunks `resume`

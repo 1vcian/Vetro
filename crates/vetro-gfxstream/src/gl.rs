@@ -2999,6 +2999,7 @@ impl Gl {
                 let Some(c) = self.ctxs.get_mut(&t.ctx) else { return };
                 let Some(id) = c.fbos.remove(name) else { return };
                 c.attachments.retain(|k, _| k.0 != id);
+                c.fb_ops.retain(|k, _| k.0 != id);
                 (Kind::Framebuffer, id)
             }
             g::glDeleteQueries => {
@@ -3015,6 +3016,7 @@ impl Gl {
                 let Some(c) = self.ctxs.get_mut(&t.ctx) else { return };
                 let Some(id) = c.vaos.remove(name) else { return };
                 c.vao_elements.remove(&id);
+                c.vao_attribs.remove(&id);
                 (Kind::VertexArray, id)
             }
         };

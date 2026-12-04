@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -54,7 +54,7 @@ import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, phoneOrigin, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
+  DEMO_PHONE, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -1897,7 +1897,7 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
   const light = profileAdbCommands(parseProfile(readFileSync(join(root, 'web/app/profiles/light.json'), 'utf8')));
   check(!adbSetupCommands('light', light).some((c) => c.includes('use_compaction')), 'the setup and its mark unchanged (no rerun after a prebuilt restore)');
   // The page runs it after every adb connection, the prebuilt tool before its snapshot.
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('${tuningCommand()}'), 'the page applies it');
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('tuningCommand()].filter(Boolean)'), 'the page applies it');
   check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
 });
 
@@ -2394,7 +2394,52 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   const sh = (alarmOk) => execFileSync('sh', ['-c', `cmd() { echo "alarm $3" >&2; return ${alarmOk ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${cmd}`], { encoding: 'utf8' }).trim();
   eq(sh(true), '', 'AlarmManager set it: nothing else');
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('adb.shell(`${clockCommand(Date.now())}; ${tuningCommand()}`)'), 'the page sets it after every adb connection');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(worker.includes('adb.shell([clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join(\'; \'))'), 'the page sets it after every adb connection');
+});
+
+test('no requests that can only fail: no prebuilt lookup without WebGL2, a missing prefetch list not asked again for a week (web/app/worker.mjs)', async () => {
+  const now = Date.parse('2026-12-03T22:00:00Z');
+  check(prefetchDue(null, now) && prefetchDue(undefined, now) && prefetchDue('nonsense', now) && prefetchDue(42, now), 'no record: asked');
+  check(!prefetchDue('2026-12-03T21:00:00.000Z', now), 'missing an hour ago: not asked');
+  check(!prefetchDue(new Date(now - PREFETCH_RECHECK_MS + 1000).toISOString(), now), 'missing six days ago: not asked');
+  check(prefetchDue(new Date(now - PREFETCH_RECHECK_MS).toISOString(), now), 'a week later: asked again (a list published since is found)');
+  check(prefetchDue('2027-01-01T00:00:00Z', now), 'a time in the future (clock changed): asked');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n\s*if \(!prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first');
+  check(w.includes("if (res.status === 404) store?.saveNoPrefetch(key, new Date().toISOString())"), 'a 404 is recorded next to the phone (not only in its next save: a phone restored as downloaded is never saved again)');
+  const store = SnapshotStore.memory();
+  await store.save('k', { size: 1 }, new Uint8Array(1));
+  eq(await store.loadNoPrefetch('k'), null, 'nothing recorded');
+  await store.saveNoPrefetch('k', '2026-12-03T21:00:00.000Z');
+  eq(await store.loadNoPrefetch('k'), '2026-12-03T21:00:00.000Z', 'recorded');
+  eq((await store.entries()).map((e) => e.key), ['k'], 'not a snapshot of its own');
+  await store.saveNoPrefetch('k', null);
+  eq(await store.loadNoPrefetch('k'), null, 'cleared');
+  await store.saveNoPrefetch('k', '2026-12-03T21:00:00.000Z');
+  await store.remove('k');
+  eq(await store.loadNoPrefetch('k'), null, 'deleted with the phone');
+  check(w.includes("download: c.android.prebuilt !== false && c.gpu === 'webgl'"), 'no lookup without WebGL2');
+  check(w.includes("post({ type: 'prebuilt', state: 'missing', reason: 'no ready-made phone without WebGL2 graphics' });"), 'the cold boot still says why');
+  check(!w.includes('status(`cold boot: ${phone.missing}`)'), 'no jargon in the status line');
+  check(/Ready-made phones need the browser's WebGL2 graphics/.test(coldBootReason({ reason: 'no ready-made phone without WebGL2 graphics', gpu: null })), 'said in plain words');
+});
+
+test("the guest's time zone is the visitor's, a checked IANA name only (web/node/android.mjs)", () => {
+  eq(timeZoneCommand('Europe/Rome'), '{ cmd alarm set-timezone Europe/Rome >/dev/null 2>&1 || su 0 cmd alarm set-timezone Europe/Rome >/dev/null 2>&1; }', 'the command');
+  for (const tz of ['UTC', 'America/Argentina/Buenos_Aires', 'Etc/GMT+1', 'Etc/GMT-14', 'America/Port-au-Prince', 'America/North_Dakota/New_Salem']) {
+    check(timeZoneCommand(tz)?.includes(` ${tz} `), `${tz} accepted`);
+  }
+  for (const tz of [undefined, null, '', 'Europe/Rome; reboot', '$(reboot)', '`id`', 'Europe/../x', '/etc/passwd', '-rf', 'Europe Rome', 'a/b/c/d/e', 'Europe/Rome\n', 'x'.repeat(65), 42]) {
+    eq(timeZoneCommand(tz), null, `${JSON.stringify(tz)} refused`);
+  }
+  // In a shell: AlarmManager as adb's user first, as root if refused.
+  const sh = (ok) => execFileSync('sh', ['-c', `cmd() { echo "shell $*"; return ${ok ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${timeZoneCommand('Asia/Tokyo').replaceAll(' >/dev/null 2>&1', '')}`], { encoding: 'utf8' }).trim();
+  eq(sh(true), 'shell alarm set-timezone Asia/Tokyo', 'the shell user sets it');
+  eq(sh(false), 'shell alarm set-timezone Asia/Tokyo\nroot cmd alarm set-timezone Asia/Tokyo', 'refused: as root');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(worker.includes('timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone)'), "the page gives the visitor's zone");
+  check(/time zone/i.test(readFileSync(join(root, 'docs/user/privacy.md'), 'utf8')), 'said in the privacy page');
 });
 
 test('the progress line in plain words: why a cold boot, no early download estimate, the blocked browser in a frame (web/app/launch.mjs)', async () => {

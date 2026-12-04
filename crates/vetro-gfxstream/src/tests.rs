@@ -855,3 +855,173 @@ fn texture_swizzle_is_kept_but_never_set_on_webgl() {
         ]
     );
 }
+
+/// A new name from a `glGen*` call.
+fn gen_name(gu: &mut Guest, op: u32) -> u32 {
+    let mut s = call(op, &[V::S(1), V::O(4)]);
+    s.extend(call(g::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    u32::from_le_bytes(gu.recv(1, 8)[..4].try_into().unwrap())
+}
+
+/// Replays a restore's ops on a model of WebGL2's bindings and object
+/// lifetimes: every op that needs a binding has it (an attachment needs a
+/// live framebuffer bound, an attribute pointer a live ARRAY_BUFFER), and
+/// every bind names a live object (WebGL binds the default for an unknown
+/// one). Returns the violations.
+fn binding_violations(o: &[(Code, Vec<u32>)]) -> Vec<String> {
+    use crate::exec::Kind;
+    use std::collections::HashSet;
+    let mut live: HashSet<(u32, u32)> = HashSet::new();
+    let (mut draw, mut array) = (0u32, 0u32);
+    let mut bad = Vec::new();
+    let is = |live: &HashSet<(u32, u32)>, k: Kind, id: u32| id == 0 || live.contains(&(k as u32, id));
+    for (i, (c, a)) in o.iter().enumerate() {
+        match c {
+            Code::ResetAll => live.clear(),
+            Code::Create => {
+                live.insert((a[0], a[1]));
+            }
+            Code::Delete => {
+                live.remove(&(a[0], a[1]));
+            }
+            Code::BindFramebuffer => {
+                if !is(&live, Kind::Framebuffer, a[1]) {
+                    bad.push(format!(
+                        "op {i}: BindFramebuffer of a framebuffer that does not exist ({})",
+                        a[1]
+                    ));
+                }
+                if a[0] == 0x8CA9 || a[0] == 0x8D40 {
+                    draw = if is(&live, Kind::Framebuffer, a[1]) { a[1] } else { 0 };
+                }
+            }
+            Code::FramebufferTexture2D | Code::FramebufferRenderbuffer if draw == 0 => {
+                bad.push(format!("op {i}: {c:?} {a:x?} with no framebuffer bound"));
+            }
+            Code::BindBuffer if a[0] == 0x8892 => {
+                if !is(&live, Kind::Buffer, a[1]) {
+                    bad.push(format!("op {i}: BindBuffer of a buffer that does not exist ({})", a[1]));
+                }
+                array = if is(&live, Kind::Buffer, a[1]) { a[1] } else { 0 };
+            }
+            Code::BindVertexArray if !is(&live, Kind::VertexArray, a[0]) => {
+                bad.push(format!("op {i}: BindVertexArray of a vertex array that does not exist ({})", a[0]));
+            }
+            Code::VertexAttribPointer | Code::VertexAttribIPointer if array == 0 => {
+                bad.push(format!("op {i}: {c:?} {a:x?} with no ARRAY_BUFFER bound"));
+            }
+            _ => {}
+        }
+    }
+    bad
+}
+
+/// A snapshot's restore replays the framebuffer attachments and vertex
+/// attribute pointers of the live objects only, each with its object bound.
+/// The record kept the attachments of framebuffers and the pointers of
+/// vertex arrays the guest had deleted (and pointers into deleted buffers):
+/// their replay bound nothing (the object no longer exists) and every one
+/// failed with INVALID_OPERATION on WebGL, after every restore of a phone.
+#[test]
+fn restore_replays_attachments_and_pointers_with_their_bindings() {
+    let (mut gu, log) = guest();
+    crate::guest::scene(&mut gu);
+    let tex = gen_name(&mut gu, g::glGenTextures);
+    let rb = gen_name(&mut gu, g::glGenRenderbuffers);
+    let mut s = call(g::glBindTexture, &[V::S(0x0DE1), V::S(u64::from(tex))]);
+    s.extend(call(g::glTexStorage2D, &[V::S(0x0DE1), V::S(1), V::S(0x8058), V::S(8), V::S(8)]));
+    s.extend(call(g::glBindRenderbuffer, &[V::S(0x8D41), V::S(u64::from(rb))]));
+    s.extend(call(g::glRenderbufferStorage, &[V::S(0x8D41), V::S(0x88F0), V::S(8), V::S(8)]));
+    gu.send(1, &s);
+    // Framebuffer `kept` stays; `gone` is deleted with its attachments.
+    let kept = gen_name(&mut gu, g::glGenFramebuffers);
+    let gone = gen_name(&mut gu, g::glGenFramebuffers);
+    let mut s = Vec::new();
+    for fb in [kept, gone] {
+        s.extend(call(g::glBindFramebuffer, &[V::S(0x8D40), V::S(u64::from(fb))]));
+        s.extend(call(
+            g::glFramebufferTexture2D,
+            &[V::S(0x8D40), V::S(0x8CE0), V::S(0x0DE1), V::S(u64::from(tex)), V::S(0)],
+        ));
+        s.extend(call(
+            g::glFramebufferRenderbuffer,
+            &[V::S(0x8D40), V::S(0x821A), V::S(0x8D41), V::S(u64::from(rb))],
+        ));
+    }
+    s.extend(call(g::glBindFramebuffer, &[V::S(0x8D40), V::S(0)]));
+    s.extend(call(g::glDeleteFramebuffers, &[V::S(1), V::B(&gone.to_le_bytes())]));
+    gu.send(1, &s);
+    // Vertex array `va` stays, `vb` is deleted; buffer `dead` is deleted
+    // while `va`'s attribute 1 still points into it.
+    let va = gen_name(&mut gu, g::glGenVertexArrays);
+    let vb = gen_name(&mut gu, g::glGenVertexArrays);
+    let buf = gen_name(&mut gu, g::glGenBuffers);
+    let dead = gen_name(&mut gu, g::glGenBuffers);
+    let mut s = Vec::new();
+    for b in [buf, dead] {
+        s.extend(call(g::glBindBuffer, &[V::S(0x8892), V::S(u64::from(b))]));
+        s.extend(call(g::glBufferData, &[V::S(0x8892), V::S(64), V::B(&[7; 64]), V::S(0x88E4)]));
+    }
+    let ptr = |i: u64, b: u32| {
+        let mut s = call(g::glBindBuffer, &[V::S(0x8892), V::S(u64::from(b))]);
+        s.extend(call(
+            g::glVertexAttribPointerOffset,
+            &[V::S(i), V::S(2), V::S(0x1406), V::S(0), V::S(28), V::S(8)],
+        ));
+        s
+    };
+    s.extend(call(g::glBindVertexArray, &[V::S(u64::from(vb))]));
+    s.extend(ptr(0, buf));
+    s.extend(call(g::glBindVertexArray, &[V::S(u64::from(va))]));
+    s.extend(ptr(0, buf));
+    s.extend(ptr(1, dead));
+    s.extend(call(g::glBindVertexArray, &[V::S(0)]));
+    s.extend(call(g::glBindBuffer, &[V::S(0x8892), V::S(0)]));
+    s.extend(call(g::glDeleteVertexArrays, &[V::S(1), V::B(&vb.to_le_bytes())]));
+    s.extend(call(g::glDeleteBuffers, &[V::S(1), V::B(&dead.to_le_bytes())]));
+    s.extend(call(g::glFinishRoundTrip, &[]));
+    gu.send(1, &s);
+    gu.recv(1, 4);
+    assert!(gu.gfx.gl.log.is_empty(), "{:?}", gu.gfx.gl.log);
+    let live = binding_violations(&ops(&log));
+    assert!(live.is_empty(), "the live stream: {live:#?}");
+    let share = gu.gfx.gl.shares.values().find(|s| s.textures.get(tex).is_some()).unwrap();
+    let (tex_id, rb_id, buf_id) = (
+        share.textures.get(tex).unwrap(),
+        share.renderbuffers.get(rb).unwrap(),
+        share.buffers.get(buf).unwrap(),
+    );
+
+    // A delete prunes the records now; snapshots saved before that (the
+    // published ones) still hold them: the records of deleted objects.
+    for c in gu.gfx.gl.ctxs.values_mut() {
+        if let Some((&(fbo, at), v)) = c.fb_ops.iter().next() {
+            assert_ne!(fbo, 0xdead);
+            let v = v.clone();
+            c.fb_ops.insert((0xdead, at), v);
+        }
+        if let Some((_, attrs)) = c.vao_attribs.iter().next() {
+            let attrs = *attrs;
+            c.vao_attribs.insert(0xbeef, attrs);
+        }
+    }
+
+    let mut w = vetro_snapshot::Writer::new();
+    gu.gfx.save_state(&mut w);
+    let (mut other, log2) = guest();
+    other.gfx.restore_state(&mut vetro_snapshot::Reader::new(&w.into_bytes())).unwrap();
+    let o = ops(&log2);
+    let bad = binding_violations(&o);
+    assert!(bad.is_empty(), "the restore: {bad:#?}");
+    // The live framebuffer gets both attachments back, the live vertex
+    // array its pointer into the live buffer.
+    assert!(o.iter().any(|(c, a)| *c == Code::FramebufferTexture2D && a[1..4] == [0x8CE0, 0x0DE1, tex_id]));
+    assert!(o.iter().any(|(c, a)| *c == Code::FramebufferRenderbuffer && a[1..] == [0x821A, 0x8D41, rb_id]));
+    let bind = o.iter().position(|(c, a)| *c == Code::BindBuffer && a == &[0x8892, buf_id]).unwrap();
+    assert_eq!(o[bind + 1], (Code::VertexAttribPointer, vec![0, 2, 0x1406, 0, 28, 8]));
+    // The keyframe of a capture (ADR 0071) is the same replay.
+    let key = gu.gfx.capture_keyframe(usize::MAX).expect("a keyframe");
+    let bad = binding_violations(&recorder_ops(&key));
+    assert!(bad.is_empty(), "the keyframe: {bad:#?}");
+}

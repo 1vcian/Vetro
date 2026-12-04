@@ -37,6 +37,14 @@ which other sites cannot read:
 See [Snapshots and saved data](snapshots-and-data.md) for how to delete
 them.
 
+## Your clock and time zone
+
+When the phone starts, the page sets the phone's clock to your computer's
+time and its time zone to your browser's (only the zone's name, such as
+`Europe/Rome`), so that its status bar shows your local time. Both are
+handed to the emulated phone inside your browser and are not sent anywhere
+by Vetro; apps on the phone see them as apps on a real phone see its clock.
+
 ## The APKs you drop
 
 An APK you drag onto the page is read by the page and handed to the emulated

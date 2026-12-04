@@ -48,6 +48,24 @@ run(async () => {
     const home = await page.waitFor('the home request', () => page.eval("document.getElementById('live').contentWindow.vetroState?.embedRequest?.home ? true : null"), 10_000);
     check(home === true, 'home request');
     console.log('live demo: a request made while the frame loads is kept and delivered after vetro:ready');
+    // A phone or tablet is told before the download. An iPad's Safari says
+    // "Macintosh" (desktop-class browsing, the default) and has no
+    // userAgentData: its touch screen tells it apart from a Mac (none).
+    const SAFARI_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+    const as = (ua, touch) => `(() => { const n = Navigator.prototype;
+      Object.defineProperty(n, 'userAgent', { get: () => ${JSON.stringify(ua)} });
+      Object.defineProperty(n, 'maxTouchPoints', { get: () => ${touch} });
+      Object.defineProperty(n, 'userAgentData', { get: () => undefined });
+      Object.defineProperty(n, 'deviceMemory', { get: () => 8 }); })()`;
+    for (const [what, ua, touch, warned] of [['iPad (desktop-class Safari)', SAFARI_MAC, 5, true], ['Mac (Safari)', SAFARI_MAC, 0, false],
+      ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', 5, true]]) {
+      const { page: p, targetId } = await openPage(cdp, `${srv.url}/v/live/`, { before: as(ua, touch) });
+      const w = await p.waitFor(`the live demo page as ${what}`, () => p.eval(`(() => document.readyState === 'complete' && document.getElementById('start') &&
+        { warn: !document.getElementById('warn').hidden, text: document.getElementById('warn').textContent, start: document.getElementById('start').textContent })()`), 30_000);
+      check(w.warn === warned && (!warned || /Phones and tablets are not supported/.test(w.text)), `live demo as ${what}: ${JSON.stringify(w)}`);
+      console.log(`live demo as ${what}: ${warned ? `warned ("${w.start}")` : 'no warning'}`);
+      await cdp.send('Target.closeTarget', { targetId });
+    }
   } finally {
     await closeChrome(proc, cdp, profile);
     srv.close?.();
