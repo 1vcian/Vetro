@@ -19,7 +19,15 @@
 # Prints the share of the counted instructions per function (library, share,
 # instructions, calls = runs of the block at the function's start) and per
 # library, and how much was not named (blocks not found in any file: ART's
-# JIT code, code the dump left out, or too-short blocks with several places).
+# JIT code, code the dump left out). A block found in exactly one place gives
+# its file's load address (pc - vaddr); blocks too short to be found in one
+# place are then placed by their pc.
+#
+# --cpuprofile FILE (repeatable): V8 CPU profiles of the machine's Worker with
+# the region functions named r<el>_<pc> (?jitcount=1, live-path.mjs
+# --cpu-profile-actions): each sample is given to the nearest region on its
+# stack (its code, and the runtime and host calls under it), the region to
+# the function of its pc: the time per function next to its instructions.
 
 import argparse, bisect, collections, hashlib, json, lzma, os, struct, sys
 
@@ -33,6 +41,7 @@ ap.add_argument('--kallsyms')
 ap.add_argument('--kernel-base', default='ffffffc080000000')
 ap.add_argument('--top', type=int, default=60)
 ap.add_argument('--json')
+ap.add_argument('--cpuprofile', action='append', default=[])
 a = ap.parse_args()
 
 
@@ -161,34 +170,128 @@ def name_of(fi, va):
     return n, va == s
 
 
-func = collections.defaultdict(lambda: {'ins': 0, 'calls': 0, 'blocks': 0})
+# Load addresses: a block found in exactly one place says where its file is
+# mapped (pc - vaddr); blocks found in several places, or not at all (too
+# short to search), are then placed by their pc.
+bias = collections.Counter()
+for i, m in found.items():
+    if len(m) == 1:
+        fi, va = m[0]
+        bias[(fi, bbs[i]['pc'] - va, bbs[i]['el'])] += bbs[i]['runs'] * bbs[i]['steps']
+by_el = collections.defaultdict(list)
+for (fi, b, el), w in bias.most_common():
+    by_el[el].append((fi, b, w))
+
+
+def place(el, pc):
+    """(file index, vaddr) for a pc, from the learned load addresses."""
+    for fi, b, _ in by_el[el]:
+        va = pc - b
+        for off, vaddr, size in files[fi][1]:
+            if vaddr <= va < vaddr + size:
+                return fi, va
+    return None
+
+
+def locate(i):
+    b = bbs[i]
+    m = found.get(i, [])
+    if len(m) == 1:
+        return m[0]
+    p = place(b['el'], b['pc'])
+    if p and (not m or p in m):
+        return p
+    return m[0] if m else None
+
+
+func = collections.defaultdict(lambda: {'ins': 0, 'calls': 0, 'blocks': 0, 'ms': 0.0})
 lib = collections.Counter()
-unnamed = ambiguous = 0
+where = {}
+unnamed = 0
 for i, b in enumerate(bbs):
     ins = b['runs'] * b['steps']
-    m = found.get(i, [])
-    labels = {files[fi][0] for fi, _ in m}
-    if not m:
+    loc = locate(i)
+    if not loc:
         unnamed += ins
         lib['(not found: JIT code, anonymous or too short)'] += ins
         continue
-    if len({(files[fi][0], name_of(fi, va)[0]) for fi, va in m}) > 1:
-        ambiguous += ins
-    fi, va = m[0]
+    fi, va = loc
     n, at_start = name_of(fi, va)
+    where[(b['el'], b['pc'])] = (files[fi][0], n)
     f = func[(files[fi][0], n)]
     f['ins'] += ins
     f['blocks'] += 1
     if at_start:
         f['calls'] += b['runs']
-    lib[files[fi][0] if len(labels) == 1 else '|'.join(sorted(labels)[:2])] += ins
+    lib[files[fi][0]] += ins
 
 pct = lambda x: 100 * x / max(total, 1)
-print(f'not found {pct(unnamed):.1f}%, ambiguous (several files or functions) {pct(ambiguous):.1f}%')
-print(f'\n== functions (share of the counted instructions in these {len(bbs)} blocks)')
+print(f'not found {pct(unnamed):.1f}%; load addresses learned: {len(bias)}')
+
+# Time: V8 CPU profiles of the machine's Worker with the regions named
+# r<el>_<pc> (?jitcount=1 or ?jitprofile=1): each sample goes to the nearest
+# region frame on its stack (its own code, the runtime and host calls it
+# made), or to "not in a region".
+cpu_total = 0.0
+cpu_cat = collections.Counter()
+for path in a.cpuprofile:
+    pr = json.load(open(path))
+    nodes = {n['id']: n for n in pr['nodes']}
+    parent = {}
+    for n in pr['nodes']:
+        for c in n.get('children', []):
+            parent[c] = n['id']
+    region_of = {}
+
+    def reg(nid):
+        if nid in region_of:
+            return region_of[nid]
+        r = None
+        x = nid
+        while x is not None:
+            fn = nodes[x]['callFrame']['functionName']
+            if fn.startswith('r0_') or fn.startswith('r1_'):
+                r = fn
+                break
+            x = parent.get(x)
+        region_of[nid] = r
+        return r
+
+    deltas = pr.get('timeDeltas', [])
+    for k, sid in enumerate(pr['samples']):
+        d = (deltas[k] if k < len(deltas) else 0) / 1000.0
+        cpu_total += d
+        r = reg(sid)
+        if r is None:
+            fn = nodes[sid]['callFrame']['functionName'] or nodes[sid]['callFrame'].get('url', '') or '(anonymous)'
+            cpu_cat['not in a region: ' + ('(idle)' if fn == '(idle)' else 'other')] += d
+            continue
+        el, pc = int(r[1]), int(r[3:], 16)
+        w = where.get((el, pc))
+        if not w:
+            p = place(el, pc)
+            w = (files[p[0]][0], name_of(*p)[0]) if p else None
+        if not w:
+            cpu_cat['regions not named'] += d
+            continue
+        func[w]['ms'] += d
+        cpu_cat['regions named'] += d
+
+if cpu_total:
+    busy = cpu_total - cpu_cat.get('not in a region: (idle)', 0)
+    print(f'\n== Worker CPU profiles: {cpu_total / 1000:.1f} s sampled, {busy / 1000:.1f} s busy')
+    for k, v in cpu_cat.most_common():
+        print(f'{100 * v / max(busy, 1e-9):6.2f}% of busy  {v / 1000:8.2f} s  {k}')
+
+print(f'\n== functions (share of the counted instructions in these {len(bbs)} blocks' + ('; time under their regions, % of the busy Worker' if cpu_total else '') + ')')
 rows = sorted(func.items(), key=lambda x: -x[1]['ins'])
 for (l, n), f in rows[: a.top]:
-    print(f"{pct(f['ins']):6.2f}%  {f['ins']:>13}  calls {f['calls']:>10}  {n}  [{l}]")
+    t = f'  time {100 * f["ms"] / max(busy, 1e-9):5.2f}%' if cpu_total else ''
+    print(f"{pct(f['ins']):6.2f}%  {f['ins']:>13}  calls {f['calls']:>10}{t}  {n}  [{l}]")
+if cpu_total:
+    print('\n== functions by time under their regions (% of the busy Worker; their instruction share)')
+    for (l, n), f in sorted(func.items(), key=lambda x: -x[1]['ms'])[: a.top]:
+        print(f"{100 * f['ms'] / max(busy, 1e-9):6.2f}%  ins {pct(f['ins']):5.2f}%  {n}  [{l}]")
 print('\n== files')
 for l, x in lib.most_common(a.top // 2):
     print(f'{pct(x):6.2f}%  {x:>13}  {l}')
