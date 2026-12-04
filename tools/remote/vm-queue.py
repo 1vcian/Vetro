@@ -63,7 +63,7 @@ import subprocess
 import sys
 import time
 
-VERSION = 3
+VERSION = 4
 HOME = os.path.expanduser('~')
 STATE = os.environ.get('VM_RUN_DIR', os.path.join(HOME, 'vm-run'))
 MEASURE_LOCK = os.environ.get('VM_RUN_MEASURE_LOCK', os.path.join(HOME, 'vm-measure.lock'))
@@ -182,13 +182,26 @@ def reap():
             return
 
 
+def proc_names(pids):
+    """'chrome x6, node x1': what is left of a job, for its log."""
+    names = {}
+    for p in pids:
+        try:
+            with open(f'/proc/{p}/comm') as f:
+                n = f.read().strip()
+        except OSError:
+            n = '?'
+        names[n] = names.get(n, 0) + 1
+    return ', '.join(f'{n} x{c}' for n, c in sorted(names.items(), key=lambda x: -x[1]))
+
+
 def kill_job(job_id, root=None, sid=None, grace=GRACE, log=None):
     """SIGTERM to every process of the job, SIGKILL after `grace` s to what is left. Returns how many."""
     pids = job_pids(job_id, root, sid)
     if not pids:
         return 0
     if log:
-        log(f'stopping {len(pids)} processes of the job')
+        log(f'stopping {len(pids)} processes of the job: {proc_names(pids)}')
     for p in pids:
         try:
             os.kill(p, signal.SIGTERM)
