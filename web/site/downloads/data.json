@@ -164,8 +164,8 @@
     },
     "info": {
      "name": "ready-light-4core-562c41b8.json",
-     "size": 94935,
-     "sha256": "dc9ac120c4e00b20476607bf6e5e43569db7334e8d9488f57db51b18cdd7bd3d",
+     "size": 94955,
+     "sha256": "c13a3b2180d28cc6677db23cf4f771f3718f055ac9d142f7cba5eb51600b7f11",
      "url": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7-r2/ready-light-4core-562c41b8.json",
      "mirror": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/snapshots/562c41b8c47383f2a1069c3d245fe107.json"
     },
@@ -178,8 +178,8 @@
     },
     "verified": {
      "pass": true,
-     "date": "2026-12-04T05:43:10.881Z",
-     "vetroCommit": "aed82d3"
+     "date": "2026-12-04T21:27:21.277Z",
+     "vetroCommit": "01c8fc9"
     }
    },
    {
@@ -202,8 +202,8 @@
     },
     "info": {
      "name": "ready-phone-light-4core-354c1bc2.json",
-     "size": 95167,
-     "sha256": "1047cb631295181770d858f920d85567f3160ed90878b59d3732d037d5bd5350",
+     "size": 95187,
+     "sha256": "53e7cd7ada9301f14e84a1234812f6bd25dd75c3f181b35b22d319a522607017",
      "url": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7-r2/ready-phone-light-4core-354c1bc2.json",
      "mirror": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/snapshots/354c1bc2163ea00b6a880ed736975308.json"
     },
@@ -216,8 +216,8 @@
     },
     "verified": {
      "pass": true,
-     "date": "2026-12-04T05:43:10.881Z",
-     "vetroCommit": "aed82d3"
+     "date": "2026-12-04T21:27:21.277Z",
+     "vetroCommit": "01c8fc9"
     }
    },
    {
@@ -240,8 +240,8 @@
     },
     "info": {
      "name": "ready-default-4core-ac296c85.json",
-     "size": 95056,
-     "sha256": "069362efc6c8c9c97204ddbb8e8a2197ad44eb9ef412906113d0046b8c89fe42",
+     "size": 95076,
+     "sha256": "2efb68354497f9d23c3ee8094ebdf3316b52001cbab1a64c64c4cd19a2935d62",
      "url": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7-r2/ready-default-4core-ac296c85.json",
      "mirror": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/snapshots/ac296c854b0cf556be45913cfb8577a8.json"
     },
@@ -254,8 +254,8 @@
     },
     "verified": {
      "pass": true,
-     "date": "2026-12-04T05:43:10.881Z",
-     "vetroCommit": "aed82d3"
+     "date": "2026-12-04T21:27:21.277Z",
+     "vetroCommit": "01c8fc9"
     }
    },
    {
@@ -271,29 +271,29 @@
     "height": 960,
     "snap": {
      "name": "ready-phone-light-4core-demo-354c1bc2.snap",
-     "size": 731988153,
-     "sha256": "120c56eb543d1bd1eed36e1f10b17c9c63a9ad91aa04d22d43555b7263573987",
+     "size": 740650709,
+     "sha256": "fd74af4e9928610ec63d9023e3a26b55c37946ba1c300159b73a6e2926ae2efb",
      "url": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7-r2/ready-phone-light-4core-demo-354c1bc2.snap",
      "mirror": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/apps/demo/snapshots/354c1bc2163ea00b6a880ed736975308.snap"
     },
     "info": {
      "name": "ready-phone-light-4core-demo-354c1bc2.json",
-     "size": 95570,
-     "sha256": "210f03c8a463efcc187963da287715402deff00f88ff596c9fba99fbdf2ea647",
+     "size": 95865,
+     "sha256": "be5c61d8589e569fc1073ba6b99c92f39d09f610b4419cf8255d51d9a7a376c6",
      "url": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7-r2/ready-phone-light-4core-demo-354c1bc2.json",
      "mirror": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/apps/demo/snapshots/354c1bc2163ea00b6a880ed736975308.json"
     },
     "jit": {
      "name": "ready-phone-light-4core-demo-354c1bc2.jit",
-     "size": 317565,
-     "sha256": "0e9aff4abab769a91f99839010acaa9929003633d250e0ce338270062b4c7c6b",
+     "size": 230058,
+     "sha256": "408c1ddd9241fb6b304c96247411a3ccc9a702892c3755efbdd924e81c28fb3b",
      "url": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7-r2/ready-phone-light-4core-demo-354c1bc2.jit",
      "mirror": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/apps/demo/snapshots/354c1bc2163ea00b6a880ed736975308.jit"
     },
     "verified": {
      "pass": true,
-     "date": "2026-12-04T05:43:10.881Z",
-     "vetroCommit": "aed82d3"
+     "date": "2026-12-04T21:27:21.277Z",
+     "vetroCommit": "01c8fc9"
     }
    }
   ],
