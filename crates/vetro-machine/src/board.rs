@@ -924,6 +924,17 @@ pub(crate) struct Cores {
     /// instructions of the other cores (they wait for the next quantum), so
     /// the guest waits for the host as with the cores in turns (ADR 0039).
     pub horizon: AtomicU64,
+    /// How far past the horizon (clock steps) cores 1..n may run before they
+    /// wait for the host's next quantum: the bound on how far guest time can
+    /// get ahead of the host while core 0 is out of `Machine::run` (the
+    /// page's bookkeeping, its real-time rest, a disk wait).
+    pub slack: AtomicU64,
+    /// The horizon for which core 0 was last woken by a core that reached
+    /// it ([`Cores::wake_host`]): once per quantum.
+    pub woke_for: AtomicU64,
+    /// Whether a core that reaches the horizon wakes core 0
+    /// (`Machine::set_horizon_wake`; on by default).
+    pub wake_on_hold: AtomicBool,
     /// Clock steps skipped by the all-idle time jumps since core 0 last
     /// looked (its `perf.wfi_steps`, as with the cores in turns).
     pub skipped: AtomicU64,
@@ -1045,6 +1056,9 @@ impl Cores {
             halt: AtomicU8::new(0),
             net_deadline: AtomicU64::new(u64::MAX),
             horizon: AtomicU64::new(u64::MAX),
+            slack: AtomicU64::new(0),
+            woke_for: AtomicU64::new(0),
+            wake_on_hold: AtomicBool::new(true),
             skipped: AtomicU64::new(0),
             host_due: AtomicBool::new(false),
             lost: AtomicUsize::new(0),
@@ -1061,6 +1075,17 @@ impl Cores {
                 let _g = lock(&s.sleep);
                 s.wake.notify_all();
             }
+        }
+    }
+
+    /// A core reached the horizon `h`: core 0 is kicked out of its stretch
+    /// (its JIT run ends at the next region boundary) so that it sees the
+    /// quantum is over and the host starts the next one, instead of finishing
+    /// a stretch planned as if it alone moved the clock while the other
+    /// cores wait. Once per horizon.
+    pub fn wake_host(&self, h: u64) {
+        if self.woke_for.swap(h, Ordering::SeqCst) != h {
+            self.kick(0);
         }
     }
 

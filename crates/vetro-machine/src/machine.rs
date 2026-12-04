@@ -196,6 +196,9 @@ pub struct Machine {
     /// With the cores in parallel: core 0's state (`cpu`, `mmu`, `jit`
     /// are then unused).
     par: Option<Box<parallel::ParCore>>,
+    /// How far past the host's quantum the other cores may run, in guest
+    /// microseconds ([`Machine::set_horizon_slack`]; host configuration).
+    horizon_slack_us: u64,
     /// The JIT's hot region starts across the switches between turns and
     /// parallel (ADR 0063, 0074): a switch changes the JIT's mode, which
     /// forgets every block, so the starts compiled before it are kept here
@@ -393,6 +396,7 @@ impl Machine {
             bias: 0,
             waits: Vec::new(),
             par: None,
+            horizon_slack_us: parallel::HORIZON_SLACK_US,
             hot_carry: Vec::new(),
             hot_seed: Vec::new(),
         }
