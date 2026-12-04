@@ -342,3 +342,59 @@ busy core now runs at 0.65-0.92 of that pace instead of 0.59-0.69.
   seeded again after the mode change (the hint was empty after any
   parallel stretch), and back in turns its abort flag is a fresh one (it
   stayed raised: no JIT in turns after the first parallel stretch).
+
+## Amendment (2026-12-04, second part): the other cores wait for the host at the horizon
+
+- **What froze the phone.** With the cores in parallel only core 0 was
+  paced to the real clock: the page's loop rests while the guest is ahead
+  of it (`AHEAD_MS`), and core 0 runs only inside `Machine::run`. Cores
+  1..n added their instructions to the shared clock with no limit; the
+  horizon (the end of the host's quantum) capped only the all-idle time
+  jumps. On a host whose cores run faster than the guest speed (speed 1 is
+  100 million instructions per second per core; the JIT on an Apple M-series
+  core is faster), busy cores (an app install: dex2oat, `pm`) pushed guest
+  time ahead of the real clock; core 0 stayed out of the guest waiting for
+  the real clock to catch up, and the cores that needed core 0 (the
+  acknowledgement of a broadcast TLBI, a guest IPI) spun without moving the
+  clock. adb, the screen and the stats stopped; once the real clock caught
+  up, core 0 ran a quantum and the busy cores pushed time further ahead
+  (a phone on the Mac: 297 s, then 1366 s ahead). The old real 2-core
+  machine has the same flaw, less often (one other core can push time
+  ahead); the hotplug of ADR 0074 is not involved. Measurements in
+  `docs/progress/M4.md`: on the build VM with `?pace=0.1`, before the fix
+  the install froze in 2 of 4 runs with the 4-core phone (2 and 4 cores
+  online) and the old 2-core machine froze in 1 of 2; after it, 12 of 12
+  installs (5 with 4 cores, 5 with 2, one with 1, one on the old machine).
+- **The rule.** A core other than 0 that reaches the horizon waits for the
+  host's next quantum (`Cores::set_horizon` wakes it, without a kick: a kick
+  would end the JIT runs of the cores that are still running); its stretches
+  are cut at the horizon like core 0's. It wakes for requests (a TLBI to
+  apply), a kick, a stop, and looks again every 20 ms. Guest time therefore
+  never runs more than a quantum past the host, in parallel as in turns
+  (ADR 0039), and when the host is away (resting for the real clock, waiting
+  for a disk block, saving) the whole guest waits, as in turns. A held core
+  does not count as waiting in WFI (the all-idle jumps stop at the horizon
+  anyway). Test: `parallel::tests::other_cores_wait_for_the_host_at_the_horizon`.
+- **The cost, measured** (build VM, pace 1, the published 4-core phone,
+  origin/main 1d6ee81 against it with the fix): the five actions of the
+  user path (drawer, Settings, Home, the catalog install, opening the app)
+  with 2 cores online, three interleaved runs each: 73.2 s on average
+  (71.8–75.4) before, 82.7 s (78.8–86.5) after, +13%; the install itself
+  about the same (27–32 s). A cold boot with 4 cores, one run each: before,
+  the boot finished at about 790 s (guest time 180 s); after, still in
+  system_server at 840 s (guest time 140 s at 790 s). Cores 1..n now stop at
+  every host quantum (3 ms of wall time or a million clock steps, reached
+  after about 250 thousand steps of each core with four running) and wait
+  whenever core 0 is out of `Machine::run`: the page's slice bookkeeping
+  (frames, adb, stats), its real-time rest and, above all, a wait for a disk
+  block (`Stop::Blocked`, frequent in a cold boot). The fix ships as it is:
+  the phone with 2 or 4 cores and the fix is still faster than with one,
+  and it does not freeze.
+- **Follow-up (the cost):** each with its own proof that the lead over the
+  host stays bounded: (1) a bounded slack past the horizon (10–20 ms of
+  guest time) before a core waits; (2) the horizon set per page slice
+  (12 ms) instead of per quantum; (3) the other cores go on, up to that
+  slack, while core 0 waits for a disk block.
+- **`?pace=`**, a measurement knob: guest seconds per real second (default
+  1). Below 1 a slow host is paced like a fast one, which reproduced the
+  freeze on the build VM.

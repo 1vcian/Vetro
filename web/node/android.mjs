@@ -177,13 +177,13 @@ export const ANDROID_CORES = 4;
 /**
  * The cores the page brings online on the 4-core phone (ADR 0074): the
  * form's choice (`chosen`, already 1 where the page is not isolated) capped
- * at ANDROID_CORES, 1 with `cputurns=1`. HOLD (2026-12-04): with `auto`
- * (`auto` true) the phone gets ONE core until the freeze of a catalog app
- * install with several cores online (live site, 4 of 4 runs) is fixed; an
- * explicit `?cpus=2` or `?cpus=4` still does what it says.
+ * at ANDROID_CORES, 1 with `cputurns=1`. `auto` (the form's default) gets
+ * what `autoCpus()` chose, like an explicit count: the one-core hold of
+ * 2026-12-04 ended with the fix of the install freeze (ADR 0042, amendment
+ * of 2026-12-04: the other cores wait for the host at the horizon).
  */
-export function phoneOnlineCores({ chosen, auto = false, turns = false }) {
-  if (turns || auto) return 1;
+export function phoneOnlineCores({ chosen, turns = false }) {
+  if (turns) return 1;
   return Math.max(1, Math.min(ANDROID_CORES, chosen));
 }
 export const LEGACY_CORES = [1, 2];

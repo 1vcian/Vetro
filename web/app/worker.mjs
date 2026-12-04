@@ -1730,7 +1730,9 @@ async function loop() {
     w.runMs = 0;
   };
   /** Guest time ahead of the real clock (ms). */
-  const aheadMs = () => guestMs() - (performance.now() - clock.t0 - clock.paused);
+  // `pace`: guest seconds per real second (a measurement knob, 1 by default).
+  const pace = cfg.pace ?? 1;
+  const aheadMs = () => guestMs() - (performance.now() - clock.t0 - clock.paused) * pace;
   let lastStats = 0;
   let lastProfile = 0;
   let lastPersist = performance.now();
