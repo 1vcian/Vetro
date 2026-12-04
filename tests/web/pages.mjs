@@ -116,6 +116,10 @@ run(async () => {
     check(existsSync(join(guide, html)), `docs/${html} missing (from docs/user/${f})`);
   }
   check(/href="docs\/"/.test(readFileSync(join(site, 'index.html'), 'utf8')), 'the landing page does not link the user guide');
+  // Where the phone runs and how fast: one click from the landing page too.
+  for (const page of ['where-it-runs.html', 'speed-and-cores.html']) {
+    check(readFileSync(join(site, 'index.html'), 'utf8').includes(`href="docs/${page}"`), `the landing page does not link docs/${page}`);
+  }
   const index = readFileSync(join(guide, 'index.html'), 'utf8');
   check(index.includes('<title>Vetro user guide</title>') && index.includes('href="getting-started.html"'), 'docs/index.html: title or links');
   // Every page of the guide leads back to the site, to the phone, to the source and to the support section.
