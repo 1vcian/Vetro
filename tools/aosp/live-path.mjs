@@ -521,6 +521,15 @@ try {
   if (SHORT) {
     result.pathMs = Date.now() - tStart;
     result.pathAtS = (Date.now() - t0) / 1000;
+    // --hold S: the session stays open until S seconds after the page was
+    // opened, a home tap every 30 s, the timeline still sampled (what a
+    // lazily restored phone touches over time, ADR 0078).
+    const hold = Number(arg('hold', 0)) * 1000;
+    let k = 0;
+    while (Date.now() - t0 < hold) {
+      await sleep(Math.min(30_000, hold - (Date.now() - t0)));
+      if (Date.now() - t0 < hold) await timed(`idle tap ${++k}`, () => tap(W * 0.5, H * 0.45), { minChange: 0, stillMs: 1000, limitMs: 15_000 });
+    }
     // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace).
     result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
     throw Object.assign(new Error('short path'), { done: true });
