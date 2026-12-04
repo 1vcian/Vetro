@@ -95,3 +95,19 @@ kill the cached Settings process the warm-up left.
   (`live-path.mjs --trace`) against it, `prefetch-list.mjs`, upload both.
 - The list is made on the build VM with the app in headless Chrome against
   R2, then published; see `docs/specs/wasm.md`, "Prebuilt snapshot".
+
+## Amendment of 2026-12-04: the info file says whether there is a list
+
+Every first restore of a phone without a list asked for it and got a 404
+(a red console line, a wasted request); the page then remembered the 404
+for a week. The prebuilt snapshot's info file (`<key>.json`) now may say
+it: `"prefetch": true` when `<key>.blocks.json` is published in the same
+folder, `"prefetch": false` when it is not. With false the page records the
+list as missing when it downloads the phone (the same record as a 404:
+asked again after a week, so a list published later is still found); with
+true it clears an earlier record and asks; without the field (every info
+file published before this date) it behaves as before. Published files are
+not changed by the page. The phone maker writes the field in every new
+info file and its shared copies (`sharedPrebuiltInfos` copies it), and
+when a list is published later for an existing snapshot, uploads the info
+file again with `"prefetch": true`.
