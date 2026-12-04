@@ -39,6 +39,13 @@ for (const dir of process.argv.includes('--touched') ? [] : process.argv.slice(2
     lazyDone: lazy?.done ?? null,
     completeS: lazy?.completeMs ? lazy.completeMs / 1000 : null,
     cores: r.coresOnline ?? null,
+    // The waits while the visitor acts (from adb ready to the path's end).
+    ...(() => {
+      const at = (s) => r.timeline.filter((x) => x.lazy && x.wall <= s).at(-1)?.lazy ?? null;
+      const a = at(r.adbAtS ?? 0);
+      const b = at(r.pathAtS ?? Infinity) ?? lazy;
+      return a && b ? { pathWaits: b.waits - a.waits, pathWaitS: (b.waitMs - a.waitMs) / 1000 } : { pathWaits: null, pathWaitS: null };
+    })(),
   });
 }
 // --touched DIR: a run with `?lazybg=0`: the RAM the phone touched (MiB of
@@ -68,9 +75,9 @@ if (ti > 0) {
 if (json) for (const x of rows) console.log(JSON.stringify(x));
 else {
   const f = (v, d = 1) => (v === null || v === undefined ? '-' : typeof v === 'number' ? v.toFixed(d) : String(v));
-  console.log('run | ready s | adb s | drawer open s | path done s | waits | wait total s | longest ms | faults | all arrived s');
+  console.log('run | ready s | adb s | drawer open s | path done s | waits | wait total s | longest ms | faults | all arrived s | waits on the path | their total s');
   for (const x of rows) {
     if (x.error && x.readyS === undefined) console.log(`${x.dir} | ${x.error}`);
-    else console.log(`${x.dir} | ${f(x.readyS)} | ${f(x.adbS)} | ${f(x.drawerS)} | ${f(x.pathS)} | ${f(x.waits, 0)} | ${f(x.waitS)} | ${f(x.maxWaitMs, 0)} | ${f(x.faults, 0)} | ${f(x.completeS)}${x.error ? ` | ERROR ${x.error}` : ''}`);
+    else console.log(`${x.dir} | ${f(x.readyS)} | ${f(x.adbS)} | ${f(x.drawerS)} | ${f(x.pathS)} | ${f(x.waits, 0)} | ${f(x.waitS)} | ${f(x.maxWaitMs, 0)} | ${f(x.faults, 0)} | ${f(x.completeS)} | ${f(x.pathWaits, 0)} | ${f(x.pathWaitS)}${x.error ? ` | ERROR ${x.error}` : ''}`);
   }
 }

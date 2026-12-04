@@ -191,12 +191,35 @@ background between two reads: with the order of an earlier session at most
 
 `web/node/lazy.mjs` `LazyPhone`: fetch the side file (none: the whole phone
 as before), download and check the chunks holding the head, restore lazily,
-give at once the pieces already inside those chunks, then in the background
-(2 requests in flight, contiguous pieces merged up to 4 MiB) the pieces in
-the side file's order; the bytes also go into the snapshot cache's download
-target, the gaps (pieces a core Worker fetched) are filled, every chunk is
-checked, and the cache keeps the phone. Stats (`stats.lazy`): waits, their
-total and longest time, pieces and bytes, what is still missing.
+give at once the pieces already inside those chunks. Then:
+
+- **a fetcher Worker** (`web/node/lazy-fetcher.mjs`) downloads the missing
+  pieces in the side file's order, 3 requests in flight, contiguous pieces
+  merged up to 512 KiB, into a pool shared with the machine's Worker and the
+  core Workers (`PieceStore`, one SharedArrayBuffer: a state per piece and
+  512 slots). The machine's Worker gives what arrived to the module between
+  slices (checked there), and writes it into the snapshot cache's download
+  target. The first version downloaded on the machine's own Worker: its
+  event loop is busy with the guest and stops in every blocking fetch, and
+  the line was used at 15-39 Mbit/s out of 50 (`requests.jsonl` of the
+  50 Mbit/s run); with the fetcher Worker the 20 Mbit/s line is full
+  (19-20 Mbit/s every 30 s);
+- **a fault** (machine's or core's thread) takes its piece from the pool, or
+  waits for it if the fetcher has it on its way, else fetches it itself
+  with a synchronous request (and marks it, so the fetcher skips it);
+- the gaps (pieces a core Worker fetched) are filled, every chunk is
+  checked, and the cache keeps the phone; a reload resumes from what was
+  kept (the resume state lists the ranges; the head's chunks are checked
+  again);
+- the disk's prefetch list starts after the RAM is complete (one line; a
+  missing RAM page stops a core, a missing disk block only its request);
+- the page shows "the phone is still arriving (N% of its memory here)"
+  under the progress line until it is complete, and says so if the rest
+  could not be downloaded.
+
+Stats (`stats.lazy`): waits (machine's and core Workers' threads), their
+total and longest time, pieces and bytes in the background, what is still
+missing.
 
 ## Measurements
 
@@ -229,9 +252,10 @@ off); the cost of the check in V8 (`tools/wasm-boot.sh`).
   safe without the invariant above, but every JIT load and store would go to
   the host for the minutes the download lasts, which is when the visitor
   uses the phone.
-- **Fetching on another thread and waiting with `Atomics.wait`**: one more
-  Worker and a protocol for the same blocking wait that a synchronous
-  request gives.
+- **Faults served only by the fetcher Worker** (the faulting thread posts a
+  request and waits with `Atomics.wait`): the fetcher's own requests are
+  queued on the same line; a fault's own synchronous request starts at once.
+  The fault does wait for a piece the fetcher has on its way.
 
 ## Consequences
 
