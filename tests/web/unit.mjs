@@ -2675,6 +2675,7 @@ test('image release: phones made with cores parked (tools/release, ADR 0074)', (
   eq(q(checkUrl(plan.phones[0], { cpus: 2 }, at)), { manifest: at.manifest, cpus: '2' }, 'light with 2 cores');
   eq(q(checkUrl(plan.phones[1], { embed: true }, at)), { manifest: at.manifest, embed: '1', profile: 'phone-light', demo: '1' }, 'the demo phone, embedded');
   eq(q(checkUrl(plan.phones[1], { embed: true, app: 'flowit' }, at)), { manifest: at.manifest, embed: '1', profile: 'phone-light', app: 'flowit' }, 'one of its apps, embedded as a site does');
+  eq(q(checkUrl(plan.phones[1], { embed: true, app: 'flowit' }, { ...at, catalog: 'http://127.0.0.1:1/catalog/v1.json' })).catalog, 'http://127.0.0.1:1/catalog/v1.json', 'with the catalog the checker serves');
 });
 
 test('image release: the sources archive is plain, reproducible ustar (tools/release/lib.mjs)', async () => {

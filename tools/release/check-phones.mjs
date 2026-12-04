@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { checkUrl } from './lib.mjs';
+import { CATALOG_URL } from '../../web/node/catalog.mjs';
 import { ANDROID_TUNING, setupMark, TUNING_PROP, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -80,6 +81,11 @@ const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${
 
 const mounts = appMounts();
 if (mirror) mounts.unshift(['/mirror/', resolve(mirror)]);
+// The app catalog, served here for the `embed=1&app=<id>` runs: the bucket's
+// CORS answers only the live site and port 8080.
+const catalogDir = mkdtempSync(join(tmpdir(), 'vetro-check-catalog-'));
+writeFileSync(join(catalogDir, 'v1.json'), Buffer.from(await (await fetch(CATALOG_URL)).arrayBuffer()));
+mounts.unshift(['/catalog/', catalogDir]);
 const srv = await serve({ mounts, port: Number(opt('port', 0)) });
 const manifest = manifestArg ?? `${srv.url}/mirror/aosp/${index.image.version}/manifest.json`;
 // The embedded phone's server: no cross-origin isolation (a frame of an
@@ -116,7 +122,7 @@ const onlineList = (n) => (n === 1 ? '0' : `0-${n - 1}`);
  */
 async function checkPhone(phone, version, run = null) {
   const s = run?.embed ? plain : srv;
-  const url = checkUrl(phone, run, { app: `${s.url}/app/`, manifest: run?.embed ? plainManifest : manifest });
+  const url = checkUrl(phone, run, { app: `${s.url}/app/`, manifest: run?.embed ? plainManifest : manifest, catalog: `${s.url}/catalog/v1.json` });
   const online = run ? (run.embed ? 1 : run.cpus) : phone.cores;
   const label = run ? (run.app ? `embed app=${run.app}` : run.embed ? 'embed' : `${run.cpus} online`) : null;
   const r = { name: phone.name, run: label, key: phone.key, sha256: phone.sha256, url: url.replace(s.url, ''), pass: false, why: null };

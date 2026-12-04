@@ -115,10 +115,12 @@ export function phoneUrl(phone, { app = SITE_APP, extra = {} } = {}) {
  * it, the light phone's embedded run looked for the phone-light phone and
  * cold booted.
  */
-export function checkUrl(phone, run, { app, manifest }) {
+export function checkUrl(phone, run, { app, manifest, catalog = null }) {
   // A catalog app of the demo phone, embedded as a site embeds it
   // (`embed=1&app=<id>`, docs/user/embedding.md): found from the app's folder.
-  if (run?.app) return `${app}?${new URLSearchParams({ manifest, embed: '1', profile: phone.profile, app: run.app })}`;
+  // `catalog`: the catalog served by the checker (the bucket's CORS answers
+  // only the live site and port 8080).
+  if (run?.app) return `${app}?${new URLSearchParams({ manifest, embed: '1', profile: phone.profile, app: run.app, ...(catalog ? { catalog } : {}) })}`;
   const extra = { manifest };
   if (run?.cpus) extra.cpus = String(run.cpus);
   if (run?.embed) Object.assign(extra, { embed: '1', profile: phone.profile });
