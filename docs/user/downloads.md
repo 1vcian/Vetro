@@ -9,7 +9,8 @@ out is listed, with sizes and SHA-256 checksums, on the site's
   and arm64.
 - **The phone image** the live site runs (AOSP 15 with microG, built by
   Vetro for plain ARMv8.0) and its **ready-made phones**: snapshots at the
-  home screen for each profile and core count that has one, and the demo
+  home screen for each profile that has one (one phone for every number of
+  cores: four cores, three parked until the page wakes them), and the demo
   phone with Minesweeper and Flowit running. You need them only to host
   the phone yourself or to keep a copy.
 - **Sources**: the GPL and LGPL sources of the phone image, in the same
@@ -31,8 +32,9 @@ node tools/release/fetch-image.mjs --tag image-fc198d7 --out mirror/
 Serve `mirror/` over HTTPS with Range requests and CORS for your page's
 origin, and open `app/?manifest=<your URL>/aosp/<version>/manifest.json`
 ([Address options](url-parameters.md)): the page boots from your server and
-restores the ready-made phone for its profile and core count from there. A
-ready-made phone fits as long as the page's machine (profile, cores), its
+restores the ready-made phone for its profile from there, with as many cores
+running as the page runs. A ready-made phone fits as long as the page's
+machine (profile; the four cores), its
 snapshot format and the image are the ones it was made with; otherwise the
 page boots the phone from scratch instead.
 

@@ -43,10 +43,12 @@ The same is true for a new version of the system image or of Vetro that
 changes the machine: the old snapshot is not used, and the first start
 downloads (or boots) a fresh one.
 
-The number of cores (`?cpus=`) is part of the machine too: the phone with
-one core and the phone with two are separate saved phones
-([Speed and cores](speed-and-cores.md#one-core-or-more)). And for the same
-profile and cores, each ready-made phone you start from is kept apart: the
+The number of cores (`?cpus=`) is not: the phone has four cores, and the
+same saved phone comes back with as many running as the page can run
+([Speed and cores](speed-and-cores.md#one-core-or-more)). A phone saved
+before this version with one or two cores is still found and keeps that
+core count until you start over. For the same profile, each ready-made
+phone you start from is kept apart: the
 plain phone, the demo phone (`?demo=1`, also used by `?app=minesweeper` and
 `?app=flowit`), and the phone of each other catalog app you open with
 `?app=` (the plain phone with that app installed). Opening the plain phone

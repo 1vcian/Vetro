@@ -104,7 +104,8 @@ function ask(msg) {
   8 GB of memory, and a first download of about 0.7 GB. On other browsers
   the frame explains what is missing; the [live demo](https://1vcian.me/Vetro/live/)
   also warns phones and small computers before the download.
-- An embedded phone runs **one core**. Several cores need a cross-origin
+- An embedded phone runs **one core** (the same four-core phone as the
+  full page, the other three parked). Several cores need a cross-origin
   isolated page, and a frame is isolated only when the page around it is
   too ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)).
 - It is an emulated phone, slower than a real one: opening and switching

@@ -9,7 +9,7 @@ it.
 |---|---|---|---|
 | Who computes | The visitor's own processor, inside the tab: Vetro's ARM64 emulator compiled to WebAssembly, with a JIT | Your computer: QEMU, started by [Vetro Connect](internet.md#run-android-on-this-computer) | The visitor's own processor, exactly as in the tab |
 | What you need | Desktop Chrome or Edge, 8 GB of memory | Vetro Connect 0.1.1-rc.4 or later, QEMU, about 1.7 GB to download once | A site that adds one `<iframe>`; visitors need desktop Chrome or Edge |
-| Cores | 1 by default, 2 or 4 on request ([Speed and cores](speed-and-cores.md)) | Half the computer's cores, at least 2, at most 4 | 1 |
+| Cores | The same four-core phone for everyone: half the computer's threads run (at most 4) where the page is isolated, 1 otherwise ([Speed and cores](speed-and-cores.md#one-core-or-more)) | Half the computer's cores, at least 2, at most 4 | 1 |
 | Speed | Slower than a real phone (measured in [Speed and cores](speed-and-cores.md#measured)) | ARM64 computers run the guest's code on the processor itself (KVM, HVF or WHPX); x64 computers emulate it with QEMU's TCG, slower. Not measured yet in the project | As in the tab, with one core |
 | Choose it to | Try the phone or an app with nothing installed | Run the phone with the hardware virtualization of an ARM64 machine (a Mac with Apple silicon, an ARM64 Linux computer, a Raspberry Pi 4) | Show an app to the visitors of your site ([Put a live phone on your site](embedding.md)) |
 
@@ -69,7 +69,8 @@ phone while you look at it from your own browser through one SSH tunnel
 
 One `<iframe>` with `embed=1` puts the phone on any page. It is the same
 phone as in the tab: it runs on the visitor's computer, and the site that
-embeds it runs nothing. An embedded phone runs one core: more cores need a
+embeds it runs nothing. An embedded phone is the same four-core phone with
+one core running and the others parked: more cores need a
 cross-origin isolated page ([why](speed-and-cores.md#why-more-cores-need-a-reload)),
 and a frame is isolated only if the page around it is too. See
 [Put a live phone on your site](embedding.md).

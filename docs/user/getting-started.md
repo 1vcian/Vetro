@@ -22,8 +22,9 @@ says so in a box above the screen instead of failing silently.
 Go to [1vcian.me/Vetro](https://1vcian.me/Vetro/) and click
 **Launch Vetro**. That is all: there is nothing to choose. The phone starts
 by itself, with the settings that suit most people (the current system
-image, the light landscape screen, one processor core; `?cpus=2` or
-`?cpus=4` in the address gives it more, see
+image, the light landscape screen, and as many of the phone's four
+processor cores as your computer can run: half its threads, at most four,
+switched on a few seconds after the phone appears; see
 [Speed and cores](speed-and-cores.md#one-core-or-more)).
 
 The phone runs on your computer, inside the tab: nothing runs on a server.
@@ -55,7 +56,8 @@ The phone's disk is not downloaded as a whole: Vetro reads the pieces the
 system needs, when it needs them, and keeps them. The first time you open
 an app you may notice a short wait while its files arrive.
 
-Ready-made phones exist for some profiles and core counts only; the list,
+Ready-made phones exist for some profiles only (the same phone whatever
+the number of cores); the list,
 and what happens with the others, is in
 [Speed and cores](speed-and-cores.md#which-ready-made-phones-exist).
 
