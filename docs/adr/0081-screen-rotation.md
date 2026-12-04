@@ -93,9 +93,13 @@ idle baseline: 98 jiffies in 30 s of guest time (3 %).
 | Polling `dumpsys window displays` | no | 84–86 jiffies (0.85 s) per call, 460 ms of guest time | every second = most of a core: refused |
 | Polling `dumpsys input` / `dumpsys display` / `wm size` / `settings get` | no | 86 / 91 / 103 / 103 jiffies per call | same |
 | Event log (`logcat -b events`) | partly | — | no tag for the display's rotation; `wm_set_requested_orientation` only for `setRequestedOrientation`, not for an activity's manifest orientation (Flowit) |
-| ProtoLog text (`cmd window logging enable-text WM_DEBUG_ORIENTATION`, then `logcat -s WindowManager`) | yes | COST_PROTOLOG | the group logs every orientation evaluation (noisy, formatted in system_server), and the setting is lost when the system restarts |
-| **Watcher (`watchRotation`, app_process)** | **yes** | **start: 643 jiffies in the watcher (6.4 s; 12.7 s of the whole guest in the window), then 0 over 10 minutes and two rotations; RSS 127 MB (PSS PSS_WATCHER)** | **chosen** |
+| ProtoLog text (`cmd window logging enable-text WM_DEBUG_ORIENTATION`, then `logcat -s WindowManager -e 'rotation changed to'`) | yes | enabling: 60 jiffies; logcat: 0 jiffies in 120 s idle, 4.6 MB RSS | cheaper to start than the watcher, but not yet seen working on a real rotation (the run that would check it was withdrawn to free the VM); the group logs every orientation evaluation, formatted in system_server; the setting is a debug switch lost when the system restarts; the line's text is not an interface |
+| **Watcher (`watchRotation`, app_process)** | **yes** | **start: 643 jiffies in the watcher (6.4 s; 12.7 s of the whole guest in the window), then 0 over 10 minutes and two rotations; RSS 128 MB, PSS 49 MB (40 MB anonymous)** | **chosen** |
 
+Two runs gave the same start: 1267 and 1275 jiffies of the whole guest
+from launch to the first line, 643 and 644 in the watcher itself. The
+first line reached the page 61 s (wall) after adb was ready in the browser
+test (the page's own setup and tuning run at the same time).
 The watcher's start is the price: a JVM started outside the zygote on the
 emulated CPU. It is paid once per page session, right after adb is ready
 (in parallel with the page's own setup, which it competes with).
@@ -105,7 +109,18 @@ restore only reconnects (its adb stream does not survive a restore today).
 
 ## Alternative: do not rotate (`wm set-ignore-orientation-request true`)
 
-IGNORE_RESULT
+Measured on light with Flowit (`wm set-ignore-orientation-request true`,
+then Flowit opened): the display stays at rotation 0 and the app is
+letterboxed upright in the middle, `mBounds=Rect(293, 0 - 668, 600)`: 375 x
+546 visible pixels (the bottom 54 are the empty bar), 39 % of the screen's
+width, with black bands left and right; the app sees `sw333dp`, a smaller
+"normal" layout instead of 533 dp. Turned instead, the app gets 600 x 906
+(the bar takes a 54-pixel column): 2.6 times the area. It needs nothing
+from the page (no watcher, no turn) and is a single setting per phone (kept
+in the guest), so it is the right **fallback** when the rotation cannot be
+read (a replay, a guest whose watcher fails), not the behaviour: the app is
+small and the visitor's window is wide. It would also be the cheap way for
+the embedded phone if a host cannot resize its frame; not done.
 
 ## Navigation keys (the owner's question of 2026-12-04)
 
