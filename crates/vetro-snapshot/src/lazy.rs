@@ -467,6 +467,12 @@ pub struct Loader {
     want: HashMap<u32, u32>,
     kept: HashMap<u32, Box<[u8]>>,
     raw: VecDeque<(u32, Vec<u8>)>,
+    /// Copies whose source is in a piece not filled yet, by that piece:
+    /// (page, source). Written when it is filled, so a copy never costs a
+    /// fetch of its own (ADR 0078).
+    waiting: HashMap<u32, Vec<(usize, usize)>>,
+    /// The piece now holding each waiting copy (for [`Loader::route`]).
+    redirect: HashMap<usize, u32>,
     /// Pieces fetched (also again, for a source) and their bytes.
     pub fetched: u64,
     pub fetched_bytes: u64,
@@ -483,9 +489,17 @@ impl Loader {
             want,
             kept: HashMap::new(),
             raw: VecDeque::new(),
+            waiting: HashMap::new(),
+            redirect: HashMap::new(),
             fetched: 0,
             fetched_bytes: 0,
         }
+    }
+
+    /// The piece whose fill writes page `page` now: its own, or for a copy
+    /// waiting for its source, the source's piece. `None`: a zero page.
+    pub fn route(&self, page: usize) -> Option<u32> {
+        self.redirect.get(&page).copied().or_else(|| self.index.piece_of(page))
     }
 
     /// Pieces not filled yet.
@@ -596,22 +610,43 @@ impl Loader {
             if self.index.route[dest] != p {
                 return Err(Error::invalid(format!("piece {p} writes page {dest}, routed elsewhere")));
             }
-            let data = match mine.get(&src) {
-                Some(d) => d.clone(),
-                None => {
-                    let d = self.source(src, fetch)?;
-                    if let Some(k) = self.want.get_mut(&(src as u32)) {
-                        *k = k.saturating_sub(1);
-                        if *k == 0 {
-                            self.want.remove(&(src as u32));
-                            self.kept.remove(&(src as u32));
-                        }
-                    }
-                    d
-                }
-            };
-            put(dest, &data);
             n += 1;
+            if let Some(d) = mine.get(&src) {
+                put(dest, d);
+                continue;
+            }
+            let q = self
+                .index
+                .piece_of(src)
+                .ok_or_else(|| Error::invalid(format!("copy of page {src}, not written")))?;
+            if q == p {
+                return Err(Error::invalid(format!("piece {p}: copy of page {src} before it")));
+            }
+            let data = if !self.kept.contains_key(&(src as u32)) && !self.filled[q as usize] {
+                // The source's piece is not here yet: the copy is written
+                // when it is (an access to the page before then fills it).
+                self.waiting.entry(q).or_default().push((dest, src));
+                self.redirect.insert(dest, q);
+                None
+            } else {
+                Some(self.source(src, fetch)?)
+            };
+            if let Some(k) = self.want.get_mut(&(src as u32)) {
+                *k = k.saturating_sub(1);
+                if *k == 0 {
+                    self.want.remove(&(src as u32));
+                    self.kept.remove(&(src as u32));
+                }
+            }
+            if let Some(d) = data {
+                put(dest, &d);
+            }
+        }
+        // The copies that waited for this piece's pages.
+        for (dest, src) in self.waiting.remove(&p).unwrap_or_default() {
+            let d = mine.get(&src).ok_or_else(|| Error::invalid(format!("piece {p} lacks page {src}")))?;
+            put(dest, d);
+            self.redirect.remove(&dest);
         }
         if n != self.index.counts[p as usize] as usize {
             return Err(Error::invalid(format!(
@@ -720,6 +755,9 @@ mod tests {
                     let (out, l) = fill_all(&ix, &file, &order);
                     assert!(out == r, "{level:?} {target}: RAM");
                     assert_eq!(l.kept_bytes(), 0, "kept sources released");
+                    // Copies across pieces cost no fetch of their own: each
+                    // piece is fetched once, in any order.
+                    assert_eq!(l.fetched, u64::from(n), "{level:?} {target}: fetches");
                 }
             }
         }

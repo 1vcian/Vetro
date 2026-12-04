@@ -584,17 +584,27 @@ impl Ram {
         let s = g.as_mut().expect("an absent page without a lazy restore");
         s.faults += 1;
         let LazyState { loader, fetch, .. } = s;
-        let p = loader.index.piece_of(i).expect("an absent page is written by a piece");
-        {
-            let mut t = lock(&self.lazy_trace);
-            if t.len() < 1 << 20 {
-                t.push(p);
+        // At most two pieces: the page's own, and for a copy whose source
+        // was not there yet, the source's (`Loader::route` then names it).
+        for _ in 0..2 {
+            let p = loader.route(i).expect("an absent page is written by a piece");
+            if loader.is_filled(p) {
+                break;
+            }
+            {
+                let mut t = lock(&self.lazy_trace);
+                if t.len() < 1 << 20 {
+                    t.push(p);
+                }
+            }
+            if let Err(e) = loader.fill(p, &mut **fetch, &mut |k, d| self.bytes.fill(k, d)) {
+                panic!("lazy restore: page {i} (piece {p}): {e}");
+            }
+            if !self.bytes.is_absent(i) {
+                break;
             }
         }
-        if let Err(e) = loader.fill(p, &mut **fetch, &mut |k, d| self.bytes.fill(k, d)) {
-            panic!("lazy restore: page {i} (piece {p}): {e}");
-        }
-        assert!(!self.bytes.is_absent(i), "lazy restore: page {i} not written by its piece {p}");
+        assert!(!self.bytes.is_absent(i), "lazy restore: page {i} not written by its piece");
         if loader.left() == 0 {
             self.lazy_end(&mut g);
         }
