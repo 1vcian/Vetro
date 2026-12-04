@@ -1,0 +1,182 @@
+#!/usr/bin/env node
+// The page follows the guest display's rotation (?rotate=1, ADR 0081), in
+// Chrome with the real phone: the light (landscape) ready-made phone opens
+// Flowit, a portrait-only catalog app; Android turns its display, and the
+// page must turn the canvas (the box portrait, the content upright) and map
+// the pointer back, so a press lands where the visitor sees it:
+// - exactly: a press held on the shown screen is read back from the guest's
+//   input reader (`dumpsys input`, "Last Cooked Touch", physical
+//   coordinates) and compared with where that shown point is on the
+//   physical screen, in the turned state and after Home turned it back;
+// - end to end: a button found by uiautomator (logical, turned coordinates)
+//   pressed at its shown place opens what it opens.
+// Without the feature the page stays landscape and both checks fail.
+//
+// Heavy (a phone in Chrome, the published image, the catalog's APK): on the
+// build VM only, inside its measurement lock, on port 8080 (the bucket's
+// CORS answers only that local origin):
+//   flock ~/vm-measure.lock timeout 2400 node tests/web/browser-rotation.mjs [--shots DIR]
+// Needs the release wasm builds and Chrome (VETRO_CHROME); SKIP without
+// Chrome unless VETRO_REQUIRE_BROWSER=1.
+
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { check, Fail, run } from './lib.mjs';
+import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+import { toPhysical, toShown } from '../../web/app/rotation.mjs';
+
+const args = process.argv.slice(2);
+const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
+const query = process.env.VETRO_ROTATE_QUERY ?? 'profile=light&rotate=1';
+const FLOWIT = 'com.bytehamster.flowitgame';
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const t00 = Date.now();
+const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
+
+/** "Last Cooked Touch" pointers of the touchscreen in `dumpsys input`: [[x, y], ...]. */
+function cookedTouches(text) {
+  const at = text.indexOf('Last Cooked Touch: pointerCount=');
+  if (at < 0) return null;
+  const n = Number(/pointerCount=(\d+)/.exec(text.slice(at))[1]);
+  const out = [];
+  const re = /\[\d+\]: id=\d+, x=([\d.-]+), y=([\d.-]+)/g;
+  re.lastIndex = at;
+  for (let i = 0; i < n; i++) {
+    const m = re.exec(text);
+    if (!m) break;
+    out.push([Number(m[1]), Number(m[2])]);
+  }
+  return out;
+}
+
+run(async () => {
+  const chrome = findChrome();
+  if (!chrome) {
+    if (process.env.VETRO_REQUIRE_BROWSER === '1') throw new Fail('Chrome not found (VETRO_CHROME)');
+    console.log('SKIP: Chrome not found (VETRO_CHROME)');
+    return;
+  }
+  if (shots) mkdirSync(shots, { recursive: true });
+  const srv = await serve({ mounts: appMounts(), port: 8080 });
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-rotation-'));
+  const { proc, cdp } = await launch(chrome, profile, { webgl: true });
+  try {
+    const { page } = await openPage(cdp, `${srv.url}/app/?${query}`);
+    const ev = (e) => page.eval(e);
+    const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
+    const shot = async (name) => {
+      if (!shots) return;
+      const png = await cdp.send('Page.captureScreenshot', { format: 'png' }, page.s);
+      writeFileSync(join(shots, `${name}.png`), Buffer.from(png.data, 'base64'));
+    };
+    const until = (what, expr, ms) => page.waitFor(what, () => ev(expr).catch(() => null), ms);
+    const boot = await until('the restore', 'window.vetroState?.boot ?? null', 20 * 60_000);
+    check(boot.mode === 'snapshot', `restored (${boot.mode})`);
+    await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'", 10 * 60_000);
+    const fb = await ev("(() => { const c = document.getElementById('screen'); return { w: c.width, h: c.height }; })()");
+    log(`adb ready; the frame is ${fb.w}x${fb.h}`);
+    await until('the rotation watcher', 'window.vetroState.rotationWatch === true', 5 * 60_000);
+    log(`watcher running, rotation ${await ev('window.vetroState.rotation')}`);
+
+    /** The shown screen: the wrap's box, the canvas's box, the turn. */
+    const layout = () => ev(`(() => {
+      const box = (id) => { const r = document.getElementById(id).getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; };
+      const w = box('screen-wrap');
+      const hit = document.elementFromPoint(w.x + w.w / 2, w.y + w.h / 2);
+      return { wrap: w, canvas: box('screen'), turn: document.documentElement.dataset.turn ?? '', screen: document.documentElement.dataset.screen,
+        rotation: window.vetroState.rotation, hit: hit && hit.id };
+    })()`);
+
+    /**
+     * A press held at (u, v) of the shown screen: where the guest's input
+     * reader saw it (physical pixels), compared with toPhysical.
+     */
+    const pressAt = async (u, v, what) => {
+      const L = await layout();
+      const x = L.wrap.x + L.wrap.w * u;
+      const y = L.wrap.y + L.wrap.h * v;
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, page.s);
+      let seen = null;
+      try {
+        for (let i = 0; i < 10 && !(seen?.length); i++) seen = cookedTouches(await sh('dumpsys input'));
+      } finally {
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 }, page.s);
+      }
+      const [px, py] = toPhysical(u, v, L.rotation);
+      const want = [px * fb.w, py * fb.h];
+      check(seen?.length === 1 && Math.abs(seen[0][0] - want[0]) < 3 && Math.abs(seen[0][1] - want[1]) < 3,
+        `${what}: a press at (${u}, ${v}) of the shown screen reached the guest at ${JSON.stringify(seen)}, expected ${want.map((n) => n.toFixed(0))} (rotation ${L.rotation})`);
+    };
+
+    // Not turned: the landscape screen as before.
+    let L = await layout();
+    check(L.rotation === 0 && L.turn === '' && L.screen === 'landscape' && L.wrap.w > L.wrap.h, `home screen, not turned: ${JSON.stringify(L)}`);
+    await pressAt(0.2, 0.3, 'not turned');
+    await shot('rotation-home');
+
+    // Flowit (portrait only), from the catalog panel.
+    await until('the catalog', "!!document.querySelector('li[data-app=\"flowit\"] button')", 5 * 60_000);
+    // The card's button installs (Install), then opens (Open) once installed.
+    const tf = Date.now();
+    await page.waitFor('Flowit installed and opened from its card', () => ev(`(() => {
+      const b = document.querySelector('li[data-app="flowit"] button');
+      if (['Install', 'Open', 'Retry'].includes(b.textContent) && !b.disabled) b.click();
+      return b.textContent === 'Open';
+    })()`), 15 * 60_000);
+    await page.waitFor('Flowit in front', async () => (await sh('dumpsys window | grep mCurrentFocus')).includes(FLOWIT), 15 * 60_000);
+    log(`Flowit in front after ${((Date.now() - tf) / 1000).toFixed(0)} s`);
+    await until('the page turned', '[1, 3].includes(window.vetroState.rotation)', 3 * 60_000);
+    const guest = (await sh("dumpsys window displays | grep -E 'mRotation=|cur='")).trim();
+    log(`turned: rotation ${await ev('window.vetroState.rotation')}; the guest says ${guest.replace(/\s+/g, ' ')}`);
+    await sleep(5000);
+    L = await layout();
+    const ratio = L.wrap.w / L.wrap.h;
+    check(['90', '270'].includes(L.turn) && L.screen === 'portrait' && Math.abs(ratio - fb.h / fb.w) < 0.01,
+      `the box is portrait at the turned ratio: ${JSON.stringify(L)}`);
+    check(Math.abs(L.canvas.w - L.wrap.w) < 3 && Math.abs(L.canvas.h - L.wrap.h) < 3 && L.hit === 'screen', `the turned canvas fills the box: ${JSON.stringify(L)}`);
+    check(new RegExp(`mRotation=ROTATION_${L.rotation * 90}\\b|mRotation=${L.rotation}\\b`).test(guest) || guest.includes(`ROTATION_${L.rotation * 90}`), `the page's rotation is the guest's (${guest})`);
+    await shot('rotation-flowit');
+    for (const [u, v] of [[0.2, 0.15], [0.8, 0.7]]) await pressAt(u, v, 'turned');
+
+    // End to end: a button of the app (uiautomator's bounds are logical,
+    // i.e. on the screen as shown), pressed at its shown place.
+    const ui = await sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
+    const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]*)"[^>]*?clickable="true"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
+      .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) })).filter((n) => n.b[2] - n.b[0] < fb.h * 0.9);
+    log(`clickable: ${nodes.map((n) => `${n.text || '?'} ${n.b}`).join('; ')}`);
+    check(nodes.length > 0, 'Flowit shows something to press');
+    const target = nodes.find((n) => n.text) ?? nodes[0];
+    const cx = (target.b[0] + target.b[2]) / 2 / fb.h;
+    const cy = (target.b[1] + target.b[3]) / 2 / fb.w;
+    const before = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+    L = await layout();
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: L.wrap.x + L.wrap.w * cx, y: L.wrap.y + L.wrap.h * cy, button: 'left', clickCount: 1 }, page.s);
+    await sleep(100);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: L.wrap.x + L.wrap.w * cx, y: L.wrap.y + L.wrap.h * cy, button: 'left', clickCount: 1 }, page.s);
+    const changed = await page.waitFor(`"${target.text}" pressed`, async () => {
+      const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+      if (focus !== before) return { focus };
+      const now = await sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
+      return now.replace(/bounds="[^"]*"/g, '') !== ui.replace(/bounds="[^"]*"/g, '') ? { ui: 'changed' } : null;
+    }, 3 * 60_000);
+    log(`pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): ${JSON.stringify(changed)}`);
+    await shot('rotation-flowit-pressed');
+
+    // Home: the launcher is landscape, the page turns back.
+    await sh('input keyevent KEYCODE_HOME');
+    await until('the page turned back', 'window.vetroState.rotation === 0', 3 * 60_000);
+    await sleep(3000);
+    L = await layout();
+    check(L.turn === '' && L.screen === 'landscape' && L.wrap.w > L.wrap.h, `back at Home, not turned: ${JSON.stringify(L)}`);
+    await pressAt(0.7, 0.6, 'turned back');
+    await shot('rotation-home-again');
+    // Inverse mapping sanity (the shown place of a physical point).
+    check(JSON.stringify(toShown(...toPhysical(0.3, 0.6, 1), 1)) === JSON.stringify([0.3, 0.6]), 'toShown inverts toPhysical');
+    log('rotation: the page turned for a portrait app and back, presses landed where shown');
+  } finally {
+    await closeChrome(proc, cdp, profile);
+    await srv.close?.();
+  }
+});

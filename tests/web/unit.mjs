@@ -52,6 +52,8 @@ import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/vi
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
+import { navStrip, normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
+import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
@@ -2727,6 +2729,87 @@ test('the Downloads page renders from its data, links on this site only for the 
     check(data.image.phones.length === 7 && data.image.phones.every((p) => p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: seven phones, release links');
     check(new Set(data.image.phones.map((p) => p.name)).size === 7, 'phone names unique');
   }
+});
+
+test('screen rotation: the turned canvas and the touch mapping agree in all four rotations (ADR 0081)', () => {
+  // Where a physical point of a w x h frame appears when the canvas is
+  // turned by turnDegrees (CSS rotate: clockwise on the page, y down) about
+  // its centre, in the shown box: what the visitor sees under the pointer.
+  const onPage = (px, py, w, h, r) => {
+    const a = (turnDegrees(r) * Math.PI) / 180;
+    const x = px * w - w / 2;
+    const y = py * h - h / 2;
+    const [W, H] = shownSize(w, h, r);
+    return [(x * Math.cos(a) - y * Math.sin(a) + W / 2) / W, (x * Math.sin(a) + y * Math.cos(a) + H / 2) / H];
+  };
+  const near = (a, b, what) => check(Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9, `${what}: ${a} instead of ${b}`);
+  for (const [w, h] of [[960, 600], [540, 960]]) {
+    for (const r of [0, 1, 2, 3]) {
+      for (const [px, py] of [[0, 0], [1, 0], [0, 1], [0.25, 0.1], [0.9, 0.7], [0.5, 0.5]]) {
+        const seen = onPage(px, py, w, h, r);
+        near(toShown(px, py, r), seen, `${w}x${h} rotation ${r}: (${px}, ${py}) shown`);
+        // A press where the visitor sees that point reaches it.
+        near(toPhysical(seen[0], seen[1], r), [px, py], `${w}x${h} rotation ${r}: a press on (${seen}) lands`);
+      }
+    }
+  }
+  // Android's ROTATION_90 is the display turned a quarter counterclockwise:
+  // the page turns the canvas a quarter counterclockwise too (CSS 270
+  // degrees), and the physical top-right corner is shown top-left. Which
+  // way is right was checked on the guest (tests/web/browser-rotation.mjs).
+  eq([0, 1, 2, 3].map(turnDegrees), [0, 270, 180, 90], 'CSS angles');
+  eq(toShown(1, 0, 1), [0, 0], 'ROTATION_90: the physical top-right corner shown top-left');
+  eq(toShown(0, 0, 3), [1, 0], 'ROTATION_270: the physical top-left corner shown top-right');
+  eq(toPhysical(0.5, 0.5, 1), [0.5, 0.5], 'the centre stays');
+  eq([normRotation(4), normRotation('3'), normRotation(-1), normRotation(null)], [0, 3, 0, 0], 'normRotation');
+});
+
+test('screen rotation: the layout rule (shown size, orientation, the page\'s keys)', () => {
+  const light = (r, o) => screenLayout(960, 600, r, o);
+  eq(light(0), { width: 960, height: 600, ratio: 1.6, orientation: 'landscape', turn: '', pageKeys: true }, 'light, not turned');
+  eq(light(1), { width: 600, height: 960, ratio: 0.625, orientation: 'portrait', turn: '270', pageKeys: false }, 'light turned for a portrait app');
+  eq(light(3).turn, '90', 'light turned the other way');
+  eq(light(2), { width: 960, height: 600, ratio: 1.6, orientation: 'landscape', turn: '180', pageKeys: true }, 'upside down');
+  const phone = screenLayout(540, 960, 1);
+  eq([phone.orientation, phone.pageKeys, phone.turn], ['landscape', true, '270'], 'phone-light turned for a landscape app');
+  eq(screenLayout(540, 960, 0).pageKeys, false, 'portrait: Android draws its own bar');
+  // When the page knows whether the system draws its bar, that decides.
+  eq([light(0, { systemBar: true }).pageKeys, light(1, { systemBar: false }).pageKeys], [false, true], 'systemBar decides');
+});
+
+test('screen rotation: the guest watcher (dex and command)', () => {
+  const dex = rotationDex();
+  eq(new TextDecoder().decode(dex.subarray(0, 4)), 'dex\n', 'a dex file');
+  eq(createHash('sha256').update(dex).digest('hex'), ROTATION_DEX_SHA256, 'the dex build.sh wrote');
+  check(dex.length < 4096, `small: ${dex.length} bytes`);
+  // An old watcher (a restored phone's) stopped by name, not the shell running this.
+  check(ROTATION_WATCH.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_WATCH.includes(`CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`), ROTATION_WATCH);
+  const src = readFileSync(join(root, 'web/node/rotation-watch/RotationWatch.java'), 'utf8');
+  check(/watchRotation\(/.test(src) && /"rotation " \+/.test(src), 'the source prints what parseRotationLine reads');
+});
+
+test('the system\'s navigation keys: one rule for every profile and rotation (ADR 0081)', () => {
+  // Measured on image fc198d7: light and default (533 dp, naturally
+  // landscape) draw an empty bar when not turned and the buttons when turned
+  // to portrait; phone-light (portrait) always; tablet (600 dp) always (by
+  // Launcher3's tablet rule, not measured: it has no ready-made phone).
+  const P = { light: [960, 600, 180], default: [1280, 800, 240], 'phone-light': [540, 960, 240], phone: [720, 1280, 320], tablet: [1280, 800, 213] };
+  const bar = (id, r) => systemNavBar(...P[id], r);
+  eq([0, 1, 2, 3].map((r) => bar('light', r)), [false, true, false, true], 'light');
+  eq([0, 1, 2, 3].map((r) => bar('default', r)), [false, true, false, true], 'default');
+  eq([0, 1, 3].map((r) => bar('phone-light', r)), [true, true, true], 'phone-light');
+  eq([0, 1].map((r) => bar('tablet', r)), [true, true], 'tablet');
+  eq(systemNavBar(960, 600, 160, 0), true, 'light at 160 dpi is a tablet (600 dp)');
+  // The page's keys exactly when the system has none.
+  eq(screenLayout(540, 960, 1, { systemBar: bar('phone-light', 1) }).pageKeys, false, 'phone-light turned: the system\'s side bar, no page keys');
+  eq(screenLayout(960, 600, 0, { systemBar: bar('light', 0) }).pageKeys, true, 'light: page keys');
+  // The empty strip: 48 dp at the bottom of the landscape screen (54 of 600 pixels on light).
+  eq([navStrip(...P.light, 0), navStrip(...P.light, 1), navStrip(...P['phone-light'], 0)], [0.09, 0, 0], 'the strip');
+  eq(navStrip(...P.default, 0), 0.09, 'default: 72 of 800 pixels');
+});
+
+test('screen rotation: the watcher\'s lines', () => {
+  eq(['rotation 0', 'rotation 3', 'rotation 3\r', 'rotation 4', 'x rotation 1', ''].map(parseRotationLine), [0, 3, 3, null, null, null], 'lines');
 });
 
 run(async () => {

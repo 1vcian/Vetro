@@ -65,6 +65,21 @@ async function main() {
   const f = adbd.files.get('/sdcard/a.txt');
   check(f && dec.decode(f.bytes) === 'ciao' && f.mode === 0o600 && f.mtime === 1234, 'push: content, mode and mtime');
 
+  // A long-lived command's lines as they come (the rotation watcher, ADR
+  // 0081): a line split across two writes arrives whole, stderr is not a
+  // line, and close() ends the command on the device.
+  adbd.live = 'watch-me';
+  const lines = [];
+  const w = await drive(c, c.lines('watch-me --now', (l) => lines.push(l)));
+  adbd.liveWrite('rotation 0\nrota');
+  await drive(c, Promise.resolve());
+  adbd.liveWrite('tion 1\n');
+  await drive(c, Promise.resolve());
+  check(lines.join('|') === 'rotation 0|rotation 1' && adbd.liveOpen === 1, `lines: whole lines as they arrive (${JSON.stringify(lines)})`);
+  w.close();
+  await drive(c, Promise.resolve());
+  check(adbd.liveOpen === 0 && w.closed, 'lines: close() ends the command');
+
   // Device without shell_v2: raw shell:.
   const old = new FakeAdbd({ features: 'cmd' });
   const c2 = new AdbClient(new Pipe(old, { chunk: 7 }));

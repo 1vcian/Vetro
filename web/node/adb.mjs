@@ -498,6 +498,38 @@ export class AdbClient {
   }
 
   /**
+   * Runs a long-lived command and hands each line of its stdout to
+   * `onLine` as it arrives (the guest's rotation watcher, ADR 0081). Returns
+   * the stream once open: `close()` ends the command (adbd closes its
+   * stdin), `done` resolves when it ends by itself.
+   */
+  async lines(cmd, onLine) {
+    const v2 = this.features.includes('shell_v2');
+    const s = await this.open(v2 ? `shell,v2,raw:${cmd}` : `shell:${cmd}`);
+    let buf = new Uint8Array();
+    let text = '';
+    const utf8 = new TextDecoder();
+    const take = (bytes) => {
+      text += utf8.decode(bytes, { stream: true });
+      for (let nl = text.indexOf('\n'); nl >= 0; nl = text.indexOf('\n')) {
+        onLine(text.slice(0, nl));
+        text = text.slice(nl + 1);
+      }
+    };
+    s.onData = (d) => {
+      if (!v2) return take(d);
+      buf = concat(buf, d);
+      while (buf.length >= 5) {
+        const len = new DataView(buf.buffer, buf.byteOffset + 1, 4).getUint32(0, true);
+        if (buf.length < 5 + len) break;
+        if (buf[0] === 1) take(buf.slice(5, 5 + len));
+        buf = buf.slice(5 + len);
+      }
+    };
+    return s;
+  }
+
+  /**
    * Copies `bytes` to the device file `path` (sync service, SEND/DATA/DONE).
    * `onProgress(sent, total)`: bytes taken by the device so far, after every
    * PROGRESS_BATCH (the batch is queued, then drained).

@@ -133,6 +133,12 @@ export class FakeAdbd {
     let out = '';
     let err = '';
     let code = 0;
+    // A long-lived command (`live` names its prefix): its stream stays open,
+    // `liveWrite` sends stdout to it, closed by the client (as adbd does).
+    if (this.live && cmd.startsWith(this.live)) {
+      (this.liveStreams ??= []).push({ s, v2 });
+      return;
+    }
     if (cmd === 'cat' && v2) {
       // Answers once the client closes stdin (kIdCloseStdin), like adbd.
       s.stdin = [];
@@ -161,6 +167,27 @@ export class FakeAdbd {
       code = 127;
     }
     this.#shellReply(s, v2, out, err, code);
+  }
+
+  /** Stdout of the long-lived commands still open (`live`), e.g. split mid-line. */
+  liveWrite(text) {
+    for (const { s, v2 } of (this.liveStreams ?? []).filter((l) => this.#streams.has(l.s.id))) {
+      const d = enc.encode(text);
+      if (!v2) {
+        this.#write(s, d);
+        continue;
+      }
+      const p = new Uint8Array(5 + d.length);
+      p[0] = 1;
+      new DataView(p.buffer).setUint32(1, d.length, true);
+      p.set(d, 5);
+      this.#write(s, p);
+    }
+  }
+
+  /** How many long-lived commands are still open. */
+  get liveOpen() {
+    return (this.liveStreams ?? []).filter((l) => this.#streams.has(l.s.id)).length;
   }
 
   /** shell v2 packets from the client: stdin data (0) until kIdCloseStdin (4). */

@@ -65,6 +65,7 @@
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
+import { navStrip, normRotation, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
@@ -89,6 +90,24 @@ let renderer = null;
 let fb = { width: 0, height: 0 };
 let cursor = null;
 let pointerKind = 'tablet';
+/**
+ * The page follows the guest display's rotation (`?rotate=1`, ADR 0081):
+ * `rotation` is the display's Surface.ROTATION_* as the guest reports it
+ * (worker.mjs, `rotation` messages); the frame stays physical, the canvas
+ * is turned (web/app/rotation.mjs). Off: always 0, the page as before.
+ */
+const ROTATE = new URLSearchParams(location.search).get('rotate') === '1';
+let rotation = 0;
+/**
+ * `?navbar=overlay` (ADR 0081, prototype): on a screen where the system's
+ * navigation bar is there but empty (systemNavBar), the page's Back, Home
+ * and Recents are drawn over that strip of the screen instead of under it.
+ */
+const NAVBAR_OVERLAY = new URLSearchParams(location.search).get('navbar') === 'overlay';
+/** The dpi the system uses (the profile's), for systemNavBar; null: not Android. */
+let screenDensity = null;
+/** The shown size last posted to an embedding page (`vetro:screen`). */
+let shownSaid = '';
 /** State visible to tests: how the machine started, saved snapshots, disks. */
 const vetroState = (window.vetroState = { boot: null, snapshots: [], disks: [], stopped: null });
 let startedAt = 0;
@@ -234,8 +253,27 @@ function uncover() {
  */
 function screenDrawn(width, height) {
   const root = document.documentElement;
-  root.style.setProperty('--screen-ratio', String(width / height));
-  root.dataset.screen = width > height ? 'landscape' : 'portrait';
+  // ADR 0081: with rotation or the overlay keys, the page's keys follow
+  // whether the system draws its own (systemNavBar); otherwise the rule of
+  // ADR 0052 (the shown screen landscape).
+  const rule = (ROTATE || NAVBAR_OVERLAY) && screenDensity;
+  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation) : null });
+  root.classList.toggle('keys-rule', !!rule);
+  root.dataset.keys = shown.pageKeys ? 'page' : 'system';
+  const strip = NAVBAR_OVERLAY && shown.pageKeys && screenDensity ? navStrip(width, height, screenDensity, rotation) : 0;
+  root.classList.toggle('nav-over', strip > 0);
+  if (strip) root.style.setProperty('--nav-strip', `${(strip * 100).toFixed(3)}%`);
+  root.style.setProperty('--screen-ratio', String(shown.ratio));
+  root.dataset.screen = shown.orientation;
+  if (shown.turn) root.dataset.turn = shown.turn;
+  else delete root.dataset.turn;
+  // ADR 0081: the page around an embedded phone is told the shown size, so
+  // it can give the frame the turned proportions (docs/user/embedding.md).
+  const said = `${shown.width}x${shown.height}`;
+  if (ROTATE && embedded() && parent !== window && said !== shownSaid) {
+    shownSaid = said;
+    parent.postMessage({ type: 'vetro:screen', width: shown.width, height: shown.height, rotation }, '*');
+  }
   if (cover) drawnWhileCovered = [width, height];
   else root.classList.add('embed-ready');
 }
@@ -272,8 +310,32 @@ consoleEl.addEventListener('paste', (e) => {
 
 // ---- Screen ----------------------------------------------------------------
 
+/** A portrait screen as shown (device profiles, ADR 0035; a turned display, ADR 0081) fits the window's height. */
+function fitScreen() {
+  const shown = screenLayout(fb.width, fb.height, rotation);
+  $('screen-wrap').style.maxWidth = fb.width && shown.orientation === 'portrait' ? `calc(85vh * ${shown.ratio})` : '';
+}
+
+/**
+ * The guest display turned (ADR 0081): the canvas turns with it, at once
+ * (the frame already drawn is the turned one, or will be shortly). A wheel
+ * drag in progress was in the old frame: it ends.
+ */
+function setRotation(r, watching = false) {
+  r = normRotation(r);
+  vetroState.rotation = r;
+  if (watching) vetroState.rotationWatch = true;
+  if (!ROTATE || r === rotation) return;
+  rotation = r;
+  wheelTouch.end();
+  fitScreen();
+  if (fb.width) screenDrawn(fb.width, fb.height);
+  placeCursor();
+}
+
 function placeCursor() {
-  if (!cursor || !cursor.resource || !fb.width) {
+  // A touchscreen guest draws no cursor; a turned canvas has none either.
+  if (!cursor || !cursor.resource || !fb.width || rotation) {
     cursorCanvas.hidden = true;
     screen.classList.remove('guest-cursor');
     return;
@@ -295,7 +357,7 @@ function onFrame3d(msg) {
   if (msg.width !== fb.width || msg.height !== fb.height) {
     fb = { width: msg.width, height: msg.height };
     renderer.resize(fb.width, fb.height);
-    $('screen-wrap').style.maxWidth = fb.height > fb.width ? `calc(85vh * ${fb.width / fb.height})` : '';
+    fitScreen();
     placeCursor();
   }
   const t = performance.now();
@@ -326,8 +388,7 @@ function onFrame(msg) {
   if (msg.width !== fb.width || msg.height !== fb.height) {
     fb = { width: msg.width, height: msg.height };
     renderer.resize(fb.width, fb.height);
-    // A portrait screen (device profiles, ADR 0035) fits the window's height.
-    $('screen-wrap').style.maxWidth = fb.height > fb.width ? `calc(85vh * ${fb.width / fb.height})` : '';
+    fitScreen();
     placeCursor();
   }
   const t = performance.now();
@@ -393,9 +454,15 @@ screen.addEventListener('blur', () => {
   held.clear();
 });
 
+/**
+ * The pointer on the touchscreen's axes. The box of a turned canvas
+ * (getBoundingClientRect) is the screen as shown: the position in it goes
+ * back to the physical screen (ADR 0081).
+ */
 function abs(e) {
   const r = screen.getBoundingClientRect();
-  return [absAxis((e.clientX - r.left) / r.width), absAxis((e.clientY - r.top) / r.height)];
+  const [x, y] = toPhysical((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, rotation);
+  return [absAxis(x), absAxis(y)];
 }
 
 /**
@@ -472,14 +539,20 @@ screen.addEventListener('contextmenu', (e) => e.preventDefault());
 // trackpad motion into a short contact on that same device, so Android scrolls
 // the view under the pointer without adding a mouse or changing guest drivers.
 // The contact goes down only once the motion is a drag (wheel.mjs): small
-// trackpad motion is added up first, so it never becomes a tap.
+// trackpad motion is added up first, so it never becomes a tap. Its
+// positions are on the screen as shown, turned back here (ADR 0081).
+const wheelAt = (x, y) => toPhysical(x, y, rotation).map(absAxis);
 const wheelTouch = wheelDrag({
   down(x, y) {
     const slot = slotFor('wheel');
     if (slot === null) return false;
-    send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
+    const [ax, ay] = wheelAt(x, y);
+    send({ type: 'touch', slot, x: ax, y: ay, down: true });
   },
-  move: (x, y) => send({ type: 'touch', slot: slots.get('wheel'), x: absAxis(x), y: absAxis(y), down: true }),
+  move(x, y) {
+    const [ax, ay] = wheelAt(x, y);
+    send({ type: 'touch', slot: slots.get('wheel'), x: ax, y: ay, down: true });
+  },
   up() {
     send({ type: 'touch', slot: slots.get('wheel'), x: 0, y: 0, down: false });
     slots.delete('wheel');
@@ -1158,6 +1231,8 @@ async function start() {
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
+    // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
+    rotate: ROTATE,
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file
@@ -1214,7 +1289,10 @@ async function start() {
       config.android.params = profileBootParams(p);
       config.android.setup = profileAdbCommands(p);
       androidState.profile = { id: p.id, params: config.android.params, setup: config.android.setup, width: config.width, height: config.height, ramMiB: config.ramMiB };
+      screenDensity = p.screen.density;
     }
+    // The overlay keys sit in the screen's box (ADR 0081).
+    if (NAVBAR_OVERLAY) $('screen-wrap').append($('nav'));
   }
   pointerKind = config.pointer;
   renderer = (el.webgpu.checked && (await WebGpuRenderer.create(screen).catch(() => null))) || new Canvas2DRenderer(screen);
@@ -1314,6 +1392,9 @@ async function start() {
         break;
       case 'cursor':
         onCursor(msg);
+        break;
+      case 'rotation':
+        setRotation(msg.rotation, msg.watching);
         break;
       case 'stats':
         $('stats').textContent = fmtStats(msg);

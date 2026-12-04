@@ -1517,3 +1517,75 @@ html.embed-ready #embed-note {
 html.embed-ready #embed-note > img,
 html.embed-ready #embed-note #progress-bar { display: none; }
 html.embed-ready #embed-note #progress-line { gap: 0; width: auto; }
+
+/* ---- The guest display turned (?rotate=1, ADR 0081) ------------------------
+   The frame stays the physical screen; when Android turns its display the
+   canvas is turned so the content is upright (data-turn: the CSS angle,
+   web/app/rotation.mjs). The box takes the shown aspect ratio
+   (--screen-ratio) and is a size container, so the turned canvas can take
+   its height as width (cqh) and its width as height (cqw). Pointer positions
+   are turned back in main.mjs (abs). */
+html[data-turn] #screen-wrap {
+  aspect-ratio: var(--screen-ratio);
+  container-type: size;
+}
+html[data-turn] #screen-wrap > #screen {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) rotate(var(--screen-turn));
+}
+html[data-turn='90'] #screen-wrap > #screen,
+html[data-turn='270'] #screen-wrap > #screen {
+  width: 100cqh;
+  height: 100cqw;
+}
+html[data-turn='180'] #screen-wrap > #screen {
+  width: 100cqw;
+  height: 100cqh;
+}
+html[data-turn='90'] { --screen-turn: 90deg; }
+html[data-turn='180'] { --screen-turn: 180deg; }
+html[data-turn='270'] { --screen-turn: 270deg; }
+
+/* The page's keys follow whether the system draws its own (ADR 0081,
+   systemNavBar in web/app/rotation.mjs), with ?rotate=1 or ?navbar=overlay:
+   data-keys is 'page' when the page must show them, 'system' otherwise. */
+html.keys-rule[data-keys='system'] #nav { display: none !important; }
+html.keys-rule.embed[data-keys='page'] #nav { display: flex !important; }
+
+/* ?navbar=overlay (prototype): the system leaves its bar at the bottom of a
+   landscape phone screen empty; the page's keys are drawn over that strip
+   (--nav-strip: its share of the screen's height), like the system's own. */
+html.nav-over #screen-wrap > #nav {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  height: var(--nav-strip);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12%;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  line-height: normal;
+}
+html.nav-over #screen-wrap > #nav button {
+  width: 12%;
+  height: 80%;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: #fff;
+  font-size: 0;
+  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.6));
+}
+html.nav-over #screen-wrap > #nav button:hover { background: rgb(255 255 255 / 0.12); }
+html.nav-over #screen-wrap > #nav svg { width: auto; height: 42%; margin: 0; color: currentColor; }
+html.nav-over:not(.keys-rule) #screen-wrap > #nav,
+html.nav-over[data-keys='system'] #screen-wrap > #nav { display: none; }
