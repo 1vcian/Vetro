@@ -22,8 +22,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
-import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_CORES, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
+import { adbSetupCommands, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -54,7 +54,7 @@ import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
+  DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
 import {
@@ -290,6 +290,195 @@ test('prefetch list: checks', () => {
   eq(prefetchBlocks({ format: 'x' }, disk).why, 'not a prefetch list', 'format');
 });
 
+/**
+ * A fake of the browser's OPFS (navigator.storage.getDirectory()) as a
+ * dedicated Worker sees it: directories, files, and sync access handles
+ * that are exclusive (a second one on an open file throws
+ * NoModificationAllowedError, as in Chrome), with read, write (a write past
+ * the end extends the file with zeros), getSize, truncate, flush, close.
+ */
+class FakeOpfsDir {
+  entries = new Map();
+  async getDirectoryHandle(name, { create = false } = {}) {
+    if (!this.entries.has(name)) {
+      if (!create) throw Object.assign(new Error(`${name}: not found`), { name: 'NotFoundError' });
+      this.entries.set(name, new FakeOpfsDir());
+    }
+    return this.entries.get(name);
+  }
+  async getFileHandle(name, { create = false } = {}) {
+    if (!this.entries.has(name)) {
+      if (!create) throw Object.assign(new Error(`${name}: not found`), { name: 'NotFoundError' });
+      this.entries.set(name, new FakeOpfsFile());
+    }
+    return this.entries.get(name);
+  }
+  async removeEntry(name) {
+    const e = this.entries.get(name);
+    if (!e) throw Object.assign(new Error(`${name}: not found`), { name: 'NotFoundError' });
+    if (e.open) throw Object.assign(new Error(`${name}: open`), { name: 'NoModificationAllowedError' });
+    this.entries.delete(name);
+  }
+}
+
+class FakeOpfsFile {
+  bytes = new Uint8Array(0);
+  open = false;
+  async createSyncAccessHandle() {
+    if (this.open) throw Object.assign(new Error('already open'), { name: 'NoModificationAllowedError' });
+    this.open = true;
+    const f = this;
+    let closed = false;
+    const live = () => {
+      if (closed) throw Object.assign(new Error('closed'), { name: 'InvalidStateError' });
+    };
+    return {
+      getSize: () => (live(), f.bytes.length),
+      read(buf, { at = 0 } = {}) {
+        live();
+        const n = Math.max(0, Math.min(buf.length, f.bytes.length - at));
+        buf.set(f.bytes.subarray(at, at + n));
+        return n;
+      },
+      write(buf, { at = 0 } = {}) {
+        live();
+        if (at + buf.length > f.bytes.length) {
+          const grown = new Uint8Array(at + buf.length);
+          grown.set(f.bytes);
+          f.bytes = grown;
+        }
+        f.bytes.set(buf, at);
+        return buf.length;
+      },
+      truncate(n) {
+        live();
+        const t = new Uint8Array(n);
+        t.set(f.bytes.subarray(0, n));
+        f.bytes = t;
+      },
+      flush: () => live(),
+      close() {
+        if (!closed) f.open = false;
+        closed = true;
+      },
+    };
+  }
+}
+
+/** Runs `fn(root)` with a fake OPFS as `navigator.storage`. */
+async function withFakeOpfs(fn) {
+  const root = new FakeOpfsDir();
+  const had = Object.getOwnPropertyDescriptor(navigator, 'storage');
+  Object.defineProperty(navigator, 'storage', { value: { getDirectory: async () => root }, configurable: true });
+  try {
+    return await fn(root);
+  } finally {
+    if (had) Object.defineProperty(navigator, 'storage', had);
+    else delete navigator.storage;
+  }
+}
+
+test('OPFS block cache: a second visit gets every block it downloaded from the cache, not the network (web/node/disk.mjs)', async () => {
+  await withFakeOpfs(async (root) => {
+    // Like the phone's disk: many blocks, and the guest reads a few, none near
+    // the end, so the map file (one byte per 8 blocks, written where a block's
+    // bit is) is much shorter than the whole disk's map. Until 2026-12-04 such
+    // a map was ignored at every open: every visit downloaded it all again.
+    const bs = 4096;
+    const blocks = 1000;
+    const size = blocks * bs - 3584; // the last block 512 bytes
+    const key = 'layout:https://r2.example/aosp/v1/web/disk.json|x|y';
+    const session = async (wanted) => {
+      const m = new FakeMachine();
+      const f = new DiskFeeder(m);
+      const src = new FakeSource(size);
+      const cache = await OpfsCache.open(key, bs, blocks, size);
+      f.add(src, { cache, blockSize: bs, readahead: 0 });
+      m.wanted = wanted.map((block) => ({ disk: 0, block }));
+      await f.serve();
+      f.close();
+      return { src, m, f };
+    };
+    const first = await session([3, 10, 11, 40, 199]);
+    eq(first.src.reads.length, 4, 'first visit: from the network (10-11 together)');
+    const dir = await root.getDirectoryHandle('vetro-disks');
+    const name = await hashName(`${key}|${bs}`);
+    const mapLen = dir.entries.get(`${name}.map`).bytes.length;
+    check(mapLen === 25 && mapLen < Math.ceil(blocks / 8), `the map as the code writes it: up to block 199's byte (${mapLen} bytes, the disk's map has ${Math.ceil(blocks / 8)})`);
+    const second = await session([3, 10, 11, 40, 199]);
+    eq(second.src.reads, [], 'second visit: nothing from the network');
+    eq(second.f.stats.fromCache, 5, 'all five from the cache');
+    eq(second.m.filled.map((x) => [x[1], x[2], x[3]]), first.m.filled.map((x) => [x[1], x[2], x[3]]).sort((a, b) => a[0] - b[0]), 'the same bytes delivered');
+    // The last (short) block too, and a block never read is still fetched.
+    await session([blocks - 1]);
+    const third = await session([blocks - 1, 500]);
+    eq(third.src.reads, [[500 * bs, bs]], 'only the block never read');
+    eq(third.m.filled.find((x) => x[1] === blocks - 1)?.[2], 512, 'the short last block from the cache');
+  });
+});
+
+test('OPFS block cache: a damaged or truncated cache never gives a block it does not hold; files released for the next open, deleted by name (web/node/disk.mjs)', async () => {
+  await withFakeOpfs(async (root) => {
+    const bs = 4096;
+    const blocks = 100;
+    const key = 'k';
+    const c = await OpfsCache.open(key, bs, blocks);
+    for (const b of [1, 2, 20, 60]) c.put(b, new Uint8Array(bs).fill(b));
+    // Open twice: the files are exclusive, as in the browser (another tab or
+    // a machine built again without releasing them).
+    let refused = null;
+    await OpfsCache.open(key, bs, blocks).catch((e) => (refused = e.name));
+    eq(refused, 'NoModificationAllowedError', 'a second open while the first is open is refused');
+    c.close();
+    c.close();
+    const dir = await root.getDirectoryHandle('vetro-disks');
+    const name = await hashName(`${key}|${bs}`);
+    const img = dir.entries.get(`${name}.img`);
+    const map = dir.entries.get(`${name}.map`);
+    check(!img.open && !map.open, 'a refused open leaves nothing open; close releases both files');
+    // Only the map held elsewhere: the data file opened first is released again.
+    const held = await map.createSyncAccessHandle();
+    refused = null;
+    await OpfsCache.open(key, bs, blocks).catch((e) => (refused = e.name));
+    check(refused === 'NoModificationAllowedError' && !img.open, 'the map refused: the data file is not left open');
+    held.close();
+    const present = (cache) => [...Array(blocks).keys()].filter((b) => cache.has(b));
+    let r = await OpfsCache.open(key, bs, blocks);
+    eq(present(r), [1, 2, 20, 60], 'reopened: the blocks written');
+    eq(r.get(20, bs)[0], 20, 'their bytes');
+    r.close();
+    // The data file cut short (block 60 lost): its bit is not trusted.
+    img.bytes = img.bytes.slice(0, 21 * bs);
+    r = await OpfsCache.open(key, bs, blocks);
+    eq(present(r), [1, 2, 20], 'a block past the end of the data file is downloaded again');
+    r.close();
+    // The map cut short: only bits are lost.
+    map.bytes = map.bytes.slice(0, 1);
+    r = await OpfsCache.open(key, bs, blocks);
+    eq(present(r), [1, 2], 'a short map: the blocks after it are downloaded again');
+    r.close();
+    // Garbage past the disk's last block (bits 100-103 of byte 12) and past the map's length.
+    map.bytes = new Uint8Array(40).fill(0xff);
+    r = await OpfsCache.open(key, bs, blocks);
+    check(present(r).every((b) => b < blocks && (b + 1) * bs <= img.bytes.length), 'no bit past the disk or the data file');
+    r.close();
+    // An empty map (a cache from before any put, or cleared): nothing.
+    map.bytes = new Uint8Array(0);
+    r = await OpfsCache.open(key, bs, blocks);
+    eq(present(r), [], 'an empty map: nothing');
+    r.close();
+    // Deleted by name (the retired images' caches, Delete saved data).
+    eq(await OpfsCache.remove(key, bs), 2, 'both files deleted');
+    eq(await OpfsCache.remove(key, bs), 0, 'nothing left');
+    eq(await forgetRetired({ store: null, keep: null, images: [], blockSize: bs }), { snapshots: 0, files: 0 }, 'retired images: nothing of theirs here, nothing deleted');
+  });
+  // A machine built again (a phone saved with another core count, a damaged
+  // snapshot) opens the disk again: the last one's files are released first.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/m\?\.free\(\);\n(?:\s*\/\/.*\n)*\s*feeder\?\.close\(\);\n\s*m = new Machine\(/.test(w), 'build() releases the last DiskFeeder\'s caches before opening them again');
+  check(w.includes('cache = await OpfsCache.open(source.key, d.blockSize, Math.ceil(size / d.blockSize), size);'), 'the worker gives the disk\'s size (the short last block)');
+});
+
 test('keymap', () => {
   eq([evdevCode('KeyA'), evdevCode('Enter'), evdevCode('Space'), evdevCode('ArrowUp'), evdevCode('MetaLeft')], [30, 28, 57, 103, 125], 'codes');
   eq([evdevCode('Digit1'), evdevCode('Digit0'), evdevCode('F12'), evdevCode('NumpadEnter')], [2, 11, 88, 96], 'other codes');
@@ -357,6 +546,28 @@ test('the 4-core phone with auto: one core online for now (the install freeze wi
   eq(phoneOnlineCores({ chosen: 4, turns: true }), 1, 'cputurns=1: one');
   const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
   check(main.includes("phoneOnlineCores({ chosen, auto: el.cpus.value === 'auto', turns: cpuTurns() })"), 'the page uses it for the phone');
+});
+
+test('the status line says what the cores do at every moment: ?cpus=2 on the 4-core phone (web/node/android.mjs, worker.mjs, ADR 0074)', () => {
+  eq([cpuListCount('0'), cpuListCount('0-1'), cpuListCount('0-3'), cpuListCount('0-1,3'), cpuListCount(''), cpuListCount('x'), cpuListCount('3-1'), cpuListCount(null)], [1, 2, 4, 3, null, null, null, null], 'Linux CPU lists');
+  // ?cpus=2: the machine has 4 cores, each in its Worker; the page brings 2 online.
+  const phone = { cores: 4, hotplug: true, wanted: 2 };
+  const atStart = coresStatus({ ...phone, parallel: true, online: null });
+  eq(atStart, "bringing 2 of the phone's 4 cores online", 'when the cores go parallel, before adb');
+  check(!/4 cores in parallel/.test(atStart), 'never "4 cores in parallel" with 2 asked for');
+  eq(coresStatus({ ...phone, parallel: true, online: '0-1' }), "2 of the phone's 4 cores online, in parallel", 'once the guest says which');
+  eq(coresStatus({ cores: 4, hotplug: true, wanted: 4, parallel: true, online: '0-3' }), "4 of the phone's 4 cores online, in parallel", '?cpus=4');
+  eq(coresStatus({ cores: 4, hotplug: true, wanted: 1, parallel: false, online: '0' }), "1 of the phone's 4 cores online", 'one core, in turns');
+  eq(coresStatus({ cores: 4, hotplug: true, wanted: 1, parallel: false, online: null }), null, 'one core before adb: nothing to say');
+  eq(coresStatus({ ...phone, parallel: true, online: 'odd' }), 'guest cores online: odd', 'an unexpected answer shown as it is');
+  // Without hotplug (Linux, a phone saved with 2 cores before ADR 0074): as before.
+  eq(coresStatus({ cores: 2, parallel: true }), '2 cores in parallel', 'Linux with 2 cores (tests/web/browser-smp.mjs waits for it)');
+  eq(coresStatus({ cores: 1, parallel: false }), null, 'one core');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(!w.includes('cores in parallel`') && !w.includes('status(`guest cores online'), 'the worker writes no core count of its own');
+  check(/const n = await m\.startParallel\([\s\S]{0,600}?\n\s*showCores\(n \+ 1, true\);/.test(w), 'when the cores go parallel (also after every save)');
+  check(/coresOnline = \{ wanted: cfg\.onlineCores \?\? 1, online,[^\n]*\n\s*showCores\(cfg\.cpus \?\? 1, !!m\?\.parallel\);/.test(w), 'when the guest says which are online');
+  check(w.includes("online: coresOnline?.online ?? null"), 'with what the guest said');
 });
 
 test('one phone for every core count: cores online, phones saved before (ADR 0074)', async () => {
@@ -2529,6 +2740,52 @@ test('no requests that can only fail: no prebuilt lookup without WebGL2, a missi
   check(w.includes("post({ type: 'prebuilt', state: 'missing', reason: 'no ready-made phone without WebGL2 graphics' });"), 'the cold boot still says why');
   check(!w.includes('status(`cold boot: ${phone.missing}`)'), 'no jargon in the status line');
   check(/Ready-made phones need the browser's WebGL2 graphics/.test(coldBootReason({ reason: 'no ready-made phone without WebGL2 graphics', gpu: null })), 'said in plain words');
+});
+
+test('the makers and stamp-prefetch.mjs write the info file\'s prefetch field (web/node/prebuilt.mjs, tools/aosp, ADR 0044)', () => {
+  const info = { format: PREBUILT_FORMAT, version: 1, key: 'k'.repeat(32), size: 4, sha256: 's', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] }, measures: {} };
+  const stamped = withPrefetch(info, false);
+  eq(Object.keys(stamped), [...Object.keys(info), 'prefetch'], 'every field kept, in its order, the field last');
+  eq([infoPrefetch(stamped), infoPrefetch(withPrefetch(stamped, true))], [false, true], 'read back; stamped again in place');
+  eq(Object.keys(withPrefetch(withPrefetch(info, true), false)).filter((k) => k === 'prefetch').length, 1, 'once');
+  let threw = 0;
+  try { withPrefetch(info, 'no'); } catch { threw++; }
+  try { withPrefetch({ format: 'x' }, false); } catch { threw++; }
+  eq(threw, 2, 'a non-boolean and a non-info file refused');
+  eq(sharedPrebuiltInfos(stamped, 'demo').map((c) => c.info.prefetch), [false, false], 'shared copies inherit it');
+  for (const f of ['tools/aosp/prebuilt-chrome.mjs', 'tools/aosp/prebuilt-snapshot.mjs']) check(/prefetch: false \}/.test(readFileSync(join(root, f), 'utf8')), `${f} writes prefetch: false`);
+  check(readFileSync(join(root, 'tools/aosp/upload-prefetch.sh'), 'utf8').includes('stamp-prefetch.mjs true'), 'upload-prefetch.sh says to stamp true and upload the info file again');
+});
+
+test('the info file says whether a prefetch list is published: no request for one that is not there (web/node/prebuilt.mjs, worker.mjs)', async () => {
+  eq([infoPrefetch({ prefetch: true }), infoPrefetch({ prefetch: false }), infoPrefetch({}), infoPrefetch({ prefetch: 'yes' }), infoPrefetch(null)], [true, false, null, null, null], 'the field');
+  const now = Date.parse('2026-12-04T10:00:00Z');
+  eq(noPrefetchRecord({ prefetch: false }, now), '2026-12-04T10:00:00.000Z', 'none published: recorded as missing now');
+  eq(noPrefetchRecord({ prefetch: true }, now), null, 'one published: a record of an earlier 404 cleared');
+  eq(noPrefetchRecord({}, now), undefined, 'an info file made before the field: left as it is');
+  // The first restore of a downloaded phone, as the worker runs it.
+  const firstRestoreAsks = async (info, earlier = null) => {
+    const store = SnapshotStore.memory();
+    if (earlier) await store.saveNoPrefetch('phone', earlier);
+    const record = noPrefetchRecord(info, now);
+    if (record !== undefined) await store.saveNoPrefetch('phone', record);
+    return prefetchDue(await store.loadNoPrefetch('phone'), now);
+  };
+  eq(await firstRestoreAsks({ prefetch: false }), false, 'prefetch: false: not asked (no 404)');
+  eq(await firstRestoreAsks({ prefetch: true }, '2026-12-03T10:00:00Z'), true, 'prefetch: true: asked, even after an earlier 404 of the same phone');
+  eq(await firstRestoreAsks({}), true, 'no field: asked, as before');
+  eq(await firstRestoreAsks({}, '2026-12-03T10:00:00Z'), false, 'no field and a 404 this week: not asked, as before');
+  // A week later the page asks again: a list published since is found.
+  check(prefetchDue(noPrefetchRecord({ prefetch: false }, now), now + PREFETCH_RECHECK_MS), 'asked again a week later');
+  // The field travels with the info file: its shared copies, and the lookup accepts it.
+  const info = { format: PREBUILT_FORMAT, version: 1, key: 'k', size: 1, sha256: 's', chunk: PREBUILT_CHUNK, chunks: ['c'], meta: { apps: ['a', 'b'], app: 'b' }, prefetch: false };
+  eq(prebuiltProblem(info, 'k'), null, 'an info file with the field is a usable one');
+  check(sharedPrebuiltInfos(info, 'demo').every((x) => x.info.prefetch === false), 'the shared copies say it too');
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/if \(phone\.found\) \{\n\s*const record = noPrefetchRecord\(phone\.found\.info\);\n\s*if \(record !== undefined\) await store\.saveNoPrefetch\(phoneKey, record\)/.test(w), 'the worker records it under the phone\'s key before the restore');
+  const at = w.indexOf('noPrefetchRecord(phone.found.info)');
+  check(at > 0 && at < w.indexOf('meta = await fetchPrebuilt(times, phone.found)'), 'before the download and the restore');
+  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;/.test(w), 'the prefetch reads the same key');
 });
 
 test("the guest's time zone is the visitor's, a checked IANA name only (web/node/android.mjs)", () => {

@@ -6,6 +6,11 @@
 #   tools/remote/test.sh -- cargo test --release -p vetro-boot-tests
 #   tools/remote/test.sh -- tools/web-test.sh
 #
+# Prefer tools/remote/vm-run.sh (tools/remote/README.md): the same sync and
+# environment, through the VM's queue, with a hard timeout and cleanup. This
+# script runs the command at once, outside the queue: never for phone runs in
+# Chrome, and nothing CPU-heavy while a timing run holds.
+#
 # The working tree (default: the current directory, so it works from agent
 # worktrees too) is synced with rsync to ~/vetro-test/<name> on the VM, without
 # target/ except the guest artifacts the tests need (target/guest-kernel,
@@ -31,33 +36,13 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || { echo "usage: $0 [--dir DIR] -- <command...>" >&2; exit 2; }
 
-main=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir | sed 's|/\.git$||')
-host=$(cat "$main/target/aosp/vm-host" 2>/dev/null || true)
-[ -n "$host" ] || { echo "no VM address in $main/target/aosp/vm-host" >&2; exit 3; }
-key=$HOME/.ssh/vetro_aosp
-ssh_="ssh -i $key -o ConnectTimeout=10 -o BatchMode=yes"
-if ! $ssh_ "$host" true 2>/dev/null; then
-  echo "build VM $host is not reachable (off?): run light checks locally, heavy ones in CI" >&2
-  exit 3
-fi
-
+. "$(dirname "$0")/common.sh"
+vm_connect "$dir"
 name=$(basename "$dir")
 remote=vetro-test/$name
-$ssh_ "$host" "mkdir -p $remote"
-rsync -a --delete -e "$ssh_" \
-  --exclude /target/ --exclude .git/ \
-  "$dir/" "$host:$remote/"
-for t in guest-kernel guest-bins aosp/out; do
-  src=$dir/target/$t
-  [ -d "$src" ] || src=$main/target/$t
-  [ -d "$src" ] || continue
-  $ssh_ "$host" "mkdir -p $remote/target/$t"
-  rsync -a --delete -e "$ssh_" "$src/" "$host:$remote/target/$t/"
-done
+vm_sync "$dir" "$remote"
 
-# Arguments are quoted for the remote shell.
-cmd=
-for a in "$@"; do cmd="$cmd '$(printf %s "$a" | sed "s/'/'\\\\''/g")'"; done
+vm_quote "$@"
 exec $ssh_ "$host" "cd $remote && . \$HOME/.cargo/env 2>/dev/null; \
   export PATH=\$HOME/qemu/bin:\$PATH; export VETRO_QEMU_AARCH64=\$(command -v qemu-aarch64) VETRO_QEMU_SYSTEM_AARCH64=\$(command -v qemu-system-aarch64) \
   VETRO_CHROME=\$(command -v google-chrome); $cmd"

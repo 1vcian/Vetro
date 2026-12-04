@@ -122,8 +122,9 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
+import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, coresOnlineCommand, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -336,7 +337,8 @@ async function openDisk(d, i, sources) {
   if (d.url || d.layout) {
     if (cfg.opfs) {
       try {
-        cache = await OpfsCache.open(source.key, d.blockSize, Math.ceil(source.size / d.blockSize));
+        const size = Math.floor(source.size / 512) * 512;
+        cache = await OpfsCache.open(source.key, d.blockSize, Math.ceil(size / d.blockSize), size);
       } catch (e) {
         status(`OPFS not available (${e.message ?? e}): in-memory cache`);
       }
@@ -480,6 +482,12 @@ async function build(c, sources) {
   for (const o of overlays) o?.close();
   overlays = [];
   m?.free();
+  // The disks' OPFS caches are opened again below: their files are released
+  // first (a sync access handle is exclusive: opening them while the last
+  // machine's are open fails, and the disk would fall back to an in-memory
+  // cache that downloads again what OPFS has, e.g. after restoring a phone
+  // saved with another core count).
+  feeder?.close();
   m = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
   if (glExec) m.glEnable();
   feeder = new DiskFeeder(m);
@@ -524,10 +532,19 @@ async function resumeCores() {
       jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
     });
-    status(`${n + 1} cores in parallel`);
+    showCores(n + 1, true);
   } catch (e) {
     status(`cores in turns: ${e.message ?? e}`);
   }
+}
+
+/**
+ * The status line about the cores (`coresStatus`): with the 4-core phone,
+ * what the page is bringing online until the guest says which are.
+ */
+function showCores(cores, parallel) {
+  const line = coresStatus({ cores, parallel, hotplug: !!cfg.hotplug, wanted: cfg.onlineCores ?? 1, online: coresOnline?.online ?? null });
+  if (line) status(line);
 }
 
 /** Machine snapshot in OPFS, together with the overlays (saved first). */
@@ -774,6 +791,13 @@ async function start(c) {
         });
         phoneKey = phone.key;
         post({ type: 'saved-phone', key: phoneKey, source: phone.source, local: !!phone.meta });
+        // A phone about to be downloaded: its info file says whether a
+        // prefetch list is published next to it (`infoPrefetch`), so the
+        // first restore does not ask for one that is not there (a 404).
+        if (phone.found) {
+          const record = noPrefetchRecord(phone.found.info);
+          if (record !== undefined) await store.saveNoPrefetch(phoneKey, record).catch(() => {});
+        }
         meta = phone.meta ?? null;
         times.read = performance.now() - t2;
         if (phone.meta) {
@@ -1182,7 +1206,7 @@ function androidTick() {
         const online = /online=(\S*)/.exec(r.stdout ?? '')?.[1];
         if (!cores || online === undefined) return;
         coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tc), afterStartMs: Math.round(performance.now() - startT0) };
-        status(`guest cores online: ${online}`);
+        showCores(cfg.cpus ?? 1, !!m?.parallel);
       }).catch(() => {});
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
@@ -1852,7 +1876,10 @@ async function loop() {
         // the interpreter and by env.simd (cumulative), for live-path.mjs.
         jitProfile: jitProfileOn && now - lastProfile > 5000 ? ((lastProfile = now), m.jitProfile(400)) : undefined,
         inputs: inputLog.length,
-        // Guest cores running in parallel now (ADR 0042), 1 in turns.
+        // The machine's cores running in their own Workers now (ADR 0042), 1
+        // in turns. On the 4-core phone (ADR 0074) the parked ones count
+        // too (their Workers sleep): which cores run the guest's work is
+        // `coresOnline` (the status line says both, coresStatus).
         parallelCores: m.parallel ? (cfg.cpus ?? 1) : 1,
         // The cores guest time is shared by (ADR 0074): in turns the cores on.
         timeCores: m.timeCores,
