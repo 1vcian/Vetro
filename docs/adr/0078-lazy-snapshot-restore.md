@@ -153,6 +153,14 @@ every `Store` accessor (`get`, `get_mut_shared`, `load`, `store`, `cmpxchg`,
 - **Lost connection**: a blocking fetch retries with a growing pause for up
   to 120 s, then gives up and the machine stops with a message (it cannot go
   on without the bytes); the background download retries 8 times.
+- **SHA-256 in the crate** (`vetro_snapshot::sha256`, tested against the
+  FIPS 180-4 vectors, the padding edges of 55, 56 and 64 bytes and one
+  million `a`): a piece is checked inside a guest memory access, on the
+  machine's or a core's thread in wasm, where the browser's `crypto.subtle`
+  (asynchronous) cannot be awaited; and `vetro-snapshot` has no dependencies
+  by rule (ADR 0015: it builds for wasm32 alone, and every byte of its
+  format is ours to keep stable). A digest crate would be the only
+  dependency of the crate for about 80 lines.
 - **Integrity**: the head's 16 MiB chunks against the info file's SHA-256
   before the restore; every piece against the side file's SHA-256 in the
   module before a page is written; at the end every 16 MiB chunk of the kept
@@ -224,10 +232,16 @@ off); the cost of the check in V8 (`tools/wasm-boot.sh`).
 - vetro-wasm ABI 24 (`vetro_snapshot_restore_lazy`, `vetro_lazy_next`,
   `vetro_lazy_give`, `vetro_lazy_stats`, `vetro_lazy_trace`, import
   `vetro_host.lazy_fetch`); `Machine::load_state_lazy`; `Ram::lazy_*`.
-- **The JIT's software TLB may hold an entry only for a page it has just
-  accessed through `ram_read`/`ram_write`** (as it does). A JIT that filled
-  entries ahead of an access would have to ask `Ram` first; the
-  `machine::lazy` JIT tests run over poisoned absent pages.
+- **Rule for whoever changes the JIT (`crates/vetro-jit`): a direct memory
+  entry (software TLB, or any other way translated code reaches guest RAM
+  without `SysPhys`) may be created only right after a checked access to that
+  same page through `SysPhys::ram_read`/`ram_write` succeeded.** That is what
+  `SysHost::ld`/`st` do today. Filling entries ahead of an access (a
+  prefetch of neighbouring pages, entries carried in a precompiled-code
+  hint, entries kept across a restore) would let translated code read a page
+  that has not arrived: such a change must first ask `Ram` whether the page
+  is present, or call `ram_read` on it. The `machine::lazy` JIT tests run
+  over poisoned absent pages and catch a violation they exercise.
 - Whoever adds a path to the RAM's bytes goes through `Store`'s accessors
   (checked) or completes the lazy restore first.
 - A side file per published phone (made from the `.snap`, then given the

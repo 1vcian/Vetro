@@ -1160,6 +1160,9 @@ async function start() {
     // ADR 0078 (prototype, off by default): a ready-made phone starts before
     // its RAM has arrived; the rest comes on demand and in the background.
     lazy: q.get('lazy') === '1',
+    // Measurements only: `?lazybg=0` no background download (what the phone
+    // touches, and the order of first use, `stats.lazy.trace`).
+    lazyBackground: q.get('lazybg') !== '0',
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file

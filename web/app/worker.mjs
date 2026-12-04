@@ -923,7 +923,7 @@ async function start(c) {
     post({ type: 'error', text: e.stack ?? String(e) });
   });
   if (restored && android) startPrefetch(sources[0]);
-  if (lazyPhone) finishLazy();
+  if (lazyPhone && c.lazyBackground !== false) finishLazy();
   if (android && c.opfs) forgetRetiredImages().catch((e) => status(`old images' data not deleted: ${e.message ?? e}`));
 }
 
@@ -1928,7 +1928,8 @@ async function loop() {
         // The blocks fetched from the network, in order (prefetch lists, tools/aosp/live-path.mjs).
         diskTrace: feeder.disks.map((d) => d.trace),
         // ADR 0078: the lazy restore's waits and what is still missing.
-        lazy: lazyPhone ? { ...lazyPhone.stats, done: lazyPhone.done, ...(lazyPhone.done ? {} : m.lazyStats()) } : null,
+        // With `?lazybg=0` (measurements) also the pieces in the order of first use.
+        lazy: lazyPhone ? { ...lazyPhone.stats, done: lazyPhone.done, ...m.lazyStats(), ...(cfg.lazyBackground === false ? { trace: m.lazyTrace() } : {}) } : null,
         jit: m.jitStats(),
         jitHost: jitHost?.stats ?? null,
         jitHint,

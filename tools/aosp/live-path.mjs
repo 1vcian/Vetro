@@ -60,6 +60,9 @@ const WEBGL = process.argv.includes('--webgl');
 // --guest-phases: the guest's CPU time per process before and after the
 // install and the opening, and the guest's log of both (guestCpu, guestLog).
 const GUEST_PHASES = process.argv.includes('--guest-phases');
+// --short: the path up to the first Home (three taps, the app drawer,
+// Settings, Home), then the end: no catalog app, no idle minutes.
+const SHORT = process.argv.includes('--short');
 mkdirSync(OUT, { recursive: true });
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -91,7 +94,9 @@ async function stats() {
     // Every JIT counter (cumulative: an action's are the difference).
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
-    save: s.save ?? null };
+    save: s.save ?? null,
+    // A lazy restore (ADR 0078): waits, pages and pieces still missing.
+    lazy: s.lazy ? (({ trace, ...l }) => l)(s.lazy) : null };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
@@ -508,6 +513,12 @@ try {
   const goHome = () => (hasHomeKey ? ev("document.getElementById('nav-home').click()") : swipe(W * 0.5, H - 2, W * 0.5, H * 0.5, 200));
   const HOME = hasHomeKey ? 'home (key)' : 'home (swipe up)';
   await timed(HOME, goHome, { until: DARK, limitMs: LONG });
+  if (SHORT) {
+    result.pathMs = Date.now() - tStart;
+    // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace).
+    result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
+    throw Object.assign(new Error('short path'), { done: true });
+  }
   // 4. A catalog app from the Apps panel: Install, then Open.
   const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
   await page.waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
