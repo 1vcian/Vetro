@@ -13,8 +13,9 @@
 //              guest clock still moving 60 s later (the install freeze of
 //              2026-12-04 needed several cores and an install);
 //     app      `embed=1&app=minesweeper`: the same with Minesweeper in front
-//              and Flowit (not on that phone) INSTALLED and opened at the
-//              host's request;
+//              and Chromium (the catalog's one app on no ready-made phone:
+//              Minesweeper's phone is the demo phone, with Flowit) INSTALLED
+//              and opened at the host's request;
 //     dip=0    `embed=1&demo=1&dip=0`: not isolated, no reload, one core.
 //   --path one|auto: tools/aosp/live-path.mjs --embed on this server (the
 //     user's path; `one` is `dip=0`), --minutes 8, results in --out.
@@ -134,7 +135,7 @@ run(async () => {
     }
     const cases = [
       { label: 'demo', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true },
-      { label: 'app', extra: '&app=minesweeper', front: 'minesweeper', install: 'flowit', isolatedExpected: true },
+      { label: 'app', extra: '&app=minesweeper', front: 'minesweeper', install: 'chromium', isolatedExpected: true },
       { label: 'dip=0', extra: '&demo=1&dip=0', front: 'launcher', install: null, isolatedExpected: false },
     ].filter((c) => !arg('only', null) || arg('only') === c.label);
     const results = [];
