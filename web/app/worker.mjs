@@ -1110,7 +1110,8 @@ async function lazyPrebuilt(times, found) {
   ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
   const target = await store.downloadTarget(phoneKey);
-  const lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file });
+  const lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
+    saveResume: (s) => target.saveResume({ ...s, image: android.manifest.version }) });
   post({ type: 'prebuilt', state: 'downloading', size: lp.headLen, lazy: true, key: snapKey });
   status(`downloading the phone's first ${(lp.headLen / 2 ** 20).toFixed(0)} MiB (of ${(info.size / 2 ** 20).toFixed(0)}); the rest arrives while it runs`);
   try {

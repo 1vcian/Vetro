@@ -150,8 +150,9 @@ export function groupPieces(pieces, max = 4 << 20) {
  * download target's file (FileSystemSyncAccessHandle interface); `fetch`.
  */
 export class LazyPhone {
-  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {} }) {
-    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait });
+  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {}, resume = null, saveResume = async () => {} }) {
+    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait, resume, saveResume });
+    this.lastSave = 0;
     const h = lazyIndexHead(index);
     if (h.snapLen !== info.size) throw new Error(`side file for ${h.snapLen} bytes, snapshot of ${info.size}`);
     this.headLen = h.headLen;
@@ -174,6 +175,15 @@ export class LazyPhone {
   keep(at, bytes) {
     if (this.file.write(bytes, { at }) !== bytes.length) throw new Error('short write');
     this.have.add(at, at + bytes.length);
+    // What is kept, for a reload (at most every 2 s).
+    if (performance.now() - this.lastSave > 2000) this.#save();
+  }
+
+  /** Saves what is kept (the file flushed first), for a reload. */
+  #save() {
+    this.lastSave = performance.now();
+    this.file.flush();
+    return this.saveResume({ lazy: true, sha256: this.info.sha256, ranges: this.have.list }).catch(() => {});
   }
 
   /**
@@ -182,10 +192,22 @@ export class LazyPhone {
    */
   async restore() {
     const end = Math.min(this.info.size, Math.ceil(this.headLen / PREBUILT_CHUNK) * PREBUILT_CHUNK);
-    this.file.truncate(0);
+    // A reload: what an earlier visit kept of this snapshot is used (the
+    // head's chunks checked again, the pieces by the module).
+    const r = this.resume;
+    if (r?.lazy && r.sha256 === this.info.sha256 && Array.isArray(r.ranges)) {
+      for (const [a, b] of r.ranges) if (b <= this.file.getSize()) this.have.add(a, b);
+      this.resumed = this.have.list.reduce((n, [a, b]) => n + b - a, 0);
+    } else this.file.truncate(0);
     for (let c = 0; c * PREBUILT_CHUNK < end; c++) {
       const a = c * PREBUILT_CHUNK;
       const b = Math.min(this.info.size, a + PREBUILT_CHUNK);
+      if (this.have.has(a, b)) {
+        const kept = new Uint8Array(b - a);
+        this.file.read(kept, { at: a });
+        if ((await this.digest(kept)) === this.info.chunks[c]) continue;
+        this.have = new Ranges();
+      }
       let bytes;
       for (let attempt = 0; ; attempt++) {
         try {
@@ -200,6 +222,7 @@ export class LazyPhone {
       }
       this.keep(a, bytes);
     }
+    await this.#save();
     this.stats.headMs = performance.now() - this.t0;
     const head = new Uint8Array(this.headLen);
     this.file.read(head, { at: 0 });

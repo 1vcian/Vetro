@@ -2805,6 +2805,23 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   check(requests.length && requests[0][0] === pieces[pieces.length - 1].at, 'in the order of first use');
   check(!requests.some(([a, b]) => a < p0.at + p0.len && b > p0.at && a >= p0.at), 'the faulted piece not fetched again');
   check(Buffer.compare(Buffer.from(file.bytes()), Buffer.from(snap)) === 0, 'the whole file kept, checked');
+  // A reload half-way: what was kept is used again (the head's chunks
+  // checked, not fetched), the rest arrives as before.
+  {
+    let saved = null;
+    const half = new MemFile();
+    const given2 = new Map();
+    const m2 = { ...m, snapshotRestoreLazy: () => {}, lazyNext: (max) => pieces.filter((p) => !given2.has(p.piece)).slice(0, max), lazyGive: (piece) => given2.set(piece, true) };
+    const a = new LazyPhone({ m: m2, info, url: 'x', index: side, file: half, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), saveResume: async (st) => (saved = st) });
+    await a.restore();
+    check(saved?.lazy && saved.sha256 === undefined, 'resume state saved (no sha256 in this info)');
+    requests.length = 0;
+    given2.clear();
+    const b2 = new LazyPhone({ m: m2, info, url: 'x', index: side, file: half, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), resume: saved });
+    await b2.restore();
+    eq(requests, [], 'the head not fetched again after a reload');
+    check(b2.resumed >= 2 * PREBUILT_CHUNK, `kept bytes used: ${b2.resumed}`);
+  }
   // A broken connection for a blocking fetch: retried, then given up.
   let calls = 0;
   class DeadXhr extends FakeXhr {
