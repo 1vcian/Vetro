@@ -394,3 +394,26 @@ still online after the park or the hint is empty.
   adb parks them (seconds).
 - Phones saved with 1 or 2 cores before the switch keep that core count
   until the visitor resets them.
+
+## Amendment (2026-12-04): the demo phone at the launcher, and the hint
+
+- **The live demo showed Flowit for seconds before Home.** The demo phone was
+  saved with Flowit in front (as the 1-core one was) and the page pressed
+  Home at the restore; on the 4-core phone the guest catches up longer after
+  the restore and the press could arrive late or be lost (the live page: 4
+  to 7 s on a fast Mac, never Home on the owner's computer). Now the demo
+  phone is saved with the **launcher in front** and every app running
+  behind it (`prebuilt-chrome.mjs` presses Home after the apps, checks the
+  launcher is the top resumed activity and the apps' processes, and refuses
+  otherwise; the info file has `meta.front` 'launcher', `meta.apps`, no
+  `meta.app`). The page presses Home only for phones saved with an app in
+  front (older demo phones, a visitor's), and once adb answers, on every
+  `demo=1` start without an app, presses it again if the launcher is not
+  the focus (`homeAgain`). `app=<id>` brings that app forward from Recents
+  as before. `check-phones.mjs` checks the demo phone as `/live/` starts it
+  (launcher at the restore with no press, at adb and 30 s later) and as
+  `embed=1&app=<id>` (that app in front).
+- **The published JIT hint was never fetched**: `wantsPrebuiltHint` kept
+  "one core", and the single phone's machine has 4. It now asks for it for
+  the 4-core machine's phone with any number of cores online;
+  `check-phones.mjs` fails a run that seeds nothing for a phone with a `.jit`.

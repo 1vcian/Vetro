@@ -204,7 +204,8 @@ export function snapshotApps(list) {
 
 /**
  * A shared snapshot (ADR 0052, amendment of 2026-12-03): one snapshot with
- * several catalog apps installed and open (`meta.apps`, `meta.app` in front)
+ * several catalog apps installed and open (`meta.apps`; in front `meta.app`,
+ * or the launcher with `meta.front` 'launcher' and no `meta.app`)
  * published once under `apps/<folder>/`, and found from each of its apps'
  * own folders (`apps/<id>/snapshots/<key>.json`, the lookup the page already
  * makes for `?app=<id>`) through a copy of its info file whose `base` points
@@ -217,7 +218,9 @@ export function sharedPrebuiltInfos(info, folder) {
   const apps = info?.meta?.apps;
   if (!Array.isArray(apps) || apps.length < 2) throw new Error('not a snapshot with several apps (meta.apps)');
   if (apps.includes(folder)) throw new Error(`the shared folder ${folder} is one of its apps`);
-  if (!apps.includes(info.meta.app)) throw new Error(`the app in front (${info.meta.app}) is not one of meta.apps`);
+  // In front: one of its apps (`meta.app`), or the launcher (`meta.front`,
+  // the demo phone since 2026-12-04: nothing changes on screen at a restore).
+  if (info.meta.front !== 'launcher' && !apps.includes(info.meta.app)) throw new Error(`the app in front (${info.meta.app}) is not one of meta.apps`);
   return apps.map((app) => ({ app, info: { ...info, base: `../../${folder}/` } }));
 }
 
