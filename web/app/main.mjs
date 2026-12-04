@@ -1146,8 +1146,8 @@ async function start() {
   // gets that step, whatever its saved state (all on, or parked).
   const cpus = android && q.get('hotplug') !== '0' ? ANDROID_CORES : chosen;
   const hotplug = android && cpus === ANDROID_CORES;
-  // `auto` holds the phone at one core for now (phoneOnlineCores).
-  const online = hotplug ? phoneOnlineCores({ chosen, auto: el.cpus.value === 'auto', turns: cpuTurns() }) : chosen;
+  // The cores the page brings online (phoneOnlineCores).
+  const online = hotplug ? phoneOnlineCores({ chosen, turns: cpuTurns() }) : chosen;
   const config = {
     // ADR 0042: the threads build (shared memory) for parallel cores or when
     // asked for (`?threads=1`); it needs cross-origin isolation.
