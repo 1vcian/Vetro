@@ -479,7 +479,10 @@ async function build(c, sources) {
   overlays = [];
   m?.free();
   m = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
-  if (glExec) m.glEnable();
+  if (glExec) {
+    m.glEnable();
+    m.hostTimingOn();
+  }
   feeder = new DiskFeeder(m);
   for (const [i, d] of (c.disks ?? []).entries()) await openDisk(d, i, sources);
 }
@@ -1820,6 +1823,11 @@ async function loop() {
         inputs: inputLog.length,
         // Guest cores running in parallel now (ADR 0042), 1 in turns.
         parallelCores: m.parallel ? (cfg.cpus ?? 1) : 1,
+        // Host time of the graphics (ADR 0080's measurement, cumulative ms):
+        // this thread's clock, the executor's WebGL calls and synchronous
+        // points, the GPU's service and the board lock's waits per core.
+        gpuTime: glExec ? { wallMs: performance.now(), exec: { ...glExec.timing }, host: m.hostTiming(cfg.cpus ?? 1),
+          renderer: (glExec.rendererName ??= (({ unmaskedRenderer, renderer }) => unmaskedRenderer ?? renderer)(glExec.deviceInfo())) } : null,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

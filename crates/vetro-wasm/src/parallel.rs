@@ -141,7 +141,9 @@ pub unsafe extern "C" fn vetro_core_set_jit(core: *mut Core, hot_threshold: u32,
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_core_run(core: *mut Core, budget: u64) -> u32 {
     // SAFETY: see above.
-    stop_code(unsafe { &mut *core }.run(budget))
+    let core = unsafe { &mut *core };
+    vetro_machine::hosttime::set_core(core.index());
+    stop_code(core.run(budget))
 }
 
 /// 1 once the cores must stop (the host asked, or the machine powered off).

@@ -66,6 +66,7 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
       // here wait in Rust for that thread. Not called; a no-op all the same
       // (a throw here would leave the board's lock poisoned).
       gl_execute: () => {},
+      now_ms: () => performance.now(),
     },
     vetro_jit: engine.imports(),
   };

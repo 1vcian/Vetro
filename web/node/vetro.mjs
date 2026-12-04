@@ -246,6 +246,7 @@ export async function instantiate(wasmBytes, { jitBudget } = {}) {
         const view = new Uint8Array(exports.memory.buffer, ptr >>> 0, len >>> 0);
         return assemblerFile.read(view, { at: Number(at) }) === view.length ? 0 : 1;
       },
+      now_ms: () => performance.now(),
       gl_execute: (wp, wn, bp, bn, op, on) => {
         if (!glExecutor) return;
         const buf = exports.memory.buffer;
@@ -477,6 +478,29 @@ export class Machine {
     if (!this.#x.vetro_gl_capture_keyframe) return null;
     const n = this.#x.vetro_gl_capture_keyframe(this.#vm, BigInt(maxBytes));
     return n ? this.#result(n) : null;
+  }
+
+  /**
+   * The host's wall-time counters (ADR 0080; on after `hostTimingOn()`):
+   * { gpuMs, gpuRuns, cores: [{ waitMs, waits, waitGpuMs, waitsGpu }] } for
+   * the first `cores` cores, or null from an older build. `gpuMs` is the time
+   * the GPU was serviced (decoding and executing, under the board's lock);
+   * a core's wait is for the board's lock, `Gpu` the waits begun while the
+   * GPU held it.
+   */
+  hostTiming(cores = 1) {
+    if (!this.#x.vetro_host_timing) return null;
+    const p = this.#scratch(8 * 34);
+    const n = this.#x.vetro_host_timing(p, 34);
+    if (n < 34) return null;
+    const v = Array.from(new BigUint64Array(this.#x.memory.buffer, p, n), Number);
+    const k = (i, c) => v[2 + i * 8 + c];
+    return { gpuMs: v[0] / 1e6, gpuRuns: v[1], cores: Array.from({ length: Math.min(cores, 8) }, (_, c) => ({ waitMs: k(0, c) / 1e6, waits: k(1, c), waitGpuMs: k(2, c) / 1e6, waitsGpu: k(3, c) })) };
+  }
+
+  /** Turns the host's wall-time counters on (ADR 0080). */
+  hostTimingOn() {
+    this.#x.vetro_host_timing_on?.();
   }
 
   /** New lines of the gfxstream decoder's log (unhandled calls…). */

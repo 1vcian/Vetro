@@ -674,7 +674,41 @@ mod host {
         pub fn file_write(at: u64, ptr: *const u8, len: usize) -> u32;
         /// Reads `len` bytes at offset `at` of that file; 0 if done.
         pub fn file_read(at: u64, ptr: *mut u8, len: usize) -> u32;
+        /// The host's monotonic clock in milliseconds (`performance.now()`).
+        pub fn now_ms() -> f64;
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn host_now_ms() -> f64 {
+    // SAFETY: `vetro_host` import without arguments.
+    unsafe { host::now_ms() }
+}
+
+/// Turns on the host's GPU and board-lock wall-time counters
+/// (`vetro_machine::hosttime`, ADR 0080): they read the import
+/// `vetro_host.now_ms`. Host measurement, never seen by the guest.
+#[unsafe(no_mangle)]
+pub extern "C" fn vetro_host_timing_on() {
+    #[cfg(target_arch = "wasm32")]
+    vetro_machine::hosttime::set_clock(host_now_ms);
+}
+
+/// The host's wall-time counters into `out` (u64): GPU service ns and runs,
+/// then per core (8 each) board-lock wait ns, waits, wait ns behind the GPU,
+/// waits behind the GPU. Returns how many were written.
+///
+/// # Safety
+/// `out` holds `cap` u64 values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_host_timing(out: *mut u64, cap: usize) -> usize {
+    let v = vetro_machine::hosttime::snapshot();
+    let n = v.len().min(cap);
+    if n > 0 {
+        // SAFETY: see above.
+        unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);
+    }
+    n
 }
 
 /// 1 in the threads build (atomics, memory imported as a shared

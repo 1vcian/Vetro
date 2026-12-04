@@ -815,8 +815,28 @@ impl Board {
     /// [`Board::host_slot_touched`] called.
     pub(crate) fn service_virtio_on(&mut self, core: usize) {
         let skip = if core != 0 && self.cores.parallel.load(Ordering::Relaxed) { self.host_slots } else { 0 };
-        let Board { ram, virt, .. } = self;
-        virt.service_virtio_except(&mut RamRef(ram), skip);
+        let Board { ram, virt, host_slots, .. } = self;
+        let timed = *host_slots & !skip;
+        if timed == 0 || crate::hosttime::now_ns().is_none() {
+            virt.service_virtio_except(&mut RamRef(ram), skip);
+        } else {
+            // In slot order, the host's slots (the GPU) timed on their own
+            // (ADR 0080's measurement).
+            let mut done = skip;
+            for k in 0..map::VIRTIO_SLOTS as u32 {
+                let bit = 1u32 << k;
+                if done & bit != 0 {
+                    continue;
+                }
+                let only = !bit;
+                if timed & bit != 0 {
+                    crate::hosttime::gpu(|| virt.service_virtio_except(&mut RamRef(ram), only));
+                } else {
+                    virt.service_virtio_except(&mut RamRef(ram), only);
+                }
+                done |= bit;
+            }
+        }
         self.host_wait = (0..map::VIRTIO_SLOTS as u32).any(|k| {
             self.virt.virtio(k).and_then(|t| t.device_as::<VirtioBlk>()).is_some_and(VirtioBlk::has_pending)
         });
@@ -1151,7 +1171,7 @@ impl BoardCell {
             thread_tag(),
             "board lock taken twice by the same thread"
         );
-        let g = lock(&self.dev);
+        let g = crate::hosttime::lock(&self.dev);
         #[cfg(debug_assertions)]
         self.owner.store(thread_tag(), Ordering::SeqCst);
         BoardGuard {

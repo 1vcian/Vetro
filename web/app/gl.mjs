@@ -115,6 +115,13 @@ export class WebGlExecutor {
     this.vaoElements = new Map();
     this.elementBuffers = new Map();
     this.stats = { batches: 0, ops: 0, frames: 0, errors: 0 };
+    /**
+     * Wall time on this thread (ms, ADR 0080's measurement): every batch,
+     * and of it the synchronous points: read-backs the guest waits for
+     * (`read`), the error checks (`check`), program links with their status
+     * query (`link`), presents (`present`).
+     */
+    this.timing = { execMs: 0, readMs: 0, reads: 0, checkMs: 0, linkMs: 0, links: 0, presentMs: 0 };
     this.log = [];
     /** GL errors (ADR 0071): `checkEvery` 0 turns the checks off; `everyOp` checks after every op. */
     this.diag = {
@@ -186,6 +193,27 @@ export class WebGlExecutor {
    * @param {Uint8Array} out  read results, in order
    */
   execute(w, blob, out) {
+    const t0 = performance.now();
+    try {
+      this.#execute(w, blob, out);
+    } finally {
+      this.timing.execMs += performance.now() - t0;
+    }
+  }
+
+  /** A timed synchronous point (`what`: read, link, present). */
+  #timed(what, f) {
+    const t0 = performance.now();
+    try {
+      return f();
+    } finally {
+      const t = this.timing;
+      t[`${what}Ms`] += performance.now() - t0;
+      if (what !== 'present') t[`${what}s`]++;
+    }
+  }
+
+  #execute(w, blob, out) {
     const gl = this.gl;
     const f = new Float32Array(w.buffer, w.byteOffset, w.length);
     const i32 = new Int32Array(w.buffer, w.byteOffset, w.length);
@@ -387,9 +415,8 @@ export class WebGlExecutor {
           case O.BindAttribLocation: gl.bindAttribLocation(this.#obj(w[a]), w[a + 1], text(w[a + 2], w[a + 3])); break;
           case O.LinkProgram: {
             const p = this.#obj(w[a]);
-            gl.linkProgram(p);
             // Host compiler messages stay here (the guest was told "success").
-            if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+            if (!this.#timed('link', () => (gl.linkProgram(p), gl.getProgramParameter(p, gl.LINK_STATUS)))) {
               this.#warn(`link of program ${w[a]} failed: ${gl.getProgramInfoLog(p)}`);
               for (const s of gl.getAttachedShaders(p) ?? []) {
                 if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) this.#warn(`  shader: ${gl.getShaderInfoLog(s)}`);
@@ -475,12 +502,12 @@ export class WebGlExecutor {
               gl.readPixels(x, y, wd, ht, fmt, ty, pbo - 1);
               this.#bufferChanged(this.#boundBuffer(GL.PIXEL_PACK_BUFFER));
             }
-            else { gl.readPixels(x, y, wd, ht, fmt, ty, pixelArray(ty, out.subarray(o, o + len))); o += len; }
+            else { this.#timed('read', () => gl.readPixels(x, y, wd, ht, fmt, ty, pixelArray(ty, out.subarray(o, o + len)))); o += len; }
             break;
           }
           case O.GetBufferSubData: {
             const [t, off, len] = w.subarray(a, a + 3);
-            this.#bufferCall(t, (target) => gl.getBufferSubData(target, off, out.subarray(o, o + len)));
+            this.#timed('read', () => this.#bufferCall(t, (target) => gl.getBufferSubData(target, off, out.subarray(o, o + len))));
             o += len;
             break;
           }
@@ -499,12 +526,12 @@ export class WebGlExecutor {
           }
           case O.ReadTexture: {
             const [tex, x, y, wd, ht, fmt, ty, len] = w.subarray(a, a + 8);
-            this.#readTexture(tex, x, y, wd, ht, fmt, ty, out.subarray(o, o + len));
+            this.#timed('read', () => this.#readTexture(tex, x, y, wd, ht, fmt, ty, out.subarray(o, o + len)));
             o += len;
             break;
           }
           case O.SurfaceAttach: this.#surfaceAttach(...w.subarray(a, a + 5)); break;
-          case O.Present: this.#present(w[a], w[a + 1], w[a + 2]); break;
+          case O.Present: this.#timed('present', () => this.#present(w[a], w[a + 1], w[a + 2])); break;
           case O.SurfaceFlush: this.#surfaceFlush(...w.subarray(a, a + 5)); break;
           case O.ResetAll: {
             // A snapshot's restore replays every object from here to its
@@ -521,13 +548,13 @@ export class WebGlExecutor {
             break;
           case O.ReadTextureLevel: {
             const [tex, image, level, wd, ht, len] = w.subarray(a, a + 6);
-            this.#readLevel(tex, image, level, wd, ht, out.subarray(o, o + len));
+            this.#timed('read', () => this.#readLevel(tex, image, level, wd, ht, out.subarray(o, o + len)));
             o += len;
             break;
           }
           case O.ReadBufferData: {
             const [id, element, len] = w.subarray(a, a + 3);
-            this.#withBuffer(id, element, (t) => gl.getBufferSubData(t, 0, out.subarray(o, o + len)));
+            this.#timed('read', () => this.#withBuffer(id, element, (t) => gl.getBufferSubData(t, 0, out.subarray(o, o + len))));
             o += len;
             break;
           }
@@ -562,6 +589,7 @@ export class WebGlExecutor {
       const e = this.gl.getError();
       d.checks++;
       d.checkMs += performance.now() - t0;
+      this.timing.checkMs += performance.now() - t0;
       if (e) this.#batchError(e, w, blob, out);
     }
     if (this.ring) {
