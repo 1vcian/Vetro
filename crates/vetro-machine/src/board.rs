@@ -900,8 +900,9 @@ pub(crate) struct Cores {
     /// for the jump of time when every core waits.
     pub net_deadline: AtomicU64,
     /// Clock value at which the host's current quantum ends (`Machine::run`
-    /// of core 0): time never jumps beyond it, so the guest waits for the
-    /// host as with the cores in turns (ADR 0039).
+    /// of core 0): time never goes beyond it, neither by a jump nor by the
+    /// instructions of the other cores (they wait for the next quantum), so
+    /// the guest waits for the host as with the cores in turns (ADR 0039).
     pub horizon: AtomicU64,
     /// Clock steps skipped by the all-idle time jumps since core 0 last
     /// looked (its `perf.wfi_steps`, as with the cores in turns).
@@ -960,6 +961,10 @@ pub(crate) struct Slot {
     /// With the cores in parallel: its generic timer's next deadline
     /// (CNTPCT, `u64::MAX` = none), as of the last `update_irqs`.
     pub deadline: AtomicU64,
+    /// Waiting for core 0's host to move the horizon ([`Cores::horizon`]):
+    /// a core other than 0 that reached it runs no further, so guest time
+    /// never runs ahead of the host (`machine::parallel`).
+    pub held: AtomicBool,
 }
 
 impl Slot {
@@ -1010,6 +1015,7 @@ impl Cores {
                     start: Mutex::new(None),
                     wait_until: AtomicU64::new(0),
                     deadline: AtomicU64::new(u64::MAX),
+                    held: AtomicBool::new(false),
                 })
                 .collect(),
             parallel: AtomicBool::new(false),
@@ -1022,6 +1028,19 @@ impl Cores {
             skipped: AtomicU64::new(0),
             host_due: AtomicBool::new(false),
             lost: AtomicUsize::new(0),
+        }
+    }
+
+    /// Moves the horizon (core 0's host starts a quantum) and wakes the cores
+    /// that wait for it ([`Slot::held`]), without a kick: a kick would end
+    /// the JIT runs of the cores that are not waiting.
+    pub fn set_horizon(&self, h: u64) {
+        self.horizon.store(h, Ordering::SeqCst);
+        for s in &self.slots[1..] {
+            if s.held.load(Ordering::SeqCst) {
+                let _g = lock(&s.sleep);
+                s.wake.notify_all();
+            }
         }
     }
 
