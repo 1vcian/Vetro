@@ -22,7 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_GRAPHICS, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredSnapshot, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, sizeText, STATES, verifyApk,
@@ -1752,6 +1752,16 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
   // The page runs it after every adb connection, the prebuilt tool before its snapshot.
   check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('${tuningCommand()}'), 'the page applies it');
   check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
+});
+
+test('guest tuning: the WebView\'s background downloads off (ADR 0075)', () => {
+  eq(WEBVIEW_BACKGROUND, ['org.chromium.android_webview.services.AwVariationsSeedFetcher', 'org.chromium.android_webview.nonembedded.AwComponentUpdateService'], 'variations seed and component updater');
+  for (const c of WEBVIEW_BACKGROUND) {
+    check(ANDROID_TUNING.some((t) => t.startsWith('su 0 pm disable ') && t.includes(`com.android.webview/${c}`)), `${c} disabled as root (a component of a system app)`);
+  }
+  const cmd = tuningCommand();
+  check(cmd.indexOf('AwComponentUpdateService') < cmd.indexOf(`setprop ${TUNING_PROP}`), 'before the mark: a failed disable does not stop the mark');
+  check(!ANDROID_TUNING.some((t) => /rkpd|statementservice/.test(t)), 'key provisioning and app-link verification stay (apps see them)');
 });
 
 test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel.mjs)', () => {

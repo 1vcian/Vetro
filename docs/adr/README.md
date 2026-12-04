@@ -99,3 +99,4 @@ interface in `docs/specs/`.
 | [0070](0070-no-compaction-of-cached-apps.md) | No compaction of cached apps | accepted | M5, 2026-12-03 |
 | [0071](0071-graphics-diagnostics-and-captures.md) | Graphics diagnostics: GL errors and captures for bug reports | accepted | M10, 2026-12-03 |
 | [0072](0072-texture-swizzle-on-webgl2.md) | Texture swizzle on WebGL2 | accepted | M10, 2026-12-03 |
+| [0075](0075-tls-handshake-time-in-the-guest.md) | Where the guest's TLS handshake time goes | accepted | M7, 2026-12-04 |
