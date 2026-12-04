@@ -12,6 +12,10 @@
 // embedded phone (`embed=1`, served without cross-origin isolation, as in a
 // frame of an ordinary site): each time the page must bring exactly that
 // many cores online (1 in the embed), with 4 configured.
+// Every phone must also carry the guest tuning already applied (ADR 0070,
+// 0075): right after the restore `debug.vetro.tuning` is the digest of this
+// app's list, so no tuning command runs at a visitor's first start, and the
+// WebView's background download services are disabled.
 //
 //   node tools/release/check-phones.mjs --assets DIR/assets --mirror MIRROR \
 //        [--out results.json] [--only NAME,...] [--port N] [--minutes N] [--shots DIR] [--commit SHA]
@@ -35,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { phoneUrl } from './lib.mjs';
+import { ANDROID_TUNING, setupMark, TUNING_PROP, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const args = process.argv.slice(2);
@@ -143,6 +148,13 @@ async function checkPhone(phone, version, run = null) {
     if (key !== phone.key) throw new Error(`the page's key is ${key}, the phone's ${phone.key}`);
     await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'");
     r.readySecs = (Date.now() - t0) / 1000;
+    // First, before the page's own tuning (which ends with setprop) could
+    // have finished: the mark the phone was saved with.
+    r.tuning = (await sh(`getprop ${TUNING_PROP}`)).trim();
+    if (r.tuning !== setupMark(ANDROID_TUNING)) throw new Error(`${TUNING_PROP} is "${r.tuning}", this app's tuning is ${setupMark(ANDROID_TUNING)}: a visitor's first start would run it`);
+    const pkg = await sh('dumpsys package com.android.webview');
+    r.webviewDisabled = WEBVIEW_BACKGROUND.filter((c) => new RegExp(`disabledComponents:[\\s\\S]*${c.replaceAll('.', '\\.')}`).test(pkg));
+    if (r.webviewDisabled.length !== WEBVIEW_BACKGROUND.length) throw new Error(`WebView services disabled: ${r.webviewDisabled.join(', ') || 'none'}`);
     log(`${phone.name}: restored in ${r.restoreSecs.toFixed(0)} s, adb after ${r.readySecs.toFixed(0)} s`);
     const gpu = await ev('window.vetroState.gpu?.mode ?? null');
     if (gpu !== 'webgl') throw new Error(`graphics ${gpu}, not webgl`);

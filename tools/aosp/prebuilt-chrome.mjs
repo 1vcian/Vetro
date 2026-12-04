@@ -90,7 +90,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
-import { ANDROID_COMPACT, ANDROID_CORES, ANDROID_WARMUP, coresOnlineCommand, DEFAULT_MANIFEST, openAppCommand } from '../../web/node/android.mjs';
+import { ANDROID_COMPACT, ANDROID_CORES, ANDROID_TUNING, ANDROID_WARMUP, coresOnlineCommand, DEFAULT_MANIFEST, openAppCommand, setupMark, TUNING_PROP } from '../../web/node/android.mjs';
 import { JIT_HINT_ENTRY, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, snapshotApps } from '../../web/node/prebuilt.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -345,6 +345,11 @@ try {
     measures.park = { ms: Date.now() - tp, online: after[0], topApp: after[1] };
     log(`cores 1-3 parked (online ${after[0]}, top-app ${after[1]}), ${((Date.now() - tp) / 1000).toFixed(0)} s`);
   }
+  // The guest tuning (ADR 0070, 0075) applied by the page after adb: saved
+  // with its mark, a visitor's first start runs none of it.
+  const tuning = (await sh(`getprop ${TUNING_PROP}`)).trim();
+  if (tuning !== setupMark(ANDROID_TUNING)) throw new Error(`${TUNING_PROP} is "${tuning}", not ${setupMark(ANDROID_TUNING)}: the tuning did not finish`);
+  measures.tuning = tuning;
   const n = await ev('(window.vetroState.snapshots ?? []).length');
   await ev("document.getElementById('save').click()");
   await until('the requested snapshot', `window.vetroState.snapshots.length > ${n}`, 2000);

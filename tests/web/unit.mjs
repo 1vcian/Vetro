@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_CORES, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_CORES, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -1955,6 +1955,16 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
   check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
 });
 
+test('guest tuning: the WebView\'s background downloads off (ADR 0075)', () => {
+  eq(WEBVIEW_BACKGROUND, ['org.chromium.android_webview.services.AwVariationsSeedFetcher', 'org.chromium.android_webview.nonembedded.AwComponentUpdateService'], 'variations seed and component updater');
+  for (const c of WEBVIEW_BACKGROUND) {
+    check(ANDROID_TUNING.some((t) => t.startsWith('pm disable ') && t.includes(`com.android.webview/${c}`)), `${c} disabled`);
+  }
+  const cmd = tuningCommand();
+  check(cmd.indexOf('AwComponentUpdateService') < cmd.indexOf(`setprop ${TUNING_PROP}`), 'before the mark (set only once they are applied)');
+  check(!ANDROID_TUNING.some((t) => /rkpd|statementservice/.test(t)), 'key provisioning and app-link verification stay (apps see them)');
+});
+
 test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel.mjs)', () => {
   // A trackpad's first events (a pixel or two on a 680-pixel screen) do not
   // put the contact down: down and up within Android's touch slop is a tap
@@ -2383,13 +2393,20 @@ test('guest tuning: the mark only after every setting applied, as the shell user
 getprop() { echo "$prop"; }
 setprop() { prop=$2; }
 su() { shift; root=1; "$@"; r=$?; root=; return $r; }
-device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
+device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok|nowebview|pmfail) return 0 ;; root) [ -n "$root" ] ;; *) return 1 ;; esac; }
+pm() { ran="$ran pm-$1\${root:+(root)}"; case ${mode} in nowebview) return 1 ;; pmfail) [ "$1" = path ] ;; *) [ "$1" = path ] || [ -n "$root" ] ;; esac; }
 `;
     return execFileSync('sh', ['-c', `${fakes}${tuningCommand()}\necho "prop=$prop ran=$ran"`], { encoding: 'utf8' }).trim();
   };
   const mark = setupMark(ANDROID_TUNING);
-  eq(sh('ok'), `prop=${mark} ran= device_config`, 'as the shell user');
-  eq(sh('root'), `prop=${mark} ran= device_config device_config(root)`, 'refused to the shell user: as root');
+  // The WebView's components (ADR 0075): pm refuses them to the shell user,
+  // root disables them; without the WebView package they count as done; a
+  // refusal even as root leaves the mark unset (tried at the next start).
+  const pms = ' pm-disable pm-path pm-disable(root)'.repeat(WEBVIEW_BACKGROUND.length);
+  eq(sh('ok'), `prop=${mark} ran= device_config${pms}`, 'as the shell user');
+  eq(sh('root'), `prop=${mark} ran= device_config device_config(root)${pms}`, 'refused to the shell user: as root');
+  eq(sh('nowebview'), `prop=${mark} ran= device_config${' pm-disable pm-path'.repeat(WEBVIEW_BACKGROUND.length)}`, 'no WebView package: done, the mark set');
+  eq(sh('pmfail'), 'prop= ran= device_config pm-disable pm-path pm-disable(root) pm-path', 'refused as root too: no mark, the command ends');
   eq(sh('fail'), 'prop= ran= device_config device_config(root)', 'failed: no mark, tried again next time');
   eq(sh('fail', mark), `prop=${mark} ran=`, 'applied already: nothing runs');
 });

@@ -101,3 +101,4 @@ interface in `docs/specs/`.
 | [0072](0072-texture-swizzle-on-webgl2.md) | Texture swizzle on WebGL2 | accepted | M10, 2026-12-03 |
 | [0073](0073-image-releases-on-github.md) | Phone image releases on GitHub, and the Downloads page | accepted | M10, 2026-12-03 |
 | [0074](0074-one-snapshot-cores-parked-with-hotplug.md) | One ready-made snapshot for every core count: the extra cores parked with CPU hotplug | accepted | M4, 2026-12-04 |
+| [0075](0075-tls-handshake-time-in-the-guest.md) | Where the guest's TLS handshake time goes | accepted | M7, 2026-12-04 |
