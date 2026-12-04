@@ -449,6 +449,8 @@ export class PieceStore {
     const s = new PieceStore({ sab, n, slots, slotSize });
     s.state.fill(NONE);
     s.owner.fill(NONE);
+    // ctl[0]: bumped when a slot is freed; ctl[1]: slots not reserved.
+    s.ctl[1] = slots;
     return s;
   }
 
@@ -463,6 +465,27 @@ export class PieceStore {
   /** What to send to another Worker to share it. */
   get shared() {
     return { sab: this.sab, n: this.n, slots: this.slots, slotSize: this.slotSize };
+  }
+
+  /**
+   * The fetcher reserves `k` slots before it asks for `k` pieces, waiting
+   * until they are free: a piece on its way always has a slot to land in
+   * (a fault waiting for it never waits for the pool to drain, which needs
+   * the very thread that waits).
+   */
+  reserve(k) {
+    for (;;) {
+      const free = Atomics.load(this.ctl, 1);
+      if (free >= k && Atomics.compareExchange(this.ctl, 1, free, free - k) === free) return;
+      if (free < k) Atomics.wait(this.ctl, 0, Atomics.load(this.ctl, 0), 1000);
+    }
+  }
+
+  /** Gives back `k` reserved slots not used. */
+  release(k) {
+    Atomics.add(this.ctl, 1, k);
+    Atomics.add(this.ctl, 0, 1);
+    Atomics.notify(this.ctl, 0);
   }
 
   /** The fetcher takes piece `p` (false if someone else has it). */
@@ -500,8 +523,7 @@ export class PieceStore {
     const bytes = this.data.slice(s * this.slotSize, s * this.slotSize + this.lenOf(p));
     Atomics.store(this.state, p, DONE);
     Atomics.store(this.owner, s, NONE);
-    Atomics.add(this.ctl, 0, 1);
-    Atomics.notify(this.ctl, 0);
+    this.release(1);
     return bytes;
   }
 
@@ -516,7 +538,7 @@ export class PieceStore {
    * the caller fetches it itself (the piece is then marked, so the fetcher
    * skips it).
    */
-  read(p, view, waitMs = 10_000) {
+  read(p, view, waitMs = 3000) {
     const end = performance.now() + waitMs;
     for (;;) {
       const s = Atomics.load(this.state, p);
@@ -570,8 +592,20 @@ export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 
     }
     return g.length ? g : next();
   };
+  // Slots for a whole request, reserved before its pieces are claimed.
+  // (A group holds at most maxGroup bytes of pieces of about 64 KiB; a short
+  // last piece must not make the reservation larger than the pool.)
+  const most = Math.min(Math.floor(store.slots / (inFlight + 1)), Math.max(1, Math.ceil(maxGroup / Math.max(1, Math.min(...order.map((p) => p.len))))));
   const worker = async () => {
-    for (let g = next(); g; g = next()) {
+    for (;;) {
+      store.reserve(most);
+      const g = next();
+      if (!g) {
+        store.release(most);
+        break;
+      }
+      if (g.length > most) store.reserve(g.length - most);
+      else store.release(most - g.length);
       const a = g[0].at;
       const b = g.at(-1).at + g.at(-1).len;
       let bytes = null;
@@ -585,6 +619,7 @@ export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 
       }
       if (!bytes) {
         for (const p of g) store.drop(p.piece);
+        store.release(g.length);
         continue;
       }
       for (const p of g) store.put(p.piece, bytes.subarray(p.at - a, p.at - a + p.len));
