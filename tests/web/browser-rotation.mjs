@@ -84,6 +84,14 @@ run(async () => {
       const c = await ev("document.getElementById('screen').toDataURL('image/png')");
       writeFileSync(join(shots, `${name}-frame.png`), Buffer.from(c.split(',')[1], 'base64'));
     };
+    /**
+     * The app has drawn: more than a few colours on the canvas (a plain
+     * screen, or plain with the empty bar, has one or two), within 3 minutes.
+     */
+    const drawn = async (what) => {
+      await page.waitFor(`${what} drawn (at least 4 colours on the screen)`, async () => (await colours()) >= 4, 3 * 60_000);
+      log(`${what}: drawn, ${await colours()} colours on the screen`);
+    };
     /** Distinct colours on a 16 x 16 grid of the canvas (the app has drawn: more than a few). */
     const colours = () => ev(`(() => {
       const c = document.getElementById('screen');
@@ -175,9 +183,9 @@ run(async () => {
       const guest = (await sh("dumpsys window displays | grep -E 'mRotation='")).trim();
       log(`turned: rotation ${await ev('window.vetroState.rotation')}; the guest says ${guest.replace(/\s+/g, ' ').slice(0, 200)}`);
       check(/mRotation=([13])\b/.test(guest), `the guest turned (${guest})`);
-      // Flowit draws its menu (light grey and blue arrows): wait for it before the picture.
-      await page.waitFor('Flowit drawn', async () => (await colours()) >= 3, 120_000).catch(() => log('Flowit: fewer than 3 colours on the canvas after 2 minutes'));
-      log(`Flowit's frame: ${await colours()} colours`);
+      // Flowit draws its menu (grey, the blue arrows, white letters): a turned
+      // but blank screen must not pass. The picture is taken once it has.
+      await drawn('Flowit');
       L = await layout();
       expectShown(L, Number(/mRotation=([13])\b/.exec(guest)[1]), 'Flowit');
       await shot('rotation-light-flowit');
@@ -213,6 +221,8 @@ run(async () => {
         await sleep(8000);
         L = await layout();
         expectShown(L, r, `Settings at rotation ${r}`);
+        await drawn(`Settings at rotation ${r}`);
+        await shot(`rotation-${PROFILE}-settings-${r}-drawn`);
         const ui = await dump();
         const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
           .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) }));
