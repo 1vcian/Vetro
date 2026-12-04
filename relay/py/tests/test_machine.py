@@ -424,14 +424,22 @@ class OrphanQemu(unittest.TestCase):
     start stops it, and only it."""
 
     def sleeper(self, *args):
+        """A child whose command line holds `args`, returned once it runs:
+        Popen returns when the exec has begun, and on Linux the new
+        /proc/<pid>/cmdline is empty until the kernel has finished it (a
+        command line read at once was '' on GitHub's runners), so the child
+        says when it is running and this waits for it."""
         import subprocess
         import sys
-        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *args])
+        p = subprocess.Popen([sys.executable, "-c", "import sys, time; print('ready', flush=True); time.sleep(60)", *args],
+                             stdout=subprocess.PIPE, text=True)
         def end():
             if p.poll() is None:
                 p.kill()
             p.wait()
+            p.stdout.close()
         self.addCleanup(end)
+        self.assertEqual(p.stdout.readline(), "ready\n", "the child runs")
         return p
 
     def test_a_qemu_of_ours_left_running_is_stopped(self):
@@ -486,6 +494,21 @@ class OrphanQemu(unittest.TestCase):
             self.assertTrue(stop_stale_qemu(Path(tmp), cmdline=lambda pid: line[0], terminate=terminate,
                                             sleep=lambda s: None, wait_s=1))
         self.assertEqual(calls, [False, True])
+
+    def test_an_empty_command_line_is_not_ours(self):
+        # A pid whose command line is empty or unreadable (a process in the
+        # middle of its exec, a zombie, a kernel thread, no permission) is
+        # never stopped: only a command line that names QEMU and this
+        # phone's pidfile is.
+        from vetro_connect.machine import PIDFILE, stop_stale_qemu
+        for line in ("", None):
+            calls = []
+            with tempfile.TemporaryDirectory() as tmp:
+                (Path(tmp) / PIDFILE).write_text("4242")
+                self.assertFalse(stop_stale_qemu(Path(tmp), cmdline=lambda pid: line,
+                                                 terminate=lambda pid, force: calls.append(force),
+                                                 sleep=lambda s: None, wait_s=1), repr(line))
+            self.assertEqual(calls, [], repr(line))
 
     def test_one_connect_per_phone(self):
         from vetro_connect.machine import DirectoryLock
