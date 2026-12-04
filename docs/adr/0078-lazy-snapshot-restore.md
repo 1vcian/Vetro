@@ -223,22 +223,91 @@ missing.
 
 ## Measurements
 
-Done (Mac, Apple silicon, shared with other agents):
+### First visit in Chrome (build VM, 2026-12-04)
 
-- side file of the published light phone: above (head 84.9 MiB, RAM section
-  608.5 MiB, 9544 pieces, 1.0 MiB);
+Build VM (e2-highmem-8, shared with other agents' measurements, each run
+alone under `~/vm-measure.lock`), headless Chrome 154 with WebGL2, the new
+4-core `light` phone (562c41b8, cores 1-3 parked, brought online by the page
+after adb: 4 online in every run), a fresh profile per run,
+`tools/aosp/lazy-path.sh` (live-path `--short`: three home taps, the app
+drawer, Settings, Home). The page, the image, the phone and its side file
+are served by `tools/aosp/shaped-serve.mjs`: **one line for everything**, a
+shared token bucket at the rate given and 20 ms before every response
+(Chrome's DevTools throttling is set per target: the page, the machine's
+Worker and each core Worker would each get the whole rate). Seconds from
+opening the page to: the phone ready (restored, running) / adb ready / the
+app drawer open (the first action with an outcome) / the path done.
+
+| line | eager (2 runs) | lazy, order of first use | change |
+|---|---|---|---|
+| 20 Mbit/s | 304 / 316 / 392 / 428; 304 / 318 / 398 / 434 | 47 / 121 / 289 / 358 (1 run; 54 / 130 / 313 / 383 with the 8 ms turns) | ready -257 s, adb -196 s, drawer -103 s, path -73 s |
+| 50 Mbit/s | 131 / 143 / 215 / 248; 131 / 143 / 216 / 247 | 22 / 66 / 170 / 210 (1 run) | ready -109 s, adb -77 s, drawer -45 s, path -37 s |
+| 100 Mbit/s | 71 / 82 / 152 / 184; 71 / 83 / 153 / 181 | 15 / 53 / 155 / 189; 15 / 52 / 154 / 187 | ready -56 s, adb -30 s, drawer and path +3 to +6 s |
+| unshaped (VM to local disk) | 18 / 29 / 106 / 132; 17 / 29 / 106 / 135 | 6 / 42 / 121 / 153; 6 / 28 / 130 / 161 | ready -11 s, the rest later |
+
+What a visitor pays, lazy with the order (same runs): waits for a piece,
+in all / during the path (adb ready to Home):
+
+| line | waits | total | longest | on the path |
+|---|---|---|---|---|
+| 20 Mbit/s | 1813-1844 | 121-122 s | 166-193 ms | about 770, 68-70 s |
+| 50 Mbit/s | 1321 | 45 s | 81 ms | 429, 21 s |
+| 100 Mbit/s | 1072-1120 | 27-28 s | 58-60 ms | about 310, 10-11 s |
+| unshaped | 248-345 | 1-2 s | 21-27 ms | 0-96, under 1 s |
+
+A wait stops one core for tens of milliseconds; while the RAM is arriving
+there are many, and the first actions are slower than on a phone already
+complete (the drawer took 1.6-2.3 s, Settings 8-11 s in both modes).
+
+**The order of first use** (side file with the trace of one session run with
+`?lazybg=0`): adb ready 252 → 121 s at 20 Mbit/s, 121 → 66 s at 50, 84 → 53 s
+at 100; drawer / path 364 / 402 → 289 / 358 s at 20, 197 / 233 → 170 / 210 at
+50, no difference at 100 (single runs; at 20 Mbit/s both with 4 MiB
+requests).
+
+**What the phone touches** (the same `?lazybg=0` session, unshaped, of the
+1382 MiB of non-zero RAM in the snapshot): 450 MiB (33%) 30 s after ready,
+1043 MiB (75%) after 2 minutes, 1134 MiB (82%) after 5: Android, its
+launcher and the cores coming online touch most of the RAM within two
+minutes. So lazy restore moves the wait from before the first frame to the
+first minutes of use; it cannot remove it, and on a fast line the work of
+taking the pieces in (checking, decoding, writing to OPFS on the machine's
+Worker) costs more than the download it saves (the unshaped row).
+
+**What the runs changed in the design**, in order:
+1. The first runs fetched 12 684 pieces for 9516: every copy of a page held
+   in another piece fetched that piece again. Copies now wait for their
+   source's piece (each piece fetched once).
+2. The background download ran on the machine's Worker and used 15-39 of
+   50 Mbit/s (`requests.jsonl`); adb at 20 Mbit/s was 191 s and the path
+   448 s, worse than eager. Now in a fetcher Worker: the line is full.
+3. Requests of 4 MiB made the longest wait 4.9 s (a fault waits for the
+   whole request holding its piece): 512 KiB.
+4. Giving every arrived piece at once held the guest at 0 MIPS for 15 s on
+   the fast line: turns of at most 8 ms.
+5. With the turns the pool filled and a fault waited 10 s for a piece that
+   could not land: slots are reserved before pieces are claimed, a fault
+   waits at most 3 s. Not measured in Chrome yet (the VM was handed back).
+
+### Mac (Apple silicon, shared with other agents)
+
+- side files: published light phone (fc198d7, 273917ce) head 84.9 MiB, RAM
+  section 608.5 MiB, 9544 pieces, side file 1.0 MiB; the r2 phones (VM):
+  light 562c41b8 85.0 / 606.6 MiB, 9516 pieces, 0.9 MiB (0.9 MiB with the
+  7070-piece order); default ac296c85 85.5 / 600.4 MiB; phone-light 354c1bc2
+  81.3 / 607.0 MiB;
 - cost of the check on the interpreter's hot path, native release build, a
   load/add/store loop over 1 MiB, best of 7 runs of 100 M instructions,
   twice each, alternated: base (293215b) 27.6 / 27.4 MIPS, this branch
   27.9 / 27.9 MIPS: no difference beyond the noise.
 
-Not yet made (the build VM is making the r2 phones): first visit in Chrome
-on the build VM, throttled with the DevTools Protocol to 20, 50 and
-100 Mbit/s and unthrottled, eager against `?lazy=1`: time to the home screen
-drawn, adb ready, first action done (`tools/aosp/live-path.mjs`), and the
-waits a visitor feels (count, total, longest); the RAM touched in the first
-30 s, 2 min and 5 min (pages left over time with the background download
-off); the cost of the check in V8 (`tools/wasm-boot.sh`).
+### Not measured yet
+
+Runs of the last version at every line (most rows are single runs);
+lazy without the order on the last version; 2 cores online while pieces
+arrive (4 were online in every run); a save during the download and the
+second visit from it; the check's cost in the browser engine (the same path,
+eager, base against this branch).
 
 ## Rejected
 
@@ -279,12 +348,15 @@ off); the cost of the check in V8 (`tools/wasm-boot.sh`).
 
 ## What remains to make it the default
 
-1. The VM measurements above, and the decision on them.
-2. Side files for the published phones, with the order from a traced
-   session (`?lazy=1`, background off, `stats.lazy` trace).
-3. The page: show "the phone is still arriving" while pieces are missing; a
-   lost connection during a wait (the machine stops after 120 s today);
-   resume a lazy download after a reload (today it starts over); the disk's
-   prefetch and the lazy download share the line (no priority yet).
-4. The head (84.9 MiB, mostly the disk's copy-on-write layer and the GPU's
-   contents) could be lazy too: measure what it holds first.
+1. The measurements above that are missing, then the decision: lazy restore
+   wins clearly at 20 and 50 Mbit/s (adb ready 1.6-2.6 times sooner, the
+   first actions 37-103 s sooner), ties at 100 and loses on a fast line;
+   a default could follow the rate measured while the head downloads.
+2. Side files with the order for every published phone (the order recorded
+   per phone with `?lazybg=0`; `tools/aosp/lazy-summary.mjs --order`,
+   `lazy-index ... order.txt`), uploaded next to the `.snap` by the owner.
+3. Taking pieces in costs the machine's Worker on a fast line: give them in
+   a core Worker, or skip the per-piece SHA-256 once the 16 MiB chunk
+   holding it is verified.
+4. The head (about 85 MiB, mostly the disk's copy-on-write layer and the
+   GPU's contents) could be lazy too: measure what it holds first.
