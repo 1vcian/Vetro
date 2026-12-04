@@ -39,12 +39,14 @@ export function lazyIndexHead(bytes) {
 /**
  * A blocking reader of byte ranges of `url`: `(at, view) => boolean` fills
  * `view` with the bytes at `at`. Synchronous XMLHttpRequest (allowed in
- * Workers), retried with a growing pause until it works or `giveUpMs` passed
- * (then false: the machine stops rather than run with other bytes).
+ * Workers), each attempt at most `attemptMs`, retried with a growing pause
+ * until it works or `giveUpMs` (10 min) passed: then false, and the machine
+ * stops rather than run with other bytes. Meanwhile the page says it waits
+ * for the network (main.mjs, no stats from the machine's Worker).
  * `xhr`: the XMLHttpRequest class (tests); `onWait(ms, bytes)` after each
  * successful fetch.
  */
-export function syncRangeFetcher({ url, xhr = globalThis.XMLHttpRequest, giveUpMs = 120_000, onWait = () => {} }) {
+export function syncRangeFetcher({ url, xhr = globalThis.XMLHttpRequest, giveUpMs = 600_000, attemptMs = 30_000, onWait = () => {} }) {
   if (!xhr) return null;
   return (at, view) => {
     const t0 = performance.now();
@@ -53,6 +55,8 @@ export function syncRangeFetcher({ url, xhr = globalThis.XMLHttpRequest, giveUpM
         const r = new xhr();
         r.open('GET', url, false);
         r.responseType = 'arraybuffer';
+        // A connection that stops answering is given up and tried again.
+        r.timeout = attemptMs;
         r.setRequestHeader('Range', `bytes=${at}-${at + view.length - 1}`);
         r.send();
         const body = r.response ? new Uint8Array(r.response) : null;

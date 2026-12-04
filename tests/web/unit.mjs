@@ -2892,6 +2892,18 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   }
   const dead = syncRangeFetcher({ url: 'x', xhr: DeadXhr, giveUpMs: 300 });
   check(!dead(0, new Uint8Array(8)) && calls >= 2, `given up after ${calls} attempts`);
+  // Each attempt has a timeout (a connection that stops answering), and the
+  // page says it waits for the network when the machine's Worker is blocked.
+  let timeout = null;
+  class TimedXhr extends FakeXhr {
+    send() {
+      timeout = this.timeout;
+      super.send();
+    }
+  }
+  check(syncRangeFetcher({ url: 'x', xhr: TimedXhr, attemptMs: 1234 })(0, new Uint8Array(8)) && timeout === 1234, 'a timeout per attempt');
+  const mainJs = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/performance\.now\(\) - lastStatsAt < LAZY_STALL_MS/.test(mainJs) && /progressNote\('lazy', 'Waiting for the network/.test(mainJs), 'the page says it waits for the network');
 });
 
 run(async () => {

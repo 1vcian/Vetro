@@ -186,6 +186,19 @@ function progressNote(kind, text) {
 
 /** The pages a lazily restored phone lacked at first (ADR 0078). */
 let lazyPages = 0;
+/** When the machine's Worker last sent its stats (every 500 ms while it runs). */
+let lastStatsAt = 0;
+/**
+ * A lazily restored phone whose machine's Worker stops sending stats is
+ * blocked in a fetch of a piece of its memory (ADR 0078): the network is
+ * slow or gone. The page says so; the note goes with the next stats.
+ */
+const LAZY_STALL_MS = 4000;
+setInterval(() => {
+  const l = vetroState.stats?.lazy;
+  if (!l || l.done || vetroState.stopped || !lastStatsAt || performance.now() - lastStatsAt < LAZY_STALL_MS) return;
+  progressNote('lazy', 'Waiting for the network: the phone needs a part of its memory that has not arrived yet. It goes on by itself when the connection is back; reloading the page keeps what has arrived.');
+}, 1000);
 /**
  * A lazily restored phone (`?lazy=1`, ADR 0078) says, under the progress
  * line, that it is still arriving and how much of its memory is here; the
@@ -1353,6 +1366,7 @@ async function start() {
         vetroState.disks = msg.disks;
         vetroState.memory = Math.max(vetroState.memory ?? 0, msg.memory ?? 0);
         vetroState.stats = msg;
+        lastStatsAt = performance.now();
         if (msg.lazy) lazyNote(msg.lazy);
         if (msg.jitProfile) vetroState.jitProfile = { at: performance.now(), text: msg.jitProfile };
         if (msg.input) perf.input = msg.input;
