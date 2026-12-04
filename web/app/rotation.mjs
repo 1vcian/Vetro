@@ -89,32 +89,24 @@ export const TABLET_MIN_DP = 600;
  * (ADR 0081, measured on image fc198d7): the image's navigation goes
  * through Launcher3's taskbar (three buttons; the taskbar/navbar
  * unification is on and read-only in this build).
- * - A tablet (smallest width at least 600 dp): the taskbar's buttons, in
- *   every rotation.
- * - A phone: Launcher3 lays the buttons out for a phone held upright, and
- *   for a phone turned on its side as a bar along the side. A screen whose
- *   natural orientation is portrait gets them in every rotation; one that is
- *   naturally landscape (the light and default profiles, 533 dp) gets an
- *   empty bar at the bottom when not turned (the side layout in a bottom
- *   bar), and the buttons only when turned to portrait.
+ * - A tablet (smallest width at least 600 dp): the taskbar's buttons.
+ * - A phone whose natural orientation is portrait (phone-light, phone,
+ *   small-phone): the buttons, at the bottom upright and along the side
+ *   when turned.
+ * - A phone whose natural orientation is landscape (light and default,
+ *   533 dp): the bar is there (54 pixels on light) but empty, in every
+ *   rotation: Launcher3 lays the buttons out by the shown orientation and
+ *   the bar's window by the rotation, which disagree on such a screen. An
+ *   image with Launcher3 patched (`landscapeKeys`,
+ *   docs/adr/0081-launcher3-landscape-keys.patch) draws them.
  * `width` x `height` is the physical screen, `density` the dpi the system
- * uses (the profile's, or a `wm density` override).
+ * uses (the profile's). The rotation does not change the answer today; it
+ * is part of the rule so a later image can.
  */
-export function systemNavBar(width, height, density, rotation) {
+// eslint-disable-next-line no-unused-vars
+export function systemNavBar(width, height, density, rotation, { landscapeKeys = false } = {}) {
   const smallestDp = (Math.min(width, height) * 160) / density;
-  if (smallestDp >= TABLET_MIN_DP) return true;
-  if (height > width) return true;
-  return normRotation(rotation) % 2 === 1;
-}
-
-/**
- * The empty system bar's height as a fraction of the shown screen's height
- * (48 dp at `density`), when the system leaves one empty (systemNavBar
- * false on a landscape phone screen not turned); 0 otherwise.
- */
-export function navStrip(width, height, density, rotation) {
-  if (systemNavBar(width, height, density, rotation) || height > width) return 0;
-  return (48 * density) / 160 / height;
+  return smallestDp >= TABLET_MIN_DP || height > width || landscapeKeys;
 }
 
 /**

@@ -1549,43 +1549,9 @@ html[data-turn='180'] { --screen-turn: 180deg; }
 html[data-turn='270'] { --screen-turn: 270deg; }
 
 /* The page's keys follow whether the system draws its own (ADR 0081,
-   systemNavBar in web/app/rotation.mjs), with ?rotate=1 or ?navbar=overlay:
+   systemNavBar in web/app/rotation.mjs), with ?rotate=1 or an image that
+   draws its keys in landscape too:
    data-keys is 'page' when the page must show them, 'system' otherwise. */
 html.keys-rule[data-keys='system'] #nav { display: none !important; }
 html.keys-rule.embed[data-keys='page'] #nav { display: flex !important; }
 
-/* ?navbar=overlay (prototype): the system leaves its bar at the bottom of a
-   landscape phone screen empty; the page's keys are drawn over that strip
-   (--nav-strip: its share of the screen's height), like the system's own. */
-html.nav-over #screen-wrap > #nav {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 2;
-  height: var(--nav-strip);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 12%;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  line-height: normal;
-}
-html.nav-over #screen-wrap > #nav button {
-  width: 12%;
-  height: 80%;
-  padding: 0;
-  justify-content: center;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: #fff;
-  font-size: 0;
-  filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.6));
-}
-html.nav-over #screen-wrap > #nav button:hover { background: rgb(255 255 255 / 0.12); }
-html.nav-over #screen-wrap > #nav svg { width: auto; height: 42%; margin: 0; color: currentColor; }
-html.nav-over:not(.keys-rule) #screen-wrap > #nav,
-html.nav-over[data-keys='system'] #screen-wrap > #nav { display: none; }

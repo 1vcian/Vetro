@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_CORES, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, landscapeNavKeys, ANDROID_CORES, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -52,7 +52,7 @@ import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/vi
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
-import { navStrip, normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
+import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
@@ -2789,23 +2789,25 @@ test('screen rotation: the guest watcher (dex and command)', () => {
 });
 
 test('the system\'s navigation keys: one rule for every profile and rotation (ADR 0081)', () => {
-  // Measured on image fc198d7: light and default (533 dp, naturally
-  // landscape) draw an empty bar when not turned and the buttons when turned
-  // to portrait; phone-light (portrait) always; tablet (600 dp) always (by
-  // Launcher3's tablet rule, not measured: it has no ready-made phone).
+  // Measured on image fc198d7: light (533 dp, naturally landscape) has an
+  // empty bar in every rotation (turned for Flowit: an empty 54-pixel bar
+  // along the side); phone-light (portrait) draws its keys; tablet (600 dp)
+  // by Launcher3's tablet rule (not measured: it has no ready-made phone).
   const P = { light: [960, 600, 180], default: [1280, 800, 240], 'phone-light': [540, 960, 240], phone: [720, 1280, 320], tablet: [1280, 800, 213] };
   const bar = (id, r) => systemNavBar(...P[id], r);
-  eq([0, 1, 2, 3].map((r) => bar('light', r)), [false, true, false, true], 'light');
-  eq([0, 1, 2, 3].map((r) => bar('default', r)), [false, true, false, true], 'default');
+  eq([0, 1, 2, 3].map((r) => bar('light', r)), [false, false, false, false], 'light');
+  eq([0, 1, 3].map((r) => bar('default', r)), [false, false, false], 'default');
   eq([0, 1, 3].map((r) => bar('phone-light', r)), [true, true, true], 'phone-light');
   eq([0, 1].map((r) => bar('tablet', r)), [true, true], 'tablet');
   eq(systemNavBar(960, 600, 160, 0), true, 'light at 160 dpi is a tablet (600 dp)');
   // The page's keys exactly when the system has none.
   eq(screenLayout(540, 960, 1, { systemBar: bar('phone-light', 1) }).pageKeys, false, 'phone-light turned: the system\'s side bar, no page keys');
   eq(screenLayout(960, 600, 0, { systemBar: bar('light', 0) }).pageKeys, true, 'light: page keys');
-  // The empty strip: 48 dp at the bottom of the landscape screen (54 of 600 pixels on light).
-  eq([navStrip(...P.light, 0), navStrip(...P.light, 1), navStrip(...P['phone-light'], 0)], [0.09, 0, 0], 'the strip');
-  eq(navStrip(...P.default, 0), 0.09, 'default: 72 of 800 pixels');
+  eq(screenLayout(960, 600, 3, { systemBar: bar('light', 3) }).pageKeys, true, 'light turned for Flowit: still the page keys (the system\'s bar is empty)');
+  // An image that draws its keys in landscape (Launcher3 patched): the page never shows its own on a phone.
+  eq([0, 1].map((r) => systemNavBar(...P.light, r, { landscapeKeys: true })), [true, true], 'light, patched image');
+  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, 'the current image draws no keys in landscape');
+  eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
 });
 
 test('screen rotation: the watcher\'s lines', () => {

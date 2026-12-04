@@ -65,12 +65,12 @@
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
-import { navStrip, normRotation, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
+import { normRotation, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -98,14 +98,14 @@ let pointerKind = 'tablet';
  */
 const ROTATE = new URLSearchParams(location.search).get('rotate') === '1';
 let rotation = 0;
-/**
- * `?navbar=overlay` (ADR 0081, prototype): on a screen where the system's
- * navigation bar is there but empty (systemNavBar), the page's Back, Home
- * and Recents are drawn over that strip of the screen instead of under it.
- */
-const NAVBAR_OVERLAY = new URLSearchParams(location.search).get('navbar') === 'overlay';
 /** The dpi the system uses (the profile's), for systemNavBar; null: not Android. */
 let screenDensity = null;
+/**
+ * The image draws its own navigation keys on a landscape phone screen too
+ * (ADR 0081: Launcher3 patched; `landscapeNavKeys` of the image in
+ * ANDROID_VERSIONS). Images so far do not: the page keeps its keys there.
+ */
+let imageNavKeys = false;
 /** The shown size last posted to an embedding page (`vetro:screen`). */
 let shownSaid = '';
 /** State visible to tests: how the machine started, saved snapshots, disks. */
@@ -253,16 +253,14 @@ function uncover() {
  */
 function screenDrawn(width, height) {
   const root = document.documentElement;
-  // ADR 0081: with rotation or the overlay keys, the page's keys follow
-  // whether the system draws its own (systemNavBar); otherwise the rule of
-  // ADR 0052 (the shown screen landscape).
-  const rule = (ROTATE || NAVBAR_OVERLAY) && screenDensity;
-  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation) : null });
-  root.classList.toggle('keys-rule', !!rule);
+  // ADR 0081: with rotation, or an image that draws its keys in landscape
+  // too, the page shows its keys exactly when the system shows none
+  // (systemNavBar, the same rule for every profile and rotation); otherwise
+  // the rule of ADR 0052 (the shown screen landscape).
+  const rule = (ROTATE || imageNavKeys) && !!screenDensity;
+  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys }) : null });
+  root.classList.toggle('keys-rule', rule);
   root.dataset.keys = shown.pageKeys ? 'page' : 'system';
-  const strip = NAVBAR_OVERLAY && shown.pageKeys && screenDensity ? navStrip(width, height, screenDensity, rotation) : 0;
-  root.classList.toggle('nav-over', strip > 0);
-  if (strip) root.style.setProperty('--nav-strip', `${(strip * 100).toFixed(3)}%`);
   root.style.setProperty('--screen-ratio', String(shown.ratio));
   root.dataset.screen = shown.orientation;
   if (shown.turn) root.dataset.turn = shown.turn;
@@ -1291,8 +1289,7 @@ async function start() {
       androidState.profile = { id: p.id, params: config.android.params, setup: config.android.setup, width: config.width, height: config.height, ramMiB: config.ramMiB };
       screenDensity = p.screen.density;
     }
-    // The overlay keys sit in the screen's box (ADR 0081).
-    if (NAVBAR_OVERLAY) $('screen-wrap').append($('nav'));
+    imageNavKeys = landscapeNavKeys(config.android.manifest);
   }
   pointerKind = config.pointer;
   renderer = (el.webgpu.checked && (await WebGpuRenderer.create(screen).catch(() => null))) || new Canvas2DRenderer(screen);
