@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, LayoutSource, MemoryCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_CORES, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, ANDROID_CORES, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -349,6 +349,14 @@ test('persistence: MemFile, snapshot cache, keys', async () => {
   const b = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 2 });
   const c = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 3 });
   eq(a === b && a !== c && a.length === 32, true, 'key stable with respect to order, different for one value');
+});
+
+test('the 4-core phone with auto: one core online for now (the install freeze with several, 2026-12-04)', () => {
+  eq([phoneOnlineCores({ chosen: 4, auto: true }), phoneOnlineCores({ chosen: 2, auto: true })], [1, 1], 'auto: one core');
+  eq([phoneOnlineCores({ chosen: 2 }), phoneOnlineCores({ chosen: 4 }), phoneOnlineCores({ chosen: 8 })], [2, 4, 4], '?cpus=2 and ?cpus=4 as asked');
+  eq(phoneOnlineCores({ chosen: 4, turns: true }), 1, 'cputurns=1: one');
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(main.includes("phoneOnlineCores({ chosen, auto: el.cpus.value === 'auto', turns: cpuTurns() })"), 'the page uses it for the phone');
 });
 
 test('one phone for every core count: cores online, phones saved before (ADR 0074)', async () => {

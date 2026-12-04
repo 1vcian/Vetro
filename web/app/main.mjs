@@ -69,7 +69,7 @@ import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_CORES, ANDROID_MACHINE, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -1134,7 +1134,8 @@ async function start() {
   // gets that step, whatever its saved state (all on, or parked).
   const cpus = android && q.get('hotplug') !== '0' ? ANDROID_CORES : chosen;
   const hotplug = android && cpus === ANDROID_CORES;
-  const online = hotplug ? (cpuTurns() ? 1 : Math.min(ANDROID_CORES, chosen)) : chosen;
+  // `auto` holds the phone at one core for now (phoneOnlineCores).
+  const online = hotplug ? phoneOnlineCores({ chosen, auto: el.cpus.value === 'auto', turns: cpuTurns() }) : chosen;
   const config = {
     // ADR 0042: the threads build (shared memory) for parallel cores or when
     // asked for (`?threads=1`); it needs cross-origin isolation.
