@@ -105,8 +105,8 @@ function ask(msg) {
   the frame explains what is missing; the [live demo](https://1vcian.me/Vetro/live/)
   also warns phones and small computers before the download.
 - Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs
-  as many cores as the full page would on that computer (for now one,
-  while an install freeze with several cores is fixed:
+  as many cores as the full page would on that computer (`auto`: 4 with 8
+  threads or more, 2 with 4 to 7:
   [Speed and cores](speed-and-cores.md#one-core-or-more)), whatever your
   page sends: the frame makes itself
   cross-origin isolated with Document-Isolation-Policy. On its first visit

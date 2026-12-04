@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+// The embedded Android phone isolated by Document-Isolation-Policy (ADR 0076),
+// on the build VM through its queue (tools/remote/README.md): the app served
+// WITHOUT isolation headers (as GitHub Pages) on localhost, in a frame of a
+// host page on 127.0.0.1 (another site) that sends none either, the phone
+// read from the VM's mirror of the bucket (or the bucket with --bucket).
+//
+//   --check (the default): three cases, each in a fresh Chrome profile:
+//     demo     `embed=1&demo=1`: the frame isolates itself after one reload,
+//              the cores `auto` gives come online (4 on 8 threads), the
+//              launcher in front, Flowit (on the demo phone already) opened
+//              at the host's request (`vetro:open-app`), and the
+//              guest clock still moving 60 s later (the install freeze of
+//              2026-12-04 needed several cores and an install);
+//     app      `embed=1&app=minesweeper`: the same with Minesweeper in front
+//              and Flowit (not on that phone) INSTALLED and opened at the
+//              host's request;
+//     dip=0    `embed=1&demo=1&dip=0`: not isolated, no reload, one core.
+//   --path one|auto: tools/aosp/live-path.mjs --embed on this server (the
+//     user's path; `one` is `dip=0`), --minutes 8, results in --out.
+//
+// In a vm-run.sh job: ports from $VETRO_RUN_PORT (the app; the host page on
+// the next one), Chrome profiles in $VETRO_RUN_TMP, the mirror from
+// $VETRO_MIRROR_QUERY. Needs both wasm builds.
+//
+//   tools/remote/vm-run.sh --weight 2 functional dip 60 -- sh -c \
+//     'cargo build --release --target wasm32-unknown-unknown -p vetro-wasm && tools/wasm-threads.sh && node tests/web/android-dip-embed.mjs'
+
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { check, Fail, run } from './lib.mjs';
+import { closeChrome, findChrome, launch, openFramed, serveHost } from './chrome.mjs';
+
+const arg = (name, def) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : def;
+};
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const OUT = arg('out', 'out/dip-embed');
+mkdirSync(OUT, { recursive: true });
+
+async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolatedExpected }) {
+  const t0 = Date.now();
+  const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
+  const { host, frame, targetId, done } = await openFramed(cdp, hostUrl, frameUrl);
+  const ev = (e) => frame.eval(e);
+  const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`))?.stdout ?? '';
+  const r = { label, url: frameUrl };
+  try {
+    const boot = await frame.waitFor('restored', async () => {
+      const st = await ev('window.vetroState ?? null').catch(() => null);
+      if (st?.stopped) throw new Fail(`machine stopped: ${JSON.stringify(st.stopped)}`);
+      return st?.boot ?? null;
+    }, 15 * 60_000);
+    r.readyS = Number(secs());
+    r.boot = { mode: boot.mode, prebuilt: boot.prebuilt };
+    Object.assign(r, await ev(`({ coi: crossOriginIsolated, nav: performance.getEntriesByType('navigation')[0]?.type, threads: navigator.hardwareConcurrency })`));
+    await frame.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state').catch(() => null)) === 'ready', 15 * 60_000);
+    r.adbS = Number(secs());
+    const co = await frame.waitFor('cores brought online or kept parked', async () => (await ev('window.vetroState.stats?.coresOnline ?? null').catch(() => null)), 5 * 60_000);
+    r.coresOnline = co;
+    r.guestOnline = (await sh('cat /sys/devices/system/cpu/online')).trim();
+    r.parallelCores = await ev('window.vetroState.stats?.parallelCores ?? null');
+    r.readyMessages = await host.eval('window.vetroReady');
+    const focus = async () => (await sh('dumpsys window | grep mCurrentFocus')).trim();
+    if (front) {
+      r.front = await frame.waitFor(`${front} in front`, async () => { const f = await focus(); return f.includes(front) ? f : null; }, 4 * 60_000)
+        .catch(async (e) => `not in front: ${await focus()} (${e.message.split('\n')[0]})`);
+    }
+    if (install) {
+      const apps = await frame.waitFor('the catalog', async () => (await ev('window.vetroCatalog?.state().apps ?? null').catch(() => null))?.length ? await ev('window.vetroCatalog.state().apps') : null, 120_000);
+      const want = apps.find((a) => a.id === install);
+      check(want, `catalog: no app ${install}`);
+      const had = (await sh(`pm path ${want.package}`)).includes('package:');
+      const ti = Date.now();
+      await host.eval(`document.getElementById('f').contentWindow.postMessage({ type: 'vetro:open-app', app: ${JSON.stringify(install)} }, '*')`);
+      r.install = { app: install, package: want.package, hadIt: had };
+      r.install.front = await frame.waitFor(`${install} opened at the host's request`, async () => { const f = await focus(); return f.includes(want.package) ? f : null; }, 10 * 60_000)
+        .catch(async (e) => `not in front: ${await focus()} (${e.message.split('\n')[0]})`);
+      r.install.s = (Date.now() - ti) / 1000;
+      r.install.installed = (await sh(`pm path ${want.package}`)).includes('package:');
+    }
+    // The guest clock 60 s later (and the machine still answering adb).
+    const c0 = Number((await sh('date +%s')).trim());
+    const w0 = Date.now();
+    await sleep(60_000);
+    const c1 = Number((await sh('date +%s')).trim());
+    r.clock = { guestS: c1 - c0, wallS: (Date.now() - w0) / 1000 };
+    r.ok = true;
+  } catch (e) {
+    r.error = e.message.split('\n').slice(0, 3).join(' | ');
+  } finally {
+    await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+    done();
+  }
+  const wantOnline = isolatedExpected ? r.coresOnline?.wanted : 1;
+  r.verdict = r.error ? 'FAIL' : [
+    r.coi === isolatedExpected,
+    r.nav === (isolatedExpected ? 'reload' : 'navigate'),
+    r.readyMessages === 1,
+    isolatedExpected ? wantOnline > 1 && r.guestOnline === `0-${wantOnline - 1}` : r.guestOnline === '0',
+    !front || !String(r.front).startsWith('not'),
+    !install || (r.install.installed && !String(r.install.front).startsWith('not')),
+    r.clock.guestS >= 50,
+  ].every(Boolean) ? 'ok' : 'FAIL';
+  return r;
+}
+
+run(async () => {
+  const chrome = findChrome();
+  if (!chrome) throw new Fail('Chrome not found (VETRO_CHROME)');
+  const port = Number(process.env.VETRO_RUN_PORT ?? 0);
+  const bucket = process.argv.includes('--bucket');
+  const query = bucket ? '' : `&${process.env.VETRO_MIRROR_QUERY ?? ''}`;
+  check(bucket || process.env.VETRO_MIRROR_QUERY, 'no VETRO_MIRROR_QUERY (not in a vm-run.sh job?): --bucket for the bucket');
+  check(!bucket || port === 8080, '--bucket needs port 8080 (the bucket\'s CORS)');
+  const app = await serve({ mounts: appMounts(), isolation: false, port });
+  const appPort = new URL(app.url).port;
+  const host = await serveHost({ port: port ? port + 1 : 0 });
+  const base = `http://localhost:${appPort}/app/?embed=1${query}`;
+  console.log(`app (no isolation headers): ${base}; host page: ${host.url}; phone from ${bucket ? 'the bucket' : 'the mirror'}`);
+  const tmp = process.env.VETRO_RUN_TMP ?? mkdtempSync(join(tmpdir(), 'dip-embed-'));
+  try {
+    const path = arg('path', null);
+    if (path) {
+      const url = path === 'one' ? `${base}&dip=0` : base;
+      const r = spawnSync('node', ['tools/aosp/live-path.mjs', '--embed', '--webgl', '--url', url, '--host-port', String(new URL(host.url).port),
+        '--profile', join(tmp, `chrome-${path}-${Date.now()}`), '--out', OUT, '--minutes', arg('minutes', '8')], { stdio: 'inherit' });
+      if (r.status !== 0) throw new Fail(`live-path exited ${r.status}`);
+      return;
+    }
+    const cases = [
+      { label: 'demo', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true },
+      { label: 'app', extra: '&app=minesweeper', front: 'minesweeper', install: 'flowit', isolatedExpected: true },
+      { label: 'dip=0', extra: '&demo=1&dip=0', front: 'launcher', install: null, isolatedExpected: false },
+    ].filter((c) => !arg('only', null) || arg('only') === c.label);
+    const results = [];
+    for (const c of cases) {
+      const profile = join(tmp, `chrome-${c.label.replace(/\W/g, '')}`);
+      const { proc, cdp } = await launch(chrome, profile, { webgl: true });
+      try {
+        const { product } = await cdp.send('Browser.getVersion');
+        const r = await phoneCase(cdp, host.url, `${base}${c.extra}`, c);
+        r.chrome = product;
+        results.push(r);
+        console.log(JSON.stringify(r));
+      } finally {
+        await closeChrome(proc, cdp, profile);
+      }
+      writeFileSync(join(OUT, 'check.json'), JSON.stringify(results, null, 1));
+    }
+    console.log('\n| case | isolated | navigation | vetro:ready | cores online (guest) | in front | opened or installed at the host\'s request | guest clock over 60 s | verdict |');
+    console.log('|---|---|---|---|---|---|---|---|---|');
+    for (const r of results) {
+      console.log(`| ${r.label} | ${r.coi} | ${r.nav} | ${r.readyMessages} | ${r.guestOnline ?? '?'} (wanted ${r.coresOnline?.wanted ?? '?'}) | ${String(r.front ?? '').replace(/\|/g, '/').slice(0, 80)} | ${r.install ? `${r.install.app}: ${r.install.installed ? `${r.install.hadIt ? 'opened' : 'installed and opened'}, in front after ${r.install.s.toFixed(1)} s` : 'no'}` : '—'} | ${r.clock ? `${r.clock.guestS} s` : '?'} | ${r.verdict}${r.error ? ` (${r.error})` : ''} |`);
+    }
+    check(results.every((r) => r.verdict === 'ok'), 'a case failed (table above)');
+  } finally {
+    await app.close();
+    await host.close();
+  }
+});

@@ -167,10 +167,10 @@ Android with the default on ADR 0074's parked 4-core `phone-light` phone: not me
    reload stays the real answer: `auto` gives cores only to an isolated
    page (main.mjs), and the page brings that many of the parked cores
    online (ADR 0074), `app=` and `demo=1` included. The embed takes the
-   main page's path through `phoneOnlineCores` (web/node/android.mjs), so
-   the one-core hold for `auto` (2026-12-04, the install freeze with
-   several cores online) holds embeds too: they get more cores when that
-   hold is lifted, with no change here.
+   main page's path through `phoneOnlineCores` (web/node/android.mjs):
+   whatever rule holds there holds for embeds (the one-core hold for
+   `auto` of 2026-12-04 applied to them too, and was lifted with the
+   install-freeze fix, 4d0a1a5).
 3. **Nothing starts before the reload.** `isolation.js` exposes
    `vetroIsolation`, a promise that start.mjs awaits before it loads the
    app: at once where no worker is needed or the page is isolated; never

@@ -73,7 +73,7 @@ depends on your computer and on the page:
 
 | Address | Cores that run |
 |---|---|
-| (nothing), or `?cpus=auto` | For now 1: with several cores online an app install can freeze the phone, which is being fixed (afterwards: 4 with 8 threads or more on this computer, 2 with 4 to 7, otherwise 1) |
+| (nothing), or `?cpus=auto` | 4 with 8 threads or more on this computer, 2 with 4 to 7, otherwise 1 |
 | `?cpus=1`, `?cpus=2`, `?cpus=4` | that many |
 
 More than one core runs only where the page is cross-origin isolated

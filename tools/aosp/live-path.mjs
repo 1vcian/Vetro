@@ -81,7 +81,8 @@ const chrome = findChrome();
 if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
 const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
 // `page`: where the app runs (eval); `input`: where mouse events go.
-const embedHost = EMBED ? await serveHost() : null;
+// --host-port N: the host page's port (a vm-run.sh job's own ports).
+const embedHost = EMBED ? await serveHost({ port: Number(arg('host-port', 0)) }) : null;
 const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
 const page = opened.frame ?? opened.page;
 const input = opened.host ?? page;

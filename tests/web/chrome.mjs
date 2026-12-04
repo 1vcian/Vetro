@@ -223,9 +223,9 @@ class FramePage extends Page {
  * 0076): served on 127.0.0.1 with no isolation headers, an iframe that fills
  * the window with `?frame=<url>` in it (use another site for the frame, e.g.
  * localhost). It counts the embed API's `vetro:ready` messages
- * (`window.vetroReady`). Returns `{ url, close() }`.
+ * (`window.vetroReady`). `port`: 0 for a free one. Returns `{ url, close() }`.
  */
-export async function serveHost() {
+export async function serveHost({ port = 0 } = {}) {
   const { createServer } = await import('node:http');
   const html = `<!doctype html><meta charset="utf-8"><title>host</title>
 <style>html, body { margin: 0; height: 100%; overflow: hidden } iframe { border: 0; width: 100%; height: 100%; display: block }</style>
@@ -236,7 +236,7 @@ addEventListener('message', (e) => { if (e.data && e.data.type === 'vetro:ready'
 document.getElementById('f').src = new URLSearchParams(location.search).get('frame');
 </script>`;
   const srv = createServer((req, res) => res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html));
-  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  await new Promise((ok) => srv.listen(port, '127.0.0.1', ok));
   return { url: `http://127.0.0.1:${srv.address().port}/`, close: () => new Promise((ok) => srv.close(ok)) };
 }
 
