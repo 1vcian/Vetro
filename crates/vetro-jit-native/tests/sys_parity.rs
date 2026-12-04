@@ -304,6 +304,9 @@ std::thread_local! {
     static SHARED: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
     /// The step limit of the next runs (longer programs than the random ones).
     static LIMIT: core::cell::Cell<u64> = const { core::cell::Cell::new(STEP_LIMIT) };
+    /// `SysJitConfig::profile` for the next runs (measurements: the class
+    /// profile and the base blocks' execution counters).
+    static PROFILE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 impl CpuEnv for NoEnv {
@@ -564,7 +567,7 @@ fn run_jit_shared<E: Engine>(
     vetro_jit::Engine::reserve(&mut engine, RAM_IN_ENGINE + RAM_LEN);
     let (hot_threshold, batch, names) =
         CFG.get().unwrap_or((rng.below(3) as u32, 1 + rng.below(4) as usize, rng.below(2) == 1));
-    let cfg = SysJitConfig { hot_threshold, batch, names, ..Default::default() };
+    let cfg = SysJitConfig { hot_threshold, batch, names, profile: PROFILE.get(), ..Default::default() };
     let mut jit = SysJit::new(engine, cfg);
     jit.set_stops(stops);
     // Odd seeds: WFE and YIELD stay with the interpreter (several cores).
@@ -2335,4 +2338,48 @@ fn eviction_keeps_the_execution() {
     );
     // Evicting frees the budget: resets become the exception.
     assert!(resets * 10 < evictions, "{evictions} evictions but {resets} resets");
+}
+
+/// The measurement mode (`SysJitConfig::profile`: base block counters in the
+/// regions, `vetro_jit::counts`) changes nothing: the same random programs
+/// give the interpreter's exceptions, registers and RAM. Its counts add up to
+/// the regions' steps, more only by the base blocks a fault, a store to code
+/// or a YIELD left early (these random programs fault often: about 20% more
+/// here; Android's regions fault rarely), and say how the code runs. Without the counters in the
+/// regions (`Tx::bb`) nothing is counted and the test fails.
+#[test]
+fn counting_mode_changes_nothing_and_counts_the_regions() {
+    let cases = env_u64("VETRO_JIT_SYS_PARITY_CASES", 400).min(150);
+    let (mut counted, mut executed) = (0u64, 0u64);
+    let mut report = String::new();
+    PROFILE.set(true);
+    for seed in 0..cases {
+        let (cpu, ram) = setup(seed);
+        DIV.set(1);
+        let want = run_interp(cpu.clone(), ram.clone());
+        let (got, s, _, mut jit) = run_jit_shared(NativeEngine::new(), cpu, &ram, seed, &[], false, None);
+        assert!(got == want, "seed {seed}: the counting mode changed the execution");
+        let r = jit.path_report(20, 5).expect("a report with the profile on");
+        let head = r.lines().next().unwrap_or_default();
+        let n = |after: &str| -> u64 {
+            let i = head.find(after).unwrap_or_else(|| panic!("{head}"));
+            head[..i].split_whitespace().last().unwrap().trim_start_matches('(').parse().unwrap()
+        };
+        let (c, e) = (n(" instructions counted"), n(" executed by them"));
+        assert_eq!(e, s.jit_steps, "{head}");
+        assert!(c >= e, "seed {seed}: counted {c} < executed {e}: {head}");
+        // A base block left early (a fault, a store to code, a YIELD after
+        // MSR DAIF) was counted whole: less than a block's steps each.
+        let early = s.faults + s.stops + s.yields;
+        assert!(c - e < 64 * early.max(1), "seed {seed}: counted {c}, executed {e}, early exits {early}");
+        counted += c;
+        executed += e;
+        if seed == cases - 1 {
+            report = r;
+        }
+    }
+    PROFILE.set(false);
+    eprintln!("counted {counted}, executed by the regions {executed}\n{report}");
+    assert!(executed > cases * STEP_LIMIT / 10, "too few steps in the regions");
+    assert!(report.contains("path ") && report.contains("class ") && report.contains("\nbb "), "{report}");
 }

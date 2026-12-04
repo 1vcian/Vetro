@@ -38,6 +38,7 @@ const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : def;
 };
+// --scroll: after Settings opens, three timed flings of its list (up, up, down).
 // --jit-profile: the app with ?jitprofile=1 (a build that has it): per action,
 // the instruction classes the interpreter and env.simd ran, and the FP state
 // that made them miss the JIT's fast paths (ADR 0045).
@@ -139,6 +140,11 @@ async function jitProf() {
   let sec = 'interp';
   for (const line of p.text.split('\n')) {
     if (line.startsWith('env.simd:')) sec = 'simd';
+    // The regions' instructions by path and class (vetro_jit::counts).
+    const j = line.match(/^(path|class)\s+(\d+)\s+[\d.]+%\s+(.*)$/);
+    if (j) out[`jit-${j[1]} | ${j[3]}`] = Number(j[2]);
+    const jt = line.match(/^translated by path: (\d+) instructions counted/);
+    if (jt) out['jit-path | total'] = Number(jt[1]);
     else if (line.startsWith('FP by state')) sec = sec.startsWith('simd') ? 'simd-fp' : 'interp-fp';
     const m = line.match(/^\s*(\d+)\s+[\d.]+%\s+(.*)$/);
     if (m) out[`${sec} | ${m[2]}`] = Number(m[1]);
@@ -504,6 +510,12 @@ try {
   }
   // Home: the page's Home key where the page has one (the tablet taskbar does
   // not recognise the swipe up from the bottom edge), else that swipe.
+  // --scroll: two flings up the Settings list, then one back down.
+  if (process.argv.includes('--scroll')) {
+    for (const [i, [y0, y1]] of [[0.8, 0.3], [0.8, 0.3], [0.3, 0.8]].entries()) {
+      await timed(`scroll Settings ${i + 1}`, () => swipe(W * 0.5, H * y0, W * 0.5, H * y1, 250), { minChange: 0.05, stillMs: 1000, limitMs: 60_000 });
+    }
+  }
   const hasHomeKey = await ev("!!document.getElementById('nav-home')");
   const goHome = () => (hasHomeKey ? ev("document.getElementById('nav-home').click()") : swipe(W * 0.5, H - 2, W * 0.5, H * 0.5, 200));
   const HOME = hasHomeKey ? 'home (key)' : 'home (swipe up)';
