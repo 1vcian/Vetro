@@ -540,12 +540,12 @@ test('persistence: MemFile, snapshot cache, keys', async () => {
   eq(a === b && a !== c && a.length === 32, true, 'key stable with respect to order, different for one value');
 });
 
-test('the 4-core phone with auto: one core online for now (the install freeze with several, 2026-12-04)', () => {
-  eq([phoneOnlineCores({ chosen: 4, auto: true }), phoneOnlineCores({ chosen: 2, auto: true })], [1, 1], 'auto: one core');
+test('the 4-core phone with auto: the cores autoCpus() chose (the one-core hold of 2026-12-04 is over)', () => {
+  eq([phoneOnlineCores({ chosen: 4 }), phoneOnlineCores({ chosen: 2 }), phoneOnlineCores({ chosen: 1 })], [4, 2, 1], 'auto: the count autoCpus() chose, as for an explicit one');
   eq([phoneOnlineCores({ chosen: 2 }), phoneOnlineCores({ chosen: 4 }), phoneOnlineCores({ chosen: 8 })], [2, 4, 4], '?cpus=2 and ?cpus=4 as asked');
   eq(phoneOnlineCores({ chosen: 4, turns: true }), 1, 'cputurns=1: one');
   const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
-  check(main.includes("phoneOnlineCores({ chosen, auto: el.cpus.value === 'auto', turns: cpuTurns() })"), 'the page uses it for the phone');
+  check(main.includes("phoneOnlineCores({ chosen, turns: cpuTurns() })"), 'the page uses it for the phone');
 });
 
 test('the status line says what the cores do at every moment: ?cpus=2 on the 4-core phone (web/node/android.mjs, worker.mjs, ADR 0074)', () => {
