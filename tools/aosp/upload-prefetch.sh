@@ -5,6 +5,10 @@
 # The snapshot's info file must already be there (same key). The list can be
 # replaced when a better one is made (it only orders downloads the app would
 # make anyway): no-cache, replaced without VETRO_REPLACE.
+# The info file must then say so: stamp it (tools/aosp/stamp-prefetch.mjs
+# true DIR/<key>.json) and upload it again (VETRO_REPLACE=1
+# tools/aosp/upload-snapshot.sh, same snapshot); until then the page, told
+# `"prefetch": false`, does not ask for the list.
 # Usage: VETRO_AOSP_VERSION=<version> tools/aosp/upload-prefetch.sh DIR/<key>.blocks.json
 # Credentials in ~/.config/vetro/r2.env, never printed.
 set -eu
@@ -25,3 +29,4 @@ s3 s3api head-object --bucket "$R2_BUCKET" --key "$prefix/$key.json" > /dev/null
 sha="$(shasum -a 256 "$list" | cut -d' ' -f1)"
 s3 s3 cp --only-show-errors --metadata "sha256=$sha" --content-type application/json --cache-control no-cache "$list" "s3://$R2_BUCKET/$prefix/$key.blocks.json"
 echo "uploaded: $R2_PUBLIC_URL/$prefix/$key.blocks.json"
+echo "next: node tools/aosp/stamp-prefetch.mjs true <dir>/$key.json, then upload that info file again (VETRO_REPLACE=1 upload-snapshot.sh)"

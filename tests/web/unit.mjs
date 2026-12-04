@@ -54,7 +54,7 @@ import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, infoPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
+  DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
 import {
@@ -2729,6 +2729,21 @@ test('no requests that can only fail: no prebuilt lookup without WebGL2, a missi
   check(w.includes("post({ type: 'prebuilt', state: 'missing', reason: 'no ready-made phone without WebGL2 graphics' });"), 'the cold boot still says why');
   check(!w.includes('status(`cold boot: ${phone.missing}`)'), 'no jargon in the status line');
   check(/Ready-made phones need the browser's WebGL2 graphics/.test(coldBootReason({ reason: 'no ready-made phone without WebGL2 graphics', gpu: null })), 'said in plain words');
+});
+
+test('the makers and stamp-prefetch.mjs write the info file\'s prefetch field (web/node/prebuilt.mjs, tools/aosp, ADR 0044)', () => {
+  const info = { format: PREBUILT_FORMAT, version: 1, key: 'k'.repeat(32), size: 4, sha256: 's', chunk: PREBUILT_CHUNK, chunks: ['x'], meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] }, measures: {} };
+  const stamped = withPrefetch(info, false);
+  eq(Object.keys(stamped), [...Object.keys(info), 'prefetch'], 'every field kept, in its order, the field last');
+  eq([infoPrefetch(stamped), infoPrefetch(withPrefetch(stamped, true))], [false, true], 'read back; stamped again in place');
+  eq(Object.keys(withPrefetch(withPrefetch(info, true), false)).filter((k) => k === 'prefetch').length, 1, 'once');
+  let threw = 0;
+  try { withPrefetch(info, 'no'); } catch { threw++; }
+  try { withPrefetch({ format: 'x' }, false); } catch { threw++; }
+  eq(threw, 2, 'a non-boolean and a non-info file refused');
+  eq(sharedPrebuiltInfos(stamped, 'demo').map((c) => c.info.prefetch), [false, false], 'shared copies inherit it');
+  for (const f of ['tools/aosp/prebuilt-chrome.mjs', 'tools/aosp/prebuilt-snapshot.mjs']) check(/prefetch: false \}/.test(readFileSync(join(root, f), 'utf8')), `${f} writes prefetch: false`);
+  check(readFileSync(join(root, 'tools/aosp/upload-prefetch.sh'), 'utf8').includes('stamp-prefetch.mjs true'), 'upload-prefetch.sh says to stamp true and upload the info file again');
 });
 
 test('the info file says whether a prefetch list is published: no request for one that is not there (web/node/prebuilt.mjs, worker.mjs)', async () => {

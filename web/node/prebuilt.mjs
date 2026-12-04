@@ -404,6 +404,20 @@ export function prefetchDue(noPrefetch, now = Date.now()) {
 export const infoPrefetch = (info) => (typeof info?.prefetch === 'boolean' ? info.prefetch : null);
 
 /**
+ * Info file `info` saying whether a prefetch list is published with its
+ * snapshot (`prefetch`, read by `infoPrefetch`): every other field as it
+ * was, in its order (the snapshot and its hashes are untouched). The makers
+ * write `false`; tools/aosp/stamp-prefetch.mjs stamps an existing file
+ * (`true` once tools/aosp/upload-prefetch.sh publishes a list). Shared
+ * copies (`sharedPrebuiltInfos`) inherit it.
+ */
+export function withPrefetch(info, has) {
+  if (typeof has !== 'boolean') throw new Error(`prefetch must be true or false, not ${has}`);
+  if (!info || info.format !== PREBUILT_FORMAT || info.version !== 1) throw new Error('not a prebuilt snapshot info file');
+  return { ...info, prefetch: has };
+}
+
+/**
  * The record of a missing prefetch list (`SnapshotStore.saveNoPrefetch`) to
  * keep for a phone downloaded with info file `info`, at time `now`: an ISO
  * time when the info file says there is no list (the first restore does not
