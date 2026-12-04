@@ -9,7 +9,12 @@
 // bodies as "0 B"); the GPL sources are there and the kernel tarball put back
 // together from its pieces has the declared sha256; the prebuilt Android
 // snapshot the site announces, if any, is the one for its vetro-wasm; the
-// user guide (docs/user as HTML in docs/) is there and linked.
+// user guide (docs/user as HTML in docs/) is there and linked; the Downloads
+// page (ADR 0073) renders every file of its data.json (Vetro Connect, the
+// phone image, the ready-made phones, the sources) with links to the release
+// the data names, and is linked from the landing page and the guide (the
+// remote files themselves are not fetched: before a release is published
+// its links answer 404).
 //
 //   node tests/web/pages.mjs [target/pages]
 //
@@ -29,6 +34,54 @@ import { check, Fail, root, run } from './lib.mjs';
 import { prebuiltKey } from '../../tools/aosp/prebuilt-key.mjs';
 import { DEFAULT_GPU } from '../../web/node/android.mjs';
 import { findPrebuilt } from '../../web/node/prebuilt.mjs';
+
+/**
+ * The Downloads page (ADR 0073), at phone width: rendered from its own
+ * data.json, every file of it on the page with the release's link and the
+ * whole sha256 behind the copy button, nothing loaded from elsewhere.
+ */
+async function checkDownloads(page, cdp, base, site) {
+  const data = JSON.parse(readFileSync(join(site, 'downloads/data.json'), 'utf8'));
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 375, height: 800, deviceScaleFactor: 1, mobile: false }, page.s);
+  await page.eval(`location.href = ${JSON.stringify(`${base}/Vetro/downloads/`)}`);
+  const got = await page.waitFor('the Downloads page', () => page.eval(`(() => {
+    if (!window.vetroDownloads || !document.getElementById('phone-list')) return null;
+    const hrefs = (sel) => [...document.querySelectorAll(sel)].map((a) => [a.dataset.asset ?? a.dataset.start ?? a.dataset.mirror ?? '', a.href]);
+    return {
+      error: window.vetroDownloads.error ?? null,
+      connect: [...document.querySelectorAll('#connect-files .card')].map((c) => [c.dataset.os, c.dataset.arch, c.querySelector('a[data-asset]')?.href, c.querySelector('[data-sha256]')?.dataset.sha256]),
+      image: [...document.querySelectorAll('#image-files tbody tr')].map((r) => [r.dataset.file, r.querySelector('a[data-asset]')?.href, r.querySelector('a[data-mirror]')?.href ?? null]),
+      phones: [...document.querySelectorAll('#phone-list .card')].map((c) => ({ name: c.dataset.phone, links: [...c.querySelectorAll('a[data-asset]')].map((a) => a.href), start: c.querySelector('a[data-start]')?.href })),
+      sources: [...document.querySelectorAll('#source-list [data-sources]')].map((c) => [c.dataset.sources, c.querySelector('a')?.href]),
+      fetch: document.getElementById('howto-fetch').textContent,
+      foreign: [...document.querySelectorAll('script[src], link[href], img[src], iframe[src]')].map((e) => e.src || e.href).filter((u) => !u.startsWith(location.origin)),
+      wide: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    }; })()`), 30_000);
+  await cdp.send('Emulation.clearDeviceMetricsOverride', {}, page.s);
+  check(!got.error, `the Downloads page could not read its data: ${got.error}`);
+  const c = data.connect;
+  check(c && c.files.length >= 6, 'data.json: Vetro Connect missing');
+  check(JSON.stringify(got.connect) === JSON.stringify(c.files.map((f) => [f.os, f.arch, f.url, f.sha256])), `Vetro Connect on the page: ${JSON.stringify(got.connect)}`);
+  for (const f of c.files) check(f.url === `https://github.com/1vcian/Vetro/releases/download/${c.tag}/${f.name}`, `Connect ${f.name}: link ${f.url}`);
+  if (data.image) {
+    const m = data.image;
+    const rel = `https://github.com/1vcian/Vetro/releases/download/${m.tag}/`;
+    check(JSON.stringify(got.image) === JSON.stringify(m.files.map((f) => [f.name, rel + f.name, f.mirror])), `the image's files on the page: ${JSON.stringify(got.image)}`);
+    check(got.phones.length === m.phones.length && m.phones.length > 0, `${got.phones.length} phones on the page, ${m.phones.length} in the data`);
+    for (const [i, p] of m.phones.entries()) {
+      const want = [p.snap, p.info, p.jit].filter(Boolean).map((f) => rel + f.name);
+      check(got.phones[i].name === p.name && JSON.stringify(got.phones[i].links) === JSON.stringify(want), `phone ${p.name} on the page: ${JSON.stringify(got.phones[i])}`);
+      // Start it: the app of this site with the phone's own parameters.
+      check(got.phones[i].start === `${base}/Vetro/app/${new URL(p.url).search}`, `phone ${p.name}: Start it is ${got.phones[i].start}`);
+    }
+    check(got.sources.some(([n, href]) => n === m.sources.name && href === rel + m.sources.name), `the image's sources on the page: ${JSON.stringify(got.sources)}`);
+    check(got.fetch.includes(`--tag ${m.tag}`), `the hosting how-to: ${got.fetch}`);
+  }
+  check(got.sources.some(([n, href]) => n === 'linux-demo' && href === `${base}/Vetro/sources/`), 'the Linux demo\'s sources on the page');
+  check(got.foreign.length === 0, `the Downloads page loads from other sites: ${got.foreign}`);
+  check(!got.wide, 'the Downloads page scrolls sideways at phone width');
+  console.log(`Downloads page: Vetro Connect ${c.version} (${got.connect.length} files)${data.image ? `, phone image ${data.image.tag} (${got.image.length} files, ${got.phones.length} ready-made phones, sources)` : ''}, from its data.json`);
+}
 
 run(async () => {
   const site = process.argv[2] ?? join(root, 'target/pages');
@@ -67,6 +120,7 @@ run(async () => {
   check(index.includes('<title>Vetro user guide</title>') && index.includes('href="getting-started.html"'), 'docs/index.html: title or links');
   // Every page of the guide leads back to the site, to the phone, to the source and to the support section.
   for (const href of ['../', '../app/', '../#support', 'https://github.com/1vcian/Vetro']) check(index.includes(`href="${href}"`), `docs/index.html does not link ${href}`);
+  check(index.includes('href="downloads.html"'), 'docs/index.html does not link the Downloads page');
   console.log(`user guide: ${pagesMd.length} pages in docs/, linked from the landing page`);
 
   // The prebuilt Android snapshot (ADR 0031): if the site announces one, it
@@ -125,6 +179,8 @@ run(async () => {
     }
     check(links.foreign.length === 0, `the landing page loads from other sites: ${links.foreign}`);
     check(!links.wide, 'the landing page scrolls sideways');
+    check(links.hrefs.includes(`${srv.url}/Vetro/downloads/`) && links.hrefs.includes(`${srv.url}/Vetro/downloads/#connect`), 'the landing page does not link the Downloads page');
+    await checkDownloads(page, cdp, srv.url, site);
     // The button: the phone starts by itself, nothing to choose.
     await page.eval(`location.href = ${JSON.stringify(links.buttons[0][1])}`);
     const START = `(() => window.vetroState && { progress: window.vetroState.progress ?? '', kind: document.getElementById('progress-line').dataset.kind,

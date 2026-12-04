@@ -16,6 +16,9 @@
 #   app/, node/                web/app and web/node (the app imports ../node/)
 #   live/                      the live demo (web/site/live): the embedded phone
 #                              started on request, and the snippet (ADR 0052)
+#   downloads/                 the Downloads page (web/site/downloads, ADR 0073):
+#                              Vetro Connect, the phone image, its ready-made
+#                              phones and sources, rendered from its data.json
 #   docs/                      the user guide, docs/user/*.md as HTML
 #                              (tools/pages/markdown.mjs), with its images
 #   app/android-prebuilt.json  the prebuilt Android snapshot for this
@@ -142,6 +145,9 @@ cp "$root/web/site/index.html" "$root/web/site/phone-home.jpg" "$out/"
 mkdir -p "$out/img" && cp "$root/web/site/img/"*.png "$out/img/"
 # The live demo (ADR 0052): the embedded phone and its snippet.
 mkdir -p "$out/live" && cp "$root/web/site/live/index.html" "$out/live/"
+# The Downloads page (ADR 0073): rendered from data.json, which the release
+# tools write (tools/release/connect-data.mjs, image-release.mjs --site-data).
+mkdir -p "$out/downloads" && cp "$root/web/site/downloads/index.html" "$root/web/site/downloads/data.json" "$out/downloads/"
 {
   # The site's icon, as on the other pages (else the browser asks for /favicon.ico: a 404).
   echo '<!doctype html><meta charset="utf-8"><title>Vetro - sources</title><link rel="icon" type="image/png" sizes="32x32" href="../app/icons/icon-32.png"><h1>GPL sources</h1><pre>'

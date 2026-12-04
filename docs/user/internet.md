@@ -12,11 +12,14 @@ own connection.
 
 ## Get Vetro Connect
 
-Choose your operating system and CPU on the project's [releases page](https://github.com/1vcian/Vetro/releases).
+Choose your operating system and CPU on the site's
+[Downloads page](https://1vcian.me/Vetro/downloads/#connect) ([Downloads](downloads.md)),
+which lists the current build of each package with its SHA-256; every
+release is also on the project's [releases page](https://github.com/1vcian/Vetro/releases).
 The latest stable release, 0.1.0, is enough for internet in the browser.
-**Run Android on this computer** (below) and the Raspberry Pi need
-[0.1.1-rc.4](https://github.com/1vcian/Vetro/releases/tag/connect-v0.1.1-rc.4),
-a prerelease: GitHub lists it above 0.1.0, marked "Pre-release".
+**Run Android on this computer** (below) and the Raspberry Pi need the
+0.1.1 release candidates (the Downloads page offers the newest one), which
+GitHub lists above 0.1.0, marked "Pre-release".
 Windows packages are EXE files. On macOS, unzip the app. Linux packages
 for glibc systems (built on Ubuntu 22.04) are tar.gz archives containing
 the executable `vetro-connect`. Choose `arm64` for Apple silicon or other

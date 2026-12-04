@@ -1,0 +1,351 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vetro downloads</title>
+  <meta name="description" content="Download Vetro Connect, Vetro's phone image and its ready-made phones, and their sources, with checksums.">
+  <meta property="og:title" content="Vetro downloads">
+  <meta property="og:description" content="Vetro Connect, the phone image, the ready-made phones and their sources.">
+  <meta property="og:image" content="../app/icons/icon-512.png">
+  <meta name="theme-color" content="#0a0e14">
+  <link rel="icon" type="image/png" sizes="32x32" href="../app/icons/icon-32.png">
+  <link rel="apple-touch-icon" href="../app/icons/icon-180.png">
+  <!-- The Downloads page (ADR 0073). Everything on it comes from data.json
+       next to it, written by the release tools (tools/release/connect-data.mjs
+       for Vetro Connect, tools/release/image-release.mjs --site-data for the
+       phone image): the page never asks GitHub's API. Nothing is loaded from
+       another site; the download links point at GitHub's release files (and
+       the project's bucket as a mirror). tests/web/pages.mjs checks that it
+       renders from the data. -->
+  <style>
+    :root {
+      --bg: #0a0e14; --bg2: #0d121a; --panel: #121923; --panel2: #161f2b;
+      --line: #223042; --line-soft: #1a2433;
+      --fg: #eaf1f9; --muted: #a4b2c4; --dim: #7c8a9c; --ok: #35d08a; --warn: #ffd479;
+      --cyan: #7fe3ff; --blue: #6aa8ff; --violet: #a58bff;
+      --grad: linear-gradient(95deg, var(--cyan) 0%, var(--blue) 50%, var(--violet) 100%);
+      --ease: cubic-bezier(.2, .7, .2, 1);
+      color-scheme: dark;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; background: var(--bg); color: var(--fg);
+      font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, system-ui, sans-serif;
+      -webkit-font-smoothing: antialiased; overflow-x: hidden;
+      background-image:
+        radial-gradient(50% 40% at 85% 0%, rgba(165, 139, 255, .12), transparent 62%),
+        radial-gradient(45% 35% at 5% 5%, rgba(127, 227, 255, .09), transparent 60%);
+      background-repeat: no-repeat;
+    }
+    a { color: var(--blue); text-decoration: none; }
+    a:hover { color: var(--cyan); }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-radius: 6px; }
+    code, pre, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    code { font-size: .86em; background: #060a10; color: var(--cyan); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
+    .wrap { width: 100%; max-width: 1100px; margin: 0 auto; padding: 0 20px; }
+
+    header { border-bottom: 1px solid var(--line-soft); }
+    .nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 64px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; color: var(--fg); font-weight: 750; font-size: 1.1rem; }
+    .brand:hover { color: var(--fg); }
+    .brand img { border-radius: 8px; }
+    .links { display: flex; gap: 18px; align-items: center; }
+    .links a { color: var(--muted); font-size: .93rem; font-weight: 500; }
+    .links a:hover { color: var(--fg); }
+
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px;
+      background: rgba(22, 31, 43, .7); color: var(--fg); font: inherit; font-size: .88rem; font-weight: 650;
+      cursor: pointer; transition: border-color .2s var(--ease), box-shadow .25s var(--ease), transform .2s var(--ease); white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--blue); color: var(--fg); }
+    .btn.primary { border-color: transparent; background: var(--grad); color: #06121f; box-shadow: 0 10px 28px -14px rgba(106, 168, 255, .75); }
+    .btn.primary:hover { color: #06121f; transform: translateY(-1px); }
+    .btn.small { padding: 5px 10px; font-size: .8rem; border-radius: 8px; }
+
+    .hero { padding: 56px 0 18px; }
+    .kicker { display: block; color: var(--cyan); font-size: .76rem; font-weight: 700; letter-spacing: 1.6px; text-transform: uppercase; margin: 0 0 8px; }
+    h1 { margin: 0; font-size: clamp(2.2rem, 5vw, 3.4rem); font-weight: 820; letter-spacing: -1.2px; line-height: 1.05; }
+    h1 .g, h2 .g { background: var(--grad); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .lede { color: var(--muted); font-size: 1.06rem; max-width: 44rem; margin: 16px 0 0; }
+    .toc { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0 0; }
+
+    section { padding: 44px 0; border-top: 1px solid var(--line-soft); scroll-margin-top: 16px; }
+    h2 { font-size: clamp(1.5rem, 3vw, 2rem); font-weight: 800; letter-spacing: -.5px; line-height: 1.15; margin: 0 0 8px; }
+    h3 { margin: 0; font-size: 1.04rem; font-weight: 700; }
+    .lead { color: var(--muted); max-width: 46rem; margin: 0 0 22px; }
+    .lead b { color: var(--fg); font-weight: 600; }
+    .meta { color: var(--dim); font-size: .86rem; margin: -10px 0 20px; }
+    .badge { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: .74rem; font-weight: 700; letter-spacing: .3px; vertical-align: middle; border: 1px solid; }
+    .badge.rc { color: var(--warn); border-color: rgba(255, 212, 121, .45); background: rgba(255, 212, 121, .07); }
+    .badge.ok { color: var(--ok); border-color: rgba(53, 208, 138, .45); background: rgba(53, 208, 138, .07); }
+    .badge.dim { color: var(--muted); border-color: var(--line); }
+
+    .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+    .card {
+      display: flex; flex-direction: column; gap: 10px; min-width: 0;
+      background: linear-gradient(180deg, var(--panel), #0f151e); border: 1px solid var(--line); border-radius: 14px; padding: 18px;
+    }
+    .card p { margin: 0; color: var(--muted); font-size: .92rem; }
+    .card .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .card .grow { flex: 1; }
+    .sub { color: var(--dim); font-size: .82rem; }
+    .sum { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--dim); font-size: .8rem; }
+    .sum code { font-size: .78rem; color: var(--muted); background: #060a10; }
+    .copy { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 6px; font: inherit; font-size: .72rem; padding: 1px 7px; cursor: pointer; }
+    .copy:hover { color: var(--fg); border-color: var(--blue); }
+
+    .files { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    .files th { text-align: left; color: var(--dim); font-weight: 600; font-size: .78rem; letter-spacing: .4px; text-transform: uppercase; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+    .files td { padding: 9px 10px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+    .files td.n { white-space: nowrap; color: var(--muted); }
+    .files td .links-cell { display: flex; gap: 10px; }
+    .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--bg2); }
+
+    .howto { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .howto .card ol, .howto .card ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: .92rem; }
+    .howto .card li { margin: 0 0 6px; }
+    pre { margin: 0; padding: 12px 14px; background: #060a10; border: 1px solid var(--line-soft); border-radius: 10px; color: var(--muted); font-size: .8rem; line-height: 1.6; overflow-x: auto; white-space: pre; }
+
+    .note { border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 12px; padding: 12px 16px; background: rgba(106, 168, 255, .05); color: var(--muted); font-size: .92rem; margin: 18px 0 0; }
+    .note.warn { border-left-color: var(--warn); }
+
+    footer { border-top: 1px solid var(--line-soft); padding: 32px 0 44px; color: var(--dim); font-size: .85rem; }
+    footer nav { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0 0 12px; }
+    footer nav a { color: var(--muted); }
+    footer p { margin: 0; max-width: 62rem; font-size: .8rem; color: #66748a; }
+
+    @media (max-width: 760px) {
+      .howto { grid-template-columns: 1fr; }
+      .links a.hide-sm { display: none; }
+      .files .hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap nav">
+      <a class="brand" href="../"><img src="../app/icons/icon-64.png" alt="" width="30" height="30">Vetro</a>
+      <nav class="links" aria-label="Site">
+        <a class="hide-sm" href="../live/">Live demo</a>
+        <a class="hide-sm" href="../docs/">Guide</a>
+        <a href="https://github.com/1vcian/Vetro" rel="noopener">Source</a>
+        <a class="btn primary" href="../app/">Launch</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero wrap">
+      <span class="kicker">Downloads</span>
+      <h1>Everything Vetro <span class="g">hands out</span>.</h1>
+      <p class="lede">The phone itself needs no download: the site fetches it for you. Here is what you may want on your own computer: <b>Vetro Connect</b>, the small program that puts the phone online, and, to host Vetro's phone yourself or keep a copy, the <b>phone image</b>, its <b>ready-made phones</b> and their <b>sources</b>. Every file comes with its SHA-256.</p>
+      <div class="toc">
+        <a class="btn" href="#connect">Vetro Connect</a>
+        <a class="btn" href="#image">Phone image</a>
+        <a class="btn" href="#phones">Ready-made phones</a>
+        <a class="btn" href="#sources">Sources</a>
+        <a class="btn" href="#howto">How-tos</a>
+      </div>
+      <noscript><p class="note warn">This page lists the files with a small script. Without it, every file is on the project's <a href="https://github.com/1vcian/Vetro/releases">releases page</a>.</p></noscript>
+      <p class="note warn" id="load-error" hidden>The list of files could not be read. Every file is on the project's <a href="https://github.com/1vcian/Vetro/releases">releases page</a>.</p>
+    </div>
+
+    <section id="connect">
+      <div class="wrap">
+        <span class="kicker">Internet for the phone</span>
+        <h2>Vetro Connect <span id="connect-version" class="g"></span></h2>
+        <p class="lead">A web page cannot open network connections, so the phone starts offline. Run Vetro Connect on the computer where the browser is: it opens the phone's connections over your own line, only for the Vetro site, and keeps nothing. <a href="../docs/internet.html">How it works</a>.</p>
+        <p class="meta" id="connect-meta"></p>
+        <div class="grid" id="connect-files"></div>
+        <p class="note" id="connect-notes">Windows: an EXE. macOS: unzip the app. Linux (glibc, Ubuntu 22.04 or newer): a tar.gz with the <code>vetro-connect</code> executable. <code>arm64</code> is for Apple silicon and other 64-bit ARM machines, <code>x64</code> for 64-bit Intel and AMD. The programs are not signed: Windows and macOS warn before the first start (<a href="../docs/internet.html">what to click</a>). Anywhere else: <code>python3 relay/py/connect.py</code> from the source.</p>
+      </div>
+    </section>
+
+    <section id="image">
+      <div class="wrap">
+        <span class="kicker">Phone image</span>
+        <h2>The phone image <span id="image-short" class="g"></span></h2>
+        <p class="lead">The system the phone runs: Vetro's build of AOSP 15 with microG, with native code for plain ARMv8.0. It is the image the live site runs. You need it only to host the phone yourself or to keep a copy; <code>manifest.json</code> lists every file, and <code>?manifest=</code> points the page at it.</p>
+        <p class="meta" id="image-meta"></p>
+        <div class="table-wrap"><table class="files" id="image-files">
+          <thead><tr><th>File</th><th>Size</th><th class="hide-sm">SHA-256</th><th>Download</th></tr></thead>
+          <tbody></tbody>
+        </table></div>
+      </div>
+    </section>
+
+    <section id="phones">
+      <div class="wrap">
+        <span class="kicker">Ready-made phones</span>
+        <h2>Phones that start in seconds</h2>
+        <p class="lead">A ready-made phone is a snapshot of the running system at its home screen: the page restores it instead of a 15-minute cold boot. Each one is a <code>.snap</code> (the snapshot), a <code>.json</code> (its info file: key, size, SHA-256 of each 16 MiB piece) and, with one core, a <code>.jit</code> (where the JIT starts). A phone restores only on the Vetro build it was made for. <b>Start it</b> opens it on this site, nothing to download by hand.</p>
+        <div class="grid" id="phone-list"></div>
+      </div>
+    </section>
+
+    <section id="sources">
+      <div class="wrap">
+        <span class="kicker">Licence</span>
+        <h2>Sources</h2>
+        <p class="lead">The phone image contains free software under many licences; its Linux kernel is GPL-2.0 and other parts are GPL or LGPL. Their complete sources are offered in the same places as the image. Vetro's own code is AGPL-3.0-only, on <a href="https://github.com/1vcian/Vetro" rel="noopener">GitHub</a>.</p>
+        <div class="grid" id="source-list"></div>
+      </div>
+    </section>
+
+    <section id="howto">
+      <div class="wrap">
+        <span class="kicker">How-tos</span>
+        <h2>Two short how-tos</h2>
+        <div class="howto">
+          <div class="card" id="howto-host">
+            <h3>Host Vetro's phone yourself</h3>
+            <p>The page takes the image and its ready-made phones from any server laid out like the project's bucket. From the source, one command downloads the release, checks every file and lays it out:</p>
+            <pre id="howto-fetch">node tools/release/fetch-image.mjs --tag &lt;tag&gt; --out mirror/</pre>
+            <ol>
+              <li>Serve <code>mirror/</code> over HTTPS with Range requests and CORS for your page's origin (the files are under <code>aosp/&lt;version&gt;/</code>: <code>manifest.json</code>, the images, <code>web/</code>, <code>snapshots/</code>, <code>apps/</code>, <code>sources/</code>).</li>
+              <li>Open <code>app/?manifest=&lt;your URL&gt;/aosp/&lt;version&gt;/manifest.json</code>: the page boots from your server and restores the ready-made phone for its profile and cores from there.</li>
+              <li><code>prebuilt=&lt;folder&gt;</code> takes only the ready-made phones from another folder. See <a href="../docs/url-parameters.html">Address options</a>.</li>
+            </ol>
+          </div>
+          <div class="card" id="howto-check">
+            <h3>Check a download</h3>
+            <p>Each release has a <code>SHA256SUMS</code> file. Put it in the folder with what you downloaded and run:</p>
+            <pre>sha256sum -c SHA256SUMS --ignore-missing          # Linux
+shasum -a 256 -c SHA256SUMS --ignore-missing      # macOS
+certutil -hashfile vetro-connect-windows-x64.exe SHA256   # Windows</pre>
+            <ul>
+              <li>Every line must say <code>OK</code>. On Windows, compare the hash with the one on this page.</li>
+              <li>The hashes on this page come from the same release; the copy button copies a whole one.</li>
+              <li>The phone image's <code>phones.json</code> also lists each file's path on the bucket, size and SHA-256.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <nav aria-label="Links">
+        <a href="../">Home</a>
+        <a href="../app/">Launch Vetro</a>
+        <a href="../live/">Live demo and embedding</a>
+        <a href="../docs/">User guide</a>
+        <a href="https://github.com/1vcian/Vetro/releases" rel="noopener">All releases</a>
+        <a href="../sources/">GPL sources of the Linux demo</a>
+      </nav>
+      <p>Vetro is an independent project, not affiliated with or endorsed by Google. Android is a trademark of Google LLC.</p>
+    </div>
+  </footer>
+
+  <script type="module">
+    // Renders the page from data.json (ADR 0073): window.vetroDownloads is
+    // the data once rendered (tests/web/pages.mjs).
+    const $ = (id) => document.getElementById(id);
+    const el = (tag, attrs = {}, ...kids) => {
+      const e = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'class') e.className = v;
+        else if (k === 'text') e.textContent = v;
+        else e.setAttribute(k, v);
+      }
+      for (const k of kids) if (k !== null && k !== undefined) e.append(k);
+      return e;
+    };
+    const size = (n) => (n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(2)} GiB` : n >= 2 ** 20 ? `${(n / 2 ** 20).toFixed(n < 10 * 2 ** 20 ? 1 : 0)} MiB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${n} B`);
+    const OS = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
+    const ARCH = { x64: 'x64 (Intel, AMD)', arm64: 'arm64' };
+    const ARCH_MAC = { x64: 'Intel', arm64: 'Apple silicon' };
+    // The live site's app, as a link on this site.
+    const local = (url) => url.replace(/^https:\/\/1vcian\.me\/Vetro\/app\//, '../app/');
+
+    /** The short SHA-256 with a button that copies the whole one. */
+    function sum(sha) {
+      if (!sha) return el('span', { class: 'sum' }, 'SHA-256 in SHA256SUMS');
+      const b = el('button', { class: 'copy', type: 'button', title: `Copy the SHA-256: ${sha}`, 'data-sha256': sha, text: 'copy' });
+      b.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(sha);
+          b.textContent = 'copied';
+        } catch {
+          b.textContent = sha;
+        }
+        setTimeout(() => { b.textContent = 'copy'; }, 2000);
+      });
+      return el('span', { class: 'sum' }, 'SHA-256 ', el('code', { title: sha, text: `${sha.slice(0, 12)}…` }), b);
+    }
+    const dl = (f, label = 'Download', cls = 'btn primary small') => el('a', { class: cls, href: f.url, 'data-asset': f.name, rel: 'noopener', text: label });
+    const mirror = (f) => (f.mirror ? el('a', { class: 'btn small', href: f.mirror, 'data-mirror': f.name, rel: 'noopener', text: 'Mirror' }) : null);
+
+    function renderConnect(c) {
+      $('connect-version').textContent = c.version;
+      if (c.prerelease) $('connect-version').after(' ', el('span', { class: 'badge rc', text: 'release candidate' }));
+      $('connect-meta').append(`Published ${c.date}. `, el('a', { href: c.release, rel: 'noopener', text: 'Release notes' }), '. ',
+        c.sums ? el('a', { href: c.sums, rel: 'noopener', 'data-sums': 'connect', text: 'All checksums (SHA256SUMS.txt)' }) : null,
+        c.stable ? el('span', {}, `. The last stable release is `, el('a', { href: c.stable.release, rel: 'noopener', text: c.stable.version }), ' (internet in the browser only).') : null);
+      for (const f of c.files) {
+        const arch = f.os === 'macos' ? ARCH_MAC[f.arch] : ARCH[f.arch];
+        $('connect-files').append(el('div', { class: 'card', 'data-os': f.os, 'data-arch': f.arch },
+          el('div', { class: 'row' }, el('h3', { class: 'grow', text: `${OS[f.os]} · ${arch}` }), el('span', { class: 'sub', text: size(f.size) })),
+          el('p', { class: 'mono sub', text: f.name }),
+          el('div', { class: 'row' }, sum(f.sha256), el('span', { class: 'grow' }), dl(f))));
+      }
+    }
+
+    function renderImage(m) {
+      $('image-short').textContent = m.short;
+      $('image-meta').append('Version ', el('code', { text: m.version }), '. Release ', el('a', { href: m.release, rel: 'noopener', text: m.tag }), '. ',
+        el('a', { href: m.sums, rel: 'noopener', 'data-sums': 'image', text: 'SHA256SUMS' }), ', ', el('a', { href: m.index, rel: 'noopener', text: 'phones.json' }), '. Mirror: ', el('a', { href: `${m.bucket}manifest.json`, rel: 'noopener', text: 'the project\'s bucket' }), '.');
+      const body = $('image-files').tBodies[0];
+      for (const f of m.files) {
+        body.append(el('tr', { 'data-file': f.name },
+          el('td', {}, el('code', { text: f.name })),
+          el('td', { class: 'n', text: size(f.size) }),
+          el('td', { class: 'hide-sm' }, sum(f.sha256)),
+          el('td', {}, el('span', { class: 'links-cell' }, dl(f), mirror(f)))));
+      }
+      for (const p of m.phones) {
+        const title = `${p.profileName} · ${p.cores === 1 ? '1 core' : `${p.cores} cores`}${p.variant === 'demo' ? ' · demo apps' : ''}`;
+        const v = p.verified;
+        const parts = [['.snap', p.snap, 'Snapshot'], ['.json', p.info, 'Info'], ['.jit', p.jit, 'JIT hint']].filter(([, f]) => f);
+        $('phone-list').append(el('div', { class: 'card', 'data-phone': p.name },
+          el('div', { class: 'row' }, el('h3', { class: 'grow', text: title }),
+            v ? el('span', { class: `badge ${v.pass ? 'ok' : 'rc'}`, title: `Restored and checked from the release files on ${v.date?.slice(0, 10)} with Vetro ${v.vetroCommit}`, text: v.pass ? 'verified' : 'failed check' }) : el('span', { class: 'badge dim', text: 'not verified' })),
+          el('p', { text: p.what }),
+          el('p', { class: 'mono sub', text: p.snap.name }),
+          el('div', { class: 'row' }, el('span', { class: 'sub', text: size(p.snap.size) }), sum(p.snap.sha256)),
+          el('div', { class: 'row' }, el('a', { class: 'btn primary small', href: local(p.url), 'data-start': p.name, text: 'Start it' }),
+            ...parts.map(([ext, f, label]) => el('a', { class: 'btn small', href: f.url, 'data-asset': f.name, rel: 'noopener', title: `${label}: ${f.name}, ${size(f.size)}`, text: ext })),
+            mirror(p.snap))));
+      }
+      if (m.sources) {
+        const s = m.sources;
+        $('source-list').append(el('div', { class: 'card', 'data-sources': s.name },
+          el('h3', { text: `Phone image ${m.short}: GPL and LGPL sources` }),
+          el('p', { text: 'One tar file: the kernel tree at the exact commit, the virtual-device modules, the kernel build manifest, every GPL or LGPL project of the AOSP tree as built, the pinned repo manifest and Vetro\'s patches to AOSP. sources/README inside explains each part.' }),
+          el('div', { class: 'row' }, el('span', { class: 'sub', text: size(s.size) }), sum(s.sha256)),
+          el('div', { class: 'row' }, dl(s), el('a', { class: 'btn small', href: s.mirror, rel: 'noopener', text: 'Mirror (README)' }))));
+      }
+      $('howto-fetch').textContent = `node tools/release/fetch-image.mjs --tag ${m.tag} --out mirror/`;
+    }
+
+    try {
+      const data = await (await fetch('data.json', { cache: 'no-cache' })).json();
+      if (data.connect) renderConnect(data.connect);
+      if (data.image) renderImage(data.image);
+      $('source-list').append(el('div', { class: 'card', 'data-sources': 'linux-demo' },
+        el('h3', { text: 'The Linux demo\'s guest' }),
+        el('p', { text: 'The small Linux 6.18 guest of the Linux demo, with BusyBox: kernel tarball, configuration, Alpine\'s patches and the build scripts, served by this site.' }),
+        el('div', { class: 'row' }, el('a', { class: 'btn small', href: '../sources/', text: 'Open' }))));
+      window.vetroDownloads = data;
+    } catch (e) {
+      $('load-error').hidden = false;
+      window.vetroDownloads = { error: String(e) };
+    }
+  </script>
+</body>
+</html>

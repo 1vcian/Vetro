@@ -57,6 +57,10 @@ import {
   DEMO_PHONE, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
+import {
+  ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
+  siteConnectData, siteImageData, tarEntries, tarHeader, tarSize, writeTar,
+} from '../../tools/release/lib.mjs';
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
 let count = 0;
 const cases = [];
@@ -2474,6 +2478,122 @@ test('the live demo warns phones and small computers before the download (web/si
   check(warnAt > 0 && warnAt < html.indexOf("document.getElementById('start').onclick"), 'decided on load, before Start');
   check(/navigator\.deviceMemory < 8/.test(html) && /userAgentData\?\.mobile/.test(html), 'memory and mobile');
   check(/textContent = 'Start anyway'/.test(html), 'the button says it');
+});
+
+test('image release: names, plan, index, sums, notes, site data (tools/release, ADR 0073)', () => {
+  const V = 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7';
+  eq([imageShort(V), releaseTag(V), releaseTag(V, 2)], ['fc198d7', 'image-fc198d7', 'image-fc198d7-r2'], 'short name and tags');
+  let threw = false;
+  try { releaseTag(V, 0); } catch { threw = true; }
+  check(threw, 'revision 0 refused');
+  eq(['boot.img', 'SHA256SUMS', 'web/disk.json', 'sources/README'].map(imageAssetName), ['boot.img', 'image-SHA256SUMS', 'web-disk.json', null], 'image asset names');
+  const k = (c) => c.repeat(32);
+  eq(phoneBaseName({ profile: 'phone-light', cores: 1, variant: 'demo', key: k('a') }), 'ready-phone-light-1core-demo-aaaaaaaa', 'demo phone');
+  eq(phoneBaseName({ profile: 'light', cores: 4, key: k('b') }), 'ready-light-4core-bbbbbbbb', 'plain phone');
+  const info = (key, profile, cpus, extra = {}) => ({
+    key, size: 100 + cpus, sha256: k('c').repeat(2), chunk: 16 << 20, chunks: ['x'],
+    parts: { android: V, width: profile === 'light' ? 960 : 540, height: profile === 'light' ? 600 : 960, config: 'cfg', format: 4, disk: { sha256: k('d').repeat(2), size: 1 } },
+    meta: { savedAt: '2026-12-03T11:00:00.000Z', ...extra.meta }, measures: { profile, cpus, ...(cpus === 1 ? { jitHint: { bytes: 7 } } : {}) },
+  });
+  const def = {
+    version: V, revision: 1,
+    phones: [
+      { key: k('1'), folder: 'snapshots', jit: true },
+      { key: k('2'), folder: 'snapshots' },
+      { key: k('1'), folder: 'apps/demo/snapshots', jit: true, variant: 'demo', aliases: ['apps/minesweeper/snapshots', 'apps/flowit/snapshots'] },
+    ],
+  };
+  const infos = {
+    [`${k('1')}@snapshots`]: info(k('1'), 'phone-light', 1),
+    [`${k('2')}@snapshots`]: info(k('2'), 'light', 2),
+    [`${k('1')}@apps/demo/snapshots`]: info(k('1'), 'phone-light', 1, { meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } }),
+  };
+  const manifest = { version: V, files: [{ path: 'boot.img', size: 5, sha256: k('e').repeat(2) }, { path: 'SHA256SUMS', size: 3, sha256: k('f').repeat(2) }, { path: 'sources/README', size: 600, sha256: k('9').repeat(2) }] };
+  const plan = planRelease(def, manifest, infos, { diskJsonSha: k('d').repeat(2), diskHead: { size: 2, sha256: k('8').repeat(2) } });
+  eq(plan.tag, 'image-fc198d7', 'tag');
+  eq(plan.assets.map((a) => a.name), [
+    'manifest.json', 'boot.img', 'image-SHA256SUMS', 'web-disk.json', 'web-disk-head.bin', 'gpl-sources-fc198d7.tar',
+    'ready-phone-light-1core-11111111.snap', 'ready-phone-light-1core-11111111.json', 'ready-phone-light-1core-11111111.jit',
+    'ready-light-2core-22222222.snap', 'ready-light-2core-22222222.json',
+    'ready-phone-light-1core-demo-11111111.snap', 'ready-phone-light-1core-demo-11111111.json', 'ready-phone-light-1core-demo-11111111.jit',
+    'ready-phone-light-1core-demo-11111111.minesweeper.json', 'ready-phone-light-1core-demo-11111111.flowit.json',
+  ], 'every asset, flat and unique');
+  const at = (n) => plan.assets.find((a) => a.name === n);
+  eq(at('ready-phone-light-1core-demo-11111111.snap').paths, [`apps/demo/snapshots/${k('1')}.snap`], 'the demo phone on the bucket');
+  eq(at('ready-phone-light-1core-demo-11111111.flowit.json').paths, [`apps/flowit/snapshots/${k('1')}.json`], 'its alias for Flowit');
+  eq(at('ready-phone-light-1core-11111111.jit').size, 7, 'JIT hint size from the info file');
+  eq(at('gpl-sources-fc198d7.tar').size, 512 + 1024 + 1024, 'the sources archive: header, data padded, end blocks');
+  eq(plan.phones.map((p) => phoneUrl(p)), ['https://1vcian.me/Vetro/app/?profile=phone-light', 'https://1vcian.me/Vetro/app/?cpus=2', 'https://1vcian.me/Vetro/app/?demo=1&profile=phone-light'], 'start links');
+  check(/Minesweeper and Flowit installed and running/.test(plan.phones[2].what), `demo phone described: ${plan.phones[2].what}`);
+  // Refusals: a phone of another image, two phones with one name, an asset over 2 GiB.
+  const bad = (f, what) => { let t = false; try { f(); } catch { t = true; } check(t, what); };
+  bad(() => planRelease(def, manifest, { ...infos, [`${k('2')}@snapshots`]: { ...info(k('2'), 'light', 2), parts: { ...info(k('2'), 'light', 2).parts, android: 'other-abcdef0' } } }), 'another image refused');
+  bad(() => planRelease({ ...def, phones: [def.phones[0], { ...def.phones[0] }] }, manifest, infos), 'a duplicate phone refused');
+  bad(() => planRelease(def, { ...manifest, files: [{ path: 'super.img', size: 2 ** 31, sha256: 'x' }] }, infos), 'over 2 GiB refused');
+  bad(() => planRelease(def, manifest, infos, { diskJsonSha: k('7').repeat(2) }), 'a phone for another disk map refused');
+  // Index, sums, notes, gh command, site data.
+  for (const a of plan.assets) a.sha256 ??= k('0').repeat(2), a.size ??= 1;
+  const verification = { date: '2026-12-03T23:00:00.000Z', vetroCommit: '77232fe', chrome: '142', host: 'vm', source: 'release files', phones: plan.phones.map((p) => ({ name: p.name, pass: true, readySecs: 30, settingsSecs: 2, frames: 40, glErrors: 0 })) };
+  const index = releaseIndex(plan, { verification, buildInfo: { vetro_rev: 'fc198d7', build_id: 'BP1A.250505.005.D1' } });
+  check(index.verification.passed && index.phones.every((p) => p.verified?.pass), 'verification recorded per phone');
+  const sums = sha256sums(plan.assets);
+  eq(parseSums(sums).get('boot.img'), k('e').repeat(2), 'SHA256SUMS round trip');
+  check(sums.split('\n').filter(Boolean).length === plan.assets.length, 'one line per asset');
+  const notes = releaseNotes(index);
+  for (const s of ['AOSP 15', 'ready-light-2core-22222222', 'gpl-sources-fc198d7.tar', 'GPL-2.0', 'fetch-image.mjs --tag image-fc198d7', '?manifest=', 'sha256sum -c SHA256SUMS', 'the live site runs', '| `ready-light-2core-22222222` | pass | ? s | 30 s |']) check(notes.includes(s), `notes mention ${s}`);
+  check(!/Android image/i.test(notes), 'the notes do not call it an Android image');
+  const cmd = ghCommand(index, '/s', { target: 'abc' });
+  check(cmd.startsWith("gh release create 'image-fc198d7' --repo '1vcian/Vetro' --target 'abc'") && cmd.includes('--latest=false') && !cmd.includes('--prerelease') && cmd.endsWith("'/s/assets'/*"), cmd);
+  const site = siteImageData(index);
+  eq(site.phones[2].snap.url, 'https://github.com/1vcian/Vetro/releases/download/image-fc198d7/ready-phone-light-1core-demo-11111111.snap', 'site data: GitHub link');
+  eq(site.phones[2].snap.mirror, `https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/${V}/apps/demo/snapshots/${k('1')}.snap`, 'site data: bucket mirror');
+  eq(site.sources.name, 'gpl-sources-fc198d7.tar', 'site data: sources');
+  const connect = siteConnectData({ tagName: 'connect-v1.0.0-rc.1', name: 'Vetro Connect 1.0.0-rc.1', isPrerelease: true, publishedAt: '2026-12-03T20:00:00Z', url: 'u', assets: [
+    { name: 'vetro-connect-linux-x64.tar.gz', size: 3, digest: `sha256:${k('a').repeat(2)}`, url: 'l' }, { name: 'vetro-connect-windows-arm64.exe', size: 2, url: 'w' },
+    { name: 'SHA256SUMS.txt', size: 1, url: 's' }, { name: 'other.bin', size: 1, url: 'o' }] }, { tagName: 'connect-v0.9.0', url: 'st' });
+  eq(connect.files.map((f) => [f.os, f.arch, f.sha256]), [['windows', 'arm64', null], ['linux', 'x64', k('a').repeat(2)]], 'Connect files by platform, digest kept');
+  eq([connect.version, connect.prerelease, connect.sums, connect.stable.version], ['1.0.0-rc.1', true, 's', '0.9.0'], 'Connect release');
+});
+
+test('image release: the sources archive is plain, reproducible ustar (tools/release/lib.mjs)', async () => {
+  const dir = join(root, 'target/tmp/release-tar');
+  mkdirSync(join(dir, 'in'), { recursive: true });
+  const long = `sources/aosp/vetro-patches/${'d'.repeat(60)}/${'e'.repeat(40)}/0001-a-patch-with-a-long-name.patch`;
+  const files = [{ path: 'sources/README', body: 'readme\n' }, { path: long, body: 'x'.repeat(513) }, { path: 'sources/empty', body: '' }];
+  files.forEach((f, i) => writeFileSync(join(dir, 'in', String(i)), f.body));
+  const list = files.map((f, i) => ({ path: f.path, file: join(dir, 'in', String(i)) }));
+  const a = await writeTar(join(dir, 'a.tar'), list);
+  const b = await writeTar(join(dir, 'b.tar'), list);
+  eq(a, b, 'same bytes twice');
+  eq(readFileSync(join(dir, 'a.tar')).length, tarSize(files.map((f) => ({ size: f.body.length }))), 'size as planned');
+  const entries = tarEntries(join(dir, 'a.tar'));
+  eq(entries.map((e) => [e.path, e.size]), files.map((f) => [f.path, f.body.length]), 'entries back, long path through the prefix field');
+  const buf = readFileSync(join(dir, 'a.tar'));
+  eq(buf.subarray(entries[1].offset, entries[1].offset + 513).toString(), 'x'.repeat(513), 'data where the entry says');
+  // The system's tar reads it too.
+  const listed = execFileSync('tar', ['-tf', join(dir, 'a.tar')], { encoding: 'utf8' }).trim().split('\n');
+  eq(listed, files.map((f) => f.path), 'tar -t lists it');
+  const h = tarHeader('sources/README', 7);
+  h[0] ^= 1;
+  let threw = false;
+  try { parseTarHeader(h); } catch { threw = true; }
+  check(threw, 'a damaged header is refused');
+  let deep = false;
+  try { tarHeader(`${'p/'.repeat(90)}${'n'.repeat(101)}`, 1); } catch { deep = true; }
+  check(deep, 'a path ustar cannot hold is refused');
+});
+
+test('the Downloads page renders from its data, links on this site only for the app (web/site/downloads)', () => {
+  const html = readFileSync(join(root, 'web/site/downloads/index.html'), 'utf8');
+  const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
+  check(/fetch\('data\.json'/.test(html) && !/api\.github\.com/.test(html), 'reads data.json, never the GitHub API');
+  check(!/<script[^>]+src=/.test(html) && !/<link[^>]+stylesheet/.test(html), 'nothing loaded from elsewhere');
+  check(data.connect?.files?.length >= 6 && data.connect.files.every((f) => /^[0-9a-f]{64}$/.test(f.sha256) && f.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.connect.tag}/`)), 'Connect: six files with sha256 and release links');
+  check(!/Android image/i.test(html), 'no "Android image" on the page');
+  if (data.image) {
+    check(data.image.phones.length === 7 && data.image.phones.every((p) => p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: seven phones, release links');
+    check(new Set(data.image.phones.map((p) => p.name)).size === 7, 'phone names unique');
+  }
 });
 
 run(async () => {
