@@ -181,9 +181,13 @@ run(async () => {
     // shown) pressed at its shown place must open its page.
     const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
     const ENTRIES = /^(Network & internet|Connected devices|Apps|Notifications)$/;
-    for (const r of PROFILE === 'light' ? [1] : [1, 3]) {
-      // Settings at its top level (Back leaves an entry's page a press opened before).
-      await sh('am start -W -n com.android.settings/.Settings; input keyevent KEYCODE_BACK; am start -W -n com.android.settings/.Settings');
+    for (const [i, r] of (PROFILE === 'light' ? [1] : [1, 3]).entries()) {
+      // Settings at its top level, in front (the launcher keeps its own
+      // orientation: the user rotation turns only an app that lets it). Back
+      // leaves the entry's page a press opened before.
+      if (i) await sh('input keyevent KEYCODE_BACK');
+      await sh('am start -W -n com.android.settings/.Settings');
+      await page.waitFor('Settings in front', async () => (await sh('dumpsys window | grep mCurrentFocus')).includes('com.android.settings/'), 3 * 60_000);
       await sh(`wm user-rotation lock ${r}`);
       try {
         await until(`the page turned for Settings (${r})`, `window.vetroState.rotation === ${r}`, 3 * 60_000);
