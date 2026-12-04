@@ -8,8 +8,9 @@
 //   input reader (`dumpsys input`, "Last Cooked Touch", physical
 //   coordinates) and compared with where that shown point is on the
 //   physical screen, in the turned state and after Home turned it back;
-// - end to end: a button found by uiautomator (logical, turned coordinates)
-//   pressed at its shown place opens what it opens.
+// - end to end: Settings turned the other way (the user rotation), an entry
+//   found by uiautomator (turned coordinates) pressed at its shown place
+//   opens its page.
 // Without the feature the page stays landscape and both checks fail.
 //
 // Heavy (a phone in Chrome, the published image, the catalog's APK): on the
@@ -140,30 +141,6 @@ run(async () => {
     await shot('rotation-flowit');
     for (const [u, v] of [[0.2, 0.15], [0.8, 0.7]]) await pressAt(u, v, 'turned');
 
-    // End to end: a button of the app (uiautomator's bounds are logical,
-    // i.e. on the screen as shown), pressed at its shown place.
-    const ui = await sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
-    const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]*)"[^>]*?clickable="true"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
-      .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) })).filter((n) => n.b[2] - n.b[0] < fb.h * 0.9);
-    log(`clickable: ${nodes.map((n) => `${n.text || '?'} ${n.b}`).join('; ')}`);
-    check(nodes.length > 0, 'Flowit shows something to press');
-    const target = nodes.find((n) => n.text) ?? nodes[0];
-    const cx = (target.b[0] + target.b[2]) / 2 / fb.h;
-    const cy = (target.b[1] + target.b[3]) / 2 / fb.w;
-    const before = (await sh('dumpsys window | grep mCurrentFocus')).trim();
-    L = await layout();
-    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: L.wrap.x + L.wrap.w * cx, y: L.wrap.y + L.wrap.h * cy, button: 'left', clickCount: 1 }, page.s);
-    await sleep(100);
-    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: L.wrap.x + L.wrap.w * cx, y: L.wrap.y + L.wrap.h * cy, button: 'left', clickCount: 1 }, page.s);
-    const changed = await page.waitFor(`"${target.text}" pressed`, async () => {
-      const focus = (await sh('dumpsys window | grep mCurrentFocus')).trim();
-      if (focus !== before) return { focus };
-      const now = await sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
-      return now.replace(/bounds="[^"]*"/g, '') !== ui.replace(/bounds="[^"]*"/g, '') ? { ui: 'changed' } : null;
-    }, 3 * 60_000);
-    log(`pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): ${JSON.stringify(changed)}`);
-    await shot('rotation-flowit-pressed');
-
     // Home: the launcher is landscape, the page turns back.
     await sh('input keyevent KEYCODE_HOME');
     await until('the page turned back', 'window.vetroState.rotation === 0', 3 * 60_000);
@@ -172,6 +149,47 @@ run(async () => {
     check(L.turn === '' && L.screen === 'landscape' && L.wrap.w > L.wrap.h, `back at Home, not turned: ${JSON.stringify(L)}`);
     await pressAt(0.7, 0.6, 'turned back');
     await shot('rotation-home-again');
+
+    // End to end, the other way round (ROTATION_90): Settings with the
+    // display turned by the user rotation (Flowit draws its own buttons,
+    // which uiautomator does not see). An entry found by uiautomator
+    // (bounds in the turned display, i.e. on the screen as shown) pressed
+    // at its shown place must open its page.
+    await sh('am start -W -n com.android.settings/.Settings');
+    await sh('wm user-rotation lock 1');
+    try {
+      await until('the page turned for Settings', 'window.vetroState.rotation === 1', 3 * 60_000);
+      await sleep(5000);
+      L = await layout();
+      check(L.turn === '270' && L.screen === 'portrait', `Settings turned: ${JSON.stringify(L)}`);
+      await pressAt(0.3, 0.8, 'turned the other way');
+      const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
+      const ui = await dump();
+      const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
+        .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) }));
+      log(`Settings shows: ${nodes.slice(0, 8).map((n) => `${n.text} ${n.b}`).join('; ')}`);
+      const target = nodes.find((n) => /^(Network & internet|Connected devices|Apps|Notifications|Display)$/.test(n.text));
+      check(target, 'a Settings entry to press');
+      const cx = (target.b[0] + target.b[2]) / 2 / fb.h;
+      const cy = (target.b[1] + target.b[3]) / 2 / fb.w;
+      await shot('rotation-settings');
+      L = await layout();
+      const at = { x: L.wrap.x + L.wrap.w * cx, y: L.wrap.y + L.wrap.h * cy };
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
+      await sleep(100);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
+      // Its page: the entry's title at the top, the other entries gone.
+      const opened = await page.waitFor(`"${target.text}" opened`, async () => {
+        const now = await dump();
+        const others = nodes.filter((n) => n !== target && /^(Network & internet|Connected devices|Apps|Notifications)$/.test(n.text)).map((n) => n.text);
+        return now.includes(`text="${target.text}"`) && !others.some((t) => now.includes(`text="${t}"`)) ? true : null;
+      }, 3 * 60_000);
+      log(`pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened (${opened})`);
+      await shot('rotation-settings-pressed');
+    } finally {
+      await sh('wm user-rotation lock 0; input keyevent KEYCODE_HOME');
+    }
+    await until('the page turned back again', 'window.vetroState.rotation === 0', 3 * 60_000);
     // Inverse mapping sanity (the shown place of a physical point).
     check(JSON.stringify(toShown(...toPhysical(0.3, 0.6, 1), 1)) === JSON.stringify([0.3, 0.6]), 'toShown inverts toPhysical');
     log('rotation: the page turned for a portrait app and back, presses landed where shown');
