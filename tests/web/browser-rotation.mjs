@@ -76,11 +76,28 @@ run(async () => {
     const { page } = await openPage(cdp, `${base}&profile=${PROFILE}&rotate=${process.env.VETRO_ROTATE_SOURCE ?? '1'}`);
     const ev = (e) => page.eval(e);
     const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
+    /** The page as the visitor sees it, and the canvas's own frame (physical, not turned). */
     const shot = async (name) => {
       if (!shots) return;
       const png = await cdp.send('Page.captureScreenshot', { format: 'png' }, page.s);
       writeFileSync(join(shots, `${name}.png`), Buffer.from(png.data, 'base64'));
+      const c = await ev("document.getElementById('screen').toDataURL('image/png')");
+      writeFileSync(join(shots, `${name}-frame.png`), Buffer.from(c.split(',')[1], 'base64'));
     };
+    /** Distinct colours on a 16 x 16 grid of the canvas (the app has drawn: more than a few). */
+    const colours = () => ev(`(() => {
+      const c = document.getElementById('screen');
+      const o = new OffscreenCanvas(c.width, c.height);
+      const g = o.getContext('2d');
+      g.drawImage(c, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const seen = new Set();
+      for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+        const i = (Math.floor((y + 0.5) * c.height / 16) * c.width + Math.floor((x + 0.5) * c.width / 16)) * 4;
+        seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
+      }
+      return seen.size;
+    })()`);
     const until = (what, expr, ms) => page.waitFor(what, () => ev(expr).catch(() => null), ms);
     const boot = await until('the restore', 'window.vetroState?.boot ?? null', 20 * 60_000);
     check(boot.mode === 'snapshot', `restored (${boot.mode})`);
@@ -158,7 +175,9 @@ run(async () => {
       const guest = (await sh("dumpsys window displays | grep -E 'mRotation='")).trim();
       log(`turned: rotation ${await ev('window.vetroState.rotation')}; the guest says ${guest.replace(/\s+/g, ' ').slice(0, 200)}`);
       check(/mRotation=([13])\b/.test(guest), `the guest turned (${guest})`);
-      await sleep(10_000);
+      // Flowit draws its menu (light grey and blue arrows): wait for it before the picture.
+      await page.waitFor('Flowit drawn', async () => (await colours()) >= 3, 120_000).catch(() => log('Flowit: fewer than 3 colours on the canvas after 2 minutes'));
+      log(`Flowit's frame: ${await colours()} colours`);
       L = await layout();
       expectShown(L, Number(/mRotation=([13])\b/.exec(guest)[1]), 'Flowit');
       await shot('rotation-light-flowit');
