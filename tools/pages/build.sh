@@ -21,6 +21,8 @@
 #                              phones and sources, rendered from its data.json
 #   docs/                      the user guide, docs/user/*.md as HTML
 #                              (tools/pages/markdown.mjs), with its images
+#   app/early-files.json       the app's code, prefetched by the landing page
+#                              on the visitor's intent (ADR 0079)
 #   app/android-prebuilt.json  the prebuilt Android snapshot for this
 #                              vetro-wasm, if R2 has it (ADR 0031)
 #   wasm/vetro_wasm.wasm       the machine
@@ -85,6 +87,9 @@ touch "$out/.nojekyll"
 echo "==> prebuilt Android snapshot"
 node "$root/tools/aosp/prebuilt-key.mjs" --wasm="$out/wasm/vetro_wasm.wasm" --write="$out/app/android-prebuilt.json" \
   ${VETRO_REQUIRE_PREBUILT:+--require}
+
+echo "==> what the landing page prefetches (ADR 0079)"
+node "$root/tools/pages/early-files.mjs" "$out" --write "$out/app/early-files.json"
 
 echo "==> user guide"
 # docs/user/*.md as HTML pages (tools/pages/markdown.mjs), with their images.

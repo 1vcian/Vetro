@@ -11,6 +11,10 @@
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
   <link rel="stylesheet" href="app.css">
+  <!-- ADR 0079: the phone's bucket (DEFAULT_MANIFEST's origin; the Workers'
+       requests to it are CORS without credentials), connected while the
+       page's code loads. -->
+  <link rel="preconnect" href="https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev" crossorigin>
   <!-- ADR 0042: cross-origin isolation where the host cannot send COOP/COEP
        (GitHub Pages), only when the threads build or more than one core is
        asked for (?threads=1, ?cpus=2|4|auto): the service worker adds the

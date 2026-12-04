@@ -1,5 +1,25 @@
 /*! coi-serviceworker v0.1.7 - Guido Zuidhof and contributors, licensed under MIT */
 let coepCredentialless = false;
+
+// Vetro (ADR 0079): the requests this worker leaves to the browser, as if it
+// were not there.
+// - The emulator's own module (a same-origin `.wasm`): a response the worker
+//   rebuilds has no place in the HTTP cache, and Chrome keeps the compiled
+//   code of a module between visits (its WebAssembly code cache) only for a
+//   response that has one. A same-origin fetch needs no CORP header, so the
+//   page stays isolated.
+// - Vetro Connect's local phone (`?gateway=http://127.0.0.1:<port>`, see
+//   isolation.js) and any request to this computer: the page must not be
+//   isolated by this worker, and a request to Connect must leave from the
+//   page, where Chrome can ask for Local Network Access. The worker is
+//   registered ahead of time by the landing page (early.js), so it may
+//   already be there when Connect opens its page.
+function vetroPassThrough(r, origin) {
+    const u = new URL(r.url);
+    if (/^(127\.0\.0\.1|localhost|\[::1\])$/.test(u.hostname) && u.origin !== origin) return true;
+    if (r.mode === "navigate" && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(u.searchParams.get("gateway") ?? "")) return true;
+    return r.method === "GET" && u.origin === origin && u.pathname.endsWith(".wasm");
+}
 if (typeof window === 'undefined') {
     self.addEventListener("install", () => self.skipWaiting());
     self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -24,6 +44,9 @@ if (typeof window === 'undefined') {
     self.addEventListener("fetch", function (event) {
         const r = event.request;
         if (r.cache === "only-if-cached" && r.mode !== "same-origin") {
+            return;
+        }
+        if (vetroPassThrough(r, self.location.origin)) {
             return;
         }
 

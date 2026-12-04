@@ -17,7 +17,12 @@
 //
 // As a module: `serve({ mounts, port, onRequest })` returns
 // `{ server, url, close() }` (port 0 = a free one). `isolation: false`
-// removes COOP/COEP, as on GitHub Pages (tests/web/pages.mjs).
+// removes COOP/COEP, as on GitHub Pages (tests/web/pages.mjs). `pages: true`
+// caches as GitHub Pages does (`Cache-Control: max-age=600`, and 304 Not
+// Modified to a request whose If-None-Match has the file's ETag), which
+// Chrome's WebAssembly code cache needs to survive a revalidation
+// (tests/web/early-start.mjs); otherwise `no-cache` and always 200.
+// `latencyMs`: every answer waits that long first (a far server, measurements).
 
 import { createServer } from 'node:http';
 import { open, stat } from 'node:fs/promises';
@@ -80,12 +85,13 @@ function locate(mounts, pathname) {
   return null;
 }
 
-export function serve({ mounts, port = 0, host = '127.0.0.1', onRequest = () => {}, isolation = true }) {
+export function serve({ mounts, port = 0, host = '127.0.0.1', onRequest = () => {}, isolation = true, pages = false, latencyMs = 0 }) {
   const server = createServer(async (req, res) => {
+    if (latencyMs > 0) await new Promise((ok) => setTimeout(ok, latencyMs));
     const url = new URL(req.url, 'http://x');
     const range = req.headers.range ?? null;
     let file = locate(mounts, url.pathname);
-    const head = { ...(isolation ? ISOLATION : {}), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' };
+    const head = { ...(isolation ? ISOLATION : {}), 'Accept-Ranges': 'bytes', 'Cache-Control': pages ? 'max-age=600' : 'no-cache' };
     const done = (status, extra = {}, body = '') => {
       onRequest({ method: req.method, path: url.pathname, range, status });
       res.writeHead(status, { ...head, ...extra });
@@ -107,6 +113,9 @@ export function serve({ mounts, port = 0, host = '127.0.0.1', onRequest = () => 
     const type = TYPES[extname(file)] ?? 'application/octet-stream';
     const etag = `"${size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
     const common = { 'Content-Type': type, ETag: etag, 'Last-Modified': st.mtime.toUTCString() };
+    if (pages && !range && (req.headers['if-none-match'] ?? '').split(/\s*,\s*/).map((t) => t.replace(/^W\//, '')).includes(etag)) {
+      return done(304, { ETag: etag });
+    }
     const r = parseRange(range, size);
     if (r === 'invalid') return done(416, { 'Content-Range': `bytes */${size}` });
     const [status, start, end] = r ? [206, r.start, r.end] : [200, 0, size - 1];

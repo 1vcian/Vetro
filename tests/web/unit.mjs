@@ -2476,7 +2476,7 @@ test('Document-Isolation-Policy in frames (ADR 0076): who registers the worker (
   // top-level one COOP/COEP; dip=0 COOP/COEP; subresources as before.
   const sw = readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8');
   const handlers = {};
-  const self = { addEventListener: (t, f) => (handlers[t] = f) };
+  const self = { addEventListener: (t, f) => (handlers[t] = f), location: new URL('https://1vcian.me/Vetro/app/coi-serviceworker.js') };
   runInNewContext(sw, { self, fetch: async () => new Response('x', { headers: { 'Content-Type': 'text/html' } }), Request, Response, Headers, URL, console });
   const headers = async (url, mode, destination) => {
     let p;
@@ -2488,6 +2488,172 @@ test('Document-Isolation-Policy in frames (ADR 0076): who registers the worker (
   eq(await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate', 'document'), [undefined, 'require-corp', 'same-origin'], 'the top level');
   eq(await headers(`${embed}&dip=0`, 'navigate', 'iframe'), [undefined, 'require-corp', 'same-origin'], 'a frame with dip=0');
   eq(await headers('https://1vcian.me/Vetro/app/main.mjs', 'cors', 'script'), [undefined, 'require-corp', 'same-origin'], 'a subresource');
+});
+
+test('the isolation worker registered ahead of time (web/app/early.js, ADR 0079): the app\'s own rule, the app\'s own worker', async () => {
+  const iso = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  const early = readFileSync(join(root, 'web/app/early.js'), 'utf8');
+  const nav = (threads, brands, mobile = false) => ({ hardwareConcurrency: threads, ...(brands ? { userAgentData: { brands, mobile } } : {}) });
+  // isolation.js in the app's page at `url`.
+  const app = (url, { framed, navigator }) => {
+    const u = new URL(url);
+    const window = {};
+    window.top = framed ? {} : window;
+    runInNewContext(iso, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage: { getItem: () => null }, performance: { getEntriesByType: () => [{ type: 'navigate' }] } });
+    return window.coi.shouldRegister();
+  };
+  // early.js in the landing page (or /live/), for a link to `url`, and what it registers.
+  const landing = async (url, { framed = false, navigator, search = '' }) => {
+    const registered = [];
+    const window = { isSecureContext: true };
+    const n = { ...navigator, serviceWorker: { register: async (s) => registered.push(s) } };
+    const page = new URL(`https://1vcian.me/Vetro/${framed ? 'live/' : ''}${search}`);
+    const currentScript = { src: 'https://1vcian.me/Vetro/app/early.js', dataset: { early: url, ...(framed ? { earlyFrame: '1' } : {}) } };
+    runInNewContext(early, { window, navigator: n, location: page, URL, URLSearchParams, document: { currentScript, addEventListener: () => {} } });
+    const wants = window.vetroEarly.wantsIsolation(new URL(url, 'https://1vcian.me/Vetro/app/').href, { framed, nav: navigator });
+    await window.vetroEarly.registered;
+    return { wants, registered };
+  };
+  const chromium = (v) => [{ brand: 'Chromium', version: String(v) }, { brand: 'Google Chrome', version: String(v) }];
+  const navs = [nav(8), nav(4), nav(2), nav(1), nav(8, chromium(158)), nav(8, chromium(136)), nav(8, chromium(158), true), nav(2, chromium(158)), nav(undefined)];
+  const urls = ['', '?os=linux', '?cpus=1', '?cpus=2', '?cpus=auto', '?threads=1', '?embed=1', '?embed=1&demo=1', '?embed=1&dip=0', '?embed=1&cpus=1',
+    '?cpus=2&gateway=http://127.0.0.1:8787', '#local=abc'];
+  let n = 0;
+  for (const navigator of navs) {
+    for (const framed of [false, true]) {
+      for (const q of urls) {
+        const url = `https://1vcian.me/Vetro/app/${q}`;
+        const { wants } = await landing(`./${q}`, { framed, navigator });
+        eq(wants, app(url, { framed, navigator }), `early.js and isolation.js disagree on ${q || 'app/'} (framed ${framed}, ${JSON.stringify(navigator)})`);
+        n++;
+      }
+    }
+  }
+  // The landing page registers the app's worker (the same script URL, so the
+  // same registration, scope app/) where the app would; elsewhere nothing.
+  const sw = 'https://1vcian.me/Vetro/app/coi-serviceworker.js';
+  eq((await landing('./', { navigator: nav(8) })).registered, [sw], 'landing page, 8 threads: the app\'s worker');
+  eq((await landing('./', { navigator: nav(2) })).registered, [], 'landing page, 2 threads (one core): nothing');
+  eq((await landing('./?embed=1&demo=1', { framed: true, navigator: nav(8, chromium(158)) })).registered, [sw], '/live/, Chromium 158: the worker (DIP for the frame)');
+  eq((await landing('./?embed=1&demo=1', { framed: true, navigator: nav(8, chromium(136)) })).registered, [], '/live/, Chromium 136: nothing (the frame keeps one core)');
+  eq((await landing('./', { navigator: nav(8), search: '?early=0' })).registered, [], '?early=0: nothing');
+  check(/register\(window\.document\.currentScript\.src\)/.test(readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8')) && existsSync(join(root, 'web/app/index.html')) &&
+    readFileSync(join(root, 'web/app/index.html'), 'utf8').includes('<script src="coi-serviceworker.js"></script>'), 'the app registers app/coi-serviceworker.js itself');
+  console.log(`  early.js agrees with isolation.js in ${n} cases`);
+});
+
+test('the isolation worker leaves the emulator\'s module and Vetro Connect to the browser (coi-serviceworker.js, ADR 0079)', async () => {
+  const sw = readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8');
+  const handlers = {};
+  const self = { addEventListener: (t, f) => (handlers[t] = f), location: new URL('https://1vcian.me/Vetro/app/coi-serviceworker.js') };
+  runInNewContext(sw, { self, fetch: async () => new Response('x'), Request, Response, Headers, URL, console });
+  const answered = (url, mode = 'cors', method = 'GET') => {
+    let p = null;
+    handlers.fetch({ request: { url, mode, method, destination: mode === 'navigate' ? 'document' : '', cache: 'default' }, respondWith: (x) => (p = x) });
+    return p !== null;
+  };
+  // A response the worker rebuilds is never kept in Chrome's WebAssembly code cache.
+  check(!answered('https://1vcian.me/Vetro/wasm/vetro_wasm_threads.wasm'), 'the threads build: left to the browser (code cache)');
+  check(!answered('https://1vcian.me/Vetro/wasm/vetro_wasm.wasm'), 'the plain build: left to the browser');
+  check(answered('https://example.com/x.wasm', 'no-cors'), 'a .wasm of another site: answered (CORP)');
+  check(!answered('http://127.0.0.1:8787/health'), 'a request to Connect on this computer: left to the browser (Local Network Access)');
+  check(!answered('http://localhost:8787/machine/app/main.mjs'), 'localhost: left to the browser');
+  check(!answered('https://1vcian.me/Vetro/app/?gateway=http://127.0.0.1:8787', 'navigate'), 'Connect\'s local phone: not isolated by the worker');
+  check(answered('https://1vcian.me/Vetro/app/?gateway=https://relay.example', 'navigate'), 'another gateway: isolated');
+  check(answered('https://1vcian.me/Vetro/app/', 'navigate'), 'the app: isolated');
+  check(answered('https://1vcian.me/Vetro/app/main.mjs'), 'the app\'s scripts: answered (COEP)');
+});
+
+test('the landing page prefetches the app\'s code on intent, never the phone (web/app/early.js, tools/pages/early-files.mjs, ADR 0079)', async () => {
+  const { earlyFiles, staticImports } = await import('../../tools/pages/early-files.mjs');
+  eq(staticImports("import { a } from './a.mjs';\nimport '../node/b.mjs';\nexport { c } from \"./c.mjs\";\nimport { x } from 'node:fs';\nconst s = 'import y from \"./no\"';"), ['./a.mjs', '../node/b.mjs', './c.mjs'], 'static imports');
+  const list = await earlyFiles(join(root, 'web'));
+  for (const f of ['app/start.mjs', 'app/main.mjs', 'app/worker.mjs', 'node/vetro.mjs', 'node/jit-engine.mjs', 'node/core-worker.mjs', 'app/save-worker.mjs', 'app/coi-serviceworker.js']) {
+    check(list.files.includes(f), `early-files: ${f} missing`);
+  }
+  check(list.files.every((f) => existsSync(join(root, 'web', f.endsWith('/') ? `${f}index.html` : f))), 'early-files: a file that is not in web/');
+  check(!list.files.some((f) => /\.snap|manifest|Image/.test(f)), 'early-files: no phone, no kernel');
+  const { DEFAULT_MANIFEST } = await import('../../web/node/android.mjs');
+  eq(list.bucket, new URL(DEFAULT_MANIFEST).origin, 'the bucket is the default image\'s origin');
+  const html = readFileSync(join(root, 'web/app/index.html'), 'utf8');
+  check(html.includes(`<link rel="preconnect" href="${list.bucket}" crossorigin>`), 'app/index.html preconnects to the bucket, without credentials (CORS)');
+
+  // early.js on intent: hints in the head, the threads build where the app is isolated.
+  const early = readFileSync(join(root, 'web/app/early.js'), 'utf8');
+  const visit = async ({ threads = 8, saveData = false, search = '', on = 'https://1vcian.me/Vetro/app/', type = 'pointerover' } = {}) => {
+    const links = [];
+    const listeners = {};
+    const fetched = [];
+    const window = { isSecureContext: true };
+    const navigator = { hardwareConcurrency: threads, connection: { saveData }, serviceWorker: { register: async () => {} } };
+    const target = { closest: (sel) => (sel === 'a[href]' && on ? { href: on, target: '' } : null) };
+    class Element {}
+    Object.setPrototypeOf(target, Element.prototype);
+    const document = {
+      currentScript: { src: 'https://1vcian.me/Vetro/app/early.js', dataset: { early: './' } },
+      addEventListener: (t, f) => (listeners[t] = f),
+      head: { append: (l) => links.push(l.rel === 'speculationrules' || l.type === 'speculationrules' ? `rules ${l.textContent}` : `${l.rel} ${l.href}${l.crossOrigin ? ' ' + l.crossOrigin : ''}`) },
+      createElement: () => ({}),
+    };
+    const fetch = async (u) => { fetched.push(String(u)); return { ok: true, json: async () => list }; };
+    runInNewContext(early, { window, navigator, location: new URL(`https://1vcian.me/Vetro/${search}`), URL, URLSearchParams, document, fetch, Element, HTMLScriptElement: { supports: () => true }, JSON });
+    if (listeners[type]) listeners[type]({ target });
+    await window.vetroEarly.prepared;
+    return { links, fetched };
+  };
+  const none = await visit({ on: null });
+  eq(none.links, [], 'no intent: nothing fetched');
+  const v = await visit();
+  check(v.links.includes('prefetch https://1vcian.me/Vetro/app/') && v.links.includes('prefetch https://1vcian.me/Vetro/node/vetro.mjs'), 'intent: the page and its code');
+  check(v.links.includes('prefetch https://1vcian.me/Vetro/wasm/vetro_wasm_threads.wasm') && !v.links.some((l) => l.endsWith('vetro_wasm.wasm')), '8 threads: the threads build only');
+  check(v.links.includes(`preconnect ${list.bucket} anonymous`), 'intent: the bucket connected');
+  check(!v.links.some((l) => l.startsWith('rules')), 'no prerender by default');
+  const two = await visit({ threads: 2 });
+  check(two.links.includes('prefetch https://1vcian.me/Vetro/wasm/vetro_wasm.wasm') && !two.links.some((l) => l.includes('threads')), '2 threads (one core): the plain build');
+  eq((await visit({ saveData: true })).links, [], 'Data Saver: nothing');
+  eq((await visit({ search: '?early=0' })).links, [], '?early=0: nothing');
+  eq((await visit({ on: 'https://github.com/1vcian/Vetro' })).links, [], 'a link elsewhere: nothing');
+  check((await visit({ type: 'focusin' })).links.length > 3 && (await visit({ type: 'pointerdown' })).links.length > 3, 'keyboard focus and press are intent too');
+  const pr = await visit({ search: '?early=prerender' });
+  check(pr.links.some((l) => l.startsWith('rules') && l.includes('"prerender"') && l.includes('https://1vcian.me/Vetro/app/')), '?early=prerender: the link prerendered');
+
+  // The app waits for the activation of a prerendered page.
+  const { shown } = await import('../../web/app/launch.mjs');
+  let fire = null;
+  const doc = { prerendering: true, addEventListener: (t, f) => { if (t === 'prerenderingchange') fire = f; } };
+  let started = false;
+  shown(doc).then(() => (started = true));
+  await new Promise((ok) => setTimeout(ok, 20));
+  check(!started && fire, 'prerendering: not started');
+  fire();
+  await new Promise((ok) => setTimeout(ok, 0));
+  check(started, 'activated: started');
+  let plain = false;
+  await shown({ prerendering: false }).then(() => (plain = true));
+  check(plain, 'a page not prerendered starts at once');
+});
+
+test('the emulator\'s module compiled while it downloads, from Chrome\'s code cache when it can be (launch.mjs compileWasm, ADR 0079)', async () => {
+  const { compileWasm } = await import('../../web/app/launch.mjs');
+  const calls = [];
+  const g = (streaming) => ({
+    fetch: async (u) => { calls.push(`fetch ${u}`); return { ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(8) }; },
+    WebAssembly: {
+      compileStreaming: streaming && (async (p) => { await p; calls.push('streaming'); if (streaming === 'mime') throw new TypeError('Incorrect response MIME type'); if (streaming === 'broken') throw new WebAssembly.CompileError('bad'); return 'module'; }),
+      compile: async () => { calls.push('bytes'); return 'module-bytes'; },
+    },
+  });
+  eq(await compileWasm('v.wasm', g(true)), 'module', 'compileStreaming');
+  eq(calls, ['fetch v.wasm', 'streaming'], 'one fetch, streaming');
+  calls.length = 0;
+  eq(await compileWasm('v.wasm', g('mime')), 'module-bytes', 'wrong MIME type: the bytes');
+  eq(calls, ['fetch v.wasm', 'streaming', 'fetch v.wasm', 'bytes'], 'fetched again, compiled from bytes');
+  calls.length = 0;
+  eq(await compileWasm('v.wasm', g(false)), 'module-bytes', 'no compileStreaming: the bytes');
+  let err = null;
+  await compileWasm('v.wasm', g('broken')).catch((e) => (err = e));
+  check(err instanceof WebAssembly.CompileError, 'a broken module is an error, not a second download');
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('wasmModule = await compileWasm(c.wasmUrl)'), 'the Worker compiles with it');
 });
 
 test('the app waits for the isolation reload before it starts (isolation.js vetroIsolation, ADR 0076)', async () => {

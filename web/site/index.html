@@ -17,6 +17,11 @@
        another site, in keeping with what the page says about privacy. The
        one element with class "button" is the Launch link
        (tests/web/pages.mjs). -->
+  <!-- ADR 0079: the app's isolation worker registered ahead of time when the
+       app would register it (cores in parallel), so that "Launch" opens it
+       isolated at once instead of loading it twice. The site's own script;
+       it starts nothing else. -->
+  <script src="app/early.js" data-early="./" defer></script>
   <style>
     :root {
       --bg: #0a0e14; --bg2: #0d121a; --panel: #121923; --panel2: #161f2b;
@@ -175,7 +180,7 @@
     .crypto-item img { width: 96px; height: 96px; border-radius: 8px; background: #fff; padding: 4px; flex: none; }
     .crypto-item div { min-width: 0; }
     .crypto-item .c-name { font-weight: 700; margin: 0 0 4px; }
-    /* No script on this page: a click selects the whole address, to copy it. */
+    /* No script for this: a click selects the whole address, to copy it. */
     .crypto-item code { display: block; font: .74rem/1.45 ui-monospace, Menlo, monospace; color: var(--muted); word-break: break-all; user-select: all; -webkit-user-select: all; cursor: text; }
     .crypto-note { margin: 14px 0 0; text-align: center; color: var(--dim); font-size: .8rem; }
 

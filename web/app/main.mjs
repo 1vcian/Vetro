@@ -74,7 +74,7 @@ import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
-import { blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
+import { blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser, shown } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
@@ -1117,6 +1117,8 @@ function gpuMode() {
 }
 
 async function start() {
+  // Nothing starts in a prerendered page before the click (ADR 0079).
+  await shown();
   const el = form.elements;
   const android = osValue() === 'android';
   // The profile fills screen and RAM: wait for the starters (autostart).

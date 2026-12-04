@@ -117,7 +117,13 @@ agrees. The site cannot send the two headers that make a page isolated
 adds them, and **reloads the page once**. This happens the first time you
 open the page on a computer with at least 4 threads (where `auto` runs more
 than one core), or with `cpus=` above 1; later visits are isolated from the
-start.
+start. Coming from the site's front page or from the live demo there is no
+reload at all: those pages install the same service worker while you read
+them, so the app opens isolated straight away
+([ADR 0079](https://github.com/1vcian/Vetro/blob/main/docs/adr/0079-early-start.md)).
+When your pointer reaches **Launch Vetro**, the front page also starts
+fetching the app's code (about 1.2 MB, never the phone itself, and nothing
+with the browser's data saver on), so the phone's download starts sooner.
 
 An **embedded phone** (`embed=1` in a frame on another site, or the live
 demo) cannot use those two headers: a frame is isolated by them only when

@@ -103,6 +103,10 @@
       .links .label { display: none; }
     }
   </style>
+  <!-- ADR 0079: the phone frame's isolation worker registered ahead of time
+       (Document-Isolation-Policy, ADR 0076), so that the frame starts
+       isolated instead of loading twice. -->
+  <script src="../app/early.js" data-early="./?embed=1&amp;demo=1" data-early-frame="1" defer></script>
 </head>
 <body>
   <header>
@@ -122,7 +126,7 @@
         <div class="poster" id="poster">
           <img src="../app/icons/icon-64.png" alt="" width="56" height="56">
           <p class="warn" id="warn" role="alert" hidden></p>
-          <button class="btn primary" id="start" type="button">Start the phone</button>
+          <button class="btn primary" id="start" type="button" data-early-intent>Start the phone</button>
           <p>The first start downloads the phone once (about 0.7 GB). Desktop Chrome or Edge with 8 GB of memory.</p>
         </div>
       </div>

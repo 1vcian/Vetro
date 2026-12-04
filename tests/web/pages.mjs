@@ -186,6 +186,13 @@ run(async () => {
     check(links.hrefs.includes(`${srv.url}/Vetro/downloads/`) && links.hrefs.includes(`${srv.url}/Vetro/downloads/#connect`), 'the landing page does not link the Downloads page');
     await checkDownloads(page, cdp, srv.url, site);
     // The button: the phone starts by itself, nothing to choose.
+    // ADR 0079: the landing page registers the app's isolation worker ahead
+    // of time where the app would (4+ threads, cores default to auto), so
+    // the app opens isolated at once: one load, no reload.
+    await page.eval(`location.href = ${JSON.stringify(`${srv.url}/Vetro/`)}`);
+    const early = await page.waitFor('the landing page\'s early start', () => page.eval("window.vetroEarly?.registered.then((r) => ({ r })) ?? null"), 30_000);
+    const threadsHere = await page.eval('navigator.hardwareConcurrency');
+    check(early.r === (threadsHere >= 4), `the landing page registered the isolation worker: ${early.r} with ${threadsHere} threads`);
     await page.eval(`location.href = ${JSON.stringify(links.buttons[0][1])}`);
     const START = `(() => window.vetroState && { progress: window.vetroState.progress ?? '', kind: document.getElementById('progress-line').dataset.kind,
       support: window.vetroState.support, form: document.getElementById('setup').checkVisibility(), tools: document.getElementById('tools').open })()`;
@@ -199,6 +206,8 @@ run(async () => {
       return r && /^(Downloading the phone|Ready)|Starting the phone from scratch/.test(r.progress) ? r : null;
     }, 120_000);
     check(!phone.form && !phone.tools && JSON.stringify(phone.support) === '[]', `the default page: ${JSON.stringify(phone)}`);
+    const nav = await page.eval("({ type: performance.getEntriesByType('navigation')[0].type, isolated: crossOriginIsolated })");
+    check(nav.type === 'navigate' && nav.isolated === (threadsHere >= 4), `Launch Vetro: ${JSON.stringify(nav)}; wanted one load, isolated with 4+ threads (ADR 0079)`);
     console.log(`Launch Vetro: the phone starts by itself ("${phone.progress}"), no form, Tools closed, no browser notice` +
       (phone.refused ? ` (R2 refused origin ${srv.url}: VETRO_WEB_PORT=8080 to check the download too)` : ''));
     // The live demo (ADR 0052): the phone starts only on request, then the
@@ -238,6 +247,12 @@ run(async () => {
       return r && (r.coi || chromeMajor < 137 || r.threads < 4) ? r : null;
     }, 60_000);
     check(!(await page.eval('crossOriginIsolated')), 'the live demo page itself is isolated');
+    // ADR 0079: /live/ registered the worker ahead of time, so the frame was
+    // isolated on its first load (no reload inside the frame).
+    if (iso.coi) {
+      const frameNav = await inPhone("performance.getEntriesByType('navigation')[0]?.type ?? null");
+      check(frameNav === 'navigate', `the phone's frame: navigation ${frameNav}, wanted its first load isolated (ADR 0079)`);
+    }
     console.log(`live demo: the phone's frame ${iso.coi ? 'is cross-origin isolated (Document-Isolation-Policy)' : `is not isolated (${product}, ${iso.threads} threads)`}`);
     await page.eval("document.querySelector('[data-app=\"flowit\"]').click()");
     const asked = await page.waitFor('the switch to Flowit', async () => {

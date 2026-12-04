@@ -118,6 +118,7 @@
 
 import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
+import { compileWasm } from './launch.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
@@ -689,10 +690,10 @@ async function start(c) {
   startT0 = t0;
   const times = {};
   status('loading vetro-wasm');
-  const wasm = await (await fetch(c.wasmUrl)).arrayBuffer();
   let jitEngine;
-  // Compiled once: the saver Worker instantiates the same module (ADR 0046).
-  wasmModule = await WebAssembly.compile(wasm);
+  // Compiled once: the saver Worker instantiates the same module (ADR 0046);
+  // streaming, and from Chrome's code cache on a repeat visit (ADR 0079).
+  wasmModule = await compileWasm(c.wasmUrl);
   ({ exports, jit: jitEngine } = await instantiate(wasmModule, c.jitBudget ? { jitBudget: c.jitBudget } : {}));
   jitHost = jitEngine;
   times.wasm = performance.now() - t0;

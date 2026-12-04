@@ -202,3 +202,39 @@ export function blockedLine(issues, embedded) {
   if (!embedded) return 'Vetro cannot run in this browser: see the notice below. Use a recent desktop Chrome or Edge.';
   return issues.find((i) => i.fatal)?.text ?? 'Vetro cannot run in this browser. Use a recent desktop Chrome or Edge.';
 }
+
+/**
+ * The emulator's module (vetro-wasm) compiled from `url` (ADR 0079): with
+ * `WebAssembly.compileStreaming`, which compiles while the bytes arrive and
+ * is the only path on which Chrome keeps the compiled code between visits
+ * (its WebAssembly code cache, v8.dev/blog/wasm-code-caching: streaming
+ * compile of a response from the HTTP cache, a module over 128 kB; a later
+ * 304 keeps the code, a 200 with other bytes drops it). A server that does
+ * not send `Content-Type: application/wasm` makes compileStreaming throw a
+ * TypeError: then the bytes are fetched and compiled as before. `g` is
+ * globalThis (tests).
+ */
+export async function compileWasm(url, g = globalThis) {
+  if (typeof g.WebAssembly.compileStreaming === 'function') {
+    try {
+      return await g.WebAssembly.compileStreaming(g.fetch(url));
+    } catch (e) {
+      // A CompileError (a broken module) is not cured by fetching it again.
+      if (!(e instanceof TypeError)) throw e;
+    }
+  }
+  const r = await g.fetch(url);
+  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+  return g.WebAssembly.compile(await r.arrayBuffer());
+}
+
+/**
+ * Resolves when the page is shown: at once, or when a page prerendered by the
+ * landing page (`?early=prerender`, ADR 0079) is activated by the click.
+ * Nothing heavy (the machine lock, the Worker, the saved data, the download)
+ * starts in a page the visitor may never open. `d` is the document.
+ */
+export function shown(d = globalThis.document) {
+  if (!d?.prerendering) return Promise.resolve();
+  return new Promise((ok) => d.addEventListener('prerenderingchange', () => ok(), { once: true }));
+}
