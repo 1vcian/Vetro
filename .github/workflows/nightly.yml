@@ -24,6 +24,7 @@ jobs:
   differential:
     if: github.event_name != 'push' && github.event.schedule != '0 4 * * 0'
     runs-on: ubuntu-24.04
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install
