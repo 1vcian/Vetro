@@ -26,6 +26,8 @@
 //   --manifest URL instead of --mirror: the image as published (the bucket;
 //                  its CORS allows http://127.0.0.1:8080 only: --port 8080)
 //   --commit SHA   the Vetro commit of the app being run (default: git HEAD)
+//   --port N, --plain-port N  the two servers' ports (default: free ones; on
+//                  the build VM's queue, ports of the job: tools/remote/README.md)
 //   --note TEXT    recorded with the results and printed in the release notes
 //                  (e.g. what the page's defaults were when the phones were checked)
 //
@@ -92,7 +94,7 @@ const srv = await serve({ mounts, port: Number(opt('port', 0)) });
 const manifest = manifestArg ?? `${srv.url}/mirror/aosp/${index.image.version}/manifest.json`;
 // The embedded phone's server: no cross-origin isolation (a frame of an
 // ordinary site never has it), so its manifest is its own (same origin).
-const plain = await serve({ mounts, port: 0, isolation: false });
+const plain = await serve({ mounts, port: Number(opt('plain-port', 0)), isolation: false });
 const plainManifest = manifestArg ?? `${plain.url}/mirror/aosp/${index.image.version}/manifest.json`;
 for (const w of ['vetro_wasm.wasm', 'vetro_wasm_threads.wasm']) {
   if (!existsSync(join(root, 'target/wasm32-unknown-unknown/release', w))) throw new Error(`target/wasm32-unknown-unknown/release/${w} missing`);
