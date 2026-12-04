@@ -845,7 +845,7 @@ async function start(c) {
     }
     times.total = performance.now() - t0;
     post({ type: 'restored', steps: Number(m.steps), size: restored.size, times, savedAt: restored.meta.savedAt, console: tail, prebuilt: restored.prebuilt, app: restored.meta.app ?? null,
-      apps: Array.isArray(restored.meta.apps) ? restored.meta.apps : null,
+      apps: Array.isArray(restored.meta.apps) ? restored.meta.apps : null, front: restored.meta.front ?? null,
       progress: android?.progress.events ?? null, memory: m.memoryBytes }, [tail.buffer]);
   } else if (android) {
     if (prebuilt) status('the prebuilt snapshot could not be restored: cold boot');
@@ -1056,14 +1056,15 @@ async function fetchPrebuilt(times, found) {
 
 /**
  * Whether a prebuilt snapshot's published JIT hint is asked for (ADR 0064):
- * with `?jithint=` on (the default) and one core. The ready-made phones with
- * more cores are made with the cores in their own Workers, where no hint is
- * read, so none is published next to them (a request would be a 404); a
+ * with `?jithint=` on (the default), for the one phone of the 4-core machine
+ * (`hotplug`, ADR 0074: made with cores 1-3 parked, its hint published next
+ * to it, whatever number of cores this page runs) and for one core. The old
+ * ready-made phones with 2 or 4 cores in parallel had none (`?hotplug=0`); a
  * `?jithint=URL` is always fetched (measurements).
  */
 function wantsPrebuiltHint(c) {
   if (typeof c.jitPrebuiltHint === 'string') return true;
-  return !!c.jitPrebuiltHint && (c.cpus ?? 1) <= 1;
+  return !!c.jitPrebuiltHint && (!!c.hotplug || (c.cpus ?? 1) <= 1);
 }
 
 /** Where the prebuilt snapshot's JIT hint is: next to it, or `?jithint=URL` (measurements). */
