@@ -2404,6 +2404,44 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   }
 });
 
+test('Document-Isolation-Policy behind ?dip=1 (ADR 0076): the gate in isolation.js, the header from coi-serviceworker.js', async () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  const decide = (url, { framed = false, brands = null, mobile = false } = {}) => {
+    const u = new URL(url);
+    const window = {};
+    window.top = framed ? {} : window;
+    const navigator = brands ? { userAgentData: { brands, mobile } } : {};
+    const performance = { getEntriesByType: () => [{ type: 'navigate' }] };
+    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage: { getItem: () => null }, performance });
+    return window.coi.shouldRegister();
+  };
+  const chromium = (v) => [{ brand: 'Not.A/Brand', version: '99' }, { brand: 'Chromium', version: String(v) }, { brand: 'Google Chrome', version: String(v) }];
+  const embed = 'https://1vcian.me/Vetro/app/?embed=1&cpus=2';
+  check(decide(`${embed}&dip=1`, { framed: true, brands: chromium(137) }), 'framed, Chromium 137: the worker (it adds the header)');
+  check(!decide(`${embed}&dip=1`, { framed: true, brands: chromium(136) }), 'framed, Chromium 136: no worker, no wasted reload');
+  check(!decide(`${embed}&dip=1`, { framed: true }), 'framed, no client hints (not Chromium): no worker');
+  check(!decide(`${embed}&dip=1`, { framed: true, brands: chromium(158), mobile: true }), 'framed, mobile: no worker');
+  check(decide(embed, { framed: true }), 'without the flag: unchanged (the worker as before)');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2&dip=1', { brands: chromium(120) }), 'top level, old browser: COOP/COEP as before');
+
+  // The service worker: a navigation with dip=1 gets the header and no COOP/COEP; everything else as before.
+  const sw = readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8');
+  const handlers = {};
+  const self = { addEventListener: (t, f) => (handlers[t] = f) };
+  runInNewContext(sw, { self, fetch: async () => new Response('x', { headers: { 'Content-Type': 'text/html' } }), Request, Response, Headers, URL, console });
+  const headers = async (url, mode) => {
+    let p;
+    handlers.fetch({ request: { url, mode, cache: 'default' }, respondWith: (x) => (p = x) });
+    return Object.fromEntries((await p).headers);
+  };
+  const dip = await headers('https://1vcian.me/Vetro/app/?embed=1&cpus=2&dip=1', 'navigate');
+  eq([dip['document-isolation-policy'], dip['cross-origin-embedder-policy'], dip['cross-origin-opener-policy']], ['isolate-and-require-corp', undefined, undefined], 'dip=1 navigation');
+  const plain = await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate');
+  eq([plain['document-isolation-policy'], plain['cross-origin-embedder-policy'], plain['cross-origin-opener-policy']], [undefined, 'require-corp', 'same-origin'], 'navigation without the flag');
+  const sub = await headers('https://1vcian.me/Vetro/app/main.mjs?dip=1', 'cors');
+  eq([sub['document-isolation-policy'], sub['cross-origin-resource-policy']], [undefined, 'cross-origin'], 'a subresource');
+});
+
 test('product strings: the cold boot\'s measured time, Vetro never presented as Android (web/app)', () => {
   for (const f of ['web/app/main.mjs', 'web/app/index.html']) {
     const t = readFileSync(join(root, f), 'utf8');

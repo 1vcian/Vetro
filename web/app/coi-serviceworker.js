@@ -27,6 +27,13 @@ if (typeof window === 'undefined') {
             return;
         }
 
+        // Vetro (ADR 0076, proposed, behind `?dip=1`): a page opened with
+        // `dip=1` gets Document-Isolation-Policy instead of COOP/COEP. It
+        // isolates that one document, also in a cross-site frame on a page
+        // that is not isolated (an embedded phone), where COOP/COEP cannot
+        // (Chrome 137+ desktop; elsewhere the header is ignored and the page
+        // keeps one core, as before).
+        const dip = r.mode === "navigate" && /[?&]dip=1(&|$)/.test(new URL(r.url).search);
         const request = (coepCredentialless && r.mode === "no-cors")
             ? new Request(r, {
                 credentials: "omit",
@@ -40,6 +47,14 @@ if (typeof window === 'undefined') {
                     }
 
                     const newHeaders = new Headers(response.headers);
+                    if (dip) {
+                        newHeaders.set("Document-Isolation-Policy", "isolate-and-require-corp");
+                        return new Response(response.body, {
+                            status: response.status,
+                            statusText: response.statusText,
+                            headers: newHeaders,
+                        });
+                    }
                     newHeaders.set("Cross-Origin-Embedder-Policy",
                         coepCredentialless ? "credentialless" : "require-corp"
                     );

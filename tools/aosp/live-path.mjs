@@ -21,6 +21,13 @@
 // on the home screen every 30 s. Screenshots (canvas PNG) and
 // measurements.json go to --out.
 //
+// --embed: the app as an embedded phone (ADR 0052, 0076): --url (on another
+// site than 127.0.0.1, e.g. http://localhost:PORT/app/?embed=1&...) in an
+// iframe filling a host page on 127.0.0.1 that sends no isolation headers.
+// The page's state is read in the frame; the mouse goes through the top page.
+// The result also says whether the frame was cross-origin isolated, its cores
+// in parallel and the `vetro:ready` messages the host page got.
+//
 // --webgl: Chrome with WebGL2 (its own SwiftShader on a host without a GPU,
 // like the build VM) instead of the GPU turned off: for the accelerated
 // graphics path (`&gpu=webgl` in --url, ADR 0037); use it for both paths when
@@ -32,7 +39,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
+import { findChrome, launch, openFramed, openPage, serveHost } from '../../tests/web/chrome.mjs';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -57,6 +64,7 @@ const MINUTES = Number(arg('minutes', 8));
 const TRACE = arg('trace', null);
 const CATALOG_APP = arg('app', 'minesweeper');
 const WEBGL = process.argv.includes('--webgl');
+const EMBED = process.argv.includes('--embed');
 // --guest-phases: the guest's CPU time per process before and after the
 // install and the opening, and the guest's log of both (guestCpu, guestLog).
 const GUEST_PHASES = process.argv.includes('--guest-phases');
@@ -72,7 +80,11 @@ const save = () => writeFileSync(join(OUT, `measurements-${VISIT}.json`), JSON.s
 const chrome = findChrome();
 if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
 const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
-const { page } = await openPage(cdp, URL_);
+// `page`: where the app runs (eval); `input`: where mouse events go.
+const embedHost = EMBED ? await serveHost() : null;
+const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
+const page = opened.frame ?? opened.page;
+const input = opened.host ?? page;
 const ev = (e) => page.eval(e);
 
 async function shot(name) {
@@ -167,7 +179,7 @@ async function at(gx, gy) {
   return ev(`(() => { const c = document.getElementById('screen'); c.scrollIntoView({ block: 'center' }); const b = c.getBoundingClientRect();
     return { x: b.left + ${gx} * b.width / c.width, y: b.top + ${gy} * b.height / c.height }; })()`);
 }
-const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons, clickCount: 1 }, page.s);
+const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons, clickCount: 1 }, input.s);
 
 /**
  * One timed action: `act()` presses; then the canvas is sampled every 100 ms
@@ -428,7 +440,8 @@ try {
     return st?.boot;
   }, 60 * 60_000);
   const pb = await ev('window.vetroAndroid.state().prebuilt ?? null');
-  result.ready = { ms: Date.now() - tStart, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"') };
+  result.ready = { ms: Date.now() - tStart, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"'),
+    isolated: await ev('crossOriginIsolated'), cpus: Number(await ev("document.getElementById('setup').elements.cpus.value")) || null };
   log(`ready after ${((Date.now() - tStart) / 1000).toFixed(1)} s (${boot.mode}, prebuilt ${boot.prebuilt}${pb?.ms ? `, download ${(pb.ms / 1000).toFixed(1)} s` : ''})`);
   // --cpu-profile-ready S: the Worker's profile over the S seconds after the restore.
   if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready')));
@@ -541,6 +554,7 @@ try {
   if (GUEST_PHASES) await guestLog();
   await guestLoad('end');
   result.stats = await ev('window.vetroState.stats');
+  if (EMBED) result.embed = { isolated: await ev('crossOriginIsolated'), parallelCores: result.stats?.parallelCores ?? null, readyMessages: await input.eval('window.vetroReady') };
   // The snapshots saved in this session (why, size, ms on the machine's thread
   // and in the saver, ADR 0046).
   result.snapshots = await ev('window.vetroState.snapshots');
