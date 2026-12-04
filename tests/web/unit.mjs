@@ -58,7 +58,7 @@ import {
 } from '../../web/node/prebuilt.mjs';
 
 import {
-  ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
+  BUCKET_AOSP, ghCommand, imageAssetName, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
   siteConnectData, siteImageData, tarEntries, tarHeader, tarSize, writeTar,
 } from '../../tools/release/lib.mjs';
 const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${what}: ${JSON.stringify(a)} instead of ${JSON.stringify(b)}`);
@@ -2684,6 +2684,21 @@ test('image release: the sources archive is plain, reproducible ustar (tools/rel
   let deep = false;
   try { tarHeader(`${'p/'.repeat(90)}${'n'.repeat(101)}`, 1); } catch { deep = true; }
   check(deep, 'a path ustar cannot hold is refused');
+});
+
+test('the Downloads data has no link to a folder of the bucket, which has no listing (web/site/downloads/data.json, tools/release/lib.mjs)', () => {
+  const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
+  const links = [];
+  const walk = (v) => {
+    if (typeof v === 'string' && /^https?:\/\//.test(v)) links.push(v);
+    else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+  };
+  walk(data);
+  const bucketHost = new URL(BUCKET_AOSP).host;
+  eq(links.filter((u) => new URL(u).host === bucketHost && u.endsWith('/')), [], 'bucket links end in a file');
+  check(links.some((u) => u.endsWith('/manifest.json') && new URL(u).host === bucketHost), 'the image\'s manifest on the bucket is linked');
+  const page = readFileSync(join(root, 'web/site/downloads/index.html'), 'utf8');
+  check(page.includes('m.bucketManifest') && !page.includes('m.bucket}'), 'the page links the manifest');
 });
 
 test('the Downloads page renders from its data, links on this site only for the app (web/site/downloads)', () => {

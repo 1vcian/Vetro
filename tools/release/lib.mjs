@@ -253,7 +253,7 @@ export function releaseNotes(index, { repo = REPO } = {}) {
   L.push('');
   L.push('## The phone image');
   L.push('');
-  L.push(`\`${image.version}\`: AOSP 15 (${image.manifestTag ?? 'android-15.0.0_r36'}, build ${image.buildId ?? 'BP1A.250505.005.D1'}) with microG, built by Vetro commit ${image.builtBy}, with native code for plain ARMv8.0 (ADR 0066). The same files are on the project's bucket: ${image.bucket}`);
+  L.push(`\`${image.version}\`: AOSP 15 (${image.manifestTag ?? 'android-15.0.0_r36'}, build ${image.buildId ?? 'BP1A.250505.005.D1'}) with microG, built by Vetro commit ${image.builtBy}, with native code for plain ARMv8.0 (ADR 0066). The same files are on the project's bucket, beside its manifest: ${new URL('manifest.json', image.bucket).href}`);
   L.push('');
   L.push('| File | Size | What it is |');
   L.push('|---|---|---|');
@@ -326,7 +326,8 @@ export function siteImageData(index, { repo = REPO } = {}) {
   const asset = (name) => index.assets.find((x) => x.name === name);
   return {
     tag: index.tag, title: index.title, release: `https://github.com/${repo}/releases/tag/${index.tag}`, version: index.image.version, short: index.image.short,
-    sums: releaseUrl(index.tag, 'SHA256SUMS', repo), index: releaseUrl(index.tag, 'phones.json', repo), bucket: index.image.bucket,
+    // The bucket has no folder listing: its link is the image's manifest (every file it lists is beside it).
+    sums: releaseUrl(index.tag, 'SHA256SUMS', repo), index: releaseUrl(index.tag, 'phones.json', repo), bucketManifest: new URL('manifest.json', index.image.bucket).href,
     files: index.assets.filter((x) => x.kind === 'image').map(pick),
     phones: index.phones.map((p) => ({
       name: p.name, profile: p.profile, profileName: p.profileName, cores: p.cores, ...(p.parked ? { parked: p.parked } : {}), variant: p.variant, what: p.what, url: p.url, width: p.width, height: p.height,

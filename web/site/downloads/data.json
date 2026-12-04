@@ -70,7 +70,7 @@
   "short": "fc198d7",
   "sums": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7/SHA256SUMS",
   "index": "https://github.com/1vcian/Vetro/releases/download/image-fc198d7/phones.json",
-  "bucket": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/",
+  "bucketManifest": "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/manifest.json",
   "files": [
    {
     "name": "manifest.json",
