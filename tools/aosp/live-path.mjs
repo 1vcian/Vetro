@@ -332,8 +332,9 @@ async function profileWorker(label, secs) {
     // Self time by kind of code: the regions are thousands of small functions
     // and never show in a list of the top functions.
     const categories = [...cats.entries()].sort((a, b) => b[1] - a[1]).map(pct).map(({ fn, ...r }) => ({ category: fn, ...r }));
-    result[`profile_${label}`] = { secs, totalMs: Math.round(total), guestS: s1.guest - s0.guest, categories, top };
-    log(`Worker profile (${label}, ${secs} s, guest ${(s1.guest - s0.guest).toFixed(1)} s):\n${top.map((t) => `  ${t.pct}% ${t.fn}`).join('\n')}`);
+    const guestS = s0 && s1 ? s1.guest - s0.guest : null;
+    result[`profile_${label}`] = { secs, totalMs: Math.round(total), guestS, categories, top };
+    log(`Worker profile (${label}, ${secs} s, guest ${guestS?.toFixed(1)} s):\n${top.map((t) => `  ${t.pct}% ${t.fn}`).join('\n')}`);
     save();
   } finally {
     ws.close();
@@ -448,7 +449,7 @@ try {
   result.ready = { ms: Date.now() - tStart, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"') };
   log(`ready after ${((Date.now() - tStart) / 1000).toFixed(1)} s (${boot.mode}, prebuilt ${boot.prebuilt}${pb?.ms ? `, download ${(pb.ms / 1000).toFixed(1)} s` : ''})`);
   // --cpu-profile-ready S: the Worker's profile over the S seconds after the restore.
-  if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready')));
+  if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready'))).catch((e) => log(`no Worker profile: ${e.message}`));
   const frame = await page.waitFor('first frame', () => ev('window.vetroState.firstFrame'), 120_000);
   result.firstFrameMs = frame;
   await sleep(3000);
