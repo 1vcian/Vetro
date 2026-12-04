@@ -9,7 +9,7 @@ the bucket on the VM, so they do not need port 8080.
 
 1. Everything on the VM goes through `tools/remote/vm-run.sh CLASS OWNER MINUTES -- COMMAND`; never a bare `ssh`, `test.sh` or `flock` for phone runs.
 2. `timing` = the run measures time (boot, MIPS, frame times, download speed): it runs alone, nothing else on the VM.
-3. `functional` = the run asks "does it work" (phone checks, tests, builds): up to 3 run at once; this is the default choice.
+3. `functional` = the run asks "does it work" (phone checks, tests, builds): up to 3 run at once; this is the default choice. A phone with 2 or 4 cores online adds `--weight 2` (it counts as two).
 4. OWNER is your agent name. You may have ONE job waiting; a second is refused (exit 75) until the first starts. Never loop on submit.
 5. MINUTES is a hard limit: the job and everything it started (Chrome, servers) is killed at it (exit 124). Give a realistic one, not a huge one.
 6. Inside a job use `$VETRO_RUN_PORT` (and `$VETRO_RUN_PORTS`) for servers and `$VETRO_RUN_TMP` for Chrome profiles and scratch files; never port 8080 or a fixed /tmp path in a functional job.
@@ -44,7 +44,9 @@ tools/remote/vm-run.sh mirror sync                 # bring it up to date (a queu
 
 Options before the class: `--dir DIR` (another worktree), `--detach` (queue
 and return; prints the job id), `--max-wait MIN` (give up after MIN minutes
-in the queue, exit 75), `--no-sync` (do not rsync the worktree: needed while
+in the queue, exit 75), `--weight 2` (a functional job that counts as two of
+the three slots: a phone with 2 or 4 cores online, a parallel build),
+`--no-sync` (do not rsync the worktree: needed while
 another job of the same worktree is queued or running, since syncing would
 change its files under it; the submit says so), `--no-artifacts` (sync the
 sources only, not `target/guest-kernel`, `target/guest-bins` and
@@ -61,8 +63,9 @@ week. The worktree is synced to `~/vetro-test/<name>` as with `test.sh`;
 
 - **timing**: exclusive. It starts only when nothing else of the queue runs,
   and holds `~/vm-measure.lock` exclusively while it runs.
-- **functional**: up to 3 at once (`~/vm-run/slots` changes it), never while
-  a timing job runs; each holds `~/vm-measure.lock` shared.
+- **functional**: up to 3 slots at once (`~/vm-run/slots` changes it; a job
+  with `--weight 2` takes two), never while a timing job runs; each holds
+  `~/vm-measure.lock` shared.
 - **One queue, in arrival order.** A job starts only when it is the first
   waiting job and its class allows it. So once a timing job waits, functional
   jobs that arrive after it wait behind it (a turnstile), and timing jobs are
@@ -106,7 +109,22 @@ Measured on this VM (8 threads, 62 GB) with `tests/remote/vm-sample.py`
 of its Chrome's processes), phone runs in headless Chrome with WebGL
 (`live-path.mjs --webgl`; `tests/remote/vm-smoke.sh` repeats them):
 
-SLOTS_MEASUREMENT
+| Phone run (each alone on the VM) | CPU, threads: median / p90 / max | Memory (Pss): median / max |
+|---|---|---|
+| 1 core online (live path, live site, 10 min) | 1.30 / 2.57 / 3.50 | 2.6 / 3.4 GiB |
+| 2 cores online (3 runs of 6 min) | 2.3-2.5 / 3.5-3.7 / 4.4 | 3.1-3.2 / 3.75 GiB |
+| 4 cores online (2 live paths, 2 cold boots, 5-14 min) | 2.3-4.0 / 4.5-5.5 / 5.6 | 1.6-3.1 / 4.4 GiB |
+
+(2026-12-04, sampled while other agents' timing runs held the VM; the
+overlap measured by `tests/remote/vm-smoke.sh` is in `docs/progress/M4.md`.)
+
+Memory is never the limit (three runs take at most about 11 of 62 GB); CPU
+is. Three one-core runs need about 4 threads at their medians and, even if
+their p90 peaks met, under 8: so **3 slots**, and a phone with 2 or 4 cores
+online counts as two (`--weight 2`): one such run and one one-core run, or
+three one-core runs. Functional phone runs should keep one core online
+(`cpus=1`, which is also what `auto` does on the phone today) unless the
+cores are what they check. `~/vm-run/slots` changes the count for everyone.
 
 ## The mirror of the bucket
 

@@ -162,6 +162,18 @@ class TestQueue(unittest.TestCase):
         # Arrival order: f3 and f4 started after the first three.
         self.assertGreater(min(iv['f3'][0], iv['f4'][0]), max(iv['f0'][0], iv['f1'][0], iv['f2'][0]))
 
+    def test_weight(self):
+        heavy = self.submit_ok('functional', 'heavy', self.job_script('heavy', 3), extra=('--weight', '2'))
+        self.wait_for(lambda: self.running() == ['heavy'], what='heavy running')
+        ids = [self.submit_ok('functional', f'w{i}', self.job_script(f'w{i}', 1)) for i in range(2)]
+        for j in [heavy, *ids]:
+            self.assertEqual(self.wait_done(j)['exit'], 0)
+        iv = self.intervals()
+        # Two slots + one: w0 beside heavy, w1 only after one of them ended.
+        self.assertLess(iv['w0'][0], iv['heavy'][1])
+        self.assertGreaterEqual(iv['w1'][0], min(iv['heavy'][1], iv['w0'][1]))
+        self.assertNotEqual(self.submit('functional', 'too-heavy', ['true'], extra=('--weight', '4')).returncode, 0)
+
     def test_timing_excludes_and_turnstile(self):
         f1 = self.submit_ok('functional', 'a', self.job_script('f1', 3))
         self.wait_for(lambda: self.running() == ['a'], what='f1 running')

@@ -3,7 +3,7 @@
 tools/remote/vm-run.sh. Python 3.8+, standard library only, Linux only.
 
     vm-queue.py submit --class functional|timing --owner NAME --timeout MIN
-                [--max-wait MIN] [--cwd DIR] [--detach] -- COMMAND...
+                [--weight K] [--max-wait MIN] [--cwd DIR] [--detach] -- COMMAND...
     vm-queue.py status
     vm-queue.py cancel OWNER [--running]
     vm-queue.py follow OWNER|ID
@@ -16,7 +16,8 @@ Classes:
   ~/vm-measure.lock exclusively (flock), so an old-style
   `flock ~/vm-measure.lock CMD` neither overlaps it nor is overlapped.
 - functional: up to SLOTS at once (default 3, $VM_RUN_SLOTS or
-  <state>/slots), never while a timing job holds; each holds
+  <state>/slots; a job with --weight K counts as K, e.g. a phone with four
+  cores online), never while a timing job holds; each holds
   ~/vm-measure.lock shared, so an old-style exclusive `flock` waits for them
   and they wait for it.
 
@@ -62,7 +63,7 @@ import subprocess
 import sys
 import time
 
-VERSION = 2
+VERSION = 3
 HOME = os.path.expanduser('~')
 STATE = os.environ.get('VM_RUN_DIR', os.path.join(HOME, 'vm-run'))
 MEASURE_LOCK = os.environ.get('VM_RUN_MEASURE_LOCK', os.path.join(HOME, 'vm-measure.lock'))
@@ -420,8 +421,10 @@ def admissible(t, ts, legacy_waiting):
     if legacy_waiting:
         return False, 'an old-style exclusive flock on the measure lock is waiting (pid ' + ', '.join(str(p) for p, _ in legacy_waiting) + ')'
     n = slots()
-    if len(running) >= n:
-        return False, f'all {n} functional slots busy'
+    used = sum(x.get('weight', 1) for x in running)
+    want = min(t.get('weight', 1), n)
+    if used + want > n:
+        return False, f'{used} of {n} functional slots busy' + (f' (this job takes {want})' if want > 1 else '')
     return True, ''
 
 
@@ -707,6 +710,8 @@ def submit(a):
         sys.exit(f'timeout: minutes, 1 to {MAX_TIMEOUT_MIN}')
     if not a.command:
         sys.exit('no command (after --)')
+    if a.weight < 1 or a.weight > slots():
+        sys.exit(f'weight: 1 to {slots()} functional slots')
     cwd = os.path.abspath(a.cwd or os.getcwd())
     with Mutex():
         why = precheck(a.owner, None)
@@ -720,6 +725,7 @@ def submit(a):
         t = {
             'id': job_id, 'seq': seq, 'owner': a.owner, 'class': a.cls, 'argv': a.command,
             'cmd': ' '.join(a.command), 'cwd': cwd, 'timeout_min': a.timeout, 'max_wait_min': a.max_wait,
+            'weight': a.weight if a.cls == 'functional' else slots(),
             'created': now(), 'started': None, 'state': 'waiting', 'why': '', 'pid': None, 'pid_start': None,
             'tmp': os.path.join(d, 'tmp'), 'log': os.path.join(d, 'log'), 'version': VERSION,
         }
@@ -837,7 +843,8 @@ def status():
     print(f'running ({len(running)}):' if running else 'running: none')
     for x in running:
         left = x['started'] + x['timeout_min'] * 60 - t
-        print(f"  {x['id']:<24} {x['class']:<10} {x['owner']:<16} since {fmt_time(x['started'])} ({fmt_dur(t - x['started'])}, "
+        w = f" x{x['weight']}" if x['class'] == 'functional' and x.get('weight', 1) > 1 else ''
+        print(f"  {x['id']:<24} {x['class'] + w:<10} {x['owner']:<16} since {fmt_time(x['started'])} ({fmt_dur(t - x['started'])}, "
               f"killed in {fmt_dur(max(0, left))}) ports {x['ports'][0]}-{x['ports'][1]}  {x['cmd'][:100]}")
     print(f'waiting ({len(waiting)}), in order:' if waiting else 'waiting: none')
     for x in waiting:
@@ -861,6 +868,7 @@ def main():
     s.add_argument('--owner', required=True)
     s.add_argument('--timeout', type=float, required=True, help='hard limit in minutes')
     s.add_argument('--max-wait', type=float, default=None, help='give up after this many minutes in the queue')
+    s.add_argument('--weight', type=int, default=1, help='functional slots the job takes (a phone with 4 cores online: 2)')
     s.add_argument('--cwd')
     s.add_argument('--detach', action='store_true')
     s.add_argument('command', nargs=argparse.REMAINDER)

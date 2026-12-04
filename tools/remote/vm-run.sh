@@ -2,7 +2,7 @@
 # Run a job on the build VM through its queue (tools/remote/README.md).
 #
 #   tools/remote/vm-run.sh [--dir DIR] [--no-sync] [--no-artifacts] [--detach] [--max-wait MIN] \
-#       functional|timing OWNER MINUTES -- COMMAND...
+#       [--weight K] functional|timing OWNER MINUTES -- COMMAND...
 #   tools/remote/vm-run.sh status
 #   tools/remote/vm-run.sh cancel OWNER [--running]
 #   tools/remote/vm-run.sh follow OWNER|JOB-ID
@@ -18,7 +18,8 @@
 # session: if this command is interrupted the job goes on; `follow` picks its
 # output up again, `cancel OWNER --running` stops it. --detach queues and
 # returns at once (prints the job id). --max-wait gives up after MIN minutes
-# in the queue. --no-sync skips the sync (required while another job of the
+# in the queue. --weight 2: a functional job that counts as two of the three
+# slots (a phone with 2 or 4 cores online). --no-sync skips the sync (required while another job of the
 # same worktree is queued or running: its files must not change under it).
 # --no-artifacts syncs the sources only, not target/guest-kernel,
 # target/guest-bins and target/aosp/out (1.6 GB): enough for phone runs that
@@ -47,6 +48,7 @@ dir=$(pwd)
 sync=1
 detach=
 maxwait=
+weight=
 while [ $# -gt 0 ]; do
   case $1 in
     --dir) dir=$2; shift 2 ;;
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
     --no-artifacts) VM_SYNC_ARTIFACTS=0; shift ;;
     --detach) detach=--detach; shift ;;
     --max-wait) maxwait="--max-wait $2"; shift 2 ;;
+    --weight) weight="--weight $2"; shift 2 ;;
     -h|--help) usage ;;
     *) break ;;
   esac
@@ -120,4 +123,4 @@ if [ -n "$sync" ]; then
   vm_sync "$dir" "$remote"
 fi
 vm_quote "$@"
-exec $ssh_ "$host" "$q submit --class $class --owner $qowner --timeout $minutes $maxwait $detach --cwd \$HOME/$remote -- $cmd"
+exec $ssh_ "$host" "$q submit --class $class --owner $qowner --timeout $minutes $weight $maxwait $detach --cwd \$HOME/$remote -- $cmd"
