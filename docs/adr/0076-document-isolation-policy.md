@@ -144,7 +144,7 @@ frame loaded the app twice (it started, fetched the profiles and started
 its machine Worker before the reload). pages.mjs: the live demo's phone
 frame is cross-origin isolated in a page that is not.
 
-ANDROID-DEFAULT
+Android with the default on ADR 0074's parked 4-core `phone-light` phone: not measured yet (the phones were not on the bucket on 2026-12-04); the script is `~/dip-test/run2.sh` on the build VM (three rounds, `dip=0` vs `auto`, live-path `--embed`).
 
 ## Decision
 
