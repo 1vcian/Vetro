@@ -1063,7 +1063,7 @@ async function start() {
   if (!kernel && !android) return setStatus('kernel missing');
   const disk = android ? null : source('diskUrl', 'diskFile');
   const chosen = chosenCpus();
-  // ADR 0073 (proposed; `?hotplug=1` until it is the default): one ready-made
+  // ADR 0074 (proposed; `?hotplug=1` until it is the default): one ready-made
   // phone for every core count. The Android machine always has ANDROID_CORES
   // cores; as many as this page runs in parallel are brought online after
   // adb connects (one where the page is not isolated, embeds included, or

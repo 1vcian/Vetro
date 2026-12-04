@@ -1,4 +1,4 @@
-# ADR 0073 — One ready-made snapshot for every core count: the extra cores parked with CPU hotplug
+# ADR 0074 — One ready-made snapshot for every core count: the extra cores parked with CPU hotplug
 
 - Status: proposed (M4, 2026-12-03; branch `smp/one-snapshot`). Would amend
   ADR 0042 (the core count no longer in the Android machine's key), 0031 and
@@ -287,7 +287,7 @@ On this branch (`smp/one-snapshot`), off by default:
    rest of the start as before, `snapshotKey.legacy` says so); otherwise the
    new phone is downloaded. A phone saved with 4 cores under the old
    `cpus=4` page is the same key: it is resumed and its cores set by the
-   page. Tests: `tests/web/unit.mjs` (ADR 0073 test),
+   page. Tests: `tests/web/unit.mjs` (ADR 0074 test),
    `smp::tests::config_hash_for_other_core_counts`.
 5. **The snapshot maker**: `prebuilt-chrome.mjs --cpus=4 --park` (below).
 

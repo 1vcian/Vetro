@@ -52,7 +52,7 @@ function brief() {
 /**
  * path: the guest's pace over the path (the five actions and the install):
  * guest seconds per wall second and guest MIPS (instructions per wall
- * second), with the setup's output (e.g. the cores online, ADR 0073).
+ * second), with the setup's output (e.g. the cores online, ADR 0074).
  */
 function path() {
   const acts = (r.actions ?? []).filter((a) => !/^(home tap|idle tap)/.test(a.name));

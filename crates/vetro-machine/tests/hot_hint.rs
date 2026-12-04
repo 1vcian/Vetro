@@ -1,5 +1,5 @@
 //! The machine's JIT across the switches between the cores in turns and in
-//! parallel (ADR 0042, 0063, 0073). A switch changes the JIT's mode, which
+//! parallel (ADR 0042, 0063, 0074). A switch changes the JIT's mode, which
 //! forgets every block: the hot region starts (the hint saved with a
 //! snapshot) were lost, so a snapshot saved after the cores ran in parallel
 //! had no hint and a hint seeded at the restore was gone as soon as the

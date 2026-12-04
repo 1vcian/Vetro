@@ -656,7 +656,7 @@ export class Machine {
 
   /**
    * The configuration hash this machine would have with `cpus` cores (ADR
-   * 0073, proposed), or null with a vetro-wasm that cannot say.
+   * 0074, proposed), or null with a vetro-wasm that cannot say.
    */
   snapshotConfigHashFor(cpus) {
     const f = this.#x.vetro_snapshot_config_hash_cpus;
@@ -1311,7 +1311,7 @@ export class Machine {
   }
 
   /**
-   * The cores guest time is shared by (ADR 0073, proposed): in turns the
+   * The cores guest time is shared by (ADR 0074, proposed): in turns the
    * cores that are on, so a core parked with CPU hotplug does not count;
    * null with a vetro-wasm that does not say.
    */

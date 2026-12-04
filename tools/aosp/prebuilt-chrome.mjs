@@ -57,7 +57,7 @@
 //                   (`cpus=N`: cross-origin isolation through the app's
 //                   service worker); the snapshot's key changes with N
 //   --park          with --cpus=4: one ready-made phone for every core count
-//                   (ADR 0073, proposed): everything as above with the 4 cores
+//                   (ADR 0074, proposed): everything as above with the 4 cores
 //                   online, then, right before the save, cores 1-3 parked with
 //                   Linux CPU hotplug (`su 0`, sysfs) and --park-settle=S
 //                   seconds (default 60) on one core; the page brings cores
@@ -334,7 +334,7 @@ try {
     log(`app open: ${focus}`);
   }
   if (park) {
-    // ADR 0073: the snapshot with one core online; apps, pools and caches
+    // ADR 0074: the snapshot with one core online; apps, pools and caches
     // were made with four (parking from the boot would size them for one).
     const tp = Date.now();
     const online = (await sh(coresOnlineCommand(1))).trim().split('\n').at(-1);

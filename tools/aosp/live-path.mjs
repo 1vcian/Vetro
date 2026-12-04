@@ -429,13 +429,13 @@ try {
   await guestLoad('after ready');
   // The JIT hint seeded at the restore and saved since (ADR 0063, 0064).
   result.jitHint = await ev('window.vetroState.stats?.jitHint ?? null');
-  // The machine key restored (ADR 0073: `legacy`, a phone saved with another core count).
+  // The machine key restored (ADR 0074: `legacy`, a phone saved with another core count).
   result.snapshotKey = await ev('window.vetroState.snapshotKey ? { key: window.vetroState.snapshotKey.key, legacy: window.vetroState.snapshotKey.legacy ?? null } : null');
   result.coresOnline = await ev('window.vetroState.stats?.coresOnline ?? null');
   log(`key ${JSON.stringify(result.snapshotKey)}, cores online ${JSON.stringify(result.coresOnline)}`);
   log(`JIT hint: ${JSON.stringify(result.jitHint)}`);
   // --setup CMD: an adb shell command before the path (an A/B of a guest
-  // setting, or guest cores parked or brought online, ADR 0073), then
+  // setting, or guest cores parked or brought online, ADR 0074), then
   // --setup-settle S seconds before the path starts.
   if (arg('setup', null)) {
     const ts = Date.now();

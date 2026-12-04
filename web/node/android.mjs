@@ -137,7 +137,7 @@ export const DEFAULT_GPU = 'webgl';
  * the app).
  */
 /**
- * One ready-made phone for every core count (ADR 0073, proposed): with
+ * One ready-made phone for every core count (ADR 0074, proposed): with
  * `hotplug`, the Android machine always has ANDROID_CORES cores and the
  * snapshots are made with cores 1.. parked (Linux CPU hotplug); the page
  * brings online as many as the host runs in parallel, the others stay

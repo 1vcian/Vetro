@@ -94,7 +94,7 @@ export async function jitHintForRestore({ store, key, prebuilt, url, pending = n
  * Returns { key, parts }.
  */
 export async function androidSnapshotKey(m, { machine, devices, manifest, images, params, layout, cpus = null }) {
-  // `cpus`: the key of the same machine with another core count (ADR 0073).
+  // `cpus`: the key of the same machine with another core count (ADR 0074).
   const configHash = cpus === null ? m.snapshotConfigHash : m.snapshotConfigHashFor(cpus);
   if (configHash === null) return null;
   const parts = androidKeyParts({
@@ -304,7 +304,7 @@ export async function findPhone({ store, key, manifestUrl, base = null, fallback
 
 /**
  * A visitor's phone saved before the Android machine got a fixed core count
- * (ADR 0073, proposed): `legacy` is [{ cpus, key }] (the machine key the
+ * (ADR 0074, proposed): `legacy` is [{ cpus, key }] (the machine key the
  * same start had with that many cores). Only when no phone is saved under
  * the current key: an existing phone always wins over downloading the new
  * one, and is restored with the core count it was made with. Returns

@@ -249,7 +249,7 @@ let bgSave = null;
  * prebuilt snapshot, ADR 0064), the last one saved.
  */
 const jitHint = { seeded: null, from: null, saved: null };
-/** ADR 0073: the guest cores set online after adb connected ({ wanted, online, ms, afterStartMs }). */
+/** ADR 0074: the guest cores set online after adb connected ({ wanted, online, ms, afterStartMs }). */
 let coresOnline = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
 let prebuiltHint = null;
@@ -744,7 +744,7 @@ async function start(c) {
         // The phone saved in this browser for this start, else the server's
         // (ADR 0052, amendment of 2026-12-04): the plain phone and an app's or
         // the demo's are kept apart although their machine key is the same.
-        // One phone for every core count (ADR 0073): a phone this visitor
+        // One phone for every core count (ADR 0074): a phone this visitor
         // saved with another core count before is found and restored with
         // it, rather than downloading the new one.
         const keyArgs = { machine: c, devices: devicesOf(c), manifest: android.manifest, images: android.images, params: android.params, layout: sources[0] };
@@ -1128,7 +1128,7 @@ function androidTick() {
       // Nothing waits for it (adb is ready meanwhile).
       const clock = `date -u @${Math.floor(Date.now() / 1000)}`;
       if (cfg.hotplug) {
-        // ADR 0073: as many cores online as this page runs in parallel, the
+        // ADR 0074: as many cores online as this page runs in parallel, the
         // others parked (also when the saved phone had more online), in the
         // same root shell as the clock: no extra round trip.
         const tc = performance.now();
@@ -1639,7 +1639,7 @@ async function loop() {
       // Instructions per ms the host ran, against the 100 000 per core that
       // speed 1 allows.
       // Per core that shares guest time: in turns the cores that are on, so
-      // the cores parked with CPU hotplug do not count (ADR 0073).
+      // the cores parked with CPU hotplug do not count (ADR 0074).
       const fits = (SPEED_FILL * ran) / w.runMs / (STEPS_PER_MS * (m.timeCores ?? cfg.cpus ?? 1));
       const target = Math.min(SPEED_MAX, 2 ** Math.max(0, Math.ceil(Math.log2(fits))));
       if (target >= speed) w.lower = 0;
@@ -1802,9 +1802,9 @@ async function loop() {
         inputs: inputLog.length,
         // Guest cores running in parallel now (ADR 0042), 1 in turns.
         parallelCores: m.parallel ? (cfg.cpus ?? 1) : 1,
-        // The cores guest time is shared by (ADR 0073): in turns the cores on.
+        // The cores guest time is shared by (ADR 0074): in turns the cores on.
         timeCores: m.timeCores,
-        // ADR 0073: the cores brought online (or parked) after adb connected.
+        // ADR 0074: the cores brought online (or parked) after adb connected.
         coresOnline,
         memory: m.memoryBytes,
         input: { ...inputWait },

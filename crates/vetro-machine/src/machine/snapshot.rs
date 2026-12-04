@@ -121,7 +121,7 @@ impl Machine {
     }
 
     /// The configuration hash this machine would have with `cpus` cores and
-    /// everything else the same (ADR 0073, proposed): how the page finds a
+    /// everything else the same (ADR 0074, proposed): how the page finds a
     /// visitor's phone saved with another core count before the Android
     /// machine got a fixed one.
     pub fn config_hash_for_cpus(&self, cpus: u32) -> u64 {
@@ -270,7 +270,7 @@ impl Machine {
                 w.u64(self.bias as u64);
             });
         }
-        // The cores guest time is shared by (ADR 0073, proposed): only when
+        // The cores guest time is shared by (ADR 0074, proposed): only when
         // some are off (CPU hotplug), so every other snapshot is the file it
         // always was, and snapshots made before read as all cores.
         if self.tcores != self.ncpu {

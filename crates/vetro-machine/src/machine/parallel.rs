@@ -888,7 +888,7 @@ impl Machine {
         }
         smp.cur = 0;
         smp.turn_end = self.steps.saturating_add(smp::QUANTUM);
-        // In turns guest time is shared by the cores that are on (ADR 0073).
+        // In turns guest time is shared by the cores that are on (ADR 0074).
         let k = self.cores_on();
         self.set_time_cores(k);
         cores.parallel.store(false, Ordering::SeqCst);
@@ -1296,7 +1296,7 @@ mod tests {
         }
     }
 
-    /// CPU hotplug with the cores in parallel (ADR 0073, proposed): core 1
+    /// CPU hotplug with the cores in parallel (ADR 0074, proposed): core 1
     /// powers itself off, core 0 times a loop meanwhile and starts it again.
     /// The parked core costs no guest time (the loop takes the one-core
     /// time, give or take core 1's few instructions), CPU_ON works again

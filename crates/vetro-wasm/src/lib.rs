@@ -966,7 +966,7 @@ pub unsafe extern "C" fn vetro_speed(vm: *const Vm) -> u32 {
     unsafe { &*vm }.m.speed()
 }
 
-/// The cores guest time is shared by (ADR 0073, proposed): in turns the
+/// The cores guest time is shared by (ADR 0074, proposed): in turns the
 /// cores that are on (PSCI), all of them with the cores in parallel. The
 /// page's automatic speed divides the host's rate by it. Not yet part of the
 /// ABI's version (the loader treats it as optional).
@@ -1561,7 +1561,7 @@ pub unsafe extern "C" fn vetro_snapshot_config_hash(vm: *mut Vm) -> u64 {
 }
 
 /// The configuration hash this machine would have with `cpus` cores (ADR
-/// 0073, proposed): the key of a visitor's phone saved with another core
+/// 0074, proposed): the key of a visitor's phone saved with another core
 /// count. Not yet part of the ABI's version (optional in the loader).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_snapshot_config_hash_cpus(vm: *mut Vm, cpus: u32) -> u64 {

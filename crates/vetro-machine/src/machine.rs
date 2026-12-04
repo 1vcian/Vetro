@@ -179,7 +179,7 @@ pub struct Machine {
     /// `tcores * speed` steps of the clock. In turns, the cores that are on
     /// (PSCI), so a core parked with CPU_OFF (Linux CPU hotplug) costs no
     /// guest time: with one core on of four, guest time runs as on a one-core
-    /// machine (ADR 0073, proposed). `ncpu` with the cores in parallel, which
+    /// machine (ADR 0074, proposed). `ncpu` with the cores in parallel, which
     /// share the clock by the cores that run (`parallel::share`).
     tcores: u64,
     /// Guest CPU speed (ADR 0051): instructions per core in a nominal one
@@ -197,7 +197,7 @@ pub struct Machine {
     /// are then unused).
     par: Option<Box<parallel::ParCore>>,
     /// The JIT's hot region starts across the switches between turns and
-    /// parallel (ADR 0063, 0073): a switch changes the JIT's mode, which
+    /// parallel (ADR 0063, 0074): a switch changes the JIT's mode, which
     /// forgets every block, so the starts compiled before it are kept here
     /// for [`Machine::jit_hot_starts`] and seeded again after it, with the
     /// ones seeded at the restore (`hot_seed`). Host-side knowledge only.
@@ -290,7 +290,7 @@ impl GuestClock {
     }
 
     /// The cores guest time is shared by change at instruction count
-    /// `steps` (ADR 0073, proposed), as [`GuestClock::set_speed`].
+    /// `steps` (ADR 0074, proposed), as [`GuestClock::set_speed`].
     pub fn set_cores(&mut self, steps: u64, cores: u64) {
         let nominal = self.nominal(steps);
         self.cores = cores.max(1);
@@ -443,7 +443,7 @@ impl Machine {
     }
 
     /// Shares guest time among `k` cores from this instruction on (ADR
-    /// 0073, proposed): like a change of speed, the counter goes on from
+    /// 0074, proposed): like a change of speed, the counter goes on from
     /// where it was, and from here a nominal step is `k * speed` steps.
     pub(crate) fn set_time_cores(&mut self, k: u64) {
         if k == self.tcores {

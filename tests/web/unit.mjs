@@ -343,7 +343,7 @@ test('persistence: MemFile, snapshot cache, keys', async () => {
   eq(a === b && a !== c && a.length === 32, true, 'key stable with respect to order, different for one value');
 });
 
-test('one phone for every core count: cores online, phones saved before (ADR 0073)', async () => {
+test('one phone for every core count: cores online, phones saved before (ADR 0074)', async () => {
   eq(ANDROID_CORES, 4, 'the Android machine has 4 cores');
   eq(coresOnlineCommand(1), "su 0 sh -c 'echo 0 > /sys/devices/system/cpu/cpu1/online; echo 0 > /sys/devices/system/cpu/cpu2/online; echo 0 > /sys/devices/system/cpu/cpu3/online; cat /sys/devices/system/cpu/online'", 'one: the others parked');
   eq(coresOnlineCommand(2, { before: 'date -u @5' }), "su 0 sh -c 'date -u @5; echo 1 > /sys/devices/system/cpu/cpu1/online; echo 0 > /sys/devices/system/cpu/cpu2/online; echo 0 > /sys/devices/system/cpu/cpu3/online; cat /sys/devices/system/cpu/online'", 'two, after the clock');
