@@ -1,0 +1,246 @@
+# ADR 0078 — Lazy restore of a ready-made phone: the RAM on demand
+
+> **Interim note (2026-12-04), for whoever remakes the phones: the `.snap`
+> format does not change.** Lazy restore works on every format-4 snapshot as
+> it is, the published phones and the "r2" phones included, through a side
+> file (`<key>.lazy`) made later from the finished `.snap`. Nothing has to
+> ride on the remake of the phones.
+
+- Status: proposed (M10, 2026-12-04). Builds on ADR 0015 (snapshot format),
+  0028 (chunked restore), 0031 (ready-made phones), 0044 (disk prefetch
+  list), 0046 (deferred saves and the RAM write trap), 0042/0068/0074
+  (parallel cores, one phone for every core count).
+- Branch `snapshot/lazy-restore`. Prototype behind `?lazy=1`, off by default.
+
+## Context
+
+On a first visit the page downloads the whole ready-made phone (published
+light phone, image fc198d7: 693.4 MiB) and checks it before anything is
+shown. The disk already arrives on demand (ADR 0014, 0044); the snapshot's
+memory does not. The idea (QEMU's post-copy migration): restore processor
+and devices, show the phone, bring the RAM in when it is first touched and in
+the background in the order it is used.
+
+What the published light phone holds (`lazy-index` example on
+`273917ced71ab0d11b6498794483e19b.snap`, Mac):
+
+| | MiB | share |
+|---|---|---|
+| whole snapshot | 693.4 | |
+| head: everything before the `RAM ` section (devices, disk copy-on-write layer, GPU contents) | 84.9 | 12% |
+| `RAM ` section (2048 MiB of RAM, 341 421 non-zero pages = 1334 MiB) | 608.5 | 88% |
+
+So a lazy restore needs 84.9 MiB before the phone can start instead of
+693.4 MiB: at 20, 50 and 100 Mbit/s that is 36, 14 and 7 s of transfer
+instead of 291, 116 and 58 s (bytes divided by the line rate; the measured
+times on the user path are in "Measurements"). The phones are written with
+one entry per page (encodings 0, 1 and 2), so a fault can fetch a small
+piece.
+
+## Decision
+
+### No format change: a side file
+
+The `RAM ` section is the last section of a snapshot; its entries name their
+own pages; `lzh` frames (encoding 3) are self-contained; the only reference
+between entries is encoding 2 ("same bytes as earlier block `s`"). So the
+section can be cut between entries into **pieces** that can each be decoded
+alone, and a side file says where they are. `vetro_snapshot::lazy::Index`
+(made by `Index::build` from the finished `.snap`, example
+`cargo run --release -p vetro-snapshot --example lazy-index -- <snap> <out> [order]`):
+
+- every piece: byte range in the `.snap`, SHA-256 (target 64 KiB, cut only
+  between entries: 9544 pieces for the light phone);
+- the piece that writes each non-zero page (runs of pages); for an
+  encoding-2 page, the piece that holds its entry (whose checked bytes name
+  the source);
+- encoding-2 sources copied by pages of other pieces (a hint for keeping
+  their snapshot bytes: the guest may change the source page before the copy
+  is made);
+- the pieces in the order of first use (from a traced session, as the disk's
+  prefetch list);
+- its own SHA-256, and the snapshot's length, configuration hash and
+  checksum, which a restore compares with the head it has.
+
+Light phone: 1.0 MiB (0.15% of the snapshot). Old snapshots, phones without
+a side file (404) and visits without `?lazy=1` restore the old way.
+
+### Absent pages in the RAM
+
+`vetro-machine` `Ram` keeps one bit per page, "absent", next to the bytes, in
+`Store`, the only owner of the RAM's bytes. `Machine::load_state_lazy(head,
+index, fetch)` restores everything before the RAM, marks absent every page
+the snapshot writes and zeroes the others. Then:
+
+- every access through `Ram` first calls `ensure`: one atomic load of the
+  count of absent pages (zero once complete) and, if not zero, the bit of
+  each page touched; an absent page is a **fault**: its piece is fetched with
+  the blocking `fetch` on the thread of the access, checked (SHA-256, pages
+  named by its own entries, page count), decoded and written, and the
+  access goes on. The guest cannot tell: its time is its instruction count,
+  and the access completes with the snapshot's bytes. No instruction is
+  restarted, so the CPU's fault paths are untouched;
+- `Ram::lazy_give` fills a piece fetched by the host in the background;
+  `Ram::lazy_next` lists the next missing pieces in the side file's order;
+- one lock serialises fills (and the fetches they make); a page's bytes are
+  written before its bit is cleared (release), and read after its bit or
+  the count is seen clear (acquire);
+- whatever reads the whole RAM (a save, `hash`, comparisons, the deferred
+  save's trap) completes it first (`lazy_complete`, blocking); an eager
+  restore over a lazy one cancels it.
+
+### Every path to guest RAM, and how it is covered
+
+| Path | Covered by |
+|---|---|
+| Interpreter loads, stores, pairs across pages, exclusives, atomics, DC ZVA (`Phys::read/write/cmpxchg`) | `Ram::read/write/cmpxchg` → `ensure` |
+| MMU table walks (`PhysMemory::read`, `read_ram`) | `Ram::read` |
+| Instruction fetch, whole steps | `Phys::read` → `Ram::read` |
+| Instruction fetch, plain steps (`page_offset` once per page, then `word`) | `page_offset` brings the whole page in; `word` is checked |
+| JIT: code read for translation, walks, slow-path loads and stores (`SysPhys::ram_read/ram_write`) | `Ram::read/write` |
+| JIT: direct loads and stores of translated code (software TLB) | an entry is filled only right after a successful `ram_read`/`ram_write` of that same page (`SysHost::ld/st`, also DC ZVA); a page never becomes absent again before the next restore, which empties the software TLB (new TLB epoch). So the JIT runs at full speed during a lazy restore |
+| Devices' DMA (virtio blk, net, gpu, input, vsock, console: `GuestRam`) | `Ram`/`RamRef` → `Ram::read/write` |
+| Host: image loading, introspection, hooks, replay writes, record reads | `Ram::read/write` |
+| Whole RAM: `hash`, `chunks`, `bytes`, `same_bytes`, `save_chunks`, deferred save (`trap_arm`, `trap_take`) | complete first |
+| Eager restore (`restore_from`) | cancels the lazy restore |
+| Raw pointers: `host_ptr` (no users), `SysPhys::ram_region` (the JIT) | the JIT invariant above |
+
+**The proof** (`crates/vetro-machine/src/machine/lazy.rs`): in debug builds
+every `Store` accessor (`get`, `get_mut_shared`, `load`, `store`, `cmpxchg`,
+`word`) panics on an absent page, and absent pages hold a poison pattern
+(0xEB), so a path that skips `ensure` fails at once, and a raw-pointer read
+(the JIT) gives a different run. Tests:
+
+- `lazy_restore_runs_as_the_eager_one`: a guest that loads pseudo-random
+  8-byte words, LDPs across a page end, exclusive adds and byte copies over
+  3 MiB of snapshot pages; lazily and eagerly restored from the same
+  snapshot (both compression levels; interpreter and JIT on wasmtime; pages
+  only on demand, or also given in the background in order or scrambled):
+  same instruction count, CPU, RAM hash, results and final snapshot; pages
+  are still absent after the first quantum, and faults happened;
+- `lazy_restore_with_cores_in_parallel`: two cores on host threads
+  (interpreter, then JIT), faults on both threads, a slow fetch (200 µs):
+  RAM and results equal to the eager run; every piece fetched exactly once;
+- `every_ram_path_brings_absent_pages_in`: a device's `GuestRam` read and
+  write, a compare-and-exchange, `page_offset`/`word`, `hash`;
+- `an_uncovered_access_panics`: `word` on an absent page without
+  `page_offset` panics (the guard works);
+- `a_save_with_absent_pages_completes_them`: `save` and a deferred save of a
+  lazily restored machine equal the eager machine's at the same instant;
+- `a_restore_replaces_a_lazy_one`, `a_side_file_of_another_snapshot_is_refused`;
+- `the_order_of_first_use_saves_waits` (below);
+- `vetro-snapshot` `lazy` tests: pieces in any order rebuild the RAM at both
+  levels and piece sizes; damaged pieces, damaged side files and side files
+  whose routing lies are refused before a page is written;
+- `vetro-wasm` `lazy_restore_from_the_api` (ABI 24);
+- removing the `ensure` from `Ram::read` turns four of these red (checked).
+
+### Waiting, cores, saves, network, integrity, replay
+
+- **How a core waits**: inside the access, on its own thread (the disk's
+  `Stop::Blocked` needs a device request that can be retried; an access in
+  the middle of an instruction cannot, and does not need to: it waits). In
+  the page the import `vetro_host.lazy_fetch` does a synchronous
+  `XMLHttpRequest` with a `Range` header (allowed in Workers); the machine's
+  Worker and each core Worker fetch for themselves.
+- **Several cores**: a core faulting while another fills waits on the lock;
+  a core touching present pages runs on. A phone restored with its cores
+  parked (ADR 0074) and brought to 2 or 4 cores in parallel later is the
+  same case: the core Workers get the snapshot's URL in their start message.
+- **Saving**: the module completes the RAM before any save. The app does not
+  let it get there: a save waits for the background download (it would
+  otherwise fetch every missing piece at once, blocking).
+- **Lost connection**: a blocking fetch retries with a growing pause for up
+  to 120 s, then gives up and the machine stops with a message (it cannot go
+  on without the bytes); the background download retries 8 times.
+- **Integrity**: the head's 16 MiB chunks against the info file's SHA-256
+  before the restore; every piece against the side file's SHA-256 in the
+  module before a page is written; at the end every 16 MiB chunk of the kept
+  file against the info file before the cache keeps it (the next visit
+  restores from it as today).
+- **Record and replay**: guest time is the instruction count and a wait is
+  inside one access, so nothing the guest sees changes; a recording's
+  keyframe reads the whole RAM, so a recording started during a lazy
+  restore first completes it.
+
+### The order of the background download
+
+`Ram::lazy_trace` (ABI 24 `vetro_lazy_trace`) lists the pieces the guest
+waited for, in order: a session with `?lazy=1` and no background download
+gives the order of first use, which goes into the side file
+(`lazy-index ... order.txt`). `the_order_of_first_use_saves_waits`: the
+snapshot's pages read in a scattered order with one piece given in the
+background between two reads: with the order of an earlier session at most
+2 reads wait, in file order more than 10.
+
+### In the app (`?lazy=1`)
+
+`web/node/lazy.mjs` `LazyPhone`: fetch the side file (none: the whole phone
+as before), download and check the chunks holding the head, restore lazily,
+give at once the pieces already inside those chunks, then in the background
+(2 requests in flight, contiguous pieces merged up to 4 MiB) the pieces in
+the side file's order; the bytes also go into the snapshot cache's download
+target, the gaps (pieces a core Worker fetched) are filled, every chunk is
+checked, and the cache keeps the phone. Stats (`stats.lazy`): waits, their
+total and longest time, pieces and bytes, what is still missing.
+
+## Measurements
+
+Done (Mac, Apple silicon, shared with other agents):
+
+- side file of the published light phone: above (head 84.9 MiB, RAM section
+  608.5 MiB, 9544 pieces, 1.0 MiB);
+- cost of the check on the interpreter's hot path, native release build, a
+  load/add/store loop over 1 MiB, best of 7 runs of 100 M instructions,
+  twice each, alternated: base (293215b) 27.6 / 27.4 MIPS, this branch
+  27.9 / 27.9 MIPS: no difference beyond the noise.
+
+Not yet made (the build VM is making the r2 phones): first visit in Chrome
+on the build VM, throttled with the DevTools Protocol to 20, 50 and
+100 Mbit/s and unthrottled, eager against `?lazy=1`: time to the home screen
+drawn, adb ready, first action done (`tools/aosp/live-path.mjs`), and the
+waits a visitor feels (count, total, longest); the RAM touched in the first
+30 s, 2 min and 5 min (pages left over time with the background download
+off); the cost of the check in V8 (`tools/wasm-boot.sh`).
+
+## Rejected
+
+- **A new snapshot format** (pages in the order of use, an index inside):
+  not needed (above), and it would invalidate every published phone.
+- **Restarting the instruction** on an absent page (`Stop::PageWait`): it
+  needs every instruction's memory path to be restartable from any access
+  (pairs across pages, atomics), a change in `vetro-cpu`/`vetro-mmu`; waiting
+  inside the access needs none.
+- **No direct JIT accesses while pages are absent** (`ram_region` → `None`):
+  safe without the invariant above, but every JIT load and store would go to
+  the host for the minutes the download lasts, which is when the visitor
+  uses the phone.
+- **Fetching on another thread and waiting with `Atomics.wait`**: one more
+  Worker and a protocol for the same blocking wait that a synchronous
+  request gives.
+
+## Consequences
+
+- vetro-wasm ABI 24 (`vetro_snapshot_restore_lazy`, `vetro_lazy_next`,
+  `vetro_lazy_give`, `vetro_lazy_stats`, `vetro_lazy_trace`, import
+  `vetro_host.lazy_fetch`); `Machine::load_state_lazy`; `Ram::lazy_*`.
+- **The JIT's software TLB may hold an entry only for a page it has just
+  accessed through `ram_read`/`ram_write`** (as it does). A JIT that filled
+  entries ahead of an access would have to ask `Ram` first; the
+  `machine::lazy` JIT tests run over poisoned absent pages.
+- Whoever adds a path to the RAM's bytes goes through `Store`'s accessors
+  (checked) or completes the lazy restore first.
+- A side file per published phone (made from the `.snap`, then given the
+  order of a traced session); upload is a manual step like the prefetch list.
+
+## What remains to make it the default
+
+1. The VM measurements above, and the decision on them.
+2. Side files for the published phones, with the order from a traced
+   session (`?lazy=1`, background off, `stats.lazy` trace).
+3. The page: show "the phone is still arriving" while pieces are missing; a
+   lost connection during a wait (the machine stops after 120 s today);
+   resume a lazy download after a reload (today it starts over); the disk's
+   prefetch and the lazy download share the line (no priority yet).
+4. The head (84.9 MiB, mostly the disk's copy-on-write layer and the GPU's
+   contents) could be lazy too: measure what it holds first.
