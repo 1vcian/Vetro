@@ -138,7 +138,9 @@ pub mod phase {
     pub const DISK: u8 = 4;
     /// Anything else the host does out of `run` (a save, a switch of mode).
     pub const OTHER: u8 = 5;
-    pub const COUNT: usize = 6;
+    /// Inside `Machine::run`, core 0 waiting in WFI (its naps included).
+    pub const WFI: u8 = 6;
+    pub const COUNT: usize = 7;
 }
 
 struct Holds {

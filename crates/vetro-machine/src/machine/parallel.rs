@@ -440,6 +440,17 @@ impl ParCore {
     /// as running for the clock's share all the time the host spent outside
     /// `run`, and a busy core's steps went one for one.
     fn wait(&mut self, cell: &BoardCell, main: bool) -> Wait {
+        if main {
+            crate::hosttime::set_phase(crate::hosttime::phase::WFI);
+        }
+        let out = self.wait_inner(cell, main);
+        if main {
+            crate::hosttime::set_phase(crate::hosttime::phase::RUN);
+        }
+        out
+    }
+
+    fn wait_inner(&mut self, cell: &BoardCell, main: bool) -> Wait {
         let cores = &*cell.cores;
         let slot = &cores.slots[self.idx];
         // The kick count before looking at the line: a kick from here on
