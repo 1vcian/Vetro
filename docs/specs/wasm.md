@@ -96,6 +96,10 @@ incompatible change to the signatures or codes below; the JS loader
   of the cores in parallel is shared between their Workers (ADR 0068).
 - 23 (M4): `vetro_time_cores` and `vetro_snapshot_config_hash_cpus`: one
   ready-made phone for every core count (ADR 0074).
+- 24 (M4): precompiled hot code (ADR 0077, proposed): import
+  `vetro_jit.aot`, exports `vetro_jit_aot` and `vetro_jit_aot_build`;
+  `published`, `adoptedModules`, `adopted`, `aotParts`, `aotRegions` at the
+  end of `vetro_jit_stats`.
 
 ### Memory
 
@@ -127,6 +131,8 @@ practice: take the view after every call that may allocate.
 | `vetro_machine_set_jit` | `(vm, hot_threshold: u32, batch: u32)` | enables the system-mode JIT (ADR 0013) on the JS engine: entries before a block is translated, blocks per module (0 = 1). The result does not change, only the speed |
 | `vetro_jit_stats` | `(vm, out: *mut u64, cap: usize) -> usize` | JIT counters (`SysJitStats`: `jit_steps`, `runs`, `resolves`, `calls`, `blocks`, `modules`, `reused`, `invalidated_pages`, `faults`, `svcs`, `stops`, `epochs`, `tlb_flushes`, `tlb_fills`, `resets`, `yields`, `host_lds`, `host_sts`, `epochs_regs`, `epochs_tlbi`, `epochs_code`, `wasm_bytes` (ADR 0036), `base_switches`, `tlbi_partial`, `jc_probes`, `memo_hits`, `regime_switches`, `evictions`, `evicted_modules` (ADR 0041), `dispatches`, and since ABI 18 `chains`, `chain_calls` and the seven `NEXT` exits by kind (in the page, call out of it, jump out of it, RET, BR, BLR, step limit; ADR 0049, counted only with `SysJitConfig::names`), then (additive, ADR 0056) `resolve_hits`, `lookups`, `look_new`, `look_cold`, `look_wait`, `look_one`, `run_cold`, `run_one`, `jc_evicts`, `jc_ctx`, `map_entries` (a gauge) and `front_hits`) in `out`, in this order; returns how many (0 without JIT) |
 | `vetro_jit_hot` | `(vm) -> usize` | ABI 20 (ADR 0063): the starts of the regions the JIT has compiled and still has, in the result buffer, 9 bytes each: `pc` (u64 LE) and the region parameters (u8, EL, TBI, SPSel, FP); 0 without the JIT. Host knowledge, not machine state |
+| `vetro_jit_aot` | `(vm, ptr, len) -> i32` | ABI 24 (ADR 0077): the regions of a precompiled module, `ptr`/`len` the payload of its custom section `vetro-aot` (the module itself goes to the JS engine, `JitEngine.setAot`); every JIT of the machine then takes a region from it instead of translating it when settings, key and instruction words are the same. Returns the regions, -1 not this format, -2 made by another translator (nothing used); `len` 0 removes them |
+| `vetro_jit_aot_build` | `(vm, variants: u32) -> usize` | ABI 24: a precompiled module of the regions the JIT holds, in the result buffer; `variants` bit 0 in turns with yields (several cores), bit 1 in parallel, bit 2 one core. 0 without the JIT |
 | `vetro_jit_seed` | `(vm, ptr, len)` | ABI 20: makes the region starts at `ptr` (`len` bytes as `vetro_jit_hot` writes them) hot at once: each is translated the first time it is entered instead of after the threshold. The execution does not change (same instructions, same interrupts); only which tier runs it. Without the JIT nothing happens |
 | `vetro_machine_set_jit_with` | `(vm, hot_threshold: u32, batch: u32, flags: u32)` | like `vetro_machine_set_jit`; `flags` bit 0: per-class counters of the interpreter's instructions (`vetro_jit_profile`, ADR 0026), bit 1: region functions named `r<el>_<pc>` in the modules' `name` section, for V8 CPU profiles (ADR 0041). Measurements only |
 
@@ -508,6 +514,7 @@ JS provides them at instantiation (`web/node/vetro.mjs`):
 | `vetro_jit.drop` | `(module: i32)` | frees the module (vetro-jit evicted it or reset, ADR 0041): its block table entries are cleared, so nothing keeps it alive, and its bytes no longer count against the code budget |
 | `vetro_jit.shared` | `() -> u32` | ABI 18: 1 if the engine shares a table's dispatch data among the instances that import it, so every region module imports the block table and chains to any region with a tail call (ADR 0049, `JitEngine.sharedTables()`); 0: chaining within the module and through the dispatcher |
 | `vetro_jit.share` | `(module: i32, id: u32) -> u32` | ABI 22: posts the compiled module to the JIT engines of the other cores in parallel under the process-wide `id` (ADR 0068); 1 if posted, 0 if the engine is not connected to others or its regions do not chain through the shared table. When the module is dropped the others stop offering it |
+| `vetro_jit.aot` | `(first: u32, count: u32) -> i32` | ABI 24: regions `first..first + count` of the precompiled module the engine holds as a module of their own (its index, like `compile`), without compiling; the precompiled module is instantiated once per block table. < 0 if there is none or it does not fit the code budget (ADR 0077) |
 | `vetro_jit.adopt` | `(id: u32, regions: u32) -> i32` | ABI 22: instantiates (without compiling) the module another core's engine posted under `id`, like `compile`, counting 1/`regions` of its bytes against the code budget; its index, or < 0 if it has not arrived, was withdrawn or does not fit the code budget (ADR 0068) |
 
 ## The JIT engine in JavaScript

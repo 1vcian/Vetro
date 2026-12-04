@@ -244,6 +244,10 @@ pub trait Engine {
     /// `regions`: the module's region count (an engine with a code budget
     /// counts 1/`regions` of its bytes).
     fn adopt(&mut self, id: u32, regions: u32) -> Option<Self::Module> { None }
+    /// ADR 0077: regions `first..first + count` of the precompiled module
+    /// the engine holds, as a module whose region `i` is `first + i`.
+    /// Default `None`.
+    fn aot_part(&mut self, first: u32, count: u32) -> Option<Self::Module> { None }
 }
 
 pub trait Host {
@@ -331,6 +335,19 @@ compiled (`install`, `compile_pending`) that another core published is taken
 from that module (`Engine::adopt`, placed in a free chunk of this core's
 table) instead. A JIT that drops a published module withdraws its regions.
 `SysJitStats`: `published`, `adopted_modules`, `adopted`.
+
+Precompiled hot code (ADR 0077, proposed; `vetro_jit::aot`): one module of
+regions an earlier run compiled (`SysJit::aot_build`, each region rebuilt
+from its key and signature, with `Chaining::Shared` and no names), its keys
+in the custom section `vetro-aot` (format version, the translator's
+fingerprint, then per region: settings tag, `pc`, region parameters,
+words). `SysJit::set_aot` gives a JIT the parsed `AotIndex`; after the
+shared code, `install` and `compile_pending` look a region up there by
+(settings tag, `pc`, region parameters, words) and take it with
+`Engine::aot_part` in parts of `batch` regions (one table chunk each),
+counted in `adopted`, `adopted_modules`, `aot_regions`, `aot_parts`.
+Invalidation, watches and eviction treat it as compiled code. A module from
+another translator (other fingerprint) is refused whole.
 
 ### User mode (`vetro_jit::JitCpu`)
 Like system mode since ADR 0026: regions in the engine's table

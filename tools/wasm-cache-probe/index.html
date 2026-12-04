@@ -1,0 +1,5 @@
+<!doctype html><meta charset="utf-8"><title>probe</title>
+<script src="worker.js"></script>
+<script>
+window.run = (o) => o.where === 'main' ? probe(o) : new Promise((ok) => { const w = new Worker('worker.js'); w.onmessage = (e) => ok(e.data); w.postMessage(o); });
+</script>
