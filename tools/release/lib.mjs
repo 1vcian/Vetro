@@ -116,6 +116,9 @@ export function phoneUrl(phone, { app = SITE_APP, extra = {} } = {}) {
  * cold booted.
  */
 export function checkUrl(phone, run, { app, manifest }) {
+  // A catalog app of the demo phone, embedded as a site embeds it
+  // (`embed=1&app=<id>`, docs/user/embedding.md): found from the app's folder.
+  if (run?.app) return `${app}?${new URLSearchParams({ manifest, embed: '1', profile: phone.profile, app: run.app })}`;
   const extra = { manifest };
   if (run?.cpus) extra.cpus = String(run.cpus);
   if (run?.embed) Object.assign(extra, { embed: '1', profile: phone.profile });
@@ -183,7 +186,7 @@ export function planRelease(def, manifest, infos, { diskJsonSha = null, diskHead
     const dir = `${p.folder.replace(/\/$/, '')}/`;
     const phone = {
       id: base.replace(/^ready-/, '').replace(/-[0-9a-f]{8}$/, ''), name: base, profile, profileName: PROFILE_NAMES[profile] ?? profile, cores, parked,
-      variant: p.variant ?? null, apps, front: info.meta?.app ?? null, key: p.key, width: info.parts.width, height: info.parts.height,
+      variant: p.variant ?? null, apps, front: info.meta?.front ?? info.meta?.app ?? null, key: p.key, width: info.parts.width, height: info.parts.height,
       what: p.what ?? phoneWhat({ profile, cores, variant: p.variant, width: info.parts.width, height: info.parts.height, apps, parked }),
       bucketPath: `${dir}${p.key}`, size: info.size, sha256: info.sha256, savedAt: info.meta?.savedAt ?? null,
       config: info.parts.config, snapshotFormat: info.parts.format, madeWith: info.meta?.vetro ?? null,

@@ -118,7 +118,7 @@ async function checkPhone(phone, version, run = null) {
   const s = run?.embed ? plain : srv;
   const url = checkUrl(phone, run, { app: `${s.url}/app/`, manifest: run?.embed ? plainManifest : manifest });
   const online = run ? (run.embed ? 1 : run.cpus) : phone.cores;
-  const label = run ? (run.embed ? 'embed' : `${run.cpus} online`) : null;
+  const label = run ? (run.app ? `embed app=${run.app}` : run.embed ? 'embed' : `${run.cpus} online`) : null;
   const r = { name: phone.name, run: label, key: phone.key, sha256: phone.sha256, url: url.replace(s.url, ''), pass: false, why: null };
   const profileDir = mkdtempSync(join(tmpdir(), 'vetro-check-phone-'));
   const { proc, cdp } = await launch(chrome, profileDir, { webgl: true });
@@ -152,6 +152,37 @@ async function checkPhone(phone, version, run = null) {
     const pkg = await sh('dumpsys package com.android.webview');
     r.webviewDisabled = WEBVIEW_BACKGROUND.filter((c) => new RegExp(`disabledComponents:[\\s\\S]*${c.replaceAll('.', '\\.')}`).test(pkg));
     if (r.webviewDisabled.length !== WEBVIEW_BACKGROUND.length) throw new Error(`WebView services disabled: ${r.webviewDisabled.join(', ') || 'none'}`);
+    // The JIT hint published next to the phone is fetched and seeded (ADR 0064,
+    // 0074): with any number of cores online, embedded too.
+    r.jitSeeded = await until('the stats', 'window.vetroState.stats?.jitHint ?? null').then((h) => h.seeded ?? 0);
+    if (phone.assets.jit && !r.jitSeeded) throw new Error('the published JIT hint was not seeded');
+    const focusNow = async () => (await sh('dumpsys window | grep mCurrentFocus')).trim();
+    if (phone.variant === 'demo' && run?.embed && !run.app) {
+      // As /live/ starts it: the launcher in front from the first frame (the
+      // phone saved so: meta.front, no Home press needed), at adb, and 30 s on.
+      r.front = await ev('window.vetroState.boot?.front ?? null');
+      r.pressedHome = await ev('!!window.vetroState.homeAfterRestore');
+      r.focusAtAdb = await focusNow();
+      if (r.front !== 'launcher' || r.pressedHome) throw new Error(`the demo phone is not saved at the launcher (front ${r.front}, Home pressed ${r.pressedHome})`);
+      if (!/launcher/i.test(r.focusAtAdb)) throw new Error(`not the launcher at adb: ${r.focusAtAdb}`);
+      await sleep(30_000);
+      r.focusLater = await focusNow();
+      if (!/launcher/i.test(r.focusLater) || (await ev('!!window.vetroState.homeAgain'))) throw new Error(`not the launcher 30 s on: ${r.focusLater}`);
+    }
+    if (run?.app) {
+      // The asked app comes forward (brought from Recents, not reinstalled).
+      const info = JSON.parse(readFileSync(join(assets, phone.assets.info), 'utf8'));
+      const pkgs = [...(info.measures?.app?.behind ?? []), info.measures?.app?.package].filter(Boolean);
+      const pkg = pkgs[phone.apps.indexOf(run.app)];
+      const t1 = Date.now();
+      for (;;) {
+        r.focusApp = await focusNow();
+        if (pkg && r.focusApp.includes(pkg)) break;
+        if (Date.now() - t1 > 120_000) throw new Error(`${run.app} (${pkg}) not in front after 2 min: ${r.focusApp}`);
+        await sleep(3000);
+      }
+      r.appSecs = (Date.now() - t1) / 1000;
+    }
     log(`${phone.name}: restored in ${r.restoreSecs.toFixed(0)} s, adb after ${r.readySecs.toFixed(0)} s`);
     const gpu = await ev('window.vetroState.gpu?.mode ?? null');
     if (gpu !== 'webgl') throw new Error(`graphics ${gpu}, not webgl`);
@@ -225,6 +256,8 @@ try {
   for (const phone of index.phones) {
     if (only && !only.includes(phone.name) && !only.includes(phone.id)) continue;
     const runs = phone.parked ? [{ cpus: 4 }, { cpus: 2 }, { cpus: 1 }, { embed: true }] : [null];
+    // The demo phone also as a site embeds one of its apps (`embed=1&app=<id>`).
+    if (phone.variant === 'demo') runs.push(...phone.apps.map((app) => ({ embed: true, app })));
     for (const run of runs) result.phones.push(await checkPhone(phone, version, run));
     result.chrome = version.chrome?.replace(/^HeadlessChrome\//, '') ?? null;
     writeFileSync(outFile, `${JSON.stringify(result, null, 1)}\n`);

@@ -117,6 +117,20 @@ export function prebuiltRequest(plan, prebuilt, manifestUrl) {
  * phone with one of its apps in front (or as the visitor left it), and is
  * meant to show the launcher with the apps running behind it. A start with
  * an app brings that app forward instead (`appLauncher`); a cold boot ends
- * at the launcher anyway.
+ * at the launcher anyway. A phone saved with the launcher in front
+ * (`front` 'launcher', the demo phone since 2026-12-04) needs no press:
+ * nothing changes on screen.
  */
-export const homeAfterRestore = ({ demo, app, restored }) => !!(demo && !app && restored);
+export const homeAfterRestore = ({ demo, app, restored, front = null }) => !!(demo && !app && restored && front !== 'launcher');
+
+/**
+ * The safety of a `demo=1` start without an app (`demoHome`), whether Home
+ * was pressed at the restore or the phone was saved at the launcher: once adb answers,
+ * `focus` is the guest's focused window (`dumpsys window | grep
+ * mCurrentFocus`); if it is not the launcher, Home is pressed again. A phone
+ * saved with an app in front (the demo phone made before the launcher was
+ * saved in front, or a visitor's own) can lose the first press: it arrives
+ * while the guest is still catching up after the restore (seen on the live
+ * demo: Flowit stayed in front). True when Home must be pressed again.
+ */
+export const homeAgain = ({ demoHome, focus }) => !!(demoHome && typeof focus === 'string' && focus.trim() && !/launcher/i.test(focus));
