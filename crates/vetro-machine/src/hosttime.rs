@@ -154,6 +154,8 @@ struct Holds {
     holds: [AtomicU64; phase::COUNT],
     /// Wall time cores 1..n spent in `Core::run` in all (the denominator).
     run_ns: AtomicU64,
+    /// The same per core (index of the thread's core, `set_core`).
+    run_core_ns: [AtomicU64; MAX_CORES],
 }
 
 static HOLDS: Holds = Holds {
@@ -163,6 +165,7 @@ static HOLDS: Holds = Holds {
     held_ns: [Z; phase::COUNT],
     holds: [Z; phase::COUNT],
     run_ns: Z,
+    run_core_ns: [Z; MAX_CORES],
 };
 
 /// Core 0's host thread enters phase `p` (one writer: that thread).
@@ -196,9 +199,11 @@ pub fn hold_end(start: Option<(u64, u8)>) {
 /// Wall time of one `Core::run` of a core other than 0.
 pub fn core_run(ns: u64) {
     HOLDS.run_ns.fetch_add(ns, Ordering::Relaxed);
+    HOLDS.run_core_ns[core()].fetch_add(ns, Ordering::Relaxed);
 }
 
 /// The hold counters as u64s: run_ns, then phase_ns, held_ns and holds
+/// (phase::COUNT each), then run_ns per core (MAX_CORES)
 /// (phase::COUNT each). Core 0's current phase is closed at the call.
 pub fn hold_snapshot() -> Vec<u64> {
     let h = &HOLDS;
@@ -207,6 +212,7 @@ pub fn hold_snapshot() -> Vec<u64> {
     for a in [&h.phase_ns, &h.held_ns, &h.holds] {
         v.extend(a.iter().map(|x| x.load(Ordering::Relaxed)));
     }
+    v.extend(h.run_core_ns.iter().map(|x| x.load(Ordering::Relaxed)));
     v
 }
 

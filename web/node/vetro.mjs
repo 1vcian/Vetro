@@ -512,13 +512,13 @@ export class Machine {
   holdTiming() {
     if (!this.#x.vetro_hold_timing) return null;
     const N = 7;
-    const p = this.#scratch(8 * (1 + 3 * N));
-    const n = this.#x.vetro_hold_timing(p, 1 + 3 * N);
-    if (n < 1 + 3 * N) return null;
+    const p = this.#scratch(8 * (1 + 3 * N + 8));
+    const n = this.#x.vetro_hold_timing(p, 1 + 3 * N + 8);
+    if (n < 1 + 3 * N + 8) return null;
     const v = Array.from(new BigUint64Array(this.#x.memory.buffer, p, n), Number);
     const names = ['run', 'between', 'slice', 'rest', 'disk', 'other', 'wfi'];
     const pick = (o, f) => Object.fromEntries(names.map((k, i) => [k, f(v[1 + o * N + i])]));
-    return { runMs: v[0] / 1e6, phaseMs: pick(0, (x) => x / 1e6), heldMs: pick(1, (x) => x / 1e6), holds: pick(2, (x) => x) };
+    return { runMs: v[0] / 1e6, runCoreMs: v.slice(1 + 3 * N, 1 + 3 * N + 8).map((x) => x / 1e6), phaseMs: pick(0, (x) => x / 1e6), heldMs: pick(1, (x) => x / 1e6), holds: pick(2, (x) => x) };
   }
 
   /** Turns the host's wall-time counters on (ADR 0080). */

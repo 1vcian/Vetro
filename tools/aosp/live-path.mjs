@@ -131,7 +131,7 @@ function holdDelta(a, b) {
   if (!a || !b) return null;
   const r = (x) => Math.round(x * 10) / 10;
   const d = (k) => Object.fromEntries(Object.keys(b[k]).map((p) => [p, r(b[k][p] - (a[k][p] ?? 0))]));
-  return { runMs: r(b.runMs - a.runMs), phaseMs: d('phaseMs'), heldMs: d('heldMs'), holds: d('holds') };
+  return { runMs: r(b.runMs - a.runMs), runCoreMs: (b.runCoreMs ?? []).map((x, i) => r(x - (a.runCoreMs?.[i] ?? 0))), phaseMs: d('phaseMs'), heldMs: d('heldMs'), holds: d('holds') };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
