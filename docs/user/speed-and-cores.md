@@ -41,17 +41,19 @@ run ([One core or more](#one-core-or-more)).
 
 ## Which ready-made phones exist
 
-For the current image (fc198d7), the site has these ready-made phones (the
-[Downloads page](downloads.md) lists them with their checksums):
+For the current image (fc198d7, revision 2), the site has these ready-made
+phones (the [Downloads page](downloads.md) lists them with their
+checksums). Each is a four-core phone made with three cores parked, so the
+same phone serves every number of cores:
 
-| Profile | 1 core | 2 cores | 4 cores |
-|---|---|---|---|
-| `light` (the default, 960 x 600) | yes | yes | yes |
-| `phone-light` (540 x 960, embedded phones) | yes | yes | no |
-| `default` (1280 x 800) | yes | no | no |
-| The demo phone (`phone-light` with Minesweeper and Flowit running, `demo=1`) | yes | no | no |
+| Profile | 4 cores (3 parked) |
+|---|---|
+| `light` (the default, 960 x 600) | yes |
+| `phone-light` (540 x 960, embedded phones) | yes |
+| `default` (1280 x 800) | yes |
+| The demo phone (`phone-light` with Minesweeper and Flowit running, `demo=1`) | yes |
 
-With any other combination there is nothing to download, and the first
+With any other profile there is nothing to download, and the first
 start is a **cold boot**: the page boots the phone from scratch. It
 downloads only the boot images (about 136 MiB) and the disk pieces the
 system reads, and takes about 15 minutes with one core and 10 with two on

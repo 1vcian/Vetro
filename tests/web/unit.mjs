@@ -1507,7 +1507,7 @@ test('user guide Markdown (tools/pages/markdown.mjs)', () => {
 test('the guide\'s ready-made phones are the published ones (docs/user/speed-and-cores.md, web/site/downloads/data.json)', () => {
   // The table "Which ready-made phones exist": one row per profile (and the
   // demo phone), "yes"/"no" per core count. It must say exactly what the
-  // image release lists, and its one-core profiles are the app's
+  // image release lists, and its 4-core profiles are the app's
   // PREBUILT_PROFILES (what the page promises a ready-made phone for).
   const md = readFileSync(join(root, 'docs/user/speed-and-cores.md'), 'utf8');
   const section = md.slice(md.indexOf('## Which ready-made phones exist'), md.indexOf('## One core or more'));
@@ -1527,7 +1527,8 @@ test('the guide\'s ready-made phones are the published ones (docs/user/speed-and
   const data = JSON.parse(readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8'));
   const published = new Set(data.image.phones.map((p) => `${p.profile}${p.variant ? `+${p.variant}` : ''}/${p.cores}`));
   eq([...documented].sort(), [...published].sort(), 'ready-made phones in the guide against the release');
-  eq(PREBUILT_PROFILES.slice().sort(), [...documented].filter((k) => k.endsWith('/1') && !k.includes('+')).map((k) => k.split('/')[0]).sort(), 'one-core profiles against PREBUILT_PROFILES');
+  // ADR 0074: every ready-made phone is the 4-core machine's.
+  eq(PREBUILT_PROFILES.slice().sort(), [...documented].filter((k) => k.endsWith(`/${ANDROID_CORES}`) && !k.includes('+')).map((k) => k.split('/')[0]).sort(), 'the profiles against PREBUILT_PROFILES');
 });
 
 test('APK: ZIP and binary manifest (testdata/tocco-manifest.axml)', async () => {
@@ -2716,8 +2717,9 @@ test('the Downloads page renders from its data, links on this site only for the 
   check(data.connect?.files?.length >= 6 && data.connect.files.every((f) => /^[0-9a-f]{64}$/.test(f.sha256) && f.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.connect.tag}/`)), 'Connect: six files with sha256 and release links');
   check(!/Android image/i.test(html), 'no "Android image" on the page');
   if (data.image) {
-    check(data.image.phones.length === 7 && data.image.phones.every((p) => p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: seven phones, release links');
-    check(new Set(data.image.phones.map((p) => p.name)).size === 7, 'phone names unique');
+    // Revision 2 (ADR 0074): one four-core phone per profile, and the demo phone.
+    check(data.image.phones.length === 4 && data.image.phones.every((p) => p.cores === 4 && p.parked === 3 && p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: four phones, cores parked, release links');
+    check(new Set(data.image.phones.map((p) => p.name)).size === 4, 'phone names unique');
   }
 });
 
