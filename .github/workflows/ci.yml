@@ -22,6 +22,7 @@ jobs:
   # on a push that creates the branch, or with "[ci full]" in the commit message.
   changes:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       rust: ${{ steps.f.outputs.rust }}
       linux: ${{ steps.f.outputs.linux }}
@@ -46,6 +47,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
@@ -56,11 +58,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+        timeout-minutes: 45
 
   wasm:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
@@ -74,6 +78,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.linux == 'true'
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
     env:
       VETRO_REQUIRE_GUEST_BINS: "1"
     steps:
@@ -90,10 +95,12 @@ jobs:
       - name: LTP (build)
         run: tools/ltp/build.sh
       - run: cargo test --release -p vetro-linux-tests
+        timeout-minutes: 60
         env:
           VETRO_LTP_FULL: "1"
       # M4: the same tests with the JIT (threshold 0: every block is translated at once).
       - name: Linux tests with the JIT
+        timeout-minutes: 60
         run: cargo test --release -p vetro-linux-tests
         env:
           VETRO_LTP_FULL: "1"
@@ -111,6 +118,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.boot == 'true' || needs.changes.outputs.web == 'true'
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
     env:
       VETRO_REQUIRE_GUEST_KERNEL: "1"
       VETRO_REQUIRE_SYSTEM_ORACLE: "1"
@@ -143,6 +151,7 @@ jobs:
       # kselftest.sh uses the sources extracted by build.sh in the Docker volume:
       # they are built together, and cached together.
       - name: Guest kernel, initramfs and kselftest
+        timeout-minutes: 120
         run: |
           set -o pipefail
           test -f target/guest-kernel/initramfs-kselftest.cpio.gz \
@@ -150,6 +159,7 @@ jobs:
       # Job logs can only be read when authenticated: on failure the
       # last lines become annotations, visible from the public API.
       - name: Boot under QEMU and under Vetro
+        timeout-minutes: 120
         if: needs.changes.outputs.boot == 'true'
         run: |
           set -o pipefail
@@ -158,6 +168,7 @@ jobs:
       # (wasmtime) must give the same instructions and the same log, byte for
       # byte, as the interpreter (the test runs both and compares them).
       - name: Boot under Vetro with the JIT
+        timeout-minutes: 60
         if: needs.changes.outputs.boot == 'true'
         run: |
           set -o pipefail
@@ -173,6 +184,7 @@ jobs:
         with:
           node-version: 22
       - name: Boot in WebAssembly (Node), with the JIT, and timings
+        timeout-minutes: 30
         run: |
           set -o pipefail
           tools/wasm-boot.sh --jit 2>&1 | tee wasm-boot.log
@@ -181,6 +193,7 @@ jobs:
       # via HTTP Range (same instructions and same log as a local disk),
       # framebuffer and inputs; the app in headless Chrome if the runner has it.
       - name: Web app (Node, headless Chrome if available)
+        timeout-minutes: 60
         run: |
           set -o pipefail
           tools/web-test.sh 2>&1 | tee web-test.log
@@ -198,6 +211,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.relay == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - name: Build and start
@@ -225,6 +239,7 @@ jobs:
     needs: [changes, native, wasm, linux, boot]
     if: always() && !failure() && !cancelled() && needs.changes.outputs.site == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
@@ -239,10 +254,12 @@ jobs:
         with:
           node-version: 22
       - name: Site
+        timeout-minutes: 40
         run: |
           set -o pipefail
           tools/pages/build.sh 2>&1 | tee pages-build.log
       - name: Site in the browser
+        timeout-minutes: 20
         run: |
           set -o pipefail
           node tests/web/pages.mjs 2>&1 | tee pages-test.log
@@ -265,6 +282,7 @@ jobs:
     if: always() && needs.pages.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: pages
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       pages: write
       id-token: write

@@ -39,8 +39,10 @@
 //   --app=A,B,...   a shared snapshot of several catalog apps (ADR 0052,
 //                   amendment of 2026-12-03): all installed, then opened in
 //                   that order, each given --app-settle; the last one stays in
-//                   front, the others are checked running in Recents
-//                   (meta.app is the front one, meta.apps all of them). It is
+//                   front, the others are checked running in Recents; then
+//                   Home, and the snapshot is saved with the launcher in front
+//                   and every app running behind it (meta.front 'launcher',
+//                   meta.apps all of them, no meta.app). It is
 //                   published once under apps/<folder>/ and found from each
 //                   app's folder (VETRO_SNAPSHOT_APP=<folder> upload-snapshot.sh)
 //   --apk=FILE|URL  the same with any APK (a file, or an https URL), for a
@@ -332,12 +334,29 @@ try {
     }
     Object.assign(measures.app, { openMs: Date.now() - ta, focus });
     log(`app open: ${focus}`);
+    if (behind.length) {
+      // A shared snapshot (the demo phone) is saved with the launcher in
+      // front and every app running behind it (meta.front 'launcher'): a
+      // restore shows the home screen at once, nothing changes on screen
+      // (the live demo showed Flowit for seconds before the page's Home).
+      await sh('input keyevent KEYCODE_HOME');
+      await sleep(20_000);
+      const home = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+      const resumed = (await sh("dumpsys activity activities | grep -m1 -E 'topResumedActivity|mResumedActivity'")).trim();
+      if (!/launcher/i.test(home) || !/launcher/i.test(resumed)) throw new Error(`the launcher is not in front: ${home} | ${resumed}`);
+      for (const pkg of [...behind, target.package]) {
+        const pid = (await sh(`pidof ${pkg}`)).trim();
+        if (!pid) throw new Error(`${pkg} is not running behind the launcher`);
+      }
+      Object.assign(measures.app, { front: 'launcher', home, resumed });
+      log(`launcher in front, ${[...behind, target.package].join(', ')} running: ${resumed}`);
+    }
   }
   if (park) {
     // ADR 0074: the snapshot with one core online; apps, pools and caches
     // were made with four (parking from the boot would size them for one).
     const tp = Date.now();
-    const online = (await sh(coresOnlineCommand(1))).trim().split('\n').at(-1);
+    const online = /online=(\S*)/.exec(await sh(coresOnlineCommand(1)))?.[1];
     if (online !== '0') throw new Error(`cores 1-3 not parked: online ${online}`);
     await sleep(parkSettleMs);
     const after = (await sh('cat /sys/devices/system/cpu/online; cat /dev/cpuset/top-app/effective_cpus')).trim().split('\n');
@@ -426,7 +445,7 @@ try {
   for (let at = 0; at < size; at += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(bytes.subarray(at, Math.min(size, at + PREBUILT_CHUNK))).digest('hex'));
   const { size: _s, ...rest } = appMeta;
   const meta = { ...rest, why: target ? `prebuilt (${behind.length ? appIds.join(', ') : appId ?? target.package} open${appOnly ? ', only app' : ''})` : 'prebuilt (home screen)', prebuilt: true,
-    ...(appId ? { app: appId } : {}), ...(behind.length ? { apps: appIds } : {}), ...(target ? { package: target.package, appOnly } : {}) };
+    ...(behind.length ? { apps: appIds, front: 'launcher' } : appId ? { app: appId } : {}), ...(target ? { package: target.package, appOnly } : {}) };
   // The key's parts as the page computed them (androidKeyParts, in the Worker).
   const keyParts = await ev('window.vetroState.snapshotKey ?? null');
   const info = { format: PREBUILT_FORMAT, version: 1, key, parts: keyParts?.key === key ? keyParts.parts : null, size, sha256: createHash('sha256').update(bytes).digest('hex'), chunk: PREBUILT_CHUNK, chunks, meta, measures };

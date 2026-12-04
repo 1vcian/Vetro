@@ -81,10 +81,12 @@
 #  18c. the visitor's saved phones kept apart in Chrome's OPFS: the plain
 #      one under the machine key, the demo one and a third-party app's under
 #      their own (tests/web/browser-phones.mjs, ADR 0052 2026-12-03);
-#  18d. the live demo page and the embed protocol: a button pressed while the
-#      frame loads is kept until the app posts vetro:ready
+#  18d. the live demo page and the embed protocol, served without isolation
+#      headers: the phone's frame isolates itself (ADR 0076, one reload), a
+#      button pressed while the frame loads is kept until the app posts
+#      vetro:ready (once)
 #      (tests/web/browser-live.mjs);
-#  18e. Document-Isolation-Policy (ADR 0076, proposed): a cross-site frame in
+#  18e. Document-Isolation-Policy (ADR 0076): a cross-site frame in
 #      a page with no isolation headers is cross-origin isolated by the header
 #      from its server or its service worker, with third-party cookies
 #      blocked and in Incognito too; shared memory, Atomics.wait in a Worker,
@@ -133,8 +135,15 @@ command -v "$python" >/dev/null || { echo "ERROR: $python not found (Python >= 3
 [ -f target/guest-kernel/Image ] && [ -f target/guest-kernel/initramfs.cpio.gz ] \
   || { echo "ERROR: target/guest-kernel missing: run tools/guest-kernel/build.sh" >&2; exit 1; }
 
+# Every step has a hard limit (tools/with-limit.sh): a hung test fails within
+# minutes, naming itself, instead of holding CI for hours (litmus.mjs hung
+# for six hours on a hosted runner, docs/progress/M4.md 2026-12-04). The
+# limits are several times a step's usual time on a 4-thread runner;
+# VETRO_LIMIT_SCALE scales them all.
+limit=tools/with-limit.sh
+
 echo "==> vetro-wasm (release, wasm32-unknown-unknown)"
-cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+$limit 40 cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
 
 echo "==> syntax of the JS modules"
 for f in web/app/*.mjs web/node/*.mjs tools/web-serve.mjs tests/web/*.mjs relay/src/*.mjs relay/test/*.mjs; do
@@ -142,98 +151,98 @@ for f in web/app/*.mjs web/node/*.mjs tools/web-serve.mjs tests/web/*.mjs relay/
 done
 
 echo "==> JS unit tests"
-node tests/web/unit.mjs
+$limit 15 node tests/web/unit.mjs
 
 echo "==> network gateway (relay/, ADR 0048): unit, Node gateway, guest online"
-node relay/test/unit.mjs
+$limit 15 node relay/test/unit.mjs
 # The Node gateway's only dependency (ws, pinned in relay/package-lock.json).
-[ -d relay/node_modules/ws ] || npm ci --prefix relay --omit=dev --ignore-scripts --no-audit --no-fund
-node relay/test/node.mjs
+[ -d relay/node_modules/ws ] || $limit 10 npm ci --prefix relay --omit=dev --ignore-scripts --no-audit --no-fund
+$limit 15 node relay/test/node.mjs
 
 echo "==> Python gateway (relay/py, ADR 0050): unit, the page's client against it"
-"$python" -m unittest discover -s relay/py -t relay/py
-node relay/test/python.mjs
+$limit 15 "$python" -m unittest discover -s relay/py -t relay/py
+$limit 15 node relay/test/python.mjs
 
 echo "==> native reference (same scripts, interpreter, local disk)"
-cargo test --release -p vetro-boot-tests --test web -- --nocapture
+$limit 40 cargo test --release -p vetro-boot-tests --test web -- --nocapture
 # The Node tests must give the same instructions and the same log.
 export VETRO_WEB_NATIVE=1
 
 echo "==> disk over HTTP Range"
-node tests/web/boot-disk.mjs "$@"
+$limit 15 node tests/web/boot-disk.mjs "$@"
 
 echo "==> display and inputs via the API"
-node tests/web/devices.mjs "$@"
+$limit 15 node tests/web/devices.mjs "$@"
 
 echo "==> connections to the guest via the API"
-node tests/web/hostfwd.mjs "$@"
+$limit 15 node tests/web/hostfwd.mjs "$@"
 
 echo "==> the guest online through the Node gateway (ADR 0048)"
-node tests/web/online.mjs "$@"
+$limit 15 node tests/web/online.mjs "$@"
 
 echo "==> the guest online through the Python gateway (ADR 0050)"
-node relay/test/python-online.mjs "$@"
+$limit 15 node relay/test/python-online.mjs "$@"
 
 echo "==> snapshots and persistent disk overlay via the API (M6)"
-node tests/web/snapshot.mjs "$@"
+$limit 15 node tests/web/snapshot.mjs "$@"
 
 echo "==> file manager via the API (M8)"
-node tests/web/files.mjs "$@"
+$limit 15 node tests/web/files.mjs "$@"
 
 echo "==> network inspector and timeline via the API (M7)"
-node tests/web/inspector.mjs "$@"
+$limit 15 node tests/web/inspector.mjs "$@"
 
 echo "==> record & replay via the API (M10)"
-node tests/web/replay.mjs "$@"
+$limit 15 node tests/web/replay.mjs "$@"
 
 echo "==> boot from boot.img and 3 GiB of RAM (M5)"
-node tests/web/android-boot.mjs "$@"
+$limit 15 node tests/web/android-boot.mjs "$@"
 
 echo "==> ADB client against a fake adbd (M5)"
-node tests/web/adb.mjs
+$limit 15 node tests/web/adb.mjs
 
 echo "==> app catalog against a fake adbd (M6)"
-node tests/web/catalog.mjs
+$limit 15 node tests/web/catalog.mjs
 
 echo "==> app in headless Chrome"
-node tests/web/browser.mjs
+$limit 15 node tests/web/browser.mjs
 
 echo "==> inspector, timeline and record & replay in the app in Chrome"
-node tests/web/browser-analysis.mjs
+$limit 15 node tests/web/browser-analysis.mjs
 
 echo "==> app catalog panel in Chrome (M6)"
-node tests/web/browser-catalog.mjs
+$limit 15 node tests/web/browser-catalog.mjs
 
 echo "==> accelerated graphics: WebGL2 executor, GPU snapshot, graphics mode and fallback (ADR 0037)"
-node tests/web/gl.mjs
+$limit 15 node tests/web/gl.mjs
 
 echo "==> litmus tests of the parallel cores in V8 (ADR 0042)"
-tools/wasm-threads.sh
-node tests/web/litmus.mjs
+$limit 40 tools/wasm-threads.sh
+$limit 15 node tests/web/litmus.mjs
 
 echo "==> two guest cores in parallel in the app in Chrome (ADR 0042)"
-node tests/web/browser-smp.mjs
+$limit 15 node tests/web/browser-smp.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
-node tests/web/browser-retired.mjs
+$limit 15 node tests/web/browser-retired.mjs
 echo "==> the visitor's saved phones kept apart in OPFS in Chrome"
-node tests/web/browser-phones.mjs
+$limit 15 node tests/web/browser-phones.mjs
 echo "==> the live demo page: requests kept until the embedded app is ready (Chrome)"
-node tests/web/browser-live.mjs
+$limit 15 node tests/web/browser-live.mjs
 echo "==> cross-origin isolation without server headers and two cores in parallel under it (coi-serviceworker, ADR 0042)"
-node tests/web/browser-isolation.mjs
-echo "==> Document-Isolation-Policy in a cross-site frame, and an embedded phone with two cores under it (ADR 0076, proposed)"
-node tests/web/dip-isolation.mjs
-node tests/web/browser-dip-embed.mjs
+$limit 15 node tests/web/browser-isolation.mjs
+echo "==> Document-Isolation-Policy in a cross-site frame, and an embedded phone isolated under it (ADR 0076)"
+$limit 15 node tests/web/dip-isolation.mjs
+$limit 15 node tests/web/browser-dip-embed.mjs
 
 echo "==> the app online through the gateway in Chrome (ADR 0048)"
-node tests/web/browser-online.mjs
+$limit 15 node tests/web/browser-online.mjs
 
 echo "==> the guest CPU speed in the app in Chrome (ADR 0051)"
-node tests/web/browser-speed.mjs
+$limit 15 node tests/web/browser-speed.mjs
 
 echo "==> the app online through the Python gateway in Chrome (ADR 0050)"
-node relay/test/python-browser.mjs
+$limit 15 node relay/test/python-browser.mjs
 
 echo "==> Vetro Connect's local Android viewer in Chrome: wheel scrolling, the embedded phone's layout (M7)"
-node relay/test/connect-viewer.mjs
+$limit 15 node relay/test/connect-viewer.mjs

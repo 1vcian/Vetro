@@ -105,8 +105,10 @@ function ask(msg) {
   the frame explains what is missing; the [live demo](https://1vcian.me/Vetro/live/)
   also warns phones and small computers before the download.
 - Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs
-  the same cores as the full page (`auto`: 4 on a computer with 8 threads
-  or more, 2 with 4 to 7), whatever your page sends: the frame makes itself
+  as many cores as the full page would on that computer (for now one,
+  while an install freeze with several cores is fixed:
+  [Speed and cores](speed-and-cores.md#one-core-or-more)), whatever your
+  page sends: the frame makes itself
   cross-origin isolated with Document-Isolation-Policy. On its first visit
   the frame reloads itself once before the phone starts, so a message sent
   before `vetro:ready` is lost: wait for it, as above. In older browsers, or
