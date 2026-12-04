@@ -491,6 +491,7 @@ export class SnapshotStore {
     await this.#remove(`${key}.snap`);
     await this.#remove(`${key}.part.json`);
     await this.#remove(`${key}.jit`);
+    await this.#remove(`${key}.aot.wasm`);
     await this.#remove(`${key}.noprefetch`);
   }
 
@@ -524,6 +525,16 @@ export class SnapshotStore {
   /** The hint of `saveJitHot`, or null. */
   async loadJitHot(key) {
     return this.#read(`${key}.jit`);
+  }
+
+  /**
+   * A precompiled module of the JIT's hot code (ADR 0077,
+   * `Machine.jitAotBuild`) kept next to snapshot `key`: made by the phone
+   * maker (tools/aosp/prebuilt-chrome.mjs reads it from here). Like the
+   * hint, not part of the snapshot.
+   */
+  async saveJitAot(key, bytes) {
+    await this.#write(`${key}.aot.wasm`, bytes);
   }
 }
 

@@ -1162,6 +1162,11 @@ async function start() {
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file
     // (measurements).
     jitPrebuiltHint: q.get('jithint') === '0' ? null : !q.get('jithint') || q.get('jithint') === '1' ? true : new URL(q.get('jithint'), location.href).href,
+    // ADR 0077: precompiled hot code, off by default: `?jitaot=1` (next to
+    // the ready-made phone) or `?jitaot=URL`; `?jitaotsave=1` keeps one next
+    // to every snapshot saved (the phone maker).
+    jitAot: !q.get('jitaot') || q.get('jitaot') === '0' ? null : q.get('jitaot') === '1' ? true : new URL(q.get('jitaot'), location.href).href,
+    jitAotSave: q.get('jitaotsave') === '1',
     // Measurements (tools/aosp/live-path.mjs --jit-profile): the JIT's
     // instruction classes and FP states in the stats (`stats.jitProfile`).
     jitProfile: q.get('jitprofile') === '1',

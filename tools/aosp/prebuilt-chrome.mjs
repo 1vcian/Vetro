@@ -70,6 +70,12 @@
 //                   <key>.json as it is on R2 (VETRO_HINT_ONLY=1
 //                   upload-snapshot.sh publishes the hint next to it).
 //                   Not with --app/--apk
+//   --aot           also the precompiled hot code (ADR 0077): the page saves
+//                   a module of its JIT's code with the snapshot
+//                   (`?jitaotsave=1`), written to <out>/<key>.aot.wasm (with
+//                   --hint-only too: the module of the published snapshot)
+//   --query=Q       more page parameters (`a=b&c=d`), e.g. `hotplug=0` for
+//                   a phone of the machine before ADR 0074 (measurements)
 //   --probe         after adb: Settings opened (`am start -W`), then the frames
 //                   presented and the screen's colors over 20 s, and Home
 //                   (the accelerated graphics still drawing, e.g. with the
@@ -131,6 +137,8 @@ if (appOnly && appIds.length > 1) throw new Error('--app-only pins one app: give
 const site = arg('site', null);
 const hintOnly = flag('hint-only');
 const park = flag('park');
+const aot = flag('aot');
+const extraQuery = new URLSearchParams(arg('query', ''));
 const parkSettleMs = Number(arg('park-settle', 60)) * 1000;
 if (park && cpus !== String(ANDROID_CORES)) throw new Error(`--park needs --cpus=${ANDROID_CORES}`);
 if (hintOnly && (appId || apkArg)) throw new Error('--hint-only: not with --app or --apk');
@@ -146,6 +154,8 @@ const query = new URLSearchParams({ os: 'android', ...(hintOnly ? {} : { cold: '
 // Always explicit: the app's default is webgl since ADR 0047, so leaving the
 // parameter out for swiftshader made a webgl snapshot.
 query.set('gpu', gpu);
+if (aot) query.set('jitaotsave', '1');
+for (const [k, v] of extraQuery) query.set(k, v);
 const url = site ? new URL(`app/?${query}`, site).href : `${srv.url}/app/?${query}`;
 log(`page ${url}`);
 const chrome = findChrome();
@@ -398,6 +408,32 @@ try {
     throw new Error('the page saved no JIT hint');
   }
   log(`JIT hint: ${hint.length / JIT_HINT_ENTRY} region starts (${hint.length} bytes)`);
+  if (aot) {
+    // ADR 0077: the precompiled module the page saved with the snapshot.
+    const name = `${stored}.aot.wasm`;
+    const total = await ev(`(async () => {
+      const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
+      const h = await d.getFileHandle('${name}').catch(() => null);
+      return h ? (await h.getFile()).size : 0;
+    })()`);
+    if (!total) throw new Error('the page saved no precompiled module');
+    const chunks = [];
+    for (let at = 0; at < total; at += 8 << 20) {
+      chunks.push(Buffer.from(await ev(`(async () => {
+        const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
+        const f = await (await d.getFileHandle('${name}')).getFile();
+        const b = new Uint8Array(await f.slice(${at}, ${at} + (8 << 20)).arrayBuffer());
+        let s = '';
+        for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000));
+        return btoa(s);
+      })()`), 'base64'));
+    }
+    const bytes = Buffer.concat(chunks);
+    writeFileSync(join(outDir, `${key}.aot.wasm`), bytes);
+    const st = await ev('window.vetroState?.stats?.jitAot ?? null');
+    measures.jitAot = { bytes: bytes.length, saved: st?.saved ?? null };
+    log(`precompiled module: ${bytes.length} bytes (${JSON.stringify(st?.saved ?? null)})`);
+  }
   if (hintOnly) {
     // The published info file as it is (upload-snapshot.sh checks its sha256 against R2's).
     const res = await fetch(prebuiltInfoUrl(manifest, key), { cache: 'no-store' });

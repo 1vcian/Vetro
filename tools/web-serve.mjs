@@ -107,6 +107,10 @@ export function serve({ mounts, port = 0, host = '127.0.0.1', onRequest = () => 
     const type = TYPES[extname(file)] ?? 'application/octet-stream';
     const etag = `"${size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
     const common = { 'Content-Type': type, ETag: etag, 'Last-Modified': st.mtime.toUTCString() };
+    // A revalidation of an unchanged file (`no-cache`): 304, as a CDN
+    // answers it; Chrome then keeps what it cached with the response, the
+    // WebAssembly code cache included (ADR 0077).
+    if (!range && req.headers['if-none-match'] === etag) return done(304, common);
     const r = parseRange(range, size);
     if (r === 'invalid') return done(416, { 'Content-Range': `bytes */${size}` });
     const [status, start, end] = r ? [206, r.start, r.end] : [200, 0, size - 1];

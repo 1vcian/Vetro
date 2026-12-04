@@ -114,6 +114,12 @@ test('server: Range, HEAD, isolation, paths', async () => {
     eq([r.status, r.headers.get('content-range')], [416, 'bytes */1000'], '416');
     r = await fetch(`${srv.url}/x.bin`, { method: 'HEAD' });
     eq([r.status, r.headers.get('content-length'), r.headers.get('accept-ranges')], [200, '1000', 'bytes'], 'HEAD');
+    // A revalidation of an unchanged file: 304 (ADR 0077); a changed tag: the file.
+    const etag = (await fetch(`${srv.url}/x.bin`, { method: 'HEAD' })).headers.get('etag');
+    r = await fetch(`${srv.url}/x.bin`, { headers: { 'If-None-Match': etag } });
+    eq(r.status, 304, 'unchanged: 304');
+    r = await fetch(`${srv.url}/x.bin`, { headers: { 'If-None-Match': '"other"' } });
+    eq([r.status, (await r.arrayBuffer()).byteLength], [200, 1000], 'changed: the file');
     r = await fetch(`${srv.url}/w/`);
     eq([r.status, r.headers.get('content-type'), await r.text()], [200, 'text/html; charset=utf-8', '<p>ciao</p>'], 'index');
     r = await fetch(`${srv.url}/w/..%2fsegreto.txt`);

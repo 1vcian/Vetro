@@ -249,6 +249,16 @@ let bgSave = null;
  * prebuilt snapshot, ADR 0064), the last one saved.
  */
 const jitHint = { seeded: null, from: null, saved: null };
+/**
+ * ADR 0077 (`?jitaot=1` or `=URL`, off by default): the precompiled hot code
+ * of the ready-made phone, fetched with `WebAssembly.compileStreaming` as
+ * soon as the phone is known (while a ready-made phone downloads), so that
+ * V8 compiles it in the background and Chrome can keep its optimized code
+ * in its code cache for the next visit. `regions`: taken by the machine (or
+ * a negative refusal code); `ms`: from the request to the compiled module.
+ */
+const jitAot = { url: null, ms: null, regions: null, error: null, saved: null };
+let aotModule = null;
 /** ADR 0074: the guest cores set online after adb connected ({ wanted, online, ms, afterStartMs }). */
 let coresOnline = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
@@ -543,6 +553,15 @@ async function saveSnapshot(why) {
       const saved = await saveJitHint(store, phoneKey, hot).catch((e) => status(`JIT hint not saved: ${e.message ?? e}`));
       jitHint.saved = { bytes: saved ? hot.length : 0, ms: performance.now() - t };
     }
+    // ADR 0077 (`?jitaotsave=1`, the phone maker): a precompiled module of
+    // the JIT's code next to the snapshot. One core: its own code; several
+    // (a phone whose cores go parallel later): in turns and in parallel.
+    if (cfg.jit && cfg.jitAotSave && store) {
+      const t = performance.now();
+      const bytes = m.jitAotBuild((cfg.cpus ?? 1) > 1 ? ['turns', 'parallel'] : ['one']);
+      if (bytes.length) await store.saveJitAot(phoneKey, bytes).catch((e) => status(`precompiled module not saved: ${e.message ?? e}`));
+      jitAot.saved = { bytes: bytes.length, ms: performance.now() - t };
+    }
     if (!(await saveSnapshotBackground(why))) await saveSnapshotNow(why);
   } finally {
     await resumeCores();
@@ -778,6 +797,7 @@ async function start(c) {
         times.read = performance.now() - t2;
         if (phone.meta) {
           ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin(phone.meta));
+          startAot();
         } else if (phone.found) {
           times.prebuiltLookup = times.read;
           meta = await fetchPrebuilt(times, phone.found);
@@ -874,6 +894,13 @@ async function start(c) {
     jitHint.from = from;
   }
   prebuiltHint = null;
+  // ADR 0077: the precompiled module, taken when it has arrived.
+  if (c.jit && aotModule) {
+    aotModule.then((mod) => {
+      if (!mod || !m) return;
+      jitAot.regions = m.jitAot(mod, jitHost);
+    });
+  }
   jitProfileOn = !!(c.jit && c.jitProfile);
   // The uplink's mode before the cores go parallel: its inputs enter the
   // machine while the cores are still in turns, and the cores' status line
@@ -1026,6 +1053,7 @@ async function fetchPrebuilt(times, found) {
   ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   // ADR 0064 (`?jithint=`): its JIT hint, fetched while the snapshot downloads.
   if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
+  startAot();
   const target = await store.downloadTarget(phoneKey);
   const resumed = target.resume?.sha256 === info.sha256 ? target.resume.verified * PREBUILT_CHUNK : 0;
   post({ type: 'prebuilt', state: 'downloading', size: info.size, resumedFrom: resumed, key: snapKey });
@@ -1064,6 +1092,26 @@ async function fetchPrebuilt(times, found) {
 function wantsPrebuiltHint(c) {
   if (typeof c.jitPrebuiltHint === 'string') return true;
   return !!c.jitPrebuiltHint && (c.cpus ?? 1) <= 1;
+}
+
+/**
+ * ADR 0077: starts fetching and compiling the precompiled hot code (once),
+ * with `?jitaot=1` (next to the ready-made phone the visitor's phone comes
+ * from) or `?jitaot=URL`. Never blocks the start: a module that fails or
+ * arrives late only changes when code is compiled.
+ */
+function startAot() {
+  if (aotModule || !cfg.jit || !cfg.jitAot || !android) return;
+  const url = typeof cfg.jitAot === 'string' ? cfg.jitAot : new URL(`snapshots/${snapKey}.aot.wasm`, prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl).href;
+  jitAot.url = url;
+  const t0 = performance.now();
+  aotModule = WebAssembly.compileStreaming(fetch(url)).then((mod) => {
+    jitAot.ms = performance.now() - t0;
+    return mod;
+  }, (e) => {
+    jitAot.error = String(e.message ?? e);
+    return null;
+  });
 }
 
 /** Where the prebuilt snapshot's JIT hint is: next to it, or `?jithint=URL` (measurements). */
@@ -1845,6 +1893,7 @@ async function loop() {
         jit: m.jitStats(),
         jitHost: jitHost?.stats ?? null,
         jitHint,
+        jitAot,
         // The network gateway (ADR 0048): state, lanes, connections, counters.
         gateway: gateway ? { ...gateway.status(), machine: m.relayState() } : null,
         // With ?jitprofile=1, every 5 s: the report of the classes run by
