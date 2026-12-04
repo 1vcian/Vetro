@@ -141,6 +141,12 @@ export class JitEngine {
   }
 
   #tbl() {
+    // EXPERIMENT (ADR 0077 part 2): a table of (ref null (func (param i32) (result i32))).
+    if (globalThis.process?.env?.VETRO_JIT_TYPED_TABLE === '1' && !this.#table) {
+      const b = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f,
+        4, 7, 1, 0x63, 0, 0, 0x80, 0x80, 0x10, 7, 7, 1, 3, 0x74, 0x62, 0x6c, 1, 0]);
+      this.#table = new WebAssembly.Instance(new WebAssembly.Module(b)).exports.tbl;
+    }
     this.#table ??= new WebAssembly.Table({ element: 'anyfunc', initial: TABLE_SIZE });
     return this.#table;
   }

@@ -595,6 +595,13 @@ impl Func {
     }
     /// `call_indirect` on type `ty` in table 0.
     pub fn call_indirect(&mut self, ty: u32) -> &mut Self {
+        if TYPED == 2 {
+            self.code.push(0x25);
+            self.code.push(0);
+            self.code.push(0x14);
+            uleb(&mut self.code, ty as u64);
+            return self;
+        }
         self.code.push(op::CALL_INDIRECT);
         uleb(&mut self.code, ty as u64);
         self.code.push(0);
@@ -602,6 +609,14 @@ impl Func {
     }
     /// `return_call_indirect` on type `ty` in table 0 (tail call, ADR 0049).
     pub fn return_call_indirect(&mut self, ty: u32) -> &mut Self {
+        if TYPED == 2 {
+            // EXPERIMENT (ADR 0077 part 2): table.get 0; return_call_ref ty.
+            self.code.push(0x25);
+            self.code.push(0);
+            self.code.push(0x15);
+            uleb(&mut self.code, ty as u64);
+            return self;
+        }
         self.code.push(op::RETURN_CALL_INDIRECT);
         uleb(&mut self.code, ty as u64);
         self.code.push(0);
@@ -681,6 +696,13 @@ pub struct FuncType {
     pub params: Vec<ValType>,
     pub results: Vec<ValType>,
 }
+
+/// EXPERIMENT (ADR 0077 part 2): 0 funcref table; 1 typed table with
+/// call_indirect; 2 typed table with table.get + call_ref.
+pub const TYPED: u8 = match option_env!("VETRO_JIT_TYPED") {
+    Some(s) => s.as_bytes()[0] - b'0',
+    None => 0,
+};
 
 /// Import of a memory: minimum pages and, for a shared memory
 /// (threads), the mandatory maximum.
@@ -786,7 +808,13 @@ impl Module {
             name(&mut sec, m);
             name(&mut sec, f);
             sec.push(0x01);
-            sec.push(0x70); // funcref
+            if TYPED != 0 {
+                // EXPERIMENT: (ref null 0), type 0 being (i32) -> i32.
+                sec.push(0x63);
+                sec.push(0x00);
+            } else {
+                sec.push(0x70); // funcref
+            }
             sec.push(0x00);
             uleb(&mut sec, *min as u64);
         }
