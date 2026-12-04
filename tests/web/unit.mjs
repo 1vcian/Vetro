@@ -51,7 +51,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
-import { groupPieces, LazyPhone, lazyIndexHead, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
+import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
@@ -2828,6 +2828,38 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
     await b2.restore();
     eq(requests, [], 'the head not fetched again after a reload');
     check(b2.resumed >= 2 * PREBUILT_CHUNK, `kept bytes used: ${b2.resumed}`);
+  }
+  // The background download in a fetcher "Worker" (here in-process) through
+  // the shared pool: every piece given once, in the order of first use, the
+  // whole file kept; a fault takes its piece from the pool.
+  {
+    given.clear();
+    requests.length = 0;
+    const file2 = new MemFile();
+    const fakeWorker = () => {
+      const w = {
+        terminate() {},
+        postMessage(msg) {
+          const store = attachStore(msg.shared, msg.lens);
+          fetchPieces({ url: msg.url, store, order: msg.order, inFlight: 2, fetch: fetchRange, onArrived: (pieces) => w.onmessage({ data: { type: 'arrived', pieces } }) })
+            .then(() => w.onmessage({ data: { type: 'done' } }));
+        },
+      };
+      return w;
+    };
+    const lp2 = new LazyPhone({ m, info, url: 'x', index: side, file: file2, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), fetcher: fakeWorker });
+    await lp2.restore();
+    check(lp2.store && lp2.coreSource.shared, 'a shared pool for the core Workers');
+    const pf = pieces.find((p) => p.at >= 2 * PREBUILT_CHUNK && !given.has(p.piece));
+    const running = lp2.run();
+    // A fault while the fetcher runs: the pool, a wait for it, or its own fetch.
+    const v = new Uint8Array(pf.len);
+    check(lp2.source(FakeXhr)(pf.piece, pf.at, v) && Buffer.compare(Buffer.from(v), Buffer.from(snap.subarray(pf.at, pf.at + pf.len))) === 0, 'a fault gets its piece');
+    given.set(pf.piece, true);
+    await running;
+    check(lp2.done && given.size === pieces.length, 'every piece given once');
+    check(lp2.stats.background > 0, 'pieces from the fetcher');
+    check(Buffer.compare(Buffer.from(file2.bytes()), Buffer.from(snap)) === 0, 'the whole file kept, checked');
   }
   // A broken connection for a blocking fetch: retried, then given up.
   let calls = 0;

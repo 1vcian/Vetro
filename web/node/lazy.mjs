@@ -150,8 +150,11 @@ export function groupPieces(pieces, max = 4 << 20) {
  * download target's file (FileSystemSyncAccessHandle interface); `fetch`.
  */
 export class LazyPhone {
-  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {}, resume = null, saveResume = async () => {} }) {
-    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait, resume, saveResume });
+  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {}, resume = null, saveResume = async () => {}, fetcher = null }) {
+    // `fetcher`: () => a Worker running lazy-fetcher.mjs (with SharedArrayBuffer):
+    // the background download runs there, else on this thread.
+    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait, resume, saveResume, fetcher });
+    this.store = null;
     this.lastSave = 0;
     const h = lazyIndexHead(index);
     if (h.snapLen !== info.size) throw new Error(`side file for ${h.snapLen} bytes, snapshot of ${info.size}`);
@@ -229,6 +232,22 @@ export class LazyPhone {
     this.m.snapshotRestoreLazy(head, this.index);
     // The pieces inside the chunks already here (the RAM section's start).
     this.#giveKept();
+    // The pool the fetcher Worker fills (shared with the core Workers).
+    if (this.fetcher && typeof SharedArrayBuffer !== 'undefined') {
+      this.order = this.m.lazyNext(1 << 20);
+      const n = this.order.reduce((k, p) => Math.max(k, p.piece + 1), 0);
+      const lens = new Array(n).fill(0);
+      for (const p of this.order) lens[p.piece] = p.len;
+      this.store = PieceStore.create(n, 512, Math.max(1, ...lens));
+      this.store.lens = lens;
+      // Pieces the module has already: nobody fetches them.
+      for (let p = 0; p < n; p++) if (!lens[p]) this.store.state[p] = DONE;
+    }
+  }
+
+  /** What a core Worker needs for its faults: the URL, and the shared pool if any. */
+  get coreSource() {
+    return { url: this.url, ...(this.store ? { shared: this.store.shared, lens: this.store.lens } : {}) };
   }
 
   /** Gives the module every piece it lacks that the target already holds. */
@@ -251,7 +270,13 @@ export class LazyPhone {
     return (piece, at, view) => {
       if (this.have.has(at, at + view.length)) return this.file.read(view, { at }) === view.length;
       const t = performance.now();
+      if (this.store?.read(piece, view)) {
+        const ms = performance.now() - t;
+        if (ms > 1) this.noteWait(ms, view.length);
+        return true;
+      }
       if (!fetchSync || !fetchSync(at, view)) return false;
+      this.store?.fetched(piece);
       const ms = performance.now() - t;
       this.noteWait(ms, view.length);
       this.keep(at, view.slice());
@@ -277,6 +302,7 @@ export class LazyPhone {
    * when the target holds the whole, checked file.
    */
   async run() {
+    if (this.store) await this.#runFetcher();
     for (;;) {
       const next = this.m.lazyNext(256).filter((p) => !this.have.has(p.at, p.at + p.len));
       if (!next.length && this.m.lazyNext(1).length === 0) break;
@@ -323,6 +349,39 @@ export class LazyPhone {
     this.stats.completeMs = performance.now() - this.t0;
   }
 
+  /** The fetcher Worker downloads; this thread gives what arrives. */
+  async #runFetcher() {
+    const w = this.fetcher();
+    const byPiece = new Map(this.order.map((p) => [p.piece, p]));
+    const drain = (pieces) => {
+      for (const p of pieces) {
+        const bytes = this.store.take(p);
+        if (!bytes) continue;
+        this.m.lazyGive(p, bytes);
+        const at = byPiece.get(p)?.at;
+        if (at !== undefined) this.keep(at, bytes);
+        this.stats.background++;
+        this.stats.backgroundBytes += bytes.length;
+      }
+    };
+    await new Promise((ok, ko) => {
+      w.onmessage = ({ data: msg }) => {
+        try {
+          if (msg.type === 'arrived') drain(msg.pieces);
+          else if (msg.type === 'done') ok();
+          else if (msg.type === 'error') ko(new Error(msg.error));
+        } catch (e) {
+          ko(e);
+        }
+      };
+      w.onerror = (e) => ko(new Error(e.message || 'the lazy fetcher Worker failed'));
+      w.postMessage({ url: this.url, shared: this.store.shared, lens: this.store.lens, order: this.order, inFlight: 3 });
+    });
+    w.terminate?.();
+    // Pieces still in the pool (taken out of order by a fault meanwhile).
+    drain(this.order.map((p) => p.piece));
+  }
+
   async #retry(f) {
     for (let attempt = 0; ; attempt++) {
       try {
@@ -333,4 +392,182 @@ export class LazyPhone {
       }
     }
   }
+}
+
+// ---- The background download in a Worker of its own (ADR 0078) ------------
+//
+// The first runs in Chrome (build VM, 50 Mbit/s) used half the line: the
+// download ran on the machine's Worker, whose event loop is busy with the
+// guest and stops in every blocking fetch. A fetcher Worker downloads the
+// pieces in the side file's order at the line's rate into a shared pool;
+// the machine's Worker gives them to the module between slices, and a fault
+// (on the machine's or a core's thread) takes its piece from the pool, or
+// waits for it if it is on its way, before fetching it itself.
+
+/** Piece states in a PieceStore (>= 0: arrived, in that slot). */
+const NONE = -1;
+const FLIGHT = -2;
+const DONE = -3;
+const FAULT = -4;
+
+/**
+ * Pieces shared between the fetcher Worker, the machine's Worker and the
+ * core Workers: a state per piece and a pool of slots for pieces arrived
+ * and not yet given to the module. One SharedArrayBuffer (`sab`); `n`
+ * pieces, `slots` slots of `slotSize` bytes.
+ */
+export class PieceStore {
+  static create(n, slots, slotSize) {
+    const sab = new SharedArrayBuffer(4 * (n + slots + 4) + slots * slotSize);
+    const s = new PieceStore({ sab, n, slots, slotSize });
+    s.state.fill(NONE);
+    s.owner.fill(NONE);
+    return s;
+  }
+
+  constructor({ sab, n, slots, slotSize }) {
+    Object.assign(this, { sab, n, slots, slotSize });
+    this.state = new Int32Array(sab, 0, n);
+    this.owner = new Int32Array(sab, 4 * n, slots);
+    this.ctl = new Int32Array(sab, 4 * (n + slots), 4);
+    this.data = new Uint8Array(sab, 4 * (n + slots + 4), slots * slotSize);
+  }
+
+  /** What to send to another Worker to share it. */
+  get shared() {
+    return { sab: this.sab, n: this.n, slots: this.slots, slotSize: this.slotSize };
+  }
+
+  /** The fetcher takes piece `p` (false if someone else has it). */
+  claim(p) {
+    return Atomics.compareExchange(this.state, p, NONE, FLIGHT) === NONE;
+  }
+
+  /** The fetcher puts piece `p`'s bytes in a free slot (waiting for one). */
+  put(p, bytes) {
+    for (;;) {
+      for (let s = 0; s < this.slots; s++) {
+        if (Atomics.load(this.owner, s) === NONE && Atomics.compareExchange(this.owner, s, NONE, p) === NONE) {
+          this.data.set(bytes, s * this.slotSize);
+          Atomics.store(this.state, p, s);
+          Atomics.notify(this.state, p);
+          return;
+        }
+      }
+      // Full: wait for the machine's Worker to give some to the module.
+      const seen = Atomics.load(this.ctl, 0);
+      Atomics.wait(this.ctl, 0, seen, 1000);
+    }
+  }
+
+  /** The fetcher gave up piece `p` (an error): anyone may fetch it. */
+  drop(p) {
+    Atomics.compareExchange(this.state, p, FLIGHT, NONE);
+    Atomics.notify(this.state, p);
+  }
+
+  /** The machine's Worker takes arrived piece `p` out of the pool (null if not there). */
+  take(p) {
+    const s = Atomics.load(this.state, p);
+    if (s < 0) return null;
+    const bytes = this.data.slice(s * this.slotSize, s * this.slotSize + this.lenOf(p));
+    Atomics.store(this.state, p, DONE);
+    Atomics.store(this.owner, s, NONE);
+    Atomics.add(this.ctl, 0, 1);
+    Atomics.notify(this.ctl, 0);
+    return bytes;
+  }
+
+  /** Piece lengths (set by whoever knows them: `lens`). */
+  lenOf(p) {
+    return this.lens[p];
+  }
+
+  /**
+   * A fault wants piece `p` in `view`: from the pool (true), after waiting
+   * for it while the fetcher has it on its way (at most `waitMs`), or false:
+   * the caller fetches it itself (the piece is then marked, so the fetcher
+   * skips it).
+   */
+  read(p, view, waitMs = 10_000) {
+    const end = performance.now() + waitMs;
+    for (;;) {
+      const s = Atomics.load(this.state, p);
+      if (s >= 0) {
+        view.set(this.data.subarray(s * this.slotSize, s * this.slotSize + view.length));
+        // Still in the pool: the machine's Worker gives and frees it later
+        // (the module then has it already).
+        return true;
+      }
+      if (s === FLIGHT && performance.now() < end) {
+        Atomics.wait(this.state, p, FLIGHT, Math.max(1, end - performance.now()));
+        continue;
+      }
+      if (s === NONE && Atomics.compareExchange(this.state, p, NONE, FAULT) !== NONE) continue;
+      return false;
+    }
+  }
+
+  /** A fault fetched piece `p` itself: done. */
+  fetched(p) {
+    Atomics.store(this.state, p, DONE);
+  }
+}
+
+/**
+ * The fetcher Worker's loop: `order` ([{ piece, at, len }]) fetched in that
+ * order, contiguous claimable pieces merged up to `maxGroup` bytes,
+ * `inFlight` requests at a time, each piece put in `store`; `onArrived(pieces)`
+ * after each request. Resolves when every piece is fetched or taken by
+ * someone else.
+ */
+export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 4 << 20, fetch: f = (...a) => globalThis.fetch(...a), onArrived = () => {} }) {
+  let i = 0;
+  const next = () => {
+    // The next run of contiguous pieces this fetcher could claim.
+    while (i < order.length && Atomics.load(store.state, order[i].piece) !== NONE) i++;
+    if (i >= order.length) return null;
+    const g = [];
+    let len = 0;
+    while (i < order.length && store.claim(order[i].piece)) {
+      const p = order[i];
+      if (g.length && (g.at(-1).at + g.at(-1).len !== p.at || len + p.len > maxGroup)) {
+        store.drop(p.piece);
+        break;
+      }
+      g.push(p);
+      len += p.len;
+      i++;
+    }
+    return g.length ? g : next();
+  };
+  const worker = async () => {
+    for (let g = next(); g; g = next()) {
+      const a = g[0].at;
+      const b = g.at(-1).at + g.at(-1).len;
+      let bytes = null;
+      for (let attempt = 0; attempt < 8 && !bytes; attempt++) {
+        try {
+          const res = await f(url, { headers: { Range: `bytes=${a}-${b - 1}` }, cache: 'no-store' });
+          const body = new Uint8Array(await res.arrayBuffer());
+          if (res.status === 206 && body.length === b - a) bytes = body;
+        } catch {}
+        if (!bytes) await new Promise((ok) => setTimeout(ok, Math.min(8000, 250 << attempt)));
+      }
+      if (!bytes) {
+        for (const p of g) store.drop(p.piece);
+        continue;
+      }
+      for (const p of g) store.put(p.piece, bytes.subarray(p.at - a, p.at - a + p.len));
+      onArrived(g.map((p) => p.piece));
+    }
+  };
+  await Promise.all(Array.from({ length: inFlight }, worker));
+}
+
+/** A store's view in another Worker, with the pieces' lengths. */
+export function attachStore(shared, lens) {
+  const s = new PieceStore(shared);
+  s.lens = lens;
+  return s;
 }

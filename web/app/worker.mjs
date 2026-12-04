@@ -530,7 +530,7 @@ async function resumeCores() {
     const n = await m.startParallel({
       jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null,
       // ADR 0078: a core that needs a page still absent fetches it itself.
-      lazy: lazyPhone && !lazyPhone.done ? { url: lazyPhone.url } : null,
+      lazy: lazyPhone && !lazyPhone.done ? lazyPhone.coreSource : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
     });
     status(`${n + 1} cores in parallel`);
@@ -1111,6 +1111,8 @@ async function lazyPrebuilt(times, found) {
   if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
   const target = await store.downloadTarget(phoneKey);
   const lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
+    // The background download in a Worker of its own (needs the isolation's SharedArrayBuffer).
+    fetcher: () => new Worker(new URL('./lazy-fetcher.mjs', import.meta.url), { type: 'module' }),
     saveResume: (s) => target.saveResume({ ...s, image: android.manifest.version }) });
   post({ type: 'prebuilt', state: 'downloading', size: lp.headLen, lazy: true, key: snapKey });
   status(`downloading the phone's first ${(lp.headLen / 2 ** 20).toFixed(0)} MiB (of ${(info.size / 2 ** 20).toFixed(0)}); the rest arrives while it runs`);
