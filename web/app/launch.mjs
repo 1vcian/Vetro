@@ -161,13 +161,19 @@ export function browserIssues(b, os = 'android') {
  * runs with (`gpu`: 'webgl' or not; `why`: the reason WebGL2 is not used, if
  * any). The ready-made phones are made with the browser's WebGL2 graphics
  * (ADR 0047): without them there is none to restore, whatever the server has.
+ * When the server has none, `profile` says why: a device profile without
+ * ready-made phones (`prebuilt` false: a custom one, or one not published),
+ * else this version of Vetro (a new release before its phones are uploaded).
  */
-export function coldBootReason({ reason = '', gpu = 'webgl', why = null } = {}) {
+export function coldBootReason({ reason = '', gpu = 'webgl', why = null, profile = null, prebuilt = true } = {}) {
   if (gpu !== 'webgl') {
     return why ? `Ready-made phones need the browser's WebGL2 graphics, which this browser cannot give Vetro (${why})`
       : 'Ready-made phones need the browser\'s WebGL2 graphics, and this page asked for software graphics (gpu=swiftshader)';
   }
-  if (/no prebuilt snapshot for this vetro-wasm and image/.test(reason)) return 'There is no ready-made phone for this version of Vetro yet';
+  if (/no prebuilt snapshot for this vetro-wasm and image/.test(reason)) {
+    if (!prebuilt) return `There is no ready-made phone for the ${profile ? `"${profile}" ` : ''}device profile`;
+    return 'There is no ready-made phone for this version of Vetro yet';
+  }
   return `The ready-made phone could not be reached (${reason})`;
 }
 

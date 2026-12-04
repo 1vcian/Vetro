@@ -919,7 +919,8 @@ function onPrebuilt(msg) {
   switch (msg.state) {
     case 'missing': {
       // In plain words: the graphics (no ready-made phone without WebGL2) or the server.
-      const why = coldBootReason({ reason: msg.reason, gpu: vetroState.gpu?.mode ?? gpuMode(), why: vetroState.gpu?.why ?? null });
+      const p = selectedProfile();
+      const why = coldBootReason({ reason: msg.reason, gpu: vetroState.gpu?.mode ?? gpuMode(), why: vetroState.gpu?.why ?? null, profile: p?.name ?? p?.id ?? null, prebuilt: !!p && PREBUILT_PROFILES.includes(p.id) });
       vetroState.coldBootReason = why;
       $('boot-info').textContent = `${why}: the phone starts from scratch, about 15 minutes with one core (about 10 with two) before the home screen.`;
       // The line below changes with the boot's phases for 15 minutes: the
@@ -1064,15 +1065,24 @@ $('adb-shell').addEventListener('submit', async (e) => {
 const isolated = () => globalThis.crossOriginIsolated === true;
 
 /**
- * Guest cores for `auto` (ADR 0042, amended 2026-12-03): half the host's
- * logical cores, at most 4: 4 with at least 8, 2 with at least 4, otherwise
- * 1. Each guest core is a Worker that also compiles its own JIT code, and V8
- * optimizes that code on threads of its own: on a 4-thread host, Android's
- * cold boot took 1.3-1.7 times less wall time with 2 cores than with 1, and
- * more with 4 than with 1.
+ * Guest cores for `auto`, the default (ADR 0042, amended 2026-12-03): half
+ * the host's logical cores rounded down to an even number, at most 4 (2
+ * from 4 threads, 4 from 8), and 1 below 4. Measured in Chrome with WebGL on 8 threads (the build VM): a cold
+ * boot reached the home screen 1.64 times sooner with 2 cores than with 1
+ * and 2.1 times sooner with 4; on 4-thread hosts 4 cores were slower than 2.
+ * With Android every count restores the same ready-made phone (ADR 0074).
  */
 export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
   return Math.max(1, Math.min(4, Math.floor(logical / 4) * 2));
+}
+
+/**
+ * `auto` for this start: autoCpus(), but one core where the page is not
+ * cross-origin isolated (an embedding page that is not). With Android every
+ * core count restores the same ready-made phone (ADR 0074).
+ */
+function autoChoice() {
+  return isolated() ? autoCpus() : 1;
 }
 
 /**
@@ -1082,7 +1092,8 @@ export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
  */
 function chosenCpus() {
   const v = form.elements.cpus.value;
-  const n = v === 'auto' ? autoCpus() : Number(v) || 1;
+  if (v === 'auto') return autoChoice();
+  const n = Number(v) || 1;
   if (n > 1 && !isolated() && !cpuTurns()) {
     setStatus(`${n} cores need cross-origin isolation (reload with ?cpus=${v}): starting with one`);
     return 1;
@@ -1114,15 +1125,16 @@ async function start() {
   if (!kernel && !android) return setStatus('kernel missing');
   const disk = android ? null : source('diskUrl', 'diskFile');
   const chosen = chosenCpus();
-  // ADR 0074 (proposed; `?hotplug=1` until it is the default): one ready-made
-  // phone for every core count. The Android machine always has ANDROID_CORES
-  // cores; as many as this page runs in parallel are brought online after
-  // adb connects (one where the page is not isolated, embeds included, or
-  // with `cputurns=1`), the others stay parked, and the cores stay in turns
-  // when only one is online.
-  const hotplug = android && q.get('hotplug') === '1';
+  // ADR 0074: one ready-made phone for every core count. The Android machine
+  // always has ANDROID_CORES cores (`?hotplug=0`: the machine of the form's
+  // choice, as before); as many as this page runs in parallel are brought
+  // online after adb connects (one where the page is not isolated, embeds
+  // included, or with `cputurns=1`), the others stay parked, and the cores
+  // stay in turns when only one is online. Any phone of the 4-core machine
+  // gets that step, whatever its saved state (all on, or parked).
+  const cpus = android && q.get('hotplug') !== '0' ? ANDROID_CORES : chosen;
+  const hotplug = android && cpus === ANDROID_CORES;
   const online = hotplug ? (cpuTurns() ? 1 : Math.min(ANDROID_CORES, chosen)) : chosen;
-  const cpus = hotplug ? ANDROID_CORES : chosen;
   const config = {
     // ADR 0042: the threads build (shared memory) for parallel cores or when
     // asked for (`?threads=1`); it needs cross-origin isolation.

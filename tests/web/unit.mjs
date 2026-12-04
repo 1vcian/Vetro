@@ -2396,16 +2396,21 @@ device_config() { ran="$ran device_config\${root:+(root)}"; case ${mode} in ok) 
 
 test('Vetro Connect\'s local phone never registers the isolation service worker (web/app/isolation.js)', async () => {
   const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
-  const decide = (url, { nav = 'navigate', stored = null, blocked = false } = {}) => {
+  const decide = (url, { nav = 'navigate', stored = null, blocked = false, threads = 8 } = {}) => {
     const u = new URL(url);
     const window = {};
     const sessionStorage = { getItem: (k) => { if (blocked) throw new Error('blocked'); return k === 'vetro.local-key' ? stored : null; } };
     const performance = { getEntriesByType: (t) => (t === 'navigation' ? [{ type: nav }] : []) };
-    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage, performance });
+    const navigator = { hardwareConcurrency: threads };
+    runInNewContext(src, { window, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage, performance, navigator });
     return window.coi.shouldRegister();
   };
   check(decide('https://1vcian.me/Vetro/app/?cpus=2'), 'two cores: isolation');
-  check(!decide('https://1vcian.me/Vetro/app/'), 'one core: none');
+  check(!decide('https://1vcian.me/Vetro/app/?cpus=1'), 'one core: none');
+  check(decide('https://1vcian.me/Vetro/app/'), 'the default (auto) from 4 threads: isolation');
+  check(!decide('https://1vcian.me/Vetro/app/', { threads: 2 }), 'auto below 4 threads: none');
+  check(!decide('https://1vcian.me/Vetro/app/?embed=1&cpus=4'), 'an embedded phone: never');
+  check(!decide('https://1vcian.me/Vetro/app/#local=abc'), 'Connect\'s local phone with auto: none');
   check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
   check(!decide('https://1vcian.me/Vetro/app/?threads=1#local=abc'), 'Connect\'s local phone with threads: none');
   check(decide('https://1vcian.me/Vetro/app/?cpus=2#other'), 'another fragment: isolation');
@@ -2501,6 +2506,8 @@ test('the progress line in plain words: why a cold boot, no early download estim
   check(/asked for software graphics \(gpu=swiftshader\)/.test(coldBootReason({ reason: 'x', gpu: null })), 'gpu=swiftshader');
   eq(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl' }), 'There is no ready-made phone for this version of Vetro yet', 'no jargon');
   check(!/vetro-wasm/.test(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl' })), 'no "vetro-wasm"');
+  eq(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl', profile: 'My tablet', prebuilt: false }), 'There is no ready-made phone for the "My tablet" device profile', 'the cause is the profile, not the version');
+  eq(coldBootReason({ reason: 'no prebuilt snapshot for this vetro-wasm and image', gpu: 'webgl', profile: 'Light', prebuilt: true }), 'There is no ready-made phone for this version of Vetro yet', 'a published profile: the version');
   // The same reason from the app's folder and the image's is said once.
   const f = async (url) => ({ ok: false, status: 404, url });
   const r = await findPrebuiltIn(['https://r2.example/aosp/v1/apps/demo/', 'https://r2.example/aosp/v1/manifest.json'], 'k'.repeat(32), { fetch: f });

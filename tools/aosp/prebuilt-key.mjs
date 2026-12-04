@@ -68,7 +68,8 @@ export async function prebuiltKey(wasm, manifestUrl, f = fetch, p = profile, gpu
   const layout = { sha256: createHash('sha256').update(text).digest('hex'), size: JSON.parse(text).size };
   const { exports } = await instantiate(wasm);
   const devices = machineDevices(DEV, machine);
-  const m = new Machine(exports, { ramSize: BigInt(machine.ramMiB) << 20n, devices, width: machine.width, height: machine.height });
+  // The 4-core machine of every Android start (ADR 0074): one key for every host.
+  const m = new Machine(exports, { ramSize: BigInt(machine.ramMiB) << 20n, devices, width: machine.width, height: machine.height, cpus: machine.cpus });
   try {
     new DiskFeeder(m).add({ size: layout.size, key: '' }, ANDROID_DISK);
     return await androidSnapshotKey(m, { machine, devices, manifest, images, params, layout });

@@ -187,7 +187,7 @@ export function coresOnlineCommand(online, { cores = ANDROID_CORES, before = '' 
   return `su 0 sh -c '${before ? `${before}; ` : ''}${writes.join('; ')}; echo online=$(cat /sys/devices/system/cpu/online)'`;
 }
 
-export const ANDROID_MACHINE = { ramMiB: 2048, width: 1280, height: 800, pointer: 'multitouch', net: true, files: true };
+export const ANDROID_MACHINE = { ramMiB: 2048, width: 1280, height: 800, pointer: 'multitouch', net: true, files: true, cpus: ANDROID_CORES };
 
 /**
  * The disk of the AOSP image in the app (the `web/disk.json` map): 1 MiB

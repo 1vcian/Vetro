@@ -214,7 +214,10 @@ pub struct Ram {
     /// Physical pages (`pa >> 12`) watched and then written, for each
     /// consumer (one per JIT, [`Ram::set_consumers`]); only the first
     /// `consumers` receive them.
-    dirty: Vec<Mutex<Vec<u64>>>,
+    /// Per consumer (a core's JIT), the written code pages it has not taken
+    /// yet: a set, so a core that takes nothing for long (parked with CPU
+    /// hotplug, ADR 0074) holds each page once, at most every page of RAM.
+    dirty: Vec<Mutex<std::collections::BTreeSet<u64>>>,
     consumers: AtomicUsize,
     /// The deferred save's write trap (ADR 0046).
     trap: Trap,
@@ -255,7 +258,7 @@ impl Ram {
             bytes: Store::new(size),
             code: (0..pages.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             watched: AtomicUsize::new(0),
-            dirty: (0..n.max(1)).map(|_| Mutex::new(Vec::new())).collect(),
+            dirty: (0..n.max(1)).map(|_| Mutex::new(std::collections::BTreeSet::new())).collect(),
             consumers: AtomicUsize::new(1),
             trap: Trap {
                 bits: (0..pages.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
@@ -487,7 +490,7 @@ impl Ram {
     pub fn take_code_dirty_for(&self, i: usize, out: &mut Vec<u64>) {
         let mut d = lock(&self.dirty[i]);
         if !d.is_empty() {
-            out.append(&mut d);
+            out.extend(core::mem::take(&mut *d));
         }
     }
 
@@ -507,7 +510,7 @@ impl Ram {
                 self.watched.fetch_sub(1, Ordering::SeqCst);
                 let page = (map::RAM_BASE >> 12) + i as u64;
                 for d in &self.dirty[..self.consumers.load(Ordering::SeqCst)] {
-                    lock(d).push(page);
+                    lock(d).insert(page);
                 }
                 hit = true;
             }
@@ -1477,6 +1480,27 @@ mod tests {
     use super::*;
     use vetro_platform::gic::*;
     use vetro_platform::timer::CTL_ENABLE;
+
+    /// A consumer that takes nothing for long (a core parked with CPU
+    /// hotplug, ADR 0074) holds each written code page once: the same page
+    /// watched and written again a thousand times is one entry, not a
+    /// thousand. Red with the list it was (one entry per write).
+    #[test]
+    fn a_parked_consumer_holds_each_dirty_page_once() {
+        let ram = Ram::with_consumers(1 << 20, 2);
+        ram.set_consumers(2);
+        let page = map::RAM_BASE >> 12;
+        for _ in 0..1000 {
+            assert!(ram.watch_code(page));
+            assert_eq!(ram.write_watched(map::RAM_BASE + 8, &[1]), Some(true));
+            let mut out = Vec::new();
+            ram.take_code_dirty_for(0, &mut out);
+            assert_eq!(out, [page], "consumer 0 takes it every time");
+        }
+        let mut out = Vec::new();
+        ram.take_code_dirty_for(1, &mut out);
+        assert_eq!(out, [page], "the parked consumer: once");
+    }
 
     /// The RAM in pieces (hash, page-by-page snapshot) gives the same bytes as
     /// the `vetro-snapshot` functions on the whole RAM: snapshots and logs stay

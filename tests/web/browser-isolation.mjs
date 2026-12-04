@@ -55,6 +55,15 @@ run(async () => {
     });
     check(state.ctrl, 'the page is controlled by the service worker');
     console.log('no server headers: the app page is controlled by coi-serviceworker and cross-origin isolated');
+    // The default (`cpus` absent: auto) isolates too, on a host with 4+ threads.
+    const threads = await page.eval('navigator.hardwareConcurrency');
+    if (threads >= 4) {
+      const { page: p2, targetId: t2 } = await openPage(cdp, `${srv.url}/app/?autostart=0&fresh=1`);
+      await p2.waitFor('the default page isolated', async () => ((await p2.eval('globalThis.crossOriginIsolated === true').catch(() => false)) || null), 30_000)
+        .catch(() => { throw new Fail('the default page (cpus=auto) is not cross-origin isolated'); });
+      console.log(`default page (auto, ${threads} threads): isolated`);
+      await cdp.send('Target.closeTarget', { targetId: t2 });
+    }
 
     // 2. Two cores in parallel under the service worker's isolation (one
     // tab of the app at a time).
