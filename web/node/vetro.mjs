@@ -76,6 +76,11 @@ let snapshotSource = null;
  * vetro_host.lazy_fetch, called inside a guest memory access). Null: none.
  */
 let lazySource = null;
+/** Told of every wait of a core Worker for a piece of a lazy restore: `(ms, bytes)`. */
+let lazyWaitHook = null;
+export function setLazyWaitHook(f) {
+  lazyWaitHook = f;
+}
 /** Sets the blocking source of a lazy restore's pieces (see `lazySource`). */
 export function setLazySource(f) {
   lazySource = f;
@@ -1615,6 +1620,7 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
       finished = true;
       done(m);
     } else if (m.type === 'error') failed(m.error);
+    else if (m.type === 'lazy-wait') lazyWaitHook?.(m.ms, m.bytes);
   };
   let w, ping, terminate;
   if (typeof Worker === 'function' && typeof process === 'undefined') {

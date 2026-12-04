@@ -40,7 +40,8 @@ function turn() {
 }
 
 async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget, peers = [], lazy = null }, post) {
-  const lazyFetch = lazy ? syncRangeFetcher(lazy) : null;
+  // Each wait is told to the machine's Worker (the visitor's stalls, ADR 0078).
+  const lazyFetch = lazy ? syncRangeFetcher({ ...lazy, onWait: (ms, bytes) => post({ type: 'lazy-wait', ms, bytes }) }) : null;
   const engine = new JitEngine(jitBudget ? { budget: jitBudget } : {});
   for (const p of peers) engine.connect(p);
   let x = null;

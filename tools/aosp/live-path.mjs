@@ -213,6 +213,9 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
   const frame = await ev(`window.vetroState.perf.taps[${n0}]?.frameMs ?? null`);
   const s1 = await stats();
   const a = { name, frameMs: frame, changedMs: changed, doneMs: done, settledMs: settled, ...costs(s0, s1), wallS: (Date.now() - ts) / 1000,
+    // Seconds since the page was opened, at the press and at the outcome
+    // (done, else settled).
+    startS: (ts - t0) / 1000, endS: (ts - t0 + (done ?? settled ?? changed ?? 0)) / 1000,
     // The guest CPU speed at the end of the action (ADR 0051).
     speed: s1?.speed ?? null };
   if (JIT_PROFILE) {
@@ -445,17 +448,19 @@ try {
     return st?.boot;
   }, 60 * 60_000);
   const pb = await ev('window.vetroAndroid.state().prebuilt ?? null');
-  result.ready = { ms: Date.now() - tStart, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"') };
+  result.ready = { ms: Date.now() - tStart, atS: (Date.now() - t0) / 1000, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"') };
   log(`ready after ${((Date.now() - tStart) / 1000).toFixed(1)} s (${boot.mode}, prebuilt ${boot.prebuilt}${pb?.ms ? `, download ${(pb.ms / 1000).toFixed(1)} s` : ''})`);
   // --cpu-profile-ready S: the Worker's profile over the S seconds after the restore.
   if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready')));
   const frame = await page.waitFor('first frame', () => ev('window.vetroState.firstFrame'), 120_000);
   result.firstFrameMs = frame;
+  result.firstFrameAtS = (Date.now() - t0) / 1000;
   await sleep(3000);
   await shot('ready');
   const adbT = Date.now();
   await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 15 * 60_000);
   result.adbMs = Date.now() - tStart;
+  result.adbAtS = (Date.now() - t0) / 1000;
   log(`adb ready ${((Date.now() - tStart) / 1000).toFixed(1)} s after Start (waited ${((Date.now() - adbT) / 1000).toFixed(1)} s)`);
   const W = Number((await ev("document.getElementById('screen').width")));
   const H = Number((await ev("document.getElementById('screen').height")));
@@ -515,6 +520,7 @@ try {
   await timed(HOME, goHome, { until: DARK, limitMs: LONG });
   if (SHORT) {
     result.pathMs = Date.now() - tStart;
+    result.pathAtS = (Date.now() - t0) / 1000;
     // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace).
     result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
     throw Object.assign(new Error('short path'), { done: true });

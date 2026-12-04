@@ -116,7 +116,7 @@
 // WebGL2 at save time, uploaded to a fresh context at restore); their key
 // differs from the SwiftShader path's (devices and boot parameters).
 
-import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
+import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, setLazyWaitHook, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
@@ -1115,6 +1115,7 @@ async function lazyPrebuilt(times, found) {
     throw Object.assign(new Error(`downloading the prebuilt snapshot failed (${e.message ?? e}): reload the page to try again`), { prebuilt: true });
   }
   setLazySource(lp.source());
+  setLazyWaitHook((ms, bytes) => lp.noteWait(ms, bytes));
   times.prebuilt = performance.now() - t0;
   times.lazyHead = lp.stats.headMs;
   post({ type: 'prebuilt', state: 'done', size: info.size, bytes: lp.headLen, ms: times.prebuilt, lazy: true });
