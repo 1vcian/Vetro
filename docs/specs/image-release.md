@@ -12,7 +12,11 @@ page learns what to list. Tools in `tools/release/`, tests in
 phones: `key`, bucket `folder` (`snapshots` or `apps/<folder>/snapshots`),
 `jit` (a `.jit` is published), `variant` (`demo`), `aliases` (the folders
 holding a copy of the info file with `base`). Profile and cores come from
-each info file (`measures`), checked against it.
+each info file (`measures`), checked against it; `parked` (the cores parked
+before the save, ADR 0074) from `measures.park`: such a phone is every core
+count's, its start link names no `cpus`, and `check-phones.mjs` checks it
+four times (4, 2 and 1 cores online, and embedded without cross-origin
+isolation), `verified.runs` keeping each run; it passes when all do.
 
 ## Making a release
 
@@ -69,7 +73,7 @@ any `tar` reads it).
   "image": { "version": "android-15.0.0_r36-…-fc198d7", "short": "fc198d7", "builtBy": "fc198d7", "buildId": "…", "manifestTag": "…", "bucket": "https://…/aosp/<version>/" },
   "assets": [ { "name": "super.img", "kind": "image", "paths": ["super.img"], "size": 0, "sha256": "…" },
               { "name": "gpl-sources-fc198d7.tar", "kind": "sources", "paths": [], "extract": "sources/", "members": [ { "path": "sources/README", "size": 0, "sha256": "…" } ] } ],
-  "phones": [ { "id": "light-1core", "name": "ready-light-1core-273917ce", "profile": "light", "profileName": "…", "cores": 1, "variant": null,
+  "phones": [ { "id": "light-1core", "name": "ready-light-1core-273917ce", "profile": "light", "profileName": "…", "cores": 1, "parked": 0, "variant": null,
                 "apps": [], "key": "…", "width": 960, "height": 600, "what": "…", "bucketPath": "snapshots/<key>", "size": 0, "sha256": "…",
                 "savedAt": "…", "config": "…", "snapshotFormat": 4, "url": "https://1vcian.me/Vetro/app/",
                 "assets": { "snap": "….snap", "info": "….json", "jit": "….jit", "aliases": [ { "app": "flowit", "asset": "…", "path": "…" } ] },

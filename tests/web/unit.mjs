@@ -2612,6 +2612,35 @@ test('image release: names, plan, index, sums, notes, site data (tools/release, 
   eq([connect.version, connect.prerelease, connect.sums, connect.stable.version], ['1.0.0-rc.1', true, 's', '0.9.0'], 'Connect release');
 });
 
+test('image release: phones made with cores parked (tools/release, ADR 0074)', () => {
+  const V = 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7';
+  const k = (c) => c.repeat(32);
+  const info = (key, profile, extra = {}) => ({
+    key, size: 104, sha256: k('c').repeat(2), chunk: 16 << 20, chunks: ['x'],
+    parts: { android: V, width: profile === 'light' ? 960 : 540, height: profile === 'light' ? 600 : 960, config: 'cfg', format: 4, disk: { sha256: k('d').repeat(2), size: 1 } },
+    meta: { savedAt: '2026-12-04T11:00:00.000Z', ...extra.meta }, measures: { profile, cpus: 4, park: { online: '0', ms: 60000, topApp: '0' }, jitHint: { bytes: 9 } },
+  });
+  const def = { version: V, revision: 2, phones: [{ key: k('3'), folder: 'snapshots', jit: true }, { key: k('4'), folder: 'apps/demo/snapshots', jit: true, variant: 'demo', aliases: ['apps/flowit/snapshots'] }] };
+  const infos = { [`${k('3')}@snapshots`]: info(k('3'), 'light'), [`${k('4')}@apps/demo/snapshots`]: info(k('4'), 'phone-light', { meta: { app: 'flowit', apps: ['minesweeper', 'flowit'] } }) };
+  const manifest = { version: V, files: [{ path: 'boot.img', size: 5, sha256: k('e').repeat(2) }, { path: 'sources/README', size: 600, sha256: k('9').repeat(2) }] };
+  const plan = planRelease(def, manifest, infos);
+  eq([plan.tag, plan.phones.map((p) => [p.name, p.parked])], ['image-fc198d7-r2', [['ready-light-4core-33333333', 3], ['ready-phone-light-4core-demo-44444444', 3]]], 'four cores, three parked');
+  eq(plan.phones.map((p) => phoneUrl(p)), ['https://1vcian.me/Vetro/app/', 'https://1vcian.me/Vetro/app/?demo=1&profile=phone-light'], 'start links leave the cores to the page');
+  check(/3 of them parked/.test(plan.phones[0].what) && /started by default|starts by default/.test(plan.phones[0].what), `described: ${plan.phones[0].what}`);
+  for (const a of plan.assets) a.sha256 ??= k('0').repeat(2), a.size ??= 1;
+  const run = (name, label, pass = true) => ({ name, run: label, pass, why: pass ? null : 'x', readySecs: 30, settingsSecs: 2, frames: 40, glErrors: 0 });
+  const runs = ['4 online', '2 online', '1 online', 'embed'];
+  const verification = { date: '2026-12-04T23:00:00.000Z', vetroCommit: 'abc1234', chrome: '154', host: 'vm', source: 'release files', phones: [
+    ...runs.map((r) => run(plan.phones[0].name, r)), ...runs.map((r, i) => run(plan.phones[1].name, r, i !== 3)),
+  ] };
+  const index = releaseIndex(plan, { verification });
+  eq(index.phones.map((p) => [p.verified.pass, p.verified.runs.length]), [[true, 4], [false, 4]], 'every run counts');
+  check(!index.verification.passed, 'one failed run: not publishable');
+  const notes = releaseNotes(index);
+  check(notes.includes('| `ready-light-4core-33333333` (2 online) | pass |') && notes.includes('(embed) | FAIL: x |') && notes.includes('every core count'), 'notes: one row per run');
+  eq(siteImageData(index).phones.map((p) => p.parked), [3, 3], 'site data says parked');
+});
+
 test('image release: the sources archive is plain, reproducible ustar (tools/release/lib.mjs)', async () => {
   const dir = join(root, 'target/tmp/release-tar');
   mkdirSync(join(dir, 'in'), { recursive: true });
