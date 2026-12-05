@@ -1283,6 +1283,10 @@ async function start() {
     // Measurements only: `?lazybg=0` no background download (what the phone
     // touches, and the order of first use, `stats.lazy.trace`).
     lazyBackground: q.get('lazybg') !== '0',
+    // Measurements only: where the disk prefetch list (ADR 0044) starts with
+    // a lazy restore: `?prefetchat=restore` at once (it shares the line with
+    // the RAM's download), else once the RAM is complete.
+    prefetchAt: q.get('prefetchat') === 'restore' ? 'restore' : 'ram',
     // Measurements only: who takes the arriving pieces in (ADR 0078, the
     // cost on a fast line). `?lazygive=main`: the machine's Worker gives
     // them to the module (not the fetcher Worker); `?lazycheck=module`: the

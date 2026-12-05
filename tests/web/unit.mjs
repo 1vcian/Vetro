@@ -3456,6 +3456,13 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   }
   check(syncRangeFetcher({ url: 'x', xhr: TimedXhr, attemptMs: 1234 })(0, new Uint8Array(8)) && timeout === 1234, 'a timeout per attempt');
   const mainJs = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  // Where the disk prefetch starts with a lazy restore: once the RAM is
+  // complete by default, at once with `?prefetchat=restore` (measurements).
+  {
+    const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/prefetchAt: q\.get\('prefetchat'\) === 'restore' \? 'restore' : 'ram'/.test(mainJs), '?prefetchat parsed, ram the default');
+    check(/if \(lazyPhone && c\.prefetchAt === 'restore'\) \{[^]*?startPrefetch\(sources\[0\]\);\n\s*\} else if \(lazyDone\) \{\n\s*lazyPhone\.ramDone\.then/.test(w), 'restore: at once; otherwise when the RAM is complete');
+  }
   check(/msg\.lazy\s*\?\s*`Downloaded and verified the first \$\{mibText\(msg\.bytes\)\}/.test(mainJs), 'a lazy restore does not say the whole phone was downloaded');
   check(/performance\.now\(\) - lastStatsAt < LAZY_STALL_MS/.test(mainJs) && /progressNote\('lazy', 'Waiting for the network/.test(mainJs), 'the page says it waits for the network');
 });

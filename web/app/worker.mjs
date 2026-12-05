@@ -989,8 +989,12 @@ async function start(c) {
   // (ADR 0078): one line, and a missing RAM page stops a core, a missing
   // disk block only the request that reads it.
   if (restored && android) {
-    // Once the module has the whole RAM, not after the kept file's check.
-    if (lazyDone) {
+    // Once the module has the whole RAM, not after the kept file's check;
+    // `?prefetchat=restore` (measurements): at once, beside the RAM's download.
+    if (lazyPhone && c.prefetchAt === 'restore') {
+      lazyPhone.stats.prefetchAtMs = performance.now() - lazyPhone.t0;
+      startPrefetch(sources[0]);
+    } else if (lazyDone) {
       lazyPhone.ramDone.then(() => {
         lazyPhone.stats.prefetchAtMs = performance.now() - lazyPhone.t0;
         startPrefetch(sources[0]);
