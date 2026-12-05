@@ -1,8 +1,8 @@
 #!/bin/sh
 # The first seconds after a restore with the screen-rotation source on (the
 # default) and off (rotate=0), in one job (ADR 0081, "The default"): per
-# round and variant, tools/aosp/first-action.sh with Settings opened right
-# after the phone shows and the restored phone left alone (`none`, its
+# round and variant, tools/aosp/first-action.sh with Settings opened 1 s
+# after the phone shows (its standard instant) and the restored phone left alone (`none`, its
 # "busy until"), the variants' order alternating per round; then
 # tools/aosp/first-action-summary.mjs over the variants, and when the
 # rotation source started in each visit.
@@ -24,7 +24,7 @@ while [ "$r" -le "$rounds" ]; do
   for v in $order; do
     if [ "$v" = off ]; then q='&rotate=0'; else q=''; fi
     echo "rotation-first: round $r, $v"
-    FIRST_QUERY="$query$q" FIRST_DELAYS=0 sh tools/aosp/first-action.sh "$out/$v-$r" 1 "settings none" --first-none 100 || fails=$((fails + 1))
+    FIRST_QUERY="$query$q" FIRST_DELAYS=1 sh tools/aosp/first-action.sh "$out/$v-$r" 1 "settings none" --first-none 100 || fails=$((fails + 1))
   done
   r=$((r + 1))
 done
