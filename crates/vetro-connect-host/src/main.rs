@@ -1,5 +1,21 @@
 //! Boot-image preparation and Ethernet for the local QEMU machine.
 //! The network pipe carries one kind byte, a big-endian u32 size and the payload.
+//!
+//! Kinds Connect writes (stdin):
+//! - 0: an Ethernet frame from QEMU; 1: a relay frame from the gateway's lane;
+//!   2 (empty): a tick; 3 (one byte): the lane is up (1) or down (0).
+//! - 4, 5, 6: open, poll and close of the page's adb connection to the guest's
+//!   port 5555 (the body: bytes for adbd, at most 32 KiB); 4 and 6 drop the
+//!   connection held before.
+//! - 9, 10, 11: the same for Connect's own adb connection (ADR 0081
+//!   amendment: the rotation's stream), independent of 4 to 6.
+//!
+//! Kinds the helper writes (stdout):
+//! - 0: an Ethernet frame for QEMU; 1: a relay frame for the lane;
+//!   8: an event line (DNS, connections) as text.
+//! - 4 (the answer to 4 to 6) and 9 (to 9 to 11): the connection's state
+//!   (0 closed, 1 connecting, 2 open), the bytes of the body taken (u32), then
+//!   the bytes adbd sent.
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -37,7 +53,8 @@ fn network() -> io::Result<()> {
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut data = vec![0; 65536];
     let mut header = [0; 5];
-    let mut adb = None;
+    // The page's adb connection (kinds 4 to 6) and Connect's own (9 to 11).
+    let mut adb = [None, None];
     let mut reply = vec![0; 32773];
     while input.read(&mut header[..1])? == 1 {
         input.read_exact(&mut header[1..])?;
@@ -59,19 +76,22 @@ fn network() -> io::Result<()> {
                 }
                 stack.upstream_mut().input(Frame::Online(buf[0] != 0));
             }
-            4..=6 => {
-                if header[0] != 5
+            4..=6 | 9..=11 => {
+                let (slot, op, answer) =
+                    if header[0] <= 6 { (0, header[0] - 4, 4) } else { (1, header[0] - 9, 9) };
+                let adb = &mut adb[slot];
+                if op != 1
                     && let Some(id) = adb.take()
                 {
                     stack.host_release(id);
                 }
-                if header[0] == 4 {
-                    adb = stack.host_connect(5555);
+                if op == 0 {
+                    *adb = stack.host_connect(5555);
                 }
                 let mut accepted = 0;
                 let mut received = 0;
                 reply[0] = 0;
-                if let Some(id) = adb {
+                if let Some(id) = *adb {
                     accepted = stack.host_send(id, buf);
                     received = stack.host_recv(id, &mut reply[5..]);
                     if let Some(info) = stack.host_conn(id) {
@@ -83,7 +103,7 @@ fn network() -> io::Result<()> {
                     }
                 }
                 reply[1..5].copy_from_slice(&(accepted as u32).to_be_bytes());
-                send(&mut out, 4, &reply[..5 + received])?;
+                send(&mut out, answer, &reply[..5 + received])?;
             }
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }

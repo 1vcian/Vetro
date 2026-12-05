@@ -369,6 +369,29 @@ def guest_cpus(host_cpus):
     return max(2, min(4, host_cpus // 2))
 
 
+# The display's rotation (ADR 0081 and its amendment for Connect): the
+# page's own command, web/node/rotation-watch.mjs's ROTATION_LOG, character for
+# character (relay/py/tests/test_machine.py reads that file and compares).
+# It turns WindowManager's orientation log to text, prints the current
+# rotation once (`rotation <n>`), then follows the log's lines for display 0.
+ROTATION_LOG = ("for p in $(pidof logcat); do grep -q 'rotation changed to' /proc/$p/cmdline 2>/dev/null && kill $p; done; "
+                "cmd window logging enable-text WM_DEBUG_ORIENTATION >/dev/null; "
+                "t=$(date +'%m-%d %H:%M:%S.000'); "
+                "dumpsys window displays | grep -o 'mRotation=[0-3]' | head -n 1 | sed 's/mRotation=/rotation /'; "
+                "exec logcat -v raw -T \"$t\" -s WindowManager:V -e 'Display id=0 rotation changed to'")
+ROTATION_RETRY_S = 5
+"""Between two tries of the rotation's stream (Android not booted yet, or
+adbd restarted)."""
+
+
+def rotation_line(line):
+    """The rotation (0..3) in a line of ROTATION_LOG's output, or None
+    (web/app/rotation.mjs's parseRotationLine)."""
+    m = (re.fullmatch(r"rotation ([0-3])\s*", line)
+         or re.search(r"\bDisplay id=0 rotation changed to ([0-3]) from [0-3]\b", line))
+    return int(m.group(1)) if m else None
+
+
 class LocalMachine:
     def __init__(self, gateway, directory=None):
         self.gateway = gateway
@@ -382,6 +405,8 @@ class LocalMachine:
         self.progress = None
         self.backend = ""
         self.ws_port = 0
+        #: The display's rotation (Surface.ROTATION_*), followed by _follow_rotation.
+        self.rotation = 0
         self.input_lock = asyncio.Lock()
         self.shutdown_task = None
         self.tracking = 0
@@ -583,6 +608,7 @@ class LocalMachine:
                         raise
             wait = asyncio.create_task(self.proc.wait())
             failed = asyncio.create_task(self.network.failed.wait())
+            rotation = asyncio.create_task(self._follow_rotation(self.network))
             try:
                 await asyncio.wait([wait, failed], return_when=asyncio.FIRST_COMPLETED)
                 if not self.stop_flag.is_set():
@@ -590,7 +616,8 @@ class LocalMachine:
             finally:
                 failed.cancel()
                 wait.cancel()
-                await asyncio.gather(failed, wait, return_exceptions=True)
+                rotation.cancel()
+                await asyncio.gather(failed, wait, rotation, return_exceptions=True)
         except Exception as e:
             self.progress = None
             self.status = "Failed: " + (str(e) or type(e).__name__)
@@ -601,6 +628,27 @@ class LocalMachine:
                 self.lock = None
             if self.stop_flag.is_set():
                 self.status = "Stopped"
+
+    async def _follow_rotation(self, network):
+        """The display's rotation into self.rotation, on Connect's own adb
+        connection (ADR 0081 amendment): once Android has booted, ROTATION_LOG
+        until it ends, then again; never the page's adb lease."""
+        self.rotation = 0
+
+        def line(text):
+            rotation = rotation_line(text)
+            if rotation is not None:
+                self.rotation = rotation
+
+        while not self.stop_flag.is_set() and network is self.network:
+            try:
+                booted = []
+                await network.guest_lines("getprop sys.boot_completed", booted.append)
+                if booted[:1] == ["1"]:
+                    await network.guest_lines(ROTATION_LOG, line)
+            except (ConnectionError, OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+                pass
+            await asyncio.sleep(ROTATION_RETRY_S)
 
     async def _cleanup(self):
         self.ws_port = 0
@@ -731,12 +779,13 @@ class LocalMachine:
                 return Response(200, {**headers, "content-type": "application/json"}, json.dumps(events).encode())
             payload = {"status": self.status_text, "backend": self.backend, "version": VERSION,
                        "internet": self.gateway.cfg.enabled, "port": self.ws_port,
+                       "rotation": self.rotation if self.ws_port else 0,
                        "password": self.password if self.ws_port else ""}
             return Response(200, {**headers, "content-type": "application/json"}, json.dumps(payload).encode())
         shared = {
             "app/": "app/index.html", "app/app.css": "app/app.css", "app/analysis.mjs": "app/analysis.mjs", "app/files.mjs": "app/files.mjs", "app/sqlite.mjs": "app/sqlite.mjs",
             "app/isolation.js": "app/isolation.js", "app/start.mjs": "app/start.mjs", "app/coi-serviceworker.js": "app/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
-            "app/wheel.mjs": "app/wheel.mjs", "app/local-key.mjs": "app/local-key.mjs",
+            "app/wheel.mjs": "app/wheel.mjs", "app/local-key.mjs": "app/local-key.mjs", "app/rotation.mjs": "app/rotation.mjs",
             "node/apk.mjs": "node/apk.mjs",
             **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
         }

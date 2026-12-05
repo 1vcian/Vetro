@@ -616,8 +616,9 @@ class OrphanQemu(unittest.TestCase):
 class FakeAdbd:
     """The network helper's ADB channel with a guest adbd behind it."""
 
-    def __init__(self, network):
+    def __init__(self, network, kinds=(4, 5, 6), reply="reply", output=b""):
         from vetro_connect.machine_net import A_CLSE, A_CNXN, A_OKAY, A_OPEN, A_WRTE, adb_message, adb_messages
+        self.kinds, self.reply, self.output = kinds, reply, output
         self.k = SimpleNamespace(CLSE=A_CLSE, CNXN=A_CNXN, OKAY=A_OKAY, OPEN=A_OPEN, WRTE=A_WRTE)
         self.message, self.messages = adb_message, adb_messages
         self.network = network
@@ -630,7 +631,7 @@ class FakeAdbd:
         import struct
         kind, n = struct.unpack(">BI", frame[:5])
         data = frame[5:]
-        if kind not in (4, 5, 6):
+        if kind not in self.kinds:
             return
         self.ops.append(kind)
         self.received += data
@@ -639,11 +640,11 @@ class FakeAdbd:
                 self.pending += self.message(self.k.CNXN, 0x01000001, 4096, b"device::\0")
             elif cmd == self.k.OPEN:
                 self.services.append(payload)
-                self.pending += self.message(self.k.OKAY, 9, arg0) + self.message(self.k.WRTE, 9, arg0, b"")
+                self.pending += self.message(self.k.OKAY, 9, arg0) + self.message(self.k.WRTE, 9, arg0, self.output)
             elif cmd == self.k.OKAY and arg1 == 9:
                 self.pending += self.message(self.k.CLSE, 9, arg0)
         reply, self.pending = self.pending[:100], self.pending[100:]  # a few bytes at a time
-        self.network.reply.set_result(bytes([2]) + struct.pack(">I", len(data)) + reply)
+        getattr(self.network, self.reply).set_result(bytes([2]) + struct.pack(">I", len(data)) + reply)
 
     def is_closing(self):
         return False
@@ -789,3 +790,83 @@ class StaleData(unittest.TestCase):
             self.assertIn(str(old), lines[0])
             self.assertIn("delete that folder", lines[0])
             self.assertTrue(old.exists())
+
+
+def js_string_constant(source, name):
+    """The value of `export const <name> = '...' + "..." ...;` in a JS module:
+    its string literals joined (the only JS escapes they use: \\' and \\")."""
+    import re
+    m = re.search(r"export const %s =(.*?);\n" % re.escape(name), source, re.S)
+    if not m:
+        raise AssertionError("%s not found" % name)
+    parts = re.findall(r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)\"""", m.group(1))
+    rest = re.sub(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\"""", "", m.group(1))
+    if rest.replace("+", "").strip():
+        raise AssertionError("%s is not only string literals: %r" % (name, rest))
+    return "".join((a or b).replace("\\'", "'").replace('\\"', '"') for a, b in parts)
+
+
+class Rotation(unittest.IsolatedAsyncioTestCase):
+    """The display's rotation in Connect (ADR 0081 amendment)."""
+
+    def test_the_command_is_the_page_s(self):
+        from vetro_connect.machine import ROTATION_LOG
+        source = (Path(__file__).resolve().parents[3] / "web/node/rotation-watch.mjs").read_text()
+        self.assertEqual(ROTATION_LOG, js_string_constant(source, "ROTATION_LOG"))
+
+    def test_the_lines(self):
+        from vetro_connect.machine import rotation_line
+        self.assertEqual(rotation_line("rotation 3"), 3)
+        self.assertEqual(rotation_line("rotation 0 "), 0)
+        self.assertEqual(rotation_line("Display id=0 rotation changed to 1 from 0, lastOrientation=-1"), 1)
+        for other in ("Display id=2 rotation changed to 1 from 0", "rotation 4", "something rotation 1", ""):
+            self.assertIsNone(rotation_line(other), other)
+
+    async def test_lines_on_connect_s_own_connection(self):
+        from vetro_connect.machine_net import MachineNetwork
+        gateway = SimpleNamespace(limits=limits_from({}), cfg=SimpleNamespace(enabled=False))
+        network = MachineNetwork(gateway)
+        adbd = FakeAdbd(network, kinds=(9, 10, 11), reply="system_reply",
+                        output=b"rotation 0\nDisplay id=0 rotation changed to 3 from 0, x\npartial")
+        network.proc = SimpleNamespace(stdin=adbd)
+        network.lease = "the-page-s-lease"
+        lines = []
+        await asyncio.wait_for(network.guest_lines("echo", lines.append), 5)
+        self.assertEqual(adbd.services, [b"shell:echo\0"])
+        self.assertEqual(lines, ["rotation 0", "Display id=0 rotation changed to 3 from 0, x"])
+        self.assertEqual((adbd.ops[0], adbd.ops[-1]), (9, 11), "Connect's own connection opened and released")
+        self.assertEqual(network.lease, "the-page-s-lease", "the page's adb lease is left alone")
+
+    async def test_the_status_says_the_rotation(self):
+        machine = LocalMachine(SimpleNamespace(port=1234, url="http://127.0.0.1:1234", cfg=SimpleNamespace(enabled=True, origins=[])))
+        machine.token = "k"
+        headers = {"host": "127.0.0.1:1234", "authorization": "Bearer k", "sec-fetch-site": "same-origin"}
+        machine.ws_port, machine.rotation = 5999, 3
+        r = await machine.http(Request("GET", "/machine/status", headers))
+        self.assertEqual(json.loads(r.body)["rotation"], 3)
+        machine.ws_port = 0
+        r = await machine.http(Request("GET", "/machine/status", headers))
+        self.assertEqual(json.loads(r.body)["rotation"], 0)
+
+    async def test_connect_follows_the_rotation_once_booted(self):
+        from vetro_connect import machine as module
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        commands = []
+        boots = iter(["0", "1"])
+
+        class Net:
+            async def guest_lines(self, command, on_line):
+                commands.append(command)
+                if command == "getprop sys.boot_completed":
+                    on_line(next(boots))
+                    return
+                on_line("rotation 3")
+                on_line("Display id=0 rotation changed to 0 from 3, x")
+                on_line("Display id=0 rotation changed to 1 from 0, x")
+                machine.stop_flag.set()
+
+        machine.network = Net()
+        with patch.object(module, "ROTATION_RETRY_S", 0):
+            await asyncio.wait_for(machine._follow_rotation(machine.network), 5)
+        self.assertEqual(commands, ["getprop sys.boot_completed", "getprop sys.boot_completed", module.ROTATION_LOG])
+        self.assertEqual(machine.rotation, 1)

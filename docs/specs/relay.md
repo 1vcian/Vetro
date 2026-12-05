@@ -261,7 +261,7 @@ allowed origin; trusted cross-origin requests get
 | `/machine/adb/open`, `poll`, `close` | POST | trusted, key; `x-vetro-lease` after `open` | adb's bytes over the guest network (`machine_net.adb`): `open` takes a lease (refused while another is younger than 30 s), body only on `poll` (at most 32 KiB); 200 `application/octet-stream` with `x-vetro-lease`, 409 for a wrong lease, 503 not running |
 | `/machine/inspect/requests`, `har`, `pcapng`, `<n>` | GET | key | the network capture through `vetro-connect-host inspect`: the request list (JSON), HAR, pcapng, or request `n` (JSON, `null` if absent) |
 | `/machine/inspect/clear` | POST | trusted, key | clears the capture; 204 |
-| `/machine/status` | GET | key | JSON `status` (with the download's progress), `backend`, `version`, `internet`, `port` (VNC WebSocket), `password` (only while running) |
+| `/machine/status` | GET | key | JSON `status` (with the download's progress), `backend`, `version`, `internet`, `port` (VNC WebSocket), `password` (only while running), `rotation` (the display's Surface.ROTATION_*, 0 to 3; 0 while stopped or not known yet; ADR 0081 amendment) |
 | `/machine/events` | GET | key | JSON list of the network helper's last 200 events (DNS queries, connections) |
 | `/machine/catalog/v1.json`, `icons/<id>.png\|svg`, `apks/<id>/<file>.apk` | GET | `Sec-Fetch-Site: same-origin`, not a navigation | streamed from the catalog mirror on R2, `Content-Security-Policy: sandbox` |
 | `/machine/`, `/machine/app/…`, `/machine/adb.mjs`, the viewer's scripts | GET | | Connect's viewer and its copy of the web app's files (a fixed list) |

@@ -9,12 +9,13 @@ const display = mountDisplay(document.querySelector('#screen'), {
   base: new URL('./', location.href), key,
   onStatus: text => { status.textContent = text; },
   onReady: on => { for (const button of controls) button.disabled = !on; },
-  // The embedded phone's layout (style.css): the screen's aspect ratio, and
-  // the navigation buttons only in landscape.
-  onSize(width, height) {
+  // The embedded phone's layout (style.css): the screen's aspect ratio as
+  // shown (turned or not), and the navigation buttons when Android draws none.
+  onSize(width, height, layout) {
     const root = document.documentElement;
     root.style.setProperty('--screen-ratio', String(width / height));
-    root.dataset.screen = width > height ? 'landscape' : 'portrait';
+    root.dataset.screen = layout.orientation;
+    root.dataset.keys = layout.pageKeys ? 'page' : 'system';
   },
 });
 for (const id of ['back', 'home', 'wake']) document.getElementById(id).onclick = () => display.key(id);

@@ -270,8 +270,19 @@ try {
     const open = await step(`open ${id}`, () => ev(`document.querySelector(${sel}).click()`), { minChange: 0.3, limitMs: LONG });
     open.focus = await focus();
     if (id === 'flowit') {
-      result.flowit = { rotation: (await shell("dumpsys window displays | grep -o 'mRotation=[0-3]' | head -n 1")).trim(), focus: open.focus };
+      // How the viewer shows the turned display: the guest's rotation, what
+      // Connect reports (a Connect with the ADR 0081 amendment), the page's
+      // layout, and a screenshot of the whole page (the canvas is the physical frame).
+      await sleep(3000);
+      result.flowit = {
+        guest: (await shell("dumpsys window displays | grep -o 'mRotation=[0-3]' | head -n 1")).trim(),
+        connect: status.rotation ?? null,
+        page: await ev("({ screen: document.documentElement.dataset.screen, rotation: document.getElementById('local-display').dataset.rotation ?? null })"),
+        focus: open.focus,
+      };
       log(`Flowit: ${JSON.stringify(result.flowit)}`);
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' }, page.s);
+      writeFileSync(join(OUT, `${LABEL}-flowit-page.png`), Buffer.from(data, 'base64'));
     }
     await step(`home (key) after ${id}`, home, { until: C.DARK, limitMs: LONG });
   }
