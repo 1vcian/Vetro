@@ -373,6 +373,9 @@ class Program(unittest.TestCase):
     def start(self, *args):
         env = {**os.environ, "PYTHONUNBUFFERED": "1"}
         p = subprocess.Popen([sys.executable, CONNECT, "--no-browser", "--no-ui", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        # Cleanups run last first: killed, then waited for (no process left
+        # running after its test, whatever the path).
+        self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.stderr.close)
@@ -410,9 +413,16 @@ class Program(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, folder, True)
         ready = os.path.join(folder, "ready.json")
         p = self.start("--port", "0", "--test-ready-file", ready)
-        for _ in range(200):
-            if os.path.exists(ready):
-                break
+        # The program's start takes seconds on a busy hosted macOS runner (the
+        # same run's console tests wait for its first line without a limit):
+        # the file is waited for up to two minutes, and the program's own
+        # words are shown if it ends or never writes it.
+        started = time.monotonic()
+        while not os.path.exists(ready):
+            if p.poll() is not None or time.monotonic() - started > 120:
+                p.kill()
+                out, err = p.communicate(timeout=10)
+                self.fail("no ready file after %.1f s (exit %s): %s %s" % (time.monotonic() - started, p.returncode, out, err))
             time.sleep(0.05)
         with open(ready) as f:
             record = json.load(f)

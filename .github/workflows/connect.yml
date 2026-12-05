@@ -79,10 +79,11 @@ jobs:
           "$helper" network </dev/null
           echo "HELPER=$GITHUB_WORKSPACE/$helper" >> "$GITHUB_ENV"
       # A failure's text goes to an annotation: the only part of a run that
-      # can be read without signing in.
+      # can be read without signing in. The 15 slowest tests are listed (the
+      # macOS runners take about 14 minutes where Linux takes 10 s).
       - name: Unit tests on this system (standard library only)
         run: |
-          python -m unittest discover -s relay/py -t relay/py 2> unit.log && { tail -n 3 unit.log; exit 0; }
+          python -m unittest discover -s relay/py -t relay/py --durations 15 2> unit.log && { tail -n 22 unit.log; exit 0; }
           cat unit.log
           echo "::error title=unit tests::$(grep -vE '^\s*$' unit.log | tail -n 150 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           exit 1
@@ -189,7 +190,9 @@ jobs:
             --title "Vetro Connect ${GITHUB_REF_NAME#connect-v}" --notes-file notes.md $pre
 
   phone:
-    if: github.event_name == 'workflow_dispatch' && inputs.phone
+    # Each platform's phone runs whatever happened to the other builds: a leg
+    # whose own package is missing fails at its download, alone.
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.phone }}
     needs: build
     strategy:
       fail-fast: false
