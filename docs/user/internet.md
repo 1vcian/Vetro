@@ -146,7 +146,11 @@ software) and its disk is the microSD card. A Raspberry Pi 5 or a computer
 with more memory is faster.
 
 The first start downloads about 1.7 GB of the official Vetro AOSP 15 image,
-checks its hashes and assembles a sparse 15.1 GiB disk. Allow enough space
+checks its hashes and assembles a sparse 15.1 GiB disk. Connect checks
+first that the disk has room for it (the download, the data of the disk
+built from it, and 1 GB for the phone's own data) and says how much is
+missing if not. A download that breaks is tried again, from where it
+stopped; if it still fails, starting the phone again resumes it. Allow enough space
 for the full disk on filesystems without sparse allocation and for changes
 made by Android. Later starts reuse the base and the local writable disk.
 With local execution enabled, **Open Vetro** opens the Vetro site, which then drives the Android running on this computer with its hardware accelerator instead of starting the emulator in the browser. Chrome may ask to allow the site to reach this computer: allow it. Its screen, app catalog, APK drop area and ADB shell target the local Android device. The local phone has its own apps and data. Click or drag in the screen to

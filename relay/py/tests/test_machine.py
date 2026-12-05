@@ -870,3 +870,154 @@ class Rotation(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(machine._follow_rotation(machine.network), 5)
         self.assertEqual(commands, ["getprop sys.boot_completed", "getprop sys.boot_completed", module.ROTATION_LOG])
         self.assertEqual(machine.rotation, 1)
+
+
+class ImageServer:
+    """A local HTTP server for the image's files: ranges answered (or not,
+    `ranges=False`), and the first `breaks` answers cut after `cut` bytes."""
+
+    def __init__(self, files, *, ranges=True, breaks=0, cut=0):
+        import http.server
+        import threading
+        self.files, self.ranges, self.breaks, self.cut = files, ranges, breaks, cut
+        self.requests = []
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                body = test.files.get(self.path.lstrip("/"))
+                if body is None:
+                    self.send_error(404)
+                    return
+                rng = self.headers.get("Range")
+                test.requests.append((self.path, rng))
+                start = int(rng[6:-1]) if rng and test.ranges else 0
+                if start >= len(body) and rng and test.ranges:
+                    self.send_response(416)
+                    self.end_headers()
+                    return
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(body) - start))
+                self.end_headers()
+                data = body[start:]
+                if test.breaks:
+                    test.breaks -= 1
+                    self.wfile.write(data[:test.cut])
+                    self.wfile.flush()
+                    self.connection.shutdown(2)
+                    return
+                self.wfile.write(data)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class ImageDownload(unittest.TestCase):
+    """The image's download resumes instead of starting the 1.7 GB again,
+    and a computer without room for the phone is told so before it starts."""
+
+    def setUp(self):
+        import hashlib
+        self.body = bytes(range(256)) * 4096  # 1 MiB
+        self.digest = hashlib.sha256(self.body).hexdigest()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+
+    def serve(self, **kw):
+        server = ImageServer({"super.img": self.body}, **kw)
+        self.addCleanup(server.close)
+        p = patch.object(machine_image, "BASE", server.url)
+        p.start()
+        self.addCleanup(p.stop)
+        return server
+
+    def test_a_broken_connection_resumes_where_it_stopped(self):
+        server = self.serve(breaks=2, cut=300_000)
+        seen = []
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), seen.append, sleep=lambda s: None)
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+        self.assertEqual([r for _, r in server.requests], [None, "bytes=300000-", "bytes=600000-"])
+        self.assertEqual(sum(seen), len(self.body))
+        self.assertFalse((self.tmp / "super.img.part").exists())
+
+    def test_a_part_left_by_an_earlier_start_is_resumed(self):
+        (self.tmp / "super.img.part").write_bytes(self.body[:700_000])
+        server = self.serve()
+        seen = []
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), seen.append)
+        self.assertEqual(server.requests, [("/super.img", "bytes=700000-")])
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+        self.assertEqual(seen[0], 700_000, "the bytes already there count in the progress")
+
+    def test_a_server_without_ranges_starts_again(self):
+        (self.tmp / "super.img.part").write_bytes(self.body[:700_000])
+        self.serve(ranges=False)
+        seen = []
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), seen.append)
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+        self.assertEqual(sum(seen), len(self.body))
+
+    def test_a_whole_part_is_kept(self):
+        (self.tmp / "super.img.part").write_bytes(self.body)
+        server = self.serve()
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event())
+        self.assertEqual([r for _, r in server.requests], ["bytes=%d-" % len(self.body)])
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+
+    def test_a_wrong_part_is_dropped(self):
+        (self.tmp / "super.img.part").write_bytes(b"x" * 700_000)
+        self.serve()
+        with self.assertRaises(ValueError):
+            machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event())
+        self.assertFalse((self.tmp / "super.img.part").exists(), "the next try starts from zero")
+
+    def test_it_gives_up_after_the_tries_and_keeps_the_part(self):
+        self.serve(breaks=100, cut=1000)
+        with self.assertRaises(RuntimeError) as e:
+            machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), sleep=lambda s: None)
+        self.assertIn("start the phone again to resume it", str(e.exception))
+        self.assertEqual((self.tmp / "super.img.part").stat().st_size, machine_image.ATTEMPTS * 1000)
+
+    def test_a_stop_is_not_retried(self):
+        stop = Event()
+        stop.set()
+        self.serve()
+        with self.assertRaises(InterruptedError):
+            machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, stop, sleep=lambda s: None)
+
+    def test_not_enough_space_is_said_before_the_download(self):
+        with self.assertRaises(RuntimeError) as e:
+            machine_image.check_space(self.tmp, 5 * 10**9, free=3 * 10**9)
+        self.assertIn("3.0 GB free", str(e.exception))
+        self.assertIn("5.0 GB needed", str(e.exception))
+        machine_image.check_space(self.tmp, 10**9, free=3 * 10**9)
+
+    def test_prepare_checks_the_space_first_and_keeps_the_work(self):
+        layout = {"size": 100, "files": [{"path": "disk-head.bin", "size": 10, "sha256": "h"}],
+                  "extents": [[0, 40, 0, 0], [40, 30, -1, 0], [70, 30, -2, 7], [100, 0, -2, 0]]}
+        manifest = {"files": [{"path": "super.img", "size": 60, "sha256": "s"}]}
+        asked, fetched = [], []
+
+        def fetch(path, remote, digest, stop, advance=None):
+            fetched.append(remote)
+            path.write_text({"manifest.json": json.dumps(manifest), "web/disk.json": json.dumps(layout)}.get(remote, ""))
+
+        def space(folder, need, free=None):
+            asked.append((Path(folder).name, need))
+            raise RuntimeError("Not enough free space")
+
+        with patch.object(machine_image, "fetch", fetch), patch.object(machine_image, "check_space", space):
+            with self.assertRaises(RuntimeError):
+                machine_image.prepare(self.tmp, "helper", Event(), lambda s: None)
+        # 60 + 10 to download, 70 bytes of data in the disk, and the margin.
+        self.assertEqual(asked, [(machine_image.DOWNLOAD, 60 + 10 + 70 + machine_image.SPACE_MARGIN)])
+        self.assertEqual(fetched, ["manifest.json", "web/disk.json"])
+        self.assertTrue((self.tmp / machine_image.DOWNLOAD / "manifest.json").exists(), "kept for the next start")

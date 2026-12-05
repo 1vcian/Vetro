@@ -11,9 +11,10 @@ import stat
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 from threading import Event
+import http.client
+import urllib.error
 import urllib.request
 
 from . import tls
@@ -104,8 +105,9 @@ def secure_storage(directory: Path) -> None:
             pass
 
 
-#: Staging left by `prepare` (tempfile's "tmp…") and by the writable disk's
-#: creation ("new-….qcow2") when Connect stopped halfway.
+#: Staging left by `prepare` of an older Connect (tempfile's "tmp…") and by
+#: the writable disk's creation ("new-….qcow2") when Connect stopped halfway.
+#: Today's `prepare` keeps its work in DOWNLOAD, which a later start resumes.
 _STAGING = re.compile(r"tmp[a-z0-9_]{8}|new-[0-9a-f]{16}\.qcow2")
 STALE_S = 6 * 60 * 60
 
@@ -176,20 +178,102 @@ def check_stop(stop: Event) -> None:
         raise InterruptedError("Local machine stopped")
 
 
-def fetch(path: Path, remote: str, digest: str, stop: Event, progress=None) -> None:
-    """Downloads `remote` to `path` and checks its digest; `progress(n)` after
-    each chunk of n bytes."""
-    h = hashlib.sha256()
-    request = urllib.request.Request(BASE + "/" + remote, headers={"User-Agent": "VetroConnect (+https://github.com/1vcian/Vetro)"})
-    with urllib.request.urlopen(request, timeout=30, context=tls.context()) as src, path.open("wb") as dest:
-        while chunk := src.read(1 << 20):
-            check_stop(stop)
+DOWNLOAD = "download"
+"""The image's download and the disk being built from it, kept between
+starts until the base is complete (`prepare` resumes it)."""
+ATTEMPTS = 6
+"""Tries per file before the download stops; each one resumes where the
+last one ended."""
+RETRY_S = (2, 5, 10, 20, 30)
+SPACE_MARGIN = 1 << 30
+"""Room asked for beyond the image and its disk: the phone's own data."""
+
+
+def _sha256_of(path: Path, h=None):
+    h = h or hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
             h.update(chunk)
-            dest.write(chunk)
+    return h
+
+
+def fetch(path: Path, remote: str, digest: str, stop: Event, progress=None, *, sleep=time.sleep) -> None:
+    """Downloads `remote` to `path` and checks its digest; `progress(n)` after
+    each chunk of n bytes (also for the bytes already there). Resumable: the
+    bytes arrive in `path`.part, kept when the connection breaks or Connect
+    stops; the next try (up to ATTEMPTS, then the next start) asks the server
+    for the rest (an HTTP range) and starts again from zero only if it
+    refuses. A complete `path` with the right digest is not fetched again."""
+    if path.is_file():
+        if _sha256_of(path).hexdigest() == digest:
             if progress:
-                progress(len(chunk))
+                progress(path.stat().st_size)
+            return
+        path.unlink()
+    part = path.with_name(path.name + ".part")
+    h = hashlib.sha256()
+    have = 0
+    if part.is_file():
+        _sha256_of(part, h)
+        have = part.stat().st_size
+        if progress and have:
+            progress(have)
+    for attempt in range(ATTEMPTS):
+        check_stop(stop)
+        headers = {"User-Agent": "VetroConnect (+https://github.com/1vcian/Vetro)"}
+        if have:
+            headers["Range"] = "bytes=%d-" % have
+        request = urllib.request.Request(BASE + "/" + remote, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=30, context=tls.context()) as src:
+                if have and src.status != 206:
+                    # The server sent the whole file: start again from zero.
+                    if progress:
+                        progress(-have)
+                    h, have = hashlib.sha256(), 0
+                with part.open("ab" if have else "wb") as dest:
+                    while chunk := src.read(1 << 20):
+                        check_stop(stop)
+                        h.update(chunk)
+                        dest.write(chunk)
+                        have += len(chunk)
+                        if progress:
+                            progress(len(chunk))
+                    if src.length:
+                        # The connection ended before the answer's length.
+                        raise http.client.IncompleteRead(b"", src.length)
+            break
+        except InterruptedError:
+            raise
+        except urllib.error.HTTPError as e:
+            if e.code == 416 and have:
+                break  # nothing left to send: the part is whole
+            if e.code < 500 or attempt == ATTEMPTS - 1:
+                raise RuntimeError("The image download failed: HTTP %d for %s" % (e.code, remote)) from e
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == ATTEMPTS - 1:
+                raise RuntimeError("The image download failed (%s); start the phone again to resume it" % (e,)) from e
+        sleep(RETRY_S[min(attempt, len(RETRY_S) - 1)])
     if h.hexdigest() != digest:
+        part.unlink()
         raise ValueError(f"Image checksum mismatch for {remote}")
+    os.replace(part, path)
+
+
+def disk_data_bytes(layout: dict) -> int:
+    """The bytes of the phone's disk that hold data once it is built (the
+    rest of its 15.1 GiB is holes in a sparse file)."""
+    return sum(size for _, size, index, offset in layout["extents"] if index >= 0 or (index == -2 and offset != 0))
+
+
+def check_space(folder: Path, need: int, free=None) -> None:
+    """Raises with a plain message when `folder`'s disk has less than `need`
+    bytes free."""
+    free = shutil.disk_usage(folder).free if free is None else free
+    if free < need:
+        raise RuntimeError("Not enough free space for the phone: %.1f GB free in %s, %.1f GB needed (the image "
+                           "download, the phone's disk built from it, and 1 GB for the phone's own data). Free some "
+                           "space and start the phone again." % (free / 1e9, folder, need / 1e9))
 
 
 def assemble_disk(directory: Path, layout: dict, stop: Event) -> None:
@@ -222,41 +306,55 @@ def assemble_disk(directory: Path, layout: dict, stop: Event) -> None:
 def prepare(directory: Path, helper: str, stop: Event, status, progress=None) -> None:
     """Expose a complete, verified base atomically. Never overwrite the writable disk.
     `status(text)` at each step; `progress(done, total)` in bytes while the
-    image downloads (the sizes come from the manifest)."""
+    image downloads (the sizes come from the manifest). The work is kept in
+    DOWNLOAD until the base is complete, so a broken download or a stop
+    resumes at the next start; the computer's free space is checked first."""
     base = directory / "base"
+    wanted = {"boot.img", "init_boot.img", "vendor_boot.img", "userdata.img", "super.img"}
     if base.is_dir():
+        # Downloads a stop right after the rename left in the base.
+        for name in [*wanted, "disk-head.bin"]:
+            (base / name).unlink(missing_ok=True)
         return
     directory.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=directory) as tmp:
-        stage = Path(tmp) / "base"
-        stage.mkdir()
-        status("Downloading the Vetro Android image")
-        fetch(stage / "manifest.json", "manifest.json", MANIFEST_HASH, stop)
-        fetch(stage / "disk.json", "web/disk.json", LAYOUT_HASH, stop)
-        manifest = json.loads((stage / "manifest.json").read_bytes())
-        layout = json.loads((stage / "disk.json").read_bytes())
-        wanted = {"boot.img", "init_boot.img", "vendor_boot.img", "userdata.img", "super.img"}
-        files = [f for f in manifest["files"] if f["path"] in wanted]
-        head = next(f for f in layout["files"] if f["path"] == "disk-head.bin")
-        downloads = [(f["path"], f["sha256"]) for f in files] + [("web/disk-head.bin", head["sha256"])]
-        total = sum(f.get("size", 0) for f in files) + head.get("size", 0)
-        done = 0
+    stage = directory / DOWNLOAD
+    stage.mkdir(exist_ok=True)
+    status("Downloading the Vetro Android image")
+    fetch(stage / "manifest.json", "manifest.json", MANIFEST_HASH, stop)
+    fetch(stage / "disk.json", "web/disk.json", LAYOUT_HASH, stop)
+    manifest = json.loads((stage / "manifest.json").read_bytes())
+    layout = json.loads((stage / "disk.json").read_bytes())
+    files = [f for f in manifest["files"] if f["path"] in wanted]
+    head = next(f for f in layout["files"] if f["path"] == "disk-head.bin")
+    downloads = [(f["path"], f["sha256"]) for f in files] + [("web/disk-head.bin", head["sha256"])]
+    sizes = {f["path"]: f.get("size", 0) for f in files}
+    sizes["web/disk-head.bin"] = head.get("size", 0)
+    total = sum(sizes.values())
 
-        def advance(n: int) -> None:
-            nonlocal done
-            done += n
-            if progress:
-                progress(done, max(total, done))
-        for name, digest in downloads:
-            fetch(stage / Path(name).name, name, digest, stop, advance)
-        status("Preparing Android storage")
-        assemble_disk(stage, layout, stop)
-        subprocess.run([helper, "boot", str(stage)], check=True, timeout=90)
-        for name, _ in downloads:
-            (stage / Path(name).name).unlink()
-        check_stop(stop)
-        try:
-            stage.rename(base)
-        except OSError:
-            if not base.is_dir():
-                raise
+    def present(name):
+        local = stage / Path(name).name
+        part = local.with_name(local.name + ".part")
+        return local.stat().st_size if local.is_file() else part.stat().st_size if part.is_file() else 0
+    remaining = sum(max(0, sizes[name] - present(name)) for name, _ in downloads)
+    check_space(stage, remaining + disk_data_bytes(layout) + SPACE_MARGIN)
+    done = 0
+
+    def advance(n: int) -> None:
+        nonlocal done
+        done += n
+        if progress:
+            progress(done, max(total, done))
+    for name, digest in downloads:
+        fetch(stage / Path(name).name, name, digest, stop, advance)
+    status("Preparing Android storage")
+    assemble_disk(stage, layout, stop)
+    subprocess.run([helper, "boot", str(stage)], check=True, timeout=90)
+    check_stop(stop)
+    try:
+        stage.rename(base)
+    except OSError:
+        if not base.is_dir():
+            raise
+        return
+    for name, _ in downloads:
+        (base / Path(name).name).unlink(missing_ok=True)
