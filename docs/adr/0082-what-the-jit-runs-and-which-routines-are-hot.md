@@ -1,0 +1,278 @@
+# ADR 0082 — What the JIT runs inline, and which guest routines are hot: neither is the lever
+
+- Status: proposed (M4, 2026-12-05). A record of measurements and of two
+  ideas not taken: more classes translated inline (B) and hot system
+  routines run at host speed (D). It keeps a measurement mode (the JIT's
+  base block counters) and a tool (`tools/aosp/hot-routines.py`), and
+  states the fidelity rule any future host-speed routine must meet.
+  Follows ADR 0026, 0041, 0045 (coverage and fast paths), 0062, 0063 and
+  0077 (where the Worker's time goes).
+
+## Context
+
+Two hypotheses for a large speed-up:
+
+- **B.** A meaningful share of the executed guest instructions is not
+  translated to inline WebAssembly but goes through helper calls
+  (`env.simd`, `rt.fp`, `rt.cr`) or the interpreter; translating the top
+  classes inline (WebAssembly `simd128` for NEON, say) would multiply the
+  speed of the code that uses them.
+- **D.** A meaningful share of the executed instructions sits in a few
+  routines with exact, well-known semantics (bionic's `memcpy` family, the
+  allocator, zlib, BoringSSL, the kernel's `clear_page`/`copy_*_user`...),
+  which the JIT's invisible hooks could run at host speed instead.
+
+ADR 0077's breakdown of a visit was read as "69% of the Worker in optimized
+translated code". That figure adds two different things: TurboFan code of
+the JIT regions (35.9%) and TurboFan code of vetro-wasm itself (33.5%: the
+machine, the MMU, the lookups, the interpreter's callers). The regions are
+35.9% + 8.6% (Liftoff, before tier-up) ≈ 44%.
+
+## The measurement mode
+
+`SysJitConfig::profile` (`?jitprofile=1`, `android-perf.mjs --profile`,
+`VETRO_JIT_PROFILE=1`) already counted the interpreter's instructions by
+class and `env.simd`'s calls. It now also counts **every run of every
+translated base block** (`vetro_jit::counts`): each base block of a compiled
+region first adds 1 to a u64 of its own (`translate::module_counted`), one
+counter per distinct base block (address, region parameters, words), so a
+region compiled again after an eviction counts on the same one. The report
+(`SysJit::path_report`, appended to `vetro_jit_profile`) gives:
+
+- the instructions the regions executed by **path**: inline, memory access
+  (the software TLB inline, `rt.ld*/st*` on a miss), `rt.nzcv`, `rt.fp`
+  fast path, `rt.cr` crypto, `env.simd` (the interpreter through the host),
+  "may exit to the interpreter" (`translate::path`, recorded by translating
+  the block again with `translate::insn_paths`);
+- the same by **class | path**;
+- the hottest base blocks (`bb <runs> <steps> <el> <pc> <words>`), named
+  offline by `tools/aosp/hot-routines.py`.
+
+Nothing of the guest's execution changes: the counters live outside the
+guest state, `JitState` and the area; counted code is never shared between
+cores (ADR 0068). `counting_mode_changes_nothing_and_counts_the_regions`
+(`vetro-jit-native/tests/sys_parity.rs`): 150 random system programs give
+the interpreter's exceptions, registers and RAM; the counted total equals
+the regions' steps plus less than a block for each block a fault, a store to
+code or a YIELD left early (random programs fault often: +24% there; on
+Android +0.7%); red with the counters removed from the regions.
+
+`hot-routines.py` names a block **by its code bytes**, not its address: its
+words are searched in the executable segments of every ELF file of the image
+(the partitions and APEXes unpacked with `fsck.erofs --extract`) and in the
+kernel's `Image`, at the same offset within a page as its pc; the symbols
+come from `.symtab`, `.dynsym`, the MiniDebugInfo (`.gnu_debugdata`) and
+kallsyms. A block found in exactly one place gives its file's load address;
+the rest are placed by pc. With `--cpuprofile` it also digests V8 Worker CPU
+profiles whose region functions are named `r<el>_<pc>` (`?jitcount=1`),
+giving each sample to the nearest region on its stack: time per guest
+function next to its instructions.
+
+## Measured
+
+Build VM (8 vCPUs), image fc198d7, the `light` phone from the VM's mirror,
+one core (`?cpus=1`).
+
+- **User path, counted**: Chrome 154 headless with WebGL2 (SwiftShader),
+  `live-path.mjs --jit-profile --scroll` (restore, three home taps, the
+  drawer, Settings opened and its list scrolled three times, Home,
+  Minesweeper installed and opened, Home, idle taps, a warm and a cold start
+  of the app): 7.24 G instructions, of which the regions 6.93 G and the
+  interpreter 306 M.
+- **Cold boot, counted**: Node 22 (`android-perf.mjs --cold=120 --profile`),
+  the first 120 guest seconds: 11.99 G instructions, regions 11.83 G,
+  interpreter 160 M.
+- **User path, timed by function**: a second Chrome run of the same path
+  with `--jit-count --cpu-profile-actions 30` (named regions, no class
+  profile): Worker CPU profiles of the first 30 s of the drawer, Settings,
+  the first scroll, the install and the app's opening, 89.6 s busy.
+
+### B: how the executed instructions run
+
+| | user path | cold boot |
+|---|---|---|
+| regions: inline WebAssembly only | 62.0% | 66.1% |
+| regions: memory access (inline TLB; runtime on a miss) | 32.5% | 31.4% |
+| regions: inline + `rt.nzcv` | 0.40% | 0.78% |
+| regions: `rt.cr` (AES, SHA, PMULL) | 0.49% | 0.43% |
+| regions: `rt.fp` fast paths | 0.27% | 0.003% |
+| regions: `env.simd` (interpreter through the host) | 0.02% | 0.00003% |
+| interpreter: classes the JIT translates (cold code) | 4.22% | 1.32% |
+| interpreter: classes it never translates | 0.04% | 0.01% |
+
+(Shares of all executed instructions; region rows from the counted base
+blocks, scaled to the regions' steps.) `env.simd`'s own calls, including the
+`rt.fp` fallbacks: 2.2 M on the user path (0.03%), 3,182 in the cold boot.
+The interpreter's never-translated classes are ERET, YIELD (with the cores in
+turns), SYS (cache and TLB maintenance), MRS/MSR of the GIC and timer
+registers, single-lane ST4, literal LDR of a vector register: 2.8 M on the
+user path. NEON/SIMD as a whole, inline or not, is under 1% of the
+instructions.
+
+**So B has nothing to translate**: 99.2% of the regions' instructions (95%
+of all) already run as inline WebAssembly, with the TLB check inline for
+memory accesses; what runs elsewhere is the interpreter on *cold* code below the hot threshold,
+which is a question of when to compile (ADR 0063, 0064, 0077), not of
+coverage. The largest helper class, `rt.cr`, is 0.5%; translating it inline
+would save a call per instruction on 0.5% of the instructions.
+
+### D: which routines execute the most, and how much time they take
+
+The 10,000 hottest base blocks (79% of the regions' instructions on the user
+path, 87% in the cold boot), named; 0.3% of their instructions not found in
+any file (ART's JIT code and anonymous code). Shares of the counted
+instructions; "time" is the busy Worker time under the routine's regions in
+the five CPU profiles (their own code and the runtime and host calls under
+them):
+
+User path, top functions:
+
+| function | file | instructions | calls | time |
+|---|---|---|---|---|
+| `inflate_fast` | libz.so | 5.20% | 3,347 | 0.20% |
+| `art::gc::collector::MarkCompact::MarkingPhase` | libart.so | 3.32% | – | 0.65% |
+| `MarkCompact::VisitRoots` | libart.so | 1.70% | 243,134 | 0.20% |
+| `art::dex::DexFileVerifier::CheckIntraStringDataItem` | libdexfile.so | 1.52% | 118,787 | 0.00% |
+| `nterp_helper` | libart.so | 1.11% | – | 0.38% |
+| `unmap_page_range` | kernel | 1.07% | 36,421 | 0.11% |
+| scudo `Allocator::allocate` | libc.so | 0.94% | 407,101 | 0.29% |
+| `MarkCompact::CompactPage` | libart.so | 0.85% | 5,121 | 0.11% |
+| libjpeg `encode_mcu_gather` | libjpeg.so | 0.80% | 11,132 | 0.04% |
+| `clear_page` | kernel | 0.73% | 151,821 | 0.17% |
+| `NterpGetInstanceFieldOffset` | libart.so | 0.71% | 374,721 | 0.17% |
+| `__memset_aarch64` | libc.so | 0.53% | 603,800 | 0.14% |
+| `__arch_copy_from_user` | kernel | 0.50% | 149,452 | 0.20% |
+| `__memcpy_aarch64_simd` | libc.so | 0.48% | 896,080 | 0.24% |
+
+By family (user path; cold boot instructions in brackets):
+
+| family | instructions | time |
+|---|---|---|
+| bionic `mem*`/`str*` | 1.63% [1.50%] | 0.51% |
+| kernel `memcpy`/`memset`/`memmove`/`clear_page`/`copy_page`/`copy_*_user` | 2.46% [3.48%] | 0.87% |
+| zlib | 5.84% [0.01%] | 0.23% |
+| crypto (BoringSSL, kernel AES/SHA) | 0.93% [6.81%] | 0.32% |
+| scudo allocator | 2.43% [1.36%] | 0.82% |
+| ART GC (MarkCompact) | 10.05% [0] | 2.16% |
+| ART nterp (the interpreter of uncompiled apps) | 6.00% [0] | 2.01% |
+| dex verifier and dex file | 6.58% [0] | 0.02% |
+| libjpeg, Skia, hwui | 3.56% [0] | 0.57% |
+| selinux regexes (pcre2) | 0.11% [18.84%] | 0.14% |
+| dynamic linker | 1.01% [3.86%] | 0.01% |
+
+The cold boot's first two minutes are dominated by work the image chooses:
+`pcre2_match`/`match`/`_pcre2_strlen` with libselinux's `regex_match` 18.8%
+(file contexts matched at boot), RSA in apexd (`montMul`) and libcrypto
+(`__bn_sqr8x_mont`) 8%+ (APEX signature checks), the kernel's
+`LZ4_decompress_safe` 3.5%, the kernel's `vsnprintf`/`format_decode` 3.4%,
+the dynamic linker's symbol lookups 2.4%.
+
+Where the busy Worker's time went in those five windows (self time):
+region code 37.9%; JIT module, dispatcher and runtime functions not named
+(mostly V8's lazy compilation of regions, ADR 0077) 9.3%; the machine loop
+(`Machine::run_cpu`) 5.5%; `Cache::lookup` 4.3%; `SysJit::run` 3.8%;
+`new WebAssembly.Module` 2.3%; the interpreter (execute, decode, RAM and MMU
+reads) about 8%; `rt.ld*` (software TLB misses) 2%.
+
+### Instructions are not time
+
+A tight guest loop is the cheapest code the JIT runs. The micro-benchmark
+`bench_hot_loops_jit_against_host` (`sys_parity.rs`, ignored; wasmtime
+(Cranelift), see "The micro-measurement" below) and the user path's figures
+agree: Android averages 12–27 MIPS while the path's actions run, and a hot
+copy loop runs at hundreds of MIPS in the same JIT. On the user path zlib's
+`inflate_fast` was 5.2% of the instructions and 0.2% of the sampled time;
+the classic memory routines (bionic and kernel) 4.1% of the instructions and
+1.4% of the busy time. The time goes to code that is entered often and runs
+briefly: region entries and exits, lookups, cold code in the interpreter,
+compilation.
+
+## Decision
+
+1. **B: not taken.** No class of instruction is worth translating inline;
+   coverage work is closed until a counted run shows a class above 1%.
+2. **D: not taken now.** The routines with exact, well-known semantics
+   (bionic's `mem*`/`str*`, the kernel's copy and clear routines, zlib,
+   BoringSSL, scudo) are about 12–14% of the instructions of the user path
+   and about 2.7% of the busy Worker's time. Run at host speed, at most
+   that 2.7% (≈2.5% with the remaining overhead) could be saved, less than
+   the run-to-run spread of the path (ADR 0077: 65–90 s for the same five
+   actions), at a high fidelity cost (below). The routines that do take
+   time are ART's own (GC, nterp: 4.2% of the time), which have no simple
+   semantics to replace.
+3. **The counting mode and `hot-routines.py` stay**, as the way to check
+   these numbers again (a new image, compiled apps, a new translator).
+4. **The levers**, ranked by the same measurements: the transitions between
+   regions and the host (lookups, `SysJit::run`, the machine loop: ~14% of
+   the busy Worker), compilation (lazy Liftoff and module creation: ~12%,
+   ADR 0077), cold code in the interpreter (~8% of the time for 4.2% of the
+   instructions), and image-side work in the cold boot (selinux regexes,
+   APEX signature checks).
+
+## The fidelity rule for a host-speed routine
+
+If D is ever taken, a replacement must be invisible to everything the
+project guarantees. The rule proposed:
+
+- **The guest executes its own code.** A replacement is an optimization of
+  the translation of specific code, not a substitute for a function: it is
+  chosen by the **code bytes** of a region (the words the JIT already keys
+  regions by, ADR 0068/0077), never by a symbol or an address, so a patched,
+  relocated, self-modified or different build of the routine is never
+  replaced. QEMU stays the oracle: the replaced region must produce what the
+  emulated region produces.
+- **Architectural state exactly as emulated**: every register the routine
+  writes (the clobbered temporaries x3–x17 and v0–v31 too, not only the
+  calling convention's results), NZCV, FPSR, the exclusive monitor, SP, PC,
+  and memory byte for byte. The practical form is *bulk iterations of a
+  recognized loop*: the host does k whole iterations of the loop body at
+  once and leaves the final iterations (and the routine's head and tail) to
+  the normal translation, so the final registers come from the emulated
+  code.
+- **The instruction count is the clock.** The k iterations add exactly the
+  steps they replace; k is bounded so that `steps` never passes the run's
+  `limit` (the next platform event), so interrupts, timers and preemption
+  arrive at the same instruction as when emulated, and record/replay
+  (ADR 0019) stays exact.
+- **Faults exactly as emulated**: the bulk covers only bytes whose pages
+  have software TLB entries with the needed permission for both the source
+  and the destination (Normal memory, not watched code: a store to code must
+  STOP at the same instruction), no page crossing outside them, and no
+  overlap that would change the result of the loop's own order (a forward
+  copy with `dst - src` smaller than the bulk); anything else runs the
+  emulated loop, which faults at the right instruction.
+- **Parallel cores**: the bulk performs the same accesses at the same
+  granularity as the loop (aligned 8- or 16-byte loads and stores, never a
+  byte-wise `memory.copy` where the guest did single-copy-atomic accesses),
+  or is off with `set_parallel`.
+- **Snapshots** happen between runs, so never inside a bulk; nothing new to
+  save.
+- **Analysis**: the counters, stops (`set_stops`) and breakpoints see the
+  same instructions: a region with a stop is never replaced, and the base
+  block counters count the k iterations.
+- **Tests**: interpreter/JIT parity on random inputs (alignments, lengths,
+  overlaps, faulting pages, watched pages, step limits inside the bulk) and
+  the differential set against QEMU, before any default.
+
+## The micro-measurement
+
+`bench_hot_loops_jit_against_host` times, after a compiling warm-up and a
+parity check against the interpreter, bionic's copy loop shape (two LDP Q
+and two STP Q per 64 bytes) over 4 KiB and a byte-at-a-time scan (strlen's
+shape) through the JIT, against the host doing the same work.
+
+BENCH_RESULTS
+
+## Consequences
+
+- Speed work goes to the transitions, compilation and cold code (above),
+  and the image's boot work goes to its owner (M5).
+- With apps compiled (`android/compiled-apps`), nterp's 6% and the dex
+  verifier's 6.6% of the user path's instructions mostly move into compiled
+  code and to install time; the classic routines' share of what remains
+  grows a little, but their time share stays small: the decision holds.
+
+## Maintenance burden
+
+1/5. The counters are a measurement mode (off by default, one branch per
+compiled base block when on); the tool is a script.
