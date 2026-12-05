@@ -34,7 +34,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
-import { closeChrome, findChrome, launch, openFramed, serveHost } from './chrome.mjs';
+import { closeChrome, findChrome, launch, openFramed, openPage, serveHost } from './chrome.mjs';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -44,10 +44,14 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const OUT = arg('out', 'out/dip-embed');
 mkdirSync(OUT, { recursive: true });
 
-async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolatedExpected }) {
+async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolatedExpected, top = false }) {
   const t0 = Date.now();
   const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
-  const { host, frame, targetId, done } = await openFramed(cdp, hostUrl, frameUrl);
+  // `top`: the same page at the top level (the standalone page, isolated by
+  // the worker's COOP/COEP), for comparison.
+  const { host, frame, targetId, done } = top
+    ? await openPage(cdp, frameUrl).then(({ page, targetId: t }) => ({ host: null, frame: page, targetId: t, done: () => {} }))
+    : await openFramed(cdp, hostUrl, frameUrl);
   const ev = (e) => frame.eval(e);
   const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`))?.stdout ?? '';
   const r = { label, url: frameUrl };
@@ -66,7 +70,7 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
     r.coresOnline = co;
     r.guestOnline = (await sh('cat /sys/devices/system/cpu/online')).trim();
     r.parallelCores = await ev('window.vetroState.stats?.parallelCores ?? null');
-    r.readyMessages = await host.eval('window.vetroReady');
+    r.readyMessages = host ? await host.eval('window.vetroReady') : null;
     const focus = async () => (await sh('dumpsys window | grep mCurrentFocus')).trim();
     if (front) {
       r.front = await frame.waitFor(`${front} in front`, async () => { const f = await focus(); return f.includes(front) ? f : null; }, 4 * 60_000)
@@ -78,7 +82,8 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
       check(want, `catalog: no app ${install}`);
       const had = (await sh(`pm path ${want.package}`)).includes('package:');
       const ti = Date.now();
-      await host.eval(`document.getElementById('f').contentWindow.postMessage({ type: 'vetro:open-app', app: ${JSON.stringify(install)} }, '*')`);
+      if (host) await host.eval(`document.getElementById('f').contentWindow.postMessage({ type: 'vetro:open-app', app: ${JSON.stringify(install)} }, '*')`);
+      else await frame.eval(`window.postMessage({ type: 'vetro:open-app', app: ${JSON.stringify(install)} }, '*')`);
       r.install = { app: install, package: want.package, hadIt: had };
       r.install.front = await frame.waitFor(`${install} opened at the host's request`, async () => { const f = await focus(); return f.includes(want.package) ? f : null; }, 10 * 60_000)
         .catch(async (e) => `not in front: ${await focus()} (${e.message.split('\n')[0]})`);
@@ -107,7 +112,7 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
   r.verdict = r.error ? 'FAIL' : [
     r.coi === isolatedExpected,
     r.nav === (isolatedExpected ? 'reload' : 'navigate'),
-    r.readyMessages === 1,
+    top || r.readyMessages === 1,
     isolatedExpected ? wantOnline > 1 && r.guestOnline === `0-${wantOnline - 1}` : r.guestOnline === '0',
     !front || !String(r.front).startsWith('not'),
     !install || (r.install.installed && !String(r.install.front).startsWith('not')),
@@ -134,7 +139,7 @@ run(async () => {
     const path = arg('path', null);
     if (path) {
       const url = path === 'one' ? `${base}&dip=0` : base;
-      const r = spawnSync('node', ['tools/aosp/live-path.mjs', '--embed', '--webgl', '--url', url, '--host-port', String(new URL(host.url).port),
+      const r = spawnSync('node', ['tools/aosp/live-path.mjs', '--embed', '--webgl', '--url', url, '--host-port', String(port ? port + 2 : 0),
         '--profile', join(tmp, `chrome-${path}-${Date.now()}`), '--out', OUT, '--minutes', arg('minutes', '8')], { stdio: 'inherit' });
       if (r.status !== 0) throw new Fail(`live-path exited ${r.status}`);
       return;
@@ -143,6 +148,8 @@ run(async () => {
       { label: 'demo', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true },
       { label: 'app', extra: '&app=minesweeper', front: 'minesweeper', install: 'chromium', isolatedExpected: true },
       { label: 'dip=0', extra: '&demo=1&dip=0', front: 'launcher', install: null, isolatedExpected: false },
+      // For comparison (--only top): the standalone page with the demo phone.
+      ...(arg('only', null) === 'top' ? [{ label: 'top', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true, top: true }] : []),
     ].filter((c) => !arg('only', null) || arg('only') === c.label);
     const results = [];
     for (const c of cases) {
