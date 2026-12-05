@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+// Short taps on a slow host (M4, the first release's usability): ordinary
+// quick mouse clicks on the phone's screen must open what they press. The
+// page sends the press and the release to the Worker as two inputs; on a
+// slow host the guest's clock falls behind the real one, so a 50 ms click
+// can reach Android a few ms of guest time long (docs/progress/M4.md,
+// 2026-12-05). Android must still take it as a click.
+//
+// The ready-made phone (phone-light by default, one core online) shows
+// Settings; each tap is a CDP mouse press and release of 50, 100 and 200 ms
+// on one of its top-level entries at a fixed point. Whether the entry opened
+// is read without accessibility: the focused window (`dumpsys window`)
+// leaves Settings' home page for another Settings activity. Back returns.
+// Before the page's taps, an `input tap` at the same point (injected in the
+// guest, not through the page) shows that the point opens an entry.
+//
+// Nothing in the session uses uiautomator unless VETRO_TAPS_UIAUTOMATOR=1:
+// then a `uiautomator dump` runs a few seconds before every tap (the
+// condition under which the rotation test saw quick taps fail; it is the
+// diagnosis run, not the criterion).
+//
+// Criterion (an exit criterion of the first release): every tap opens the
+// entry (20 of 20 per length by default).
+//
+// Heavy (a phone in Chrome): on the build VM only, through its queue
+// (tools/remote/README.md), the phone from the VM's mirror:
+//   tools/remote/vm-run.sh --no-artifacts functional OWNER 45 -- tools/remote/with-app.sh --build \
+//     sh -c 'node tests/web/browser-taps.mjs --out $HOME/taps-out/<name>'
+// Options (environment): VETRO_TAPS_PROFILE (phone-light), VETRO_TAPS_N
+// (taps per length, 20), VETRO_TAPS_LENGTHS (ms, "50,100,200"),
+// VETRO_TAPS_AT (physical pixel "x,y" of the entry; phone-light:
+// "Connected devices"), VETRO_TAPS_UIAUTOMATOR=1, VETRO_TAPS_MINUTES (stop
+// tapping after so many minutes; the run then fails as incomplete). Outside a job it serves the
+// app itself on port 8080 with the published image. Needs the release wasm
+// build and Chrome (VETRO_CHROME); SKIP without Chrome unless
+// VETRO_REQUIRE_BROWSER=1.
+
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { check, Fail, run } from './lib.mjs';
+import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+
+const args = process.argv.slice(2);
+const outDir = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
+const PROFILE = process.env.VETRO_TAPS_PROFILE ?? 'phone-light';
+const N = Number(process.env.VETRO_TAPS_N ?? 20);
+const LENGTHS = (process.env.VETRO_TAPS_LENGTHS ?? '50,100,200').split(',').map(Number);
+const UIA = process.env.VETRO_TAPS_UIAUTOMATOR === '1';
+// "Connected devices" on phone-light's Settings home page (job 00053-rotate).
+const AT = (process.env.VETRO_TAPS_AT ?? '248,343').split(',').map(Number);
+/** How long an entry may take to open after the release (guest busy, one core). */
+const OPEN_MS = 30_000;
+/** Stop tapping after this many minutes of the run (VETRO_TAPS_MINUTES; the summary still comes). */
+const MINUTES = Number(process.env.VETRO_TAPS_MINUTES ?? 0) || Infinity;
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const t00 = Date.now();
+const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
+
+/** The focused window's component (`dumpsys window`), or null in a transition. */
+function focusOf(text) {
+  const m = /mCurrentFocus=Window\{[^}]*\s(\S+)\}/.exec(text);
+  return m ? m[1] : null;
+}
+
+/** DOWN and UP of the dispatcher's recent queue (`dumpsys input`): [{ action, x, y, age }]. */
+function recentTouches(text) {
+  const at = text.indexOf('RecentQueue');
+  if (at < 0) return [];
+  const end = text.indexOf('PendingEvent', at);
+  return text.slice(at, end < 0 ? undefined : end).split('\n')
+    .map((l) => /action=(DOWN|UP)\b.*pointers=\[0: \(([\d.]+), ([\d.]+)\)\].*age=(\d+)ms/.exec(l))
+    .filter(Boolean).map((m) => ({ action: m[1], x: Number(m[2]), y: Number(m[3]), age: Number(m[4]) }));
+}
+
+run(async () => {
+  const chrome = findChrome();
+  if (!chrome) {
+    if (process.env.VETRO_REQUIRE_BROWSER === '1') throw new Fail('Chrome not found (VETRO_CHROME)');
+    console.log('SKIP: Chrome not found (VETRO_CHROME)');
+    return;
+  }
+  if (outDir) mkdirSync(outDir, { recursive: true });
+  const srv = process.env.VETRO_APP_URL ? null : await serve({ mounts: appMounts(), port: 8080 });
+  const base = srv ? `${srv.url}/app/?cpus=1` : `${process.env.VETRO_APP_URL}&cpus=1`;
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-taps-'));
+  const { proc, cdp } = await launch(chrome, profile, { webgl: true });
+  const results = { profile: PROFILE, uiautomator: UIA, at: AT, lengths: LENGTHS, n: N, control: [], taps: [] };
+  const save = () => outDir && writeFileSync(join(outDir, 'taps.json'), JSON.stringify(results, null, 1));
+  try {
+    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}`);
+    const ev = (e) => page.eval(e);
+    const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
+    const shot = async (name) => {
+      if (!outDir) return;
+      const c = await ev("document.getElementById('screen').toDataURL('image/png')");
+      writeFileSync(join(outDir, `${name}.png`), Buffer.from(c.split(',')[1], 'base64'));
+    };
+    const until = (what, expr, ms) => page.waitFor(what, () => ev(expr).catch(() => null), ms);
+    const boot = await until('the restore', 'window.vetroState?.boot ?? null', 20 * 60_000);
+    check(boot.mode === 'snapshot', `restored (${boot.mode})`);
+    await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'", 10 * 60_000);
+    const fb = await ev("(() => { const c = document.getElementById('screen'); return { w: c.width, h: c.height }; })()");
+    log(`adb ready; the frame is ${fb.w}x${fb.h}; taps at physical ${AT}${UIA ? '; uiautomator dump before every tap' : '; no uiautomator in this session'}`);
+    // Settings' home page: the window `am start` puts in front (its
+    // component, learnt below); an entry: any other Settings window.
+    let homeWindow = null;
+    const focus = async () => {
+      const w = focusOf(await sh('dumpsys window | grep mCurrentFocus'));
+      if (w === null || !w.startsWith('com.android.settings/')) return w;
+      return homeWindow === null || w === homeWindow ? 'home' : 'entry';
+    };
+    /** Polls the focus every 1.5 s until `want` or `ms`; returns the ms it took or null. */
+    const waitFocus = async (want, ms, t0 = Date.now()) => {
+      for (;;) {
+        if ((await focus()) === want) return Date.now() - t0;
+        if (Date.now() - t0 > ms) return null;
+        await sleep(1500);
+      }
+    };
+    /** Settings' home page in front and settled. */
+    const home = async () => {
+      if ((await focus()) !== 'home') {
+        await sh('input keyevent KEYCODE_BACK');
+        if ((await waitFocus('home', 20_000)) === null) {
+          await sh('am start -W -n com.android.settings/.Settings');
+          if ((await waitFocus('home', 60_000)) === null) throw new Fail(`Settings' home page not in front (${await focus()})`);
+        }
+      }
+      await sleep(4000);
+    };
+    const uptime = async () => Number((await sh('cat /proc/uptime')).split(' ')[0]);
+
+    await sh('am start -W -n com.android.settings/.Settings');
+    if ((await waitFocus('home', 3 * 60_000)) === null) throw new Fail(`Settings not in front (${await focus()})`);
+    await sleep(8000);
+    homeWindow = focusOf(await sh('dumpsys window | grep mCurrentFocus'));
+    check(homeWindow?.startsWith('com.android.settings/'), `Settings' home page in front (${homeWindow})`);
+    log(`Settings' home page: ${homeWindow}`);
+    await shot('settings-home');
+    const g0 = await uptime();
+    const r0 = Date.now();
+    await sleep(10_000);
+    results.guestPace = ((await uptime()) - g0) / ((Date.now() - r0) / 1000);
+    log(`the guest's clock runs at ${results.guestPace.toFixed(2)} x real time (uptime over 10 s)`);
+
+    // The control: the same point, injected in the guest.
+    for (let i = 0; i < 2; i++) {
+      await home();
+      const t = Date.now();
+      await sh(`input tap ${AT[0]} ${AT[1]}`);
+      const ms = await waitFocus('entry', OPEN_MS, t);
+      results.control.push(ms);
+      log(`control ${i + 1}: input tap at ${AT} ${ms === null ? `did NOT open the entry (${await focus()})` : `opened the entry in ${ms} ms`}`);
+      if (i === 0) await shot('control-opened');
+    }
+    check(results.control.every((x) => x !== null), `the point ${AT} opens a Settings entry (input tap)`);
+    save();
+
+    const L = await ev(`(() => { const r = document.getElementById('screen-wrap').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+    const at = { x: L.x + (L.w * AT[0]) / fb.w, y: L.y + (L.h * AT[1]) / fb.h };
+    const hit = await ev(`document.elementFromPoint(${at.x}, ${at.y})?.id ?? null`);
+    check(hit === 'screen', `the tap's point is on the screen canvas (${hit})`);
+    // The lengths in turn (50, 100, 200, 50, ...): a time limit cuts all of them alike.
+    const order = [];
+    for (let i = 0; i < N; i++) for (const hold of LENGTHS) order.push([hold, i]);
+    for (const [hold, i] of order) {
+      {
+        if (Date.now() - t00 > MINUTES * 60_000) {
+          log(`time limit (${MINUTES} min) reached: ${results.taps.length} of ${order.length} taps sent`);
+          break;
+        }
+        await home();
+        if (UIA) {
+          await sh('uiautomator dump /data/local/tmp/taps-ui.xml >/dev/null 2>&1');
+          await sleep(3000);
+        }
+        const t = Date.now();
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
+        await sleep(hold);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
+        const real = Date.now() - t;
+        await sleep(1000);
+        let ms = await waitFocus('entry', OPEN_MS, t);
+        let outcome = ms === null ? 'missed' : 'opened';
+        // What the dispatcher saw (guest time between DOWN and UP).
+        const q = recentTouches(await sh('dumpsys input'));
+        const down = q.filter((e) => e.action === 'DOWN').at(-1);
+        const up = q.filter((e) => e.action === 'UP').at(-1);
+        const guestMs = down && up ? down.age - up.age : null;
+        if (ms === null && (await focus()) === 'entry') outcome = 'late';
+        const tap = { hold, real, outcome, open_ms: ms, guest_down_up_ms: guestMs, down: down ?? null, up: up ?? null };
+        results.taps.push(tap);
+        save();
+        log(`${hold} ms tap ${i + 1}/${N} (real ${real} ms): ${outcome}${ms === null ? '' : ` in ${ms} ms`}; the guest saw DOWN to UP in ${guestMs ?? '?'} ms` +
+          `${down ? ` at (${down.x}, ${down.y})` : ''}`);
+        if (outcome !== 'opened') await shot(`missed-${hold}-${i + 1}`);
+      }
+    }
+    // The table.
+    const rows = LENGTHS.map((hold) => {
+      const ts = results.taps.filter((t) => t.hold === hold);
+      const ok = ts.filter((t) => t.outcome === 'opened').length;
+      const g = ts.map((t) => t.guest_down_up_ms).filter((x) => x !== null).sort((a, b) => a - b);
+      return { hold, ok, sent: ts.length, guestMin: g[0] ?? null, guestMedian: g[g.length >> 1] ?? null };
+    });
+    results.summary = rows;
+    save();
+    for (const r of rows) log(`summary: ${r.hold} ms taps: ${r.ok} of ${r.sent} opened the entry (guest DOWN to UP: min ${r.guestMin} ms, median ${r.guestMedian} ms)${UIA ? ' [uiautomator before each]' : ''}`);
+    for (const r of rows) check(r.ok === r.sent && r.sent === N, `${r.hold} ms taps: ${r.ok} of ${r.sent} registered (${N} to send)`);
+    log(`PASS: every short tap registered (${rows.map((r) => `${r.hold} ms ${r.ok}/${r.sent}`).join(', ')})`);
+  } finally {
+    save();
+    await closeChrome(proc, cdp, profile);
+    await srv?.close?.();
+  }
+});
