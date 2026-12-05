@@ -61,22 +61,30 @@ window.coi = {
 
 let vetroReloading = false;
 
-// coi-serviceworker 0.1.7 reloads the page when its worker activates, but on a
-// first visit the worker can claim the page before the script's checks run
-// (the page is then controlled, not isolated, and stays on one core until the
-// next visit): reload once when control changes and the page is not isolated.
+// coi-serviceworker 0.1.7 reloads the page when its worker is found
+// (`updatefound`), while it is still installing: the reloaded document is
+// fetched before the worker is active, so without the isolation header. The
+// worker's `clients.claim()` then makes it controlled, still not isolated.
+// Reload once more when that happens: on `controllerchange`, or at once when
+// the claim came before this script ran (the page already controlled and not
+// isolated; it then stayed on one core until the next visit:
+// tests/web/isolation-first-visit.mjs). Once per tab (sessionStorage
+// 'vetro-coi-reload'), and never where sessionStorage is unavailable (nothing
+// would stop a loop): where the header has no effect, one reload is the cost.
+function vetroReloadOnce() {
+  let again = false;
+  try {
+    again = sessionStorage.getItem('vetro-coi-reload') !== '1';
+    sessionStorage.setItem('vetro-coi-reload', '1');
+  } catch {}
+  if (again && !window.crossOriginIsolated) {
+    vetroReloading = true;
+    location.reload();
+  }
+}
 if (window.coi.shouldRegister() && window.crossOriginIsolated === false && navigator.serviceWorker) {
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    let again = false;
-    try {
-      again = sessionStorage.getItem('vetro-coi-reload') !== '1';
-      sessionStorage.setItem('vetro-coi-reload', '1');
-    } catch {}
-    if (again && !window.crossOriginIsolated) {
-      vetroReloading = true;
-      location.reload();
-    }
-  });
+  navigator.serviceWorker.addEventListener('controllerchange', vetroReloadOnce);
+  if (navigator.serviceWorker.controller) vetroReloadOnce();
 }
 
 // What start.mjs waits for before it loads the app (ADR 0076): nothing heavy
@@ -87,6 +95,7 @@ if (window.coi.shouldRegister() && window.crossOriginIsolated === false && navig
 // or the page controlled and still not isolated (Document-Isolation-Policy
 // not applied after all); never while a reload is under way. At most 20 s.
 window.vetroIsolation = (() => {
+  if (vetroReloading) return new Promise(() => {});
   if (window.crossOriginIsolated !== false || !window.coi.shouldRegister() || !window.isSecureContext || !navigator.serviceWorker) {
     return Promise.resolve();
   }
