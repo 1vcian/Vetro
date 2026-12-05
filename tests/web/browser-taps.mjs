@@ -179,7 +179,7 @@ run(async () => {
         got.push(ms);
         log(`control: input tap at ${c} ${ms === null ? `did NOT open an entry (${lastRaw})` : `opened an entry in ${ms} ms`}`);
         if (ms === null) {
-          const crash = (await sh('logcat -d -b crash | grep -m 1 -A 30 'FATAL EXCEPTION'')).trim();
+          const crash = (await sh('logcat -d -b crash | grep -m 1 -A 30 "FATAL EXCEPTION"')).trim();
           if (crash) log(`  the crash log:\n${crash}`);
           break;
         }
