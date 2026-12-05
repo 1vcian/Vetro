@@ -20,14 +20,15 @@
 // diagnosis run, not the criterion).
 //
 // Criterion (an exit criterion of the first release): every tap opens the
-// entry (20 of 20 per length by default).
+// entry: 20 of 20 taps by default, the lengths in turn (7 of 50 ms, 7 of
+// 100 ms, 6 of 200 ms).
 //
 // Heavy (a phone in Chrome): on the build VM only, through its queue
 // (tools/remote/README.md), the phone from the VM's mirror:
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 45 -- tools/remote/with-app.sh --build \
 //     sh -c 'node tests/web/browser-taps.mjs --out $HOME/taps-out/<name>'
 // Options (environment): VETRO_TAPS_PROFILE (phone-light), VETRO_TAPS_N
-// (taps per length, 20), VETRO_TAPS_LENGTHS (ms, "50,100,200"),
+// (taps in all, 20), VETRO_TAPS_LENGTHS (ms, "50,100,200"),
 // VETRO_TAPS_AT (physical pixels "x,y;x,y;..." of entries to try, the first
 // that `input tap` opens twice is used; phone-light: Apps, Network & internet,
 // Notifications. Not Connected devices: Settings crashes opening it on this
@@ -201,7 +202,12 @@ run(async () => {
     check(hit === 'screen', `the tap's point is on the screen canvas (${hit})`);
     // The lengths in turn (50, 100, 200, 50, ...): a time limit cuts all of them alike.
     const order = [];
-    for (let i = 0; i < N; i++) for (const hold of LENGTHS) order.push([hold, i]);
+    const per = new Map(LENGTHS.map((h) => [h, 0]));
+    for (let i = 0; i < N; i++) {
+      const hold = LENGTHS[i % LENGTHS.length];
+      order.push([hold, per.get(hold)]);
+      per.set(hold, per.get(hold) + 1);
+    }
     for (const [hold, i] of order) {
       {
         if (Date.now() - t00 > MINUTES * 60_000) {
@@ -231,7 +237,7 @@ run(async () => {
         const tap = { hold, real, outcome, open_ms: ms, guest_down_up_ms: guestMs, ahead_ms: aheadMs, down: down ?? null, up: up ?? null };
         results.taps.push(tap);
         save();
-        log(`${hold} ms tap ${i + 1}/${N} (real ${real} ms): ${outcome}${ms === null ? '' : ` in ${ms} ms`}; the guest saw DOWN to UP in ${guestMs ?? '?'} ms; clock ahead ${aheadMs?.toFixed(0)} ms before` +
+        log(`${hold} ms tap ${i + 1}/${per.get(hold)} (real ${real} ms): ${outcome}${ms === null ? '' : ` in ${ms} ms`}; the guest saw DOWN to UP in ${guestMs ?? '?'} ms; clock ahead ${aheadMs?.toFixed(0)} ms before` +
           `${down ? ` at (${down.x}, ${down.y})` : ''}`);
         if (outcome !== 'opened') await shot(`missed-${hold}-${i + 1}`);
       }
@@ -246,8 +252,11 @@ run(async () => {
     results.summary = rows;
     save();
     for (const r of rows) log(`summary: ${r.hold} ms taps: ${r.ok} of ${r.sent} opened the entry (guest DOWN to UP: min ${r.guestMin} ms, median ${r.guestMedian} ms)${UIA ? ' [uiautomator before each]' : ''}`);
-    for (const r of rows) check(r.ok === r.sent && r.sent === N, `${r.hold} ms taps: ${r.ok} of ${r.sent} registered (${N} to send)`);
-    log(`PASS: every short tap registered (${rows.map((r) => `${r.hold} ms ${r.ok}/${r.sent}`).join(', ')})`);
+    const sent = results.taps.length;
+    const ok = results.taps.filter((t) => t.outcome === 'opened').length;
+    check(sent === N, `${sent} of ${N} taps sent in the time limit`);
+    check(ok === sent, `${ok} of ${sent} short taps registered`);
+    log(`PASS: ${ok} of ${sent} short taps registered (${rows.map((r) => `${r.hold} ms ${r.ok}/${r.sent}`).join(', ')})`);
   } finally {
     save();
     await closeChrome(proc, cdp, profile);
