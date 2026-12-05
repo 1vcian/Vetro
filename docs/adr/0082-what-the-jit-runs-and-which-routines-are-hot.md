@@ -74,8 +74,9 @@ Build VM (8 vCPUs), image fc198d7, the `light` phone from the VM's mirror,
 one core (`?cpus=1`).
 
 - **User path, counted**: Chrome 154 headless with WebGL2 (SwiftShader),
-  `live-path.mjs --jit-profile --scroll` (restore, three home taps, the
-  drawer, Settings opened and its list scrolled three times, Home,
+  `live-path.mjs --jit-profile` with a scroll of Settings (restore, three home taps, the
+  drawer, Settings opened and its list scrolled three times (this branch's
+  first `--scroll`; main's `--scroll N` replaced it at the merge), Home,
   Minesweeper installed and opened, Home, idle taps, a warm and a cold start
   of the app): 7.24 G instructions, of which the regions 6.93 G and the
   interpreter 306 M.

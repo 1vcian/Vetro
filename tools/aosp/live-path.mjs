@@ -38,7 +38,6 @@ const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : def;
 };
-// --scroll: after Settings opens, three timed flings of its list (up, up, down).
 // --jit-profile: the app with ?jitprofile=1 (a build that has it): per action,
 // the instruction classes the interpreter and env.simd ran, and the FP state
 // that made them miss the JIT's fast paths (ADR 0045).
@@ -92,7 +91,10 @@ async function stats() {
     // Every JIT counter (cumulative: an action's are the difference).
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
-    save: s.save ?? null };
+    save: s.save ?? null,
+    // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
+    // and user counters and the machine's step counters (cumulative).
+    kstats: s.kstats ?? null, perf: s.perf ?? null };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
@@ -107,6 +109,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   diskWaitS: s1.waitS - s0.waitS, httpReads: s1.requests - s0.requests, httpMiB: s1.mib - s0.mib, guestS: s1.guest - s0.guest,
   mips: (s1.steps - s0.steps) / 1e6 / ((s1.wall - s0.wall) || 1), steps: s1.steps - s0.steps, jit: jitDelta(s0, s1),
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
+  kstats: s0.kstats && s1.kstats ? s1.kstats.map((v, i) => v - (s0.kstats[i] ?? 0)) : null,
+  perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -333,8 +337,9 @@ async function profileWorker(label, secs) {
     // Self time by kind of code: the regions are thousands of small functions
     // and never show in a list of the top functions.
     const categories = [...cats.entries()].sort((a, b) => b[1] - a[1]).map(pct).map(({ fn, ...r }) => ({ category: fn, ...r }));
-    result[`profile_${label}`] = { secs, totalMs: Math.round(total), guestS: s1.guest - s0.guest, categories, top };
-    log(`Worker profile (${label}, ${secs} s, guest ${(s1.guest - s0.guest).toFixed(1)} s):\n${top.map((t) => `  ${t.pct}% ${t.fn}`).join('\n')}`);
+    const guestS = s0 && s1 ? s1.guest - s0.guest : null;
+    result[`profile_${label}`] = { secs, totalMs: Math.round(total), guestS, categories, top };
+    log(`Worker profile (${label}, ${secs} s, guest ${guestS?.toFixed(1)} s):\n${top.map((t) => `  ${t.pct}% ${t.fn}`).join('\n')}`);
     save();
   } finally {
     ws.close();
@@ -449,7 +454,7 @@ try {
   result.ready = { ms: Date.now() - tStart, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"') };
   log(`ready after ${((Date.now() - tStart) / 1000).toFixed(1)} s (${boot.mode}, prebuilt ${boot.prebuilt}${pb?.ms ? `, download ${(pb.ms / 1000).toFixed(1)} s` : ''})`);
   // --cpu-profile-ready S: the Worker's profile over the S seconds after the restore.
-  if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready')));
+  if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready'))).catch((e) => log(`no Worker profile: ${e.message}`));
   const frame = await page.waitFor('first frame', () => ev('window.vetroState.firstFrame'), 120_000);
   result.firstFrameMs = frame;
   await sleep(3000);
@@ -510,11 +515,9 @@ try {
   }
   // Home: the page's Home key where the page has one (the tablet taskbar does
   // not recognise the swipe up from the bottom edge), else that swipe.
-  // --scroll: two flings up the Settings list, then one back down.
-  if (process.argv.includes('--scroll')) {
-    for (const [i, [y0, y1]] of [[0.8, 0.3], [0.8, 0.3], [0.3, 0.8]].entries()) {
-      await timed(`scroll Settings ${i + 1}`, () => swipe(W * 0.5, H * y0, W * 0.5, H * y1, 250), { minChange: 0.05, stillMs: 1000, limitMs: 60_000 });
-    }
+  // --scroll N (research): N swipes up through Settings, each one an action.
+  for (let i = 0; i < Number(arg('scroll', 0)); i++) {
+    await timed(`scroll Settings ${i + 1}`, () => swipe(W * 0.6, H * 0.8, W * 0.6, H * 0.3, 400), { minChange: 0.02, stillMs: 1500, limitMs: 60_000 });
   }
   const hasHomeKey = await ev("!!document.getElementById('nav-home')");
   const goHome = () => (hasHomeKey ? ev("document.getElementById('nav-home').click()") : swipe(W * 0.5, H - 2, W * 0.5, H * 0.5, 200));

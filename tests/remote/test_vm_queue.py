@@ -266,6 +266,7 @@ class TestQueue(unittest.TestCase):
         j = self.submit_ok('functional', 'bg', ['sh', '-c', f'setsid sleep 8{mark}1 & exit 3'])
         d = self.wait_done(j)
         self.assertEqual(d['exit'], 3)
+        self.assertIn('sleep x1', self.log(j), 'the leftovers are named in the log')
         time.sleep(0.5)
         self.assertEqual(subprocess.run(['pgrep', '-f', f'sleep 8{mark}1'], capture_output=True).stdout, b'')
 

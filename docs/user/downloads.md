@@ -26,7 +26,7 @@ every file against its `SHA256SUMS` and lays it out like the project's
 bucket:
 
 ```sh
-node tools/release/fetch-image.mjs --tag image-fc198d7 --out mirror/
+node tools/release/fetch-image.mjs --tag image-fc198d7-r2 --out mirror/
 ```
 
 Serve `mirror/` over HTTPS with Range requests and CORS for your page's

@@ -19,6 +19,8 @@
 //                      the notes. Without it the notes say "not verified" and
 //                      the release cannot be published
 //   --site-data FILE   also writes the Downloads page's image section into FILE
+//   --guide FILE       also writes the table of ready-made phones in the user
+//                      guide (docs/user/speed-and-cores.md, guideTable)
 //                      (web/site/downloads/data.json)
 //   --target REF       the commit the tag points at (default: the commit that
 //                      built the image, build-info.txt's vetro_rev, if known)
@@ -33,7 +35,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  BUCKET_AOSP, fetchVerified, fileSha256, ghCommand, planRelease, releaseIndex, releaseNotes, sha256sums, siteImageData, tarSize, writeTar,
+  BUCKET_AOSP, fetchVerified, fileSha256, ghCommand, guideTable, planRelease, releaseIndex, releaseNotes, sha256sums, siteImageData, tarSize, withGuideTable, writeTar,
 } from './lib.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -173,6 +175,11 @@ if (siteData) {
   cur.image = siteImageData(index);
   writeFileSync(siteData, `${JSON.stringify(cur, null, 1)}\n`);
   log(`${siteData}: image section written`);
+}
+const guide = opt('guide');
+if (guide) {
+  writeFileSync(guide, withGuideTable(readFileSync(guide, 'utf8'), guideTable(index)));
+  log(`${guide}: table of ready-made phones written`);
 }
 const total = readdirSync(assetsDir).reduce((n, f) => n + statSync(join(assetsDir, f)).size, 0);
 log(`staging ${out}: ${readdirSync(assetsDir).length} assets, ${(total / 2 ** 30).toFixed(2)} GiB; notes.md, gh-command.txt`);

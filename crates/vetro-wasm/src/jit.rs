@@ -38,7 +38,23 @@ pub fn memory_import() -> vetro_jit::wasm::MemoryImport {
 /// True in the threads build (atomics and a shared memory).
 pub const THREADS: bool = cfg!(target_feature = "atomics");
 
-pub const SHARED_LEN: usize = 1024 * 1024;
+/// At least 1 MiB, and room for `JitState` at 16 and its area (a larger jump
+/// cache makes the area larger).
+pub const SHARED_LEN: usize = {
+    let n = 16 + vetro_jit::state::area::SIZE as usize;
+    if n <= 1 << 20 { 1 << 20 } else { n.next_multiple_of(1 << 16) }
+};
+// `JitState` at 16 and its whole area must fit the buffer the regions address
+// (ADR 0082): a change that grows the area past it fails the build here, not
+// at run time. The default area (918,624 bytes) leaves the buffer at 1 MiB.
+const _: () = assert!(
+    16 + vetro_jit::state::area::SIZE as usize <= SHARED_LEN,
+    "the JIT area does not fit the shared buffer"
+);
+const _: () = assert!(
+    option_env!("VETRO_JC_ENTRIES").is_some() || SHARED_LEN == 1 << 20,
+    "the default JIT area grew past 1 MiB: raise the buffer on purpose"
+);
 
 #[repr(C, align(16))]
 struct Shared([u8; SHARED_LEN]);
