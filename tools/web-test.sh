@@ -84,9 +84,19 @@
 #  18c. the visitor's saved phones kept apart in Chrome's OPFS: the plain
 #      one under the machine key, the demo one and a third-party app's under
 #      their own (tests/web/browser-phones.mjs, ADR 0052 2026-12-03);
-#  18d. the live demo page and the embed protocol: a button pressed while the
-#      frame loads is kept until the app posts vetro:ready
+#  18d. the live demo page and the embed protocol, served without isolation
+#      headers: the phone's frame isolates itself (ADR 0076, one reload), a
+#      button pressed while the frame loads is kept until the app posts
+#      vetro:ready (once)
 #      (tests/web/browser-live.mjs);
+#  18e. Document-Isolation-Policy (ADR 0076): a cross-site frame in
+#      a page with no isolation headers is cross-origin isolated by the header
+#      from its server or its service worker, with third-party cookies
+#      blocked and in Incognito too; shared memory, Atomics.wait in a Worker,
+#      module Workers, OPFS, WebGL2, CORS Range, WebSocket and postMessage
+#      work; the feature switched off isolates nothing
+#      (tests/web/dip-isolation.mjs); the embedded Linux phone with `dip=1`
+#      runs two cores in parallel, without it one (tests/web/browser-dip-embed.mjs);
 #  19. the app online in headless Chrome (tests/web/browser-online.mjs, ADR
 #      0048): the Worker's gateway client with the browser's fetch and
 #      WebSocket against the Node gateway, DNS, a 600 KB GET, a refusal, a
@@ -226,6 +236,9 @@ echo "==> the live demo page: requests kept until the embedded app is ready (Chr
 $limit 15 node tests/web/browser-live.mjs
 echo "==> cross-origin isolation without server headers and two cores in parallel under it (coi-serviceworker, ADR 0042)"
 $limit 15 node tests/web/browser-isolation.mjs
+echo "==> Document-Isolation-Policy in a cross-site frame, and an embedded phone isolated under it (ADR 0076)"
+$limit 15 node tests/web/dip-isolation.mjs
+$limit 15 node tests/web/browser-dip-embed.mjs
 
 echo "==> the app online through the gateway in Chrome (ADR 0048)"
 $limit 15 node tests/web/browser-online.mjs

@@ -198,3 +198,83 @@ export async function closeChrome(proc, cdp, profile) {
     console.log(`warning: Chrome profile not deleted (${profile}): ${e.message}`);
   }
 }
+
+/**
+ * A frame's Page across its reloads: while the old target is going and the
+ * new one not attached yet, an evaluation fails on the protocol side (no
+ * session, no context): it is tried again, up to 30 s.
+ */
+class FramePage extends Page {
+  async eval(expr) {
+    const t0 = Date.now();
+    for (;;) {
+      try {
+        return await super.eval(expr);
+      } catch (e) {
+        if (!/^DevTools /.test(e.message) || Date.now() - t0 > 30_000) throw e;
+        await new Promise((ok) => setTimeout(ok, 200));
+      }
+    }
+  }
+}
+
+/**
+ * A page that embeds another one, as a site embedding a phone does (ADR 0052,
+ * 0076): served on 127.0.0.1 with no isolation headers, an iframe that fills
+ * the window with `?frame=<url>` in it (use another site for the frame, e.g.
+ * localhost). It counts the embed API's `vetro:ready` messages
+ * (`window.vetroReady`). `port`: 0 for a free one. Returns `{ url, close() }`.
+ */
+export async function serveHost({ port = 0 } = {}) {
+  const { createServer } = await import('node:http');
+  const html = `<!doctype html><meta charset="utf-8"><title>host</title>
+<style>html, body { margin: 0; height: 100%; overflow: hidden } iframe { border: 0; width: 100%; height: 100%; display: block }</style>
+<iframe id="f" allow="fullscreen"></iframe>
+<script>
+window.vetroReady = 0;
+addEventListener('message', (e) => { if (e.data && e.data.type === 'vetro:ready') window.vetroReady++; });
+document.getElementById('f').src = new URLSearchParams(location.search).get('frame');
+</script>`;
+  const srv = createServer((req, res) => res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(html));
+  await new Promise((ok) => srv.listen(port, '127.0.0.1', ok));
+  return { url: `http://127.0.0.1:${srv.address().port}/`, close: () => new Promise((ok) => srv.close(ok)) };
+}
+
+/**
+ * Opens `hostUrl` (serveHost) with `frameUrl` in its frame, in a new tab.
+ * Returns `{ host, frame, targetId, done() }`: `host` the top page (send
+ * input there: the browser routes it to the frame), `frame` the frame's own
+ * target. A cross-site frame is out of process; an isolated document needs a
+ * process of its own, so a reload (the isolation service worker's) can bring
+ * a new target: `frame` follows the latest. `done()` stops following.
+ */
+export async function openFramed(cdp, hostUrl, frameUrl) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  await cdp.send('Page.enable', {}, sessionId);
+  const host = new Page(cdp, sessionId);
+  const { frame, done } = await followFrame(cdp, host);
+  await cdp.send('Page.navigate', { url: `${hostUrl}?frame=${encodeURIComponent(frameUrl)}` }, sessionId);
+  const t0 = Date.now();
+  while (!frame.s && Date.now() - t0 < 30_000) await new Promise((ok) => setTimeout(ok, 100));
+  if (!frame.s) throw new Fail('the frame never got a target of its own (not out of process?)');
+  return { host, frame, targetId, done };
+}
+
+/**
+ * The out-of-process frame of `page` (the latest one attached), as a Page
+ * that follows it across reloads: `frame.s` is null until it exists.
+ * Returns `{ frame, done() }`; `done()` stops following.
+ */
+export async function followFrame(cdp, page) {
+  const frame = new FramePage(cdp, null);
+  const onAttach = (method, params, session) => {
+    if (method === 'Target.attachedToTarget' && session === page.s && params.targetInfo.type === 'iframe') {
+      frame.s = params.sessionId;
+      cdp.send('Runtime.runIfWaitingForDebugger', {}, params.sessionId).catch(() => {});
+    }
+  };
+  cdp.events.add(onAttach);
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, page.s);
+  return { frame, done: () => cdp.events.delete(onAttach) };
+}

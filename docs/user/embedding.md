@@ -131,10 +131,20 @@ frame turns with the screen.
   8 GB of memory, and a first download of about 0.7 GB. On other browsers
   the frame explains what is missing; the [live demo](https://1vcian.me/Vetro/live/)
   also warns phones and small computers before the download.
-- An embedded phone runs **one core** (the same four-core phone as the
-  full page, the other three parked). Several cores need a cross-origin
-  isolated page, and a frame is isolated only when the page around it is
-  too ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)).
+- Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs
+  as many cores as the full page would on that computer (`auto`: 4 with 8
+  threads or more, 2 with 4 to 7:
+  [Speed and cores](speed-and-cores.md#one-core-or-more)), whatever your
+  page sends: the frame makes itself
+  cross-origin isolated with Document-Isolation-Policy. On its first visit
+  the frame reloads itself once before the phone starts, so a message sent
+  before `vetro:ready` is lost: wait for it, as above. In older browsers, or
+  where the frame cannot install a service worker, it runs one core (the
+  other three parked) and does not reload. Add `&dip=0` to the frame's
+  address to keep it at one core with no reload
+  ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)).
+  Not tried yet: Edge itself (only Chrome was run), and Vetro Connect on the
+  visitor's computer from an embedded phone.
 - It is an emulated phone, slower than a real one: opening and switching
   apps takes seconds, as measured above.
 - The demo phone has Minesweeper and Flowit. Any other catalog app is
