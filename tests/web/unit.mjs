@@ -2756,6 +2756,32 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   check(worker.includes('adb.shell([cores, clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join(\'; \'))'), 'the page sets it after every adb connection (after the cores, ADR 0074)');
 });
 
+test("vetro-files' CPU operation: cores 1-3 online or parked in place, nothing else (guest/kernel/initramfs/vetro-files.c, ADR 0084)", () => {
+  const src = readFileSync(join(root, 'guest/kernel/initramfs/vetro-files.c'), 'utf8');
+  const op = /\/\* cpu-op begin[^\n]*\n([\s\S]*?)\/\* cpu-op end \*\//.exec(src)?.[1];
+  check(op && src.includes('case T_CPU:') && /T_CPU = 15,/.test(src), 'the operation, type 15');
+  const dir = join(root, 'target', 'tmp', `cpu-op-${process.pid}`);
+  mkdirSync(dir, { recursive: true });
+  const sys = join(dir, 'sys');
+  for (const c of [1, 2, 3]) {
+    mkdirSync(join(sys, `cpu${c}`), { recursive: true });
+    writeFileSync(join(sys, `cpu${c}`, 'online'), 'x');
+  }
+  writeFileSync(join(sys, 'online'), '0-2\n');
+  writeFileSync(join(dir, 't.c'), `#include <errno.h>\n#include <fcntl.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n${op}
+int main(int argc, char **argv) { char m[64]; int e = cpu_set((unsigned)atoi(argv[1]), (unsigned)atoi(argv[2]), m, sizeof m); printf("%d %s", e, e ? "" : m); return 0; }\n`);
+  execFileSync('cc', ['-Wall', '-Werror', `-DCPU_SYSFS="${sys}"`, '-o', join(dir, 't'), join(dir, 't.c')]);
+  const run = (core, on) => execFileSync(join(dir, 't'), [String(core), String(on)], { encoding: 'utf8' });
+  eq(run(3, 1), '0 0-2', 'core 3 online: written, the mask read back');
+  eq(readFileSync(join(sys, 'cpu3', 'online'), 'utf8'), '1', 'in place: the file holds "1"');
+  eq(run(1, 0), '0 0-2', 'core 1 parked');
+  eq(readFileSync(join(sys, 'cpu1', 'online'), 'utf8'), '0', 'in place: "0"');
+  for (const [core, on] of [[0, 1], [0, 0], [4, 1], [9, 1], [2, 2], [2, 255]]) eq(run(core, on), '22 ', `core ${core} value ${on}: EINVAL`);
+  eq(readFileSync(join(sys, 'cpu2', 'online'), 'utf8'), 'x', 'refused: nothing written');
+  const spec = readFileSync(join(root, 'docs/specs/files.md'), 'utf8');
+  check(spec.includes('| 15 CPU |') && /without a version change/.test(spec) && /#define VERSION 2\n/.test(src), 'in the spec, the protocol version unchanged');
+});
+
 test('no requests that can only fail: no prebuilt lookup without WebGL2, a missing prefetch list not asked again for a week (web/app/worker.mjs)', async () => {
   const now = Date.parse('2026-12-03T22:00:00Z');
   check(prefetchDue(null, now) && prefetchDue(undefined, now) && prefetchDue('nonsense', now) && prefetchDue(42, now), 'no record: asked');
