@@ -571,11 +571,17 @@ No Node APIs (it runs in the app's Worker and in the tests):
   cache key from URL, size and `ETag`/`Last-Modified`; `read(offset,
   length)` with Range, 3 attempts on network errors and on 5xx.
 - `BlobSource(file)`: a `File` chosen by the user (`Blob.slice`).
-- `MemoryCache` and `OpfsCache.open(key, blockSize, blocks)`: the OPFS cache
-  uses `FileSystemSyncAccessHandle` (only in a dedicated Worker): an `.img`
-  file with the blocks in place and a `.map` file with one bit per block
-  present, written after the data. On restart the blocks present do not go
-  back to the network.
+- `MemoryCache` and `OpfsCache.open(key, blockSize, blocks, size)`: the OPFS
+  cache uses `FileSystemSyncAccessHandle` (only in a dedicated Worker): an
+  `.img` file with the blocks in place and a `.map` file with one bit per
+  block present (block b: bit b&7 of byte b>>3), written after the data and
+  one byte at a time, so the map is only as long as the byte of the highest
+  block written. On restart the blocks present do not go back to the
+  network (`readBlockMap`: a map shorter than the disk's is read as far as it
+  goes; a bit past the disk's last block or past the end of the `.img` file
+  is dropped). The handles are exclusive: `close()` (or
+  `DiskFeeder.close()`) before opening the same disk again; `open` leaves
+  nothing open when it fails.
 - `DiskFeeder(machine)`: `add(source, { cache, blockSize, maxBlocks,
   readOnly, readahead })` adds the disk (`vetro_disk_add`); `serve()`
   after `Blocked` delivers the requested blocks, first from the cache, then
@@ -826,7 +832,10 @@ R2; `tools/web-serve.mjs` also serves `target/aosp/out` at `/aosp/`) and
   snapshot, small level) and `<key>.json`: `{ format:
   'vetro-prebuilt-snapshot', version: 1, key, parts, size, sha256, chunk:
   16 MiB, chunks: [sha256 of every chunk], meta: { steps, console, progress,
-  savedAt, why, prebuilt }, measures }` (`prebuiltProblem` checks it).
+  savedAt, why, prebuilt }, measures, prefetch }` (`prebuiltProblem` checks
+  it). `prefetch` (optional, since 2026-12-04, ADR 0044 amendment): true
+  when `<key>.blocks.json` is published in the same folder, false when it
+  is not (`infoPrefetch`); absent in older info files.
 - `findPrebuilt(manifestUrl, key)` → `{ info, url }` or `{ missing }` (404 =
   none for this vetro-wasm). `downloadPrebuilt(info, url, file, { resume,
   saveResume, onProgress, fetch, retries })`: streaming download, each chunk
@@ -866,7 +875,10 @@ R2; `tools/web-serve.mjs` also serves `target/aosp/out` at `/aosp/`) and
   indices, first needed first] }` (`prefetchBlocks` in `web/node/disk.mjs`
   checks it against the open disk). After restoring any Android snapshot the
   Worker fetches it (`prebuiltBlocksUrl`) and calls `DiskFeeder.prefetch(0,
-  blocks, { stop })`: into the OPFS block cache only (`cache.persistent`),
+  blocks, { stop })`, unless the phone's record of a missing list
+  (`SnapshotStore.saveNoPrefetch`, a 404 or an info file's `prefetch:
+  false` at download, `noPrefetchRecord`) is less than a week old
+  (`prefetchDue`): into the OPFS block cache only (`cache.persistent`),
   2 requests of at most 4 MiB in flight, none started while a guest request
   is being served, cached blocks skipped; a guest request for a block on its
   way waits for it. Missing, for another disk or block size: nothing.

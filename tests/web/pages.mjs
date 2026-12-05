@@ -207,6 +207,8 @@ run(async () => {
     const before = await page.waitFor('the live demo page', () => page.eval(`(() => { const f = document.getElementById('live');
       // Until the navigation is done this is still the app, which has a #live of its own.
       if (!f || !document.getElementById('poster')) return null;
+      // The snippet is filled by the page's script: wait for it (CI read it empty once).
+      if (!document.getElementById('snippet')?.textContent.includes('src=')) return null;
       return { src: f.getAttribute('src'), frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
         snippet: document.getElementById('snippet').textContent }; })()`), 30_000);
     check(!before.src && !before.frame && before.poster, `live demo before Start: ${JSON.stringify(before)}`);
@@ -225,7 +227,8 @@ run(async () => {
     const asked = await page.waitFor('the switch to Flowit', () => page.eval(`(() => { const f = document.getElementById('live');
       const r = f.contentWindow.vetroState?.embedRequest; return r ? { r, src: f.src } : null; })()`), 10_000);
     check(asked.r.app === 'flowit' && asked.src === after.src, `live demo, Flowit: ${JSON.stringify(asked)}`);
-    const snip = await page.eval("document.getElementById('snippet').textContent");
+    const snip = await page.waitFor('the snippet for Flowit', () => page.eval("(() => { const t = document.getElementById('snippet').textContent; return t.includes('app=flowit') ? t : null; })()"), 10_000)
+      .catch(() => page.eval("document.getElementById('snippet').textContent"));
     check(snip.includes('src="https://1vcian.me/Vetro/app/?embed=1&app=flowit"'), `live demo snippet for Flowit: ${snip}`);
     console.log('live demo: the phone starts on request, the frame on top, the snippet for the chosen app');
     // Embedded phone (ADR 0052): only the screen, the progress line on it,

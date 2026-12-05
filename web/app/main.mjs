@@ -1174,8 +1174,8 @@ async function start() {
   // gets that step, whatever its saved state (all on, or parked).
   const cpus = android && q.get('hotplug') !== '0' ? ANDROID_CORES : chosen;
   const hotplug = android && cpus === ANDROID_CORES;
-  // `auto` holds the phone at one core for now (phoneOnlineCores).
-  const online = hotplug ? phoneOnlineCores({ chosen, auto: el.cpus.value === 'auto', turns: cpuTurns() }) : chosen;
+  // The cores the page brings online (phoneOnlineCores).
+  const online = hotplug ? phoneOnlineCores({ chosen, turns: cpuTurns() }) : chosen;
   const config = {
     // ADR 0042: the threads build (shared memory) for parallel cores or when
     // asked for (`?threads=1`); it needs cross-origin isolation.
@@ -1225,6 +1225,11 @@ async function start() {
     // A fixed guest CPU speed (ADR 0051; 1 = the reference 100 MHz) instead
     // of the Worker's automatic one.
     speed: Number(q.get('speed')) || null,
+    // Real time at another pace (a measurement knob): guest seconds per
+    // real second, 1 by default. Below 1 a slow host behaves like a fast one
+    // against the real clock (the install freeze of 2026-12-04 reproduced on
+    // the build VM with it, ADR 0042).
+    pace: Number(q.get('pace')) > 0 ? Number(q.get('pace')) : 1,
     jitThreshold: Number(q.get('jitthreshold')) || null,
     jitBatch: Number(q.get('jitbatch')) || null,
     jitBudget: Number(q.get('jitbudget')) ? Number(q.get('jitbudget')) << 20 : null,

@@ -545,6 +545,30 @@ impl ParCore {
         out
     }
 
+    /// A core other than 0 that reached the horizon waits until the host
+    /// moves it ([`Cores::set_horizon`]), for a kick (requests, interrupts),
+    /// a stop, or 20 ms (the caller looks again). Its steps reach the clock
+    /// first. It does not count as waiting in WFI: the time jumps of
+    /// [`ParCore::wait`] stop at the horizon anyway.
+    fn hold(&mut self, cores: &Cores, h: u64) {
+        self.flush(cores);
+        let slot = &cores.slots[self.idx];
+        let seen = slot.kick.load(Ordering::SeqCst);
+        slot.held.store(true, Ordering::SeqCst);
+        {
+            let g = crate::board::lock_slot(&slot.sleep);
+            if cores.horizon.load(Ordering::SeqCst) == h
+                && slot.kick.load(Ordering::SeqCst) == seen
+                && !slot.has_requests()
+                && !cores.stop.load(Ordering::SeqCst)
+                && cores.halt.load(Ordering::SeqCst) == 0
+            {
+                let _ = slot.wake.wait_timeout(g, Duration::from_millis(20));
+            }
+        }
+        slot.held.store(false, Ordering::SeqCst);
+    }
+
     /// Core 0 no longer counts as waiting ([`ParCore::parked`]).
     fn unpark(&mut self, cores: &Cores) {
         if core::mem::take(&mut self.parked) {
@@ -584,8 +608,9 @@ impl ParCore {
             if main && cell.borrow().host_wait {
                 // A virtio-blk request (from any core) waits for data only
                 // the host can bring (ADR 0014): core 0 returns to it. The
-                // other cores go on; they cannot jump time while core 0 is
-                // out, since it does not count as idle (not even in WFI).
+                // other cores go on up to the horizon; they cannot jump time
+                // while core 0 is out, since it does not count as idle (not
+                // even in WFI).
                 self.flush(cores);
                 self.unpark(cores);
                 return Stop::Blocked;
@@ -628,13 +653,24 @@ impl ParCore {
                 continue;
             }
             let mut n = left.min(SLICE);
-            if main {
-                // The quantum is a stretch of the clock: in this core's
-                // steps, its share of it.
-                let (c, h) =
-                    (cores.clock.load(Ordering::SeqCst) + self.pending, cores.horizon.load(Ordering::SeqCst));
-                n = n.min(core_steps(cores, h.saturating_sub(c)).max(1));
+            let (c, h) =
+                (cores.clock.load(Ordering::SeqCst) + self.pending, cores.horizon.load(Ordering::SeqCst));
+            if !main && c >= h {
+                // The host's quantum is over: this core waits for the next
+                // one, as in turns. Running on, the other cores pushed guest
+                // time ahead of the host without bound while core 0 waited
+                // for the real clock to catch up (the page's real time), and
+                // core 0, out of the guest all that time, held up every core
+                // that needed it (a TLBI acknowledgement, an IPI): the phone
+                // froze for minutes during an app install.
+                // Back to its thread's caller after the wait (its Worker
+                // returns to its event loop now and then).
+                self.hold(cores, h);
+                return Stop::Budget;
             }
+            // The quantum is a stretch of the clock: in this core's steps,
+            // its share of it.
+            n = n.min(core_steps(cores, h.saturating_sub(c)).max(1));
             let (done, ev) = self.stretch(cell, n);
             left -= done.min(left);
             match ev {
@@ -994,7 +1030,7 @@ impl Machine {
         let mut left = budget;
         // Like the cores in turns, a quantum is a stretch of the clock.
         let end = cores.clock.load(Ordering::SeqCst).saturating_add(budget);
-        cores.horizon.store(end, Ordering::SeqCst);
+        cores.set_horizon(end);
         loop {
             // The network stack (core 0's duty) and the devices it feeds.
             let clock = cores.clock.load(Ordering::SeqCst);
@@ -1657,5 +1693,71 @@ mod tests {
             assert!(t.abs_diff(ticks) < ticks / 50, "{t} ticks against {ticks} with one core");
             assert_eq!(u64::from(m.time_cores()), (0..2).filter(|&i| m.cpu_on(i)).count().max(1) as u64);
         }
+    }
+
+    /// Core 0 starts core 1 with PSCI CPU_ON, then both spin (encodings
+    /// from `tools/a64asm.sh`).
+    const SPIN: [u32; 7] = [
+        0xd2800060, // mov x0, #0x3
+        0xf2b88000, // movk x0, #0xc400, lsl #16
+        0xd2800021, // mov x1, #0x1
+        0x10000062, // adr x2, 0x18 <spin>
+        0xd2800003, // mov x3, #0x0
+        0xd4000002, // hvc #0
+        0x14000000, // b 0x18 <spin>
+    ];
+
+    /// While core 0's host is out of [`Machine::run`] (the page waits for
+    /// the real clock, a disk block, its own work), the other cores run no
+    /// further than the host's quantum (the horizon), and they go on once
+    /// the host runs the next one. Red without the horizon for the other
+    /// cores: core 1 pushed guest time ahead without bound; in the page the
+    /// guest ran minutes ahead of the real clock during an app install,
+    /// core 0 stayed out waiting for the real clock to catch up, and the
+    /// cores that needed it (a TLBI acknowledgement) spun: the phone froze.
+    #[test]
+    fn other_cores_wait_for_the_host_at_the_horizon() {
+        let mut m = with_code(2, &SPIN);
+        while !m.cpu_on(1) {
+            assert_eq!(m.run(10), Stop::Budget);
+        }
+        let board = m.board.clone();
+        let cores = &board.cores;
+        let quantum = 20_000u64;
+        let others = m.start_parallel().expect("parallel");
+        let (out, late, next) = std::thread::scope(|s| {
+            let handles: Vec<_> = others
+                .into_iter()
+                .map(|mut c| {
+                    s.spawn(move || {
+                        c.set_jit(None);
+                        while !c.stopped() {
+                            let _ = c.run(1 << 16);
+                        }
+                        c.drop_jit();
+                        c
+                    })
+                })
+                .collect();
+            assert_eq!(m.run(quantum), Stop::Budget);
+            let horizon = cores.horizon.load(Ordering::SeqCst);
+            // The host is away: core 1 keeps spinning in the guest.
+            std::thread::sleep(Duration::from_millis(300));
+            let out = cores.clock.load(Ordering::SeqCst);
+            let late = out.saturating_sub(horizon);
+            // The next quantum: the clock moves on.
+            for _ in 0..10 {
+                assert_eq!(m.run(quantum), Stop::Budget);
+            }
+            let next = cores.clock.load(Ordering::SeqCst);
+            m.request_stop();
+            let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
+            m.stop_parallel(back);
+            (out, late, next)
+        });
+        // One stretch of core 1 may end past the horizon, by its share of
+        // what was left: never more than a slice times the cores.
+        assert!(late <= 2 * SLICE, "guest time ran {late} clock steps past the host's quantum");
+        assert!(next >= out + quantum, "the next quanta move the clock on ({out} -> {next})");
     }
 }

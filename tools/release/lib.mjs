@@ -258,7 +258,7 @@ export function releaseIndex(plan, { verification = null, buildInfo = {} } = {})
     image: { version: plan.version, short: plan.short, builtBy: buildInfo.vetro_rev ?? plan.short, buildId: buildInfo.build_id ?? null, manifestTag: buildInfo.manifest_tag ?? null, bucket: plan.bucket },
     assets: plan.assets.map(({ name, kind, paths, size, sha256, extract, members }) => ({ name, kind, paths, size, sha256, ...(extract ? { extract, members } : {}) })),
     phones: plan.phones.map((p) => ({ ...p, url: phoneUrl(p), verified: byKey.get(p.name) ?? null })),
-    verification: verification ? { date: verification.date, vetroCommit: verification.vetroCommit, chrome: verification.chrome, host: verification.host, source: verification.source, passed: verification.phones.every((r) => r.pass) } : null,
+    verification: verification ? { date: verification.date, vetroCommit: verification.vetroCommit, chrome: verification.chrome, host: verification.host, source: verification.source, ...(verification.note ? { note: verification.note } : {}), passed: verification.phones.every((r) => r.pass) } : null,
   };
 }
 
@@ -299,6 +299,10 @@ export function releaseNotes(index, { repo = REPO } = {}) {
     L.push('');
     L.push(`Every phone was restored from these exact files before the release, ${verification.date.slice(0, 10)}, with Vetro ${verification.vetroCommit} (${verification.source}), in headless Chrome ${(verification.chrome ?? '').replace(/^[^0-9]*/, '')} with WebGL2, the profile and core count matching: adb answered, Settings opened, frames drawn, no GL error other than the one known open item (one unnamed \`INVALID_OPERATION\` batch per session, ADR 0072), recorded below${phones.some((p) => p.variant === 'demo') ? '; on the demo phone both apps are installed and running' : ''}.`);
     L.push('');
+    if (verification.note) {
+      L.push(verification.note);
+      L.push('');
+    }
     L.push('| Phone | Result | Restored | adb ready | Settings opened | Frames (15 s) | GL errors | Known GL item |');
     L.push('|---|---|---|---|---|---|---|---|');
     for (const p of phones) {
@@ -338,6 +342,52 @@ export function ghCommand(index, dir, { repo = REPO, target = null } = {}) {
     '--title', q(index.title), '--notes-file', q(`${dir}/notes.md`), '--latest=false',
     `${q(`${dir}/assets`)}/*`,
   ].join(' ');
+}
+
+/** The guide's row labels (docs/user/speed-and-cores.md, "Which ready-made phones exist"). */
+const GUIDE_ROWS = [
+  ['light', null, '`light` (the default, 960 x 600)'],
+  ['phone-light', null, '`phone-light` (540 x 960, embedded phones)'],
+  ['default', null, '`default` (1280 x 800)'],
+  ['phone-light', 'demo', 'The demo phone (`phone-light` with Minesweeper and Flowit running, `demo=1`)'],
+];
+
+/**
+ * The guide's table of ready-made phones from a release index (its phones):
+ * one row per profile and the demo phone, one column per core count, "yes"
+ * or "no" (tests/web/unit.mjs ties it to data.json). Phones made with cores
+ * parked (ADR 0074) say so in the column's title.
+ */
+export function guideTable(index) {
+  const phones = index.phones;
+  const cores = [...new Set(phones.map((p) => p.cores))].sort((a, b) => a - b);
+  const title = (c) => {
+    const parked = [...new Set(phones.filter((p) => p.cores === c).map((p) => p.parked ?? 0))];
+    return `${c} core${c > 1 ? 's' : ''}${parked.length === 1 && parked[0] ? ` (${parked[0]} parked)` : ''}`;
+  };
+  const lines = [`| Profile | ${cores.map(title).join(' | ')} |`, `|---|${cores.map(() => '---|').join('')}`];
+  for (const [profile, variant, label] of GUIDE_ROWS) {
+    const has = (c) => phones.some((p) => p.profile === profile && (p.variant ?? null) === variant && p.cores === c);
+    if (cores.some(has)) lines.push(`| ${label} | ${cores.map((c) => (has(c) ? 'yes' : 'no')).join(' | ')} |`);
+  }
+  const unknown = phones.filter((p) => !GUIDE_ROWS.some(([pr, v]) => pr === p.profile && v === (p.variant ?? null)));
+  if (unknown.length) throw new Error(`no guide row for ${unknown.map((p) => p.name).join(', ')}`);
+  return lines.join('\n');
+}
+
+/** `md` (docs/user/speed-and-cores.md) with its table of ready-made phones replaced by `table`. */
+export function withGuideTable(md, table) {
+  const start = md.indexOf('## Which ready-made phones exist');
+  if (start < 0) throw new Error('no "Which ready-made phones exist" section');
+  const end = md.indexOf('\n## ', start + 3);
+  const section = md.slice(start, end < 0 ? md.length : end);
+  const lines = section.split('\n');
+  const first = lines.findIndex((l) => l.startsWith('|'));
+  if (first < 0) throw new Error('no table in the section');
+  let last = first;
+  while (last + 1 < lines.length && lines[last + 1].startsWith('|')) last++;
+  lines.splice(first, last - first + 1, ...table.split('\n'));
+  return md.slice(0, start) + lines.join('\n') + (end < 0 ? '' : md.slice(end));
 }
 
 /** The Downloads page's image section (web/site/downloads/data.json, `image`). */
