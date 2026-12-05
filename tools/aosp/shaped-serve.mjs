@@ -12,7 +12,8 @@
 // release builds), /img/ -> DIR (the bucket's layout: aosp/<version>/...).
 // RATE 0 (default): no shaping, no added latency. Range, HEAD and the
 // COOP/COEP headers as tools/web-serve.mjs. --log: one JSON line per request
-// (time, path, range, bytes, ms to the last byte).
+// (time, path, range, bytes, ms to the last byte). /__ctl/drop?ms=N and
+// /__ctl/up cut and mend the line (a dropped connection, lazy-check.mjs).
 
 import { createServer } from 'node:http';
 import { open, stat } from 'node:fs/promises';
@@ -59,9 +60,28 @@ function locate(pathname) {
   return null;
 }
 
+// The line cut (tools/aosp/lazy-check.mjs): until `cutUntil` (ms, Infinity:
+// for good) every open response is destroyed and every new request's socket
+// too. GET /__ctl/drop?ms=N cuts it for N ms (-1: for good); /__ctl/up mends it.
+let cutUntil = 0;
+const open_ = new Set();
+const cut = () => performance.now() < cutUntil;
+
 createServer(async (req, res) => {
   const t0 = performance.now();
   const url = new URL(req.url, 'http://x');
+  if (url.pathname.startsWith('/__ctl/')) {
+    if (url.pathname === '/__ctl/drop') {
+      const ms = Number(url.searchParams.get('ms') ?? '-1');
+      cutUntil = ms < 0 ? Infinity : performance.now() + ms;
+      for (const r of open_) r.destroy();
+    } else if (url.pathname === '/__ctl/up') cutUntil = 0;
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    return res.end(`cut ${cut() ? (cutUntil === Infinity ? 'for good' : `${Math.round(cutUntil - performance.now())} ms more`) : 'no'}\n`);
+  }
+  if (cut()) return req.socket.destroy();
+  open_.add(res);
+  res.on('close', () => open_.delete(res));
   const head = { ...ISOLATION, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache', 'Cross-Origin-Resource-Policy': 'cross-origin' };
   if (RTT) await sleep(RTT);
   let file = locate(url.pathname);
