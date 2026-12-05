@@ -371,6 +371,7 @@ function profileTop(profile, n) {
     const k = `${f.functionName || '(anonymous)'} ${f.url.split('/').pop()}`;
     self.set(k, (self.get(k) ?? 0) + dt);
   }
+  // --first-profile-top N: more of them (a digest by function).
   return [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([fn, ms]) => ({ fn, ms: Math.round(ms) }));
 }
 
@@ -437,7 +438,7 @@ async function workerProfiler() {
         const out = [];
         for (const w of ws0) {
           const r = await send('Profiler.stop', {}, w.session);
-          if (r.result?.profile) out.push({ worker: w.url.split('/').pop(), categories: profileCategories(r.result.profile), top: profileTop(r.result.profile, 25) });
+          if (r.result?.profile) out.push({ worker: w.url.split('/').pop(), categories: profileCategories(r.result.profile), top: profileTop(r.result.profile, Number(arg('first-profile-top', 25))) });
         }
         return { secs, workers: out };
       } finally {
