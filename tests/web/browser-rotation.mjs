@@ -43,6 +43,12 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
 
+/** The focused window's component (`dumpsys window`), or null in a transition. */
+function focusOf(text) {
+  const m = /mCurrentFocus=Window\{[^}]*\s(\S+)\}/.exec(text);
+  return m ? m[1] : null;
+}
+
 /** "Last Cooked Touch" pointers of the touchscreen in `dumpsys input`: [[x, y], ...]. */
 function cookedTouches(text) {
   const at = text.indexOf('Last Cooked Touch: pointerCount=');
@@ -214,12 +220,11 @@ run(async () => {
     // shown) pressed at its shown place must open its page.
     const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
     // Rotation 0 first: the same quick tap on a screen not turned, as the control.
-    for (const [i, r] of (PROFILE === 'light' ? [0, 1] : [0, 1, 3]).entries()) {
+    for (const r of (PROFILE === 'light' ? [0, 1] : [0, 1, 3])) {
       // Settings at its top level, in front (the launcher keeps its own
-      // orientation: the user rotation turns only an app that lets it). Back
-      // leaves the entry's page a press opened before.
-      if (i) await sh('input keyevent KEYCODE_BACK');
-      await sh('am start -W -n com.android.settings/.Settings');
+      // orientation: the user rotation turns only an app that lets it),
+      // started afresh (-S) so no page a press opened before is on top.
+      await sh('am start -S -W -n com.android.settings/.Settings');
       await page.waitFor('Settings in front', async () => (await sh('dumpsys window | grep mCurrentFocus')).includes('com.android.settings/'), 3 * 60_000);
       // Fixed to the user rotation: the display takes it whatever the app
       // asks (on light, Settings and the launcher keep the natural rotation
@@ -233,58 +238,16 @@ run(async () => {
         expectShown(L, r, `Settings at rotation ${r}`);
         await drawn(`Settings at rotation ${r}`);
         await shot(`rotation-${PROFILE}-settings-${r}-drawn`);
-        // The quick-tap bug (docs/progress/M10.md, 2026-12-05): at rotation 0,
-        // taps of 100, 200 and 400 ms (real time) on "Connected devices": how
-        // long the guest saw each (the dispatcher's DOWN and UP), the guest's
-        // speed against real time, and whether Settings opened the entry.
-        // Logged only: it is not a rotation matter.
-        if (r === 0 && PROFILE === 'phone-light' && process.env.VETRO_TAP_LENGTHS === '1') {
-          const uptime = async () => Number((await sh('cat /proc/uptime')).split(' ')[0]);
-          const g0 = await uptime();
-          const t0 = Date.now();
-          await sleep(10_000);
-          const speed = ((await uptime()) - g0) / ((Date.now() - t0) / 1000);
-          log(`tap lengths: the guest runs at ${speed.toFixed(2)} x real time (uptime over 10 s)`);
-          const ui0 = await dump();
-          const node = [...ui0.matchAll(/<node [^>]*?text="Connected devices"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)][0];
-          for (const hold of [100, 200, 400]) {
-            if (!node) break;
-            const b = node.slice(1, 5).map(Number);
-            const u = (b[0] + b[2]) / 2 / fb.w;
-            const v = (b[1] + b[3]) / 2 / fb.h;
-            const L0 = await layout();
-            const at = { x: L0.wrap.x + L0.wrap.w * u, y: L0.wrap.y + L0.wrap.h * v };
-            const tr = Date.now();
-            await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
-            await sleep(hold);
-            await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
-            const real = Date.now() - tr;
-            await sleep(2000);
-            const q = (await sh("dumpsys input | sed -n '/RecentQueue/,/PendingEvent/p'")).split('\n')
-              .map((l) => /action=(DOWN|UP).*age=(\d+)ms/.exec(l)).filter(Boolean).map((m) => [m[1], Number(m[2])]);
-            const down = q.filter(([k]) => k === 'DOWN').at(-1);
-            const up = q.filter(([k]) => k === 'UP').at(-1);
-            const guestMs = down && up ? down[1] - up[1] : null;
-            const ok = await page.waitFor('the entry opened', async () => ((await dump()).includes('text="Pair new device"') ? true : null), 45_000).catch(() => false);
-            log(`tap of ${hold} ms (real ${real} ms): the guest saw DOWN to UP in ${guestMs ?? '?'} ms; Settings ${ok ? 'OPENED the entry' : 'did not open it'}`);
-            if (ok) {
-              await sh('input keyevent KEYCODE_BACK');
-              await sleep(5000);
-            }
-          }
-        }
         // Exactly first, on the status bar (a held press there opens nothing).
         await pressAt(0.5, 0.03, `Settings at rotation ${r}, status bar`);
         const ui = await dump();
         const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
           .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) }));
         log(`Settings shows: ${nodes.slice(0, 8).map((n) => `${n.text} ${n.b}`).join('; ')}`);
-        // "Connected devices": its page says "Pair new device", which none
-        // of its neighbours' pages does (Network & internet, Apps), so a
-        // press that landed on another entry cannot pass. On a wide screen
-        // Settings keeps the list beside the page (two panes).
-        const target = nodes.find((n) => n.text === 'Connected devices');
-        check(target, 'the "Connected devices" entry to press');
+        // "Apps" (an entry that opens SubSettings). "Connected devices" is not
+        // used: it crashes Settings on image fc198d7 whatever the tap.
+        const target = nodes.find((n) => n.text === 'Apps');
+        check(target, 'the "Apps" entry to press');
         // The turned display's size (logical): the frame's, swapped.
         const [lw, lh] = r % 2 ? [fb.h, fb.w] : [fb.w, fb.h];
         const cx = (target.b[0] + target.b[2]) / 2 / lw;
@@ -305,14 +268,21 @@ run(async () => {
         // recent queue: physical coordinates), DOWN and UP.
         const near = (kind) => recent.some((t) => { const m = /^(\w+) \(([\d.]+), ([\d.]+)\) (\d+) ms/.exec(t); return m[1] === kind && Math.abs(m[2] - want[0]) < 3 && Math.abs(m[3] - want[1]) < 3 && Number(m[4]) < 30_000; });
         check(near('DOWN') && near('UP'), `rotation ${r}: the quick tap reached the dispatcher at ${want.map((n) => n.toFixed(0))}`);
-        // Whether Settings then opened the entry is only logged: on 2026-12-05
-        // a quick tap at the right point did not open it at rotation 0 either
-        // (job 00043, the control), so it says nothing about rotation.
-        const opened = await page.waitFor(`"${target.text}" opened`, async () => ((await dump()).includes('text="Pair new device"') ? true : null), 60_000).catch(() => false);
-        log(`rotation ${r}: "${target.text}" ${opened ? 'opened' : 'did not open (not counted, see the control at rotation 0)'}`);
+        // The tap opened the entry: the focus goes from Settings' home window
+        // to its SubSettings page.
+        const opened = await page.waitFor(`"${target.text}" opened`, async () => (focusOf(await sh('dumpsys window | grep mCurrentFocus')) ?? '').includes('SubSettings') || null, 60_000).catch(() => false);
+        log(`rotation ${r}: "${target.text}" ${opened ? 'opened (SubSettings in front)' : 'did not open'}`);
+        check(opened === true, `rotation ${r}: a quick tap on "${target.text}" at its shown place opened it (SubSettings in front)`);
         await shot(`rotation-${PROFILE}-settings-${r}-pressed`);
+        // Back to Settings' home page.
+        await sh('input keyevent KEYCODE_BACK');
+        const back = await page.waitFor('Settings\' home page again', async () => {
+          const f = focusOf(await sh('dumpsys window | grep mCurrentFocus')) ?? '';
+          return f.startsWith('com.android.settings/') && !f.includes('SubSettings') ? f : null;
+        }, 60_000).catch(() => null);
+        log(`rotation ${r}: Back: ${back ?? 'Settings\' home page not in front'}`);
         // And exactly (after the end-to-end press: a held press on an entry
-        // could open it when released).
+        // could open it when released; the next rotation starts Settings afresh).
         await pressAt(0.3, 0.8, `Settings at rotation ${r}`);
       } finally {
         await sh('wm user-rotation lock 0; wm fixed-to-user-rotation default; input keyevent KEYCODE_HOME');
