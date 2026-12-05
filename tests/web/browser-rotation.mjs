@@ -227,6 +227,46 @@ run(async () => {
         expectShown(L, r, `Settings at rotation ${r}`);
         await drawn(`Settings at rotation ${r}`);
         await shot(`rotation-${PROFILE}-settings-${r}-drawn`);
+        // The quick-tap bug (docs/progress/M10.md, 2026-12-05): at rotation 0,
+        // taps of 100, 200 and 400 ms (real time) on "Connected devices": how
+        // long the guest saw each (the dispatcher's DOWN and UP), the guest's
+        // speed against real time, and whether Settings opened the entry.
+        // Logged only: it is not a rotation matter.
+        if (r === 0 && PROFILE === 'phone-light') {
+          const uptime = async () => Number((await sh('cat /proc/uptime')).split(' ')[0]);
+          const g0 = await uptime();
+          const t0 = Date.now();
+          await sleep(10_000);
+          const speed = ((await uptime()) - g0) / ((Date.now() - t0) / 1000);
+          log(`tap lengths: the guest runs at ${speed.toFixed(2)} x real time (uptime over 10 s)`);
+          const ui0 = await dump();
+          const node = [...ui0.matchAll(/<node [^>]*?text="Connected devices"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)][0];
+          for (const hold of [100, 200, 400]) {
+            if (!node) break;
+            const b = node.slice(1, 5).map(Number);
+            const u = (b[0] + b[2]) / 2 / fb.w;
+            const v = (b[1] + b[3]) / 2 / fb.h;
+            const L0 = await layout();
+            const at = { x: L0.wrap.x + L0.wrap.w * u, y: L0.wrap.y + L0.wrap.h * v };
+            const tr = Date.now();
+            await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
+            await sleep(hold);
+            await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
+            const real = Date.now() - tr;
+            await sleep(2000);
+            const q = (await sh("dumpsys input | sed -n '/RecentQueue/,/PendingEvent/p'")).split('\n')
+              .map((l) => /action=(DOWN|UP).*age=(\d+)ms/.exec(l)).filter(Boolean).map((m) => [m[1], Number(m[2])]);
+            const down = q.filter(([k]) => k === 'DOWN').at(-1);
+            const up = q.filter(([k]) => k === 'UP').at(-1);
+            const guestMs = down && up ? down[1] - up[1] : null;
+            const ok = await page.waitFor('the entry opened', async () => ((await dump()).includes('text="Pair new device"') ? true : null), 45_000).catch(() => false);
+            log(`tap of ${hold} ms (real ${real} ms): the guest saw DOWN to UP in ${guestMs ?? '?'} ms; Settings ${ok ? 'OPENED the entry' : 'did not open it'}`);
+            if (ok) {
+              await sh('input keyevent KEYCODE_BACK');
+              await sleep(5000);
+            }
+          }
+        }
         // Exactly first, on the status bar (a held press there opens nothing).
         await pressAt(0.5, 0.03, `Settings at rotation ${r}, status bar`);
         const ui = await dump();
