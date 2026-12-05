@@ -109,6 +109,10 @@ if (ATTACH) {
   const opts = ['--local-compute', '--no-ui', '--no-browser', '--port', arg('port', '0'), '--machine-dir', dir, '--test-ready-file', readyFile];
   const [cmd, args] = program ? [program, opts] : [arg('python', 'python3'), [join(ROOT, 'relay/py/connect.py'), ...opts]];
   connect = spawn(cmd, args, { stdio: ['ignore', 'inherit', 'inherit'] });
+  // Never left running by a run that ends early (it holds the phone's lock).
+  process.on('exit', () => {
+    if (connect.exitCode === null) connect.kill('SIGKILL');
+  });
   let exited = null;
   connect.once('exit', (code) => { exited = code; });
   for (;;) {
