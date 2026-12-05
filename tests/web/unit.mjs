@@ -53,7 +53,7 @@ import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.m
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
-import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
+import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
@@ -3054,6 +3054,11 @@ test('screen rotation: the guest watcher (dex and command)', () => {
   check(dex.length < 4096, `small: ${dex.length} bytes`);
   // An old watcher (a restored phone's) stopped by name, not the shell running this.
   check(ROTATION_WATCH.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_WATCH.includes(`CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`), ROTATION_WATCH);
+  // The default source (rotate=1): an old logcat of this kind stopped first, WindowManager's text log
+  // turned on, the current rotation read once in the watcher's format, then only new lines.
+  check(ROTATION_LOG.startsWith('for p in $(pidof logcat)') && ROTATION_LOG.includes('enable-text WM_DEBUG_ORIENTATION')
+    && ROTATION_LOG.includes("sed 's/mRotation=/rotation /'") && /exec logcat -v raw -T "\$t" .*'Display id=0 rotation changed to'$/.test(ROTATION_LOG), ROTATION_LOG);
+  eq(parseRotationLine('rotation 1'), 1, 'the first line of either source');
   const src = readFileSync(join(root, 'web/node/rotation-watch/RotationWatch.java'), 'utf8');
   check(/watchRotation\(/.test(src) && /"rotation " \+/.test(src), 'the source prints what parseRotationLine reads');
 });

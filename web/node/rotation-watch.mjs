@@ -35,14 +35,18 @@ export function rotationDex() {
 }
 
 /**
- * The other source being evaluated (`rotate=log`, ADR 0081): WindowManager's
+ * The page's source (`rotate=1`, ADR 0081; `rotate=watch` keeps the
+ * watcher above): WindowManager's
  * own text log of rotation changes (ProtoLog group WM_DEBUG_ORIENTATION
  * turned to logcat, a debug switch kept until the system restarts), the
  * current rotation read once first (`rotation <n>`), then only the lines
  * logged from now on (`-T` with the guest's time, so no old line), filtered
- * in logcat.
+ * in logcat. A logcat of this kind left by a restored phone (its adb stream
+ * belonged to the machine that saved it) is stopped first, found by its
+ * filter in its command line (not this shell, which is not a logcat).
  */
-export const ROTATION_LOG = 'cmd window logging enable-text WM_DEBUG_ORIENTATION >/dev/null; '
+export const ROTATION_LOG = 'for p in $(pidof logcat); do grep -q \'rotation changed to\' /proc/$p/cmdline 2>/dev/null && kill $p; done; '
+  + 'cmd window logging enable-text WM_DEBUG_ORIENTATION >/dev/null; '
   + "t=$(date +'%m-%d %H:%M:%S.000'); "
   + "dumpsys window displays | grep -o 'mRotation=[0-3]' | head -n 1 | sed 's/mRotation=/rotation /'; "
   + "exec logcat -v raw -T \"$t\" -s WindowManager:V -e 'Display id=0 rotation changed to'";
