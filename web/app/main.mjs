@@ -1202,6 +1202,9 @@ async function start() {
     // ART's dexopt filter for adb installs (ADR 0067): `skip` by default;
     // ?installdexopt=guest keeps the guest's own, another value sets it.
     installDexopt: q.get('installdexopt') === 'guest' ? null : (q.get('installdexopt') || undefined),
+    // ?restoreclock=0 (a measurement knob, ADR 0084): after a restore the
+    // guest's clock and time zone are left as the snapshot had them.
+    restoreClock: q.get('restoreclock') !== '0',
     realtime: el.realtime.checked,
     opfs: el.opfs.checked,
     snapshot: el.snapshot.checked,

@@ -80,7 +80,7 @@ const WEBGL = process.argv.includes('--webgl');
 const GUEST_PHASES = process.argv.includes('--guest-phases');
 // --first-action: one action right after the phone shows (see the top).
 const FIRST = arg('first-action', null);
-if (FIRST && !['drawer', 'settings', 'app'].includes(FIRST)) throw new Error(`--first-action ${FIRST}: drawer, settings or app`);
+if (FIRST && !['drawer', 'settings', 'app', 'none'].includes(FIRST)) throw new Error(`--first-action ${FIRST}: drawer, settings, app or none`);
 // A number of seconds, or `cores`: one second after the page reports the
 // guest's cores online (`stats.coresOnline`).
 const FIRST_AT_ARG = arg('first-at', '0');
@@ -652,6 +652,19 @@ async function firstAction() {
   log(`first action ${FIRST} (at ${FIRST_AT}) ${first.tap.afterShownS.toFixed(1)} s after the phone showed: adb ${adb}, cores online ${first.tap.coresOnline ?? '0 (not yet)'}, guest ahead ${first.tap.aheadMs} ms, host load ${first.tap.hostLoad[0]}`);
   const prof = profiler ? profiler.run(FIRST_PROFILE) : null;
   const done = [];
+  if (FIRST === 'none') {
+    // No action: the restored phone left alone (what the guest does by
+    // itself after a restore). The guest's CPU per process once adb is
+    // ready and again at --first-none S seconds after the phone showed.
+    await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
+    first.adbReadAtS = (Date.now() - shownAt) / 1000;
+    await guestCpu('adb ready');
+    await sleep(Math.max(0, shownAt + Number(arg('first-none', 70)) * 1000 - Date.now()));
+    first.endReadAtS = (Date.now() - shownAt) / 1000;
+    await guestCpu('end');
+    first.logcat = (await sh('logcat -d -v uptime -b main,system,events | tail -n 4000', 300_000)).split('\n');
+    first.dmesg = (await sh('su 0 dmesg | tail -n 300')).split('\n');
+  }
   if (FIRST === 'drawer' || FIRST === 'settings') {
     done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: LIGHT, limitMs: LONG }));
   }
@@ -673,7 +686,7 @@ async function firstAction() {
   first.hostBusy = hostBusy(h0, hostTimes());
   // From the tap to the last step settled (the drawer and Settings, or the install and the opening).
   const end = done.at(-1);
-  first.totalS = end.settledMs === null ? null : (end.startedAt + end.settledMs - tapAt) / 1000;
+  first.totalS = !end || end.settledMs === null ? null : (end.startedAt + end.settledMs - tapAt) / 1000;
   if (prof) first.profile = await prof;
   // After the window: what the guest did in it (adb costs guest work).
   await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);

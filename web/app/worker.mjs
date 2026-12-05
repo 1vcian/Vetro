@@ -1199,10 +1199,10 @@ function androidTick() {
       // this page runs in parallel, the others parked: for any phone of the
       // 4-core machine, whatever its saved state. Nothing waits for any of
       // them (adb is ready meanwhile).
-      const zone = timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const zone = cfg.restoreClock === false ? null : timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
       const cores = cfg.hotplug ? coresOnlineCommand(cfg.onlineCores ?? 1) : null;
       const tc = performance.now();
-      adb.shell([cores, clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join('; ')).then((r) => {
+      adb.shell([cores, cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join('; ')).then((r) => {
         const online = /online=(\S*)/.exec(r.stdout ?? '')?.[1];
         if (!cores || online === undefined) return;
         coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tc), afterStartMs: Math.round(performance.now() - startT0) };
