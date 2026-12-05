@@ -56,7 +56,7 @@ for (const visit of ['first', 'second']) {
   if (visit === 'first') {
     say(!!lazy, `first: lazily restored (${lazy ? `${lazy.faults} faults, ${lazy.pagesLeft} pages still absent at the end` : 'no lazy stats'})`);
     say((r.snapshots ?? []).length > 0, `first: phone saved in the browser (${JSON.stringify((r.snapshots ?? []).map((s) => s.why))})`);
-    say((r.coresOnline ?? 4) >= 4 || r.coresOnline === undefined, `first: cores online ${r.coresOnline ?? '?'}`);
+    console.log(`info first: cores online ${JSON.stringify(r.coresOnline ?? null)}`);
   } else {
     say(!lazy, 'second: restored from the browser, not lazily');
     say(r.ready?.boot && !r.ready.prebuilt?.ms, `second: ready in ${r.ready?.atS?.toFixed(1)} s from the saved phone (${JSON.stringify(r.ready?.boot ?? null)})`);

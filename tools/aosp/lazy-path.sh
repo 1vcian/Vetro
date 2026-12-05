@@ -50,7 +50,11 @@ sleep 1
 # VETRO_LAZY_PROFILE: the device profile (light by default).
 # VETRO_EXTRA: more of the address (`&cpus=2`, ...). VETRO_LAZY_FULL=1: the
 # whole live path (a catalog app installed and opened, --minutes), not --short.
-url="http://127.0.0.1:$port/app/?os=android&profile=${VETRO_LAZY_PROFILE:-light}&gpu=webgl&manifest=http://127.0.0.1:$port/img/aosp/$version/manifest.json$extra${VETRO_EXTRA:-}"
+# The whole path: the app catalog from the VM's mirror (the Apps panel, a
+# catalog app's install). The short path's timed runs have none.
+catalog=
+[ -n "${VETRO_LAZY_FULL:-}" ] && [ -n "${VETRO_MIRROR:-}" ] && catalog="&catalog=$VETRO_MIRROR/catalog/v1.json"
+url="http://127.0.0.1:$port/app/?os=android&profile=${VETRO_LAZY_PROFILE:-light}&gpu=webgl&manifest=http://127.0.0.1:$port/img/aosp/$version/manifest.json$catalog$extra${VETRO_EXTRA:-}"
 short=--short
 [ -n "${VETRO_LAZY_FULL:-}" ] && short=
 # shellcheck disable=SC2086
