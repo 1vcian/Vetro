@@ -1021,3 +1021,37 @@ class ImageDownload(unittest.TestCase):
         self.assertEqual(asked, [(machine_image.DOWNLOAD, 60 + 10 + 70 + machine_image.SPACE_MARGIN)])
         self.assertEqual(fetched, ["manifest.json", "web/disk.json"])
         self.assertTrue((self.tmp / machine_image.DOWNLOAD / "manifest.json").exists(), "kept for the next start")
+
+
+class QemuStartFailure(unittest.IsolatedAsyncioTestCase):
+    """A QEMU that ends at its start: the phone's status says why, in QEMU's
+    words or plain ones, not "QEMU closed its control channel" (seen on the
+    build VM with a QEMU 10 built without a crypto library)."""
+
+    def test_the_words(self):
+        from vetro_connect.machine import qemu_failure
+        self.assertEqual(qemu_failure(""), "QEMU did not start")
+        self.assertEqual(qemu_failure("warning: x\nqemu-system-aarch64: -device foo: no such device\n"), "qemu-system-aarch64: -device foo: no such device")
+        des = qemu_failure("qemu-system-aarch64: -vnc 127.0.0.1:0,to=99,websocket=127.0.0.1:43653,password=on: Cipher backend does not support DES algorithm\n")
+        self.assertIn("built without a crypto library", des)
+        self.assertIn("Cipher backend does not support DES algorithm", des)
+
+    @unittest.skipIf(__import__("os").name == "nt", "a shell script as QEMU")
+    async def test_qemu_ending_after_its_greeting(self):
+        import os
+        import stat as st
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "base").mkdir()
+            (directory / "base/cmdline").write_text("console=ttyAMA0")
+            qemu = directory / "fake-qemu"
+            qemu.write_text("#!/bin/sh\n"
+                            "echo '{\"QMP\": {\"version\": {}}}'\n"
+                            "echo 'qemu-system-aarch64: -vnc x,password=on: Cipher backend does not support DES algorithm' >&2\n"
+                            "read line\nexit 1\n")
+            qemu.chmod(qemu.stat().st_mode | st.S_IXUSR)
+            machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])), directory)
+            with self.assertRaises(RuntimeError) as e:
+                await machine._launch(str(qemu), "tcg", 1)
+            self.assertIn("built without a crypto library", str(e.exception))
+            await machine.proc.wait()

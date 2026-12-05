@@ -77,6 +77,20 @@ def qemu_problem(version_text, device_help):
             % (have, ", ".join(missing), *QEMU_MINIMUM))
 
 
+def qemu_failure(log):
+    """Why QEMU ended at its start, from the end of its log: its last
+    message, or plain words for a cause we know."""
+    lines = [l.strip() for l in (log or "").splitlines() if l.strip()]
+    if not lines:
+        return "QEMU did not start"
+    last = lines[-1]
+    if "does not support DES" in last:
+        return ("This QEMU was built without a crypto library (nettle, gcrypt or gnutls), so it cannot protect "
+                "the phone's display with a password. Install your system's QEMU package (Homebrew's on macOS), "
+                "or build QEMU with one of those libraries. QEMU said: " + last)
+    return last
+
+
 async def check_qemu(qemu):
     """Raises with qemu_problem's text when this QEMU cannot run the phone,
     before the image is downloaded."""
@@ -535,13 +549,24 @@ class LocalMachine:
             self.proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE, stderr=log, cwd=directory)
         end_with_connect(self.proc.pid)
-        greeting = await asyncio.wait_for(self.proc.stdout.readline(), 15)
-        if not greeting or "QMP" not in json.loads(greeting):
-            error = (directory/"qemu.log").read_text(errors="replace")[-1000:].strip()
-            raise RuntimeError(error or "QEMU did not start")
-        await self._qmp("qmp_capabilities")
-        await self._qmp("set_password", {"protocol": "vnc", "password": self.password})
-        await self._qmp("cont")
+        def failed():
+            # What QEMU said before it ended, in plain words where we know it.
+            log = (directory/"qemu.log").read_text(errors="replace")[-1000:] if (directory/"qemu.log").exists() else ""
+            return RuntimeError(qemu_failure(log))
+        try:
+            greeting = await asyncio.wait_for(self.proc.stdout.readline(), 15)
+            if not greeting or "QMP" not in json.loads(greeting):
+                raise failed()
+            await self._qmp("qmp_capabilities")
+            await self._qmp("set_password", {"protocol": "vnc", "password": self.password})
+            await self._qmp("cont")
+        except (RuntimeError, ValueError, ConnectionError, asyncio.TimeoutError) as e:
+            if self.proc.returncode is None:
+                try:
+                    await asyncio.wait_for(self.proc.wait(), 2)
+                except asyncio.TimeoutError:
+                    raise e from None
+            raise failed() from e
         if self.stop_flag.is_set():
             raise InterruptedError("Local machine stopped")
         self.ws_port = ws_port
