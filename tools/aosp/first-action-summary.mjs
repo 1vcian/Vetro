@@ -87,6 +87,7 @@ export function visit(m) {
     tapAfterShownS: f.tap?.afterShownS ?? null,
     tapCores: f.tap?.coresOnline ?? '0',
     coresVia: f.coresVia ?? null,
+    lost: f.lost ?? (m.actions ?? []).filter((a) => a.doneMs === null && /drawer|Settings/.test(a.name ?? '')).map((a) => a.name),
     tapAheadMs: f.tap?.aheadMs ?? null,
     tapAdb: f.tap?.adb ?? null,
     hostLoad: f.tap?.hostLoad?.[0] ?? null,
@@ -115,6 +116,15 @@ export function visit(m) {
  */
 export function collect(out) {
   const by = {};
+  // One visit per folder (OUT/<name>/measurements-first.json): the folder is the variant.
+  const flat = readdirSync(out).filter((n) => !/^r\d+-/.test(n) && existsSync(join(out, n, 'measurements-first.json')));
+  if (flat.length) {
+    for (const name of flat.sort()) {
+      const m = JSON.parse(readFileSync(join(out, name, 'measurements-first.json'), 'utf8'));
+      ((by[`${m.first?.action} at ${m.first?.at}`] ??= {})[name] ??= []).push({ round: 1, ...visit(m) });
+    }
+    return by;
+  }
   const variants = readdirSync(out).filter((n) => /^[\w.-]+-\d+$/.test(n) && !/^r\d+-/.test(n));
   if (variants.length) {
     for (const name of variants.sort()) {
@@ -188,9 +198,14 @@ export function table(by) {
       lines.push(`| ${label} | ${cells.join(' | ')} |`);
     }
     const tapCores = delays.map((a) => `${a}: ${ats[a].map((v) => v.tapCores).join(' / ')}`).join('; ');
+    // A lost action (its outcome never came) is counted apart, never as a slow one.
+    lines.push(`lost actions (outcome never on the screen): ${delays.map((a) => `${a}: ${ats[a].filter((v) => v.lost.length).length} of ${ats[a].length}`).join('; ')}`);
     lines.push(`cores online at the tap: ${tapCores}`);
     lines.push(`cores came up via: ${delays.map((a) => `${a}: ${ats[a].map((v) => v.coresVia ?? '-').join(' / ')}`).join('; ')}`);
-    for (const a of delays) for (const v of ats[a]) if (v.error) lines.push(`round ${v.round} ${a}: ${v.error.split('\n')[0]}`);
+    for (const a of delays) for (const v of ats[a]) {
+      if (v.error) lines.push(`round ${v.round} ${a}: ${v.error.split('\n')[0]}`);
+      if (v.lost.length) lines.push(`round ${v.round} ${a}: LOST ${v.lost.join(', ')}`);
+    }
     lines.push('');
   }
   return lines.join('\n');
