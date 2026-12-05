@@ -698,13 +698,13 @@ async function firstAction() {
     first.dmesg = (await sh('su 0 dmesg | tail -n 300')).split('\n');
   }
   if (FIRST === 'drawer' || FIRST === 'settings') {
-    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: LONG }));
+    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: 60_000 }));
   }
-  if (FIRST === 'settings') {
+  if (FIRST === 'settings' && done[0].doneMs !== null) {
     const [sx, sy] = (arg('settings', '') || `${W * 0.1},${H * 0.473}`).split(',').map(Number);
     await ev('window.__vetroSplash = false');
     // Settled = its window shown after the splash screen (`doneMs`), not the splash.
-    done.push(await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 120_000, until: SETTINGS_SHOWN }));
+    done.push(await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 90_000, until: SETTINGS_SHOWN }));
   }
   if (FIRST === 'app') {
     const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
@@ -717,10 +717,14 @@ async function firstAction() {
     log(`${CATALOG_APP} installed in ${(result.install.ms / 1000).toFixed(1)} s`);
     done.push(await timed(`open ${CATALOG_APP}`, () => ev(`document.querySelector(${JSON.stringify(sel)}).click()`), { minChange: 0.3, limitMs: LONG }));
   }
+  // An action whose outcome never came within its limit: LOST (the gesture
+  // did not reach the guest, or did nothing), not slow. The visit exits 2.
+  first.lost = done.filter((a) => a.doneMs === null && a.name !== undefined && /drawer|Settings/.test(a.name)).map((a) => a.name);
+  if (first.lost.length) log(`LOST: ${first.lost.join(', ')} (its outcome never came on the screen)`);
   first.hostBusy = hostBusy(h0, hostTimes());
   // From the tap to the last step settled (the drawer and Settings, or the install and the opening).
   const end = done.at(-1);
-  first.totalS = !end || end.settledMs === null ? null : (end.startedAt + end.settledMs - tapAt) / 1000;
+  first.totalS = !end || end.settledMs === null || first.lost.length ? null : (end.startedAt + end.settledMs - tapAt) / 1000;
   if (prof) first.profile = await prof;
   // After the window: what the guest did in it (adb costs guest work).
   await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
@@ -924,5 +928,5 @@ try {
   try {
     process.kill(-proc.pid, 'SIGKILL');
   } catch {}
-  process.exit(result.error ? 1 : 0);
+  process.exit(result.error ? 1 : result.first?.lost?.length ? 2 : 0);
 }
