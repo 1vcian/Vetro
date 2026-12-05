@@ -135,7 +135,10 @@ kernel WATCH answers `ENOSYS`.
   `read(path, offset, bytes | u64::MAX)`, `read_file`,
   `write_file(path, data, mode)`, `create`, `mkdir`,
   `delete(path, recursive)`, `rename`, `watch`, `unwatch`,
-  `sql(path, sql, parameters, expected: Option<u32>, read_only)`.
+  `sql(path, sql, parameters, expected: Option<u32>, read_only)`,
+  `cpu(core, on)` (ADR 0084: `Outcome::Cpu(mask)`; vetro-wasm op 12,
+  `GuestFiles.cpu(core, on)`, used by the page right after a restore,
+  `coresThroughFiles` in `web/node/android.mjs`).
   Outputs: `take_completion() -> Option<Completion { op, result }>` with
   `Outcome::{Stat, List, Data { size, data }, Written(Stat), Watch(wd),
   Sql(SqlResult), Done}` or `FilesError::{Errno, Protocol, Disconnected,
