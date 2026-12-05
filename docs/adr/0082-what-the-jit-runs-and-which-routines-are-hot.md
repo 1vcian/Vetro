@@ -191,7 +191,7 @@ compilation.
 
 1. **B: not taken.** No class of instruction is worth translating inline;
    coverage work is closed until a counted run shows a class above 1%.
-2. **D: not taken now.** The routines with exact, well-known semantics
+2. **D: closed** (2026-12-05: at most 1.3–2.6% of the busy Worker, not worth building). The routines with exact, well-known semantics
    (bionic's `mem*`/`str*`, the kernel's copy and clear routines, zlib,
    BoringSSL, scudo) are about 12–14% of the instructions of the user path
    and about 2.7% of the busy Worker's time. Run at host speed, at most
@@ -331,7 +331,15 @@ is 23% (overlapping); faults and SVCs together about 1% (exception entry and
 ERET are not a lever). The round trips' own host code is 21% of the busy
 Worker, 30% with the interpreted instructions they exist for: the largest
 bucket outside the regions, and the next speed work (a cheaper cold
-excursion that stays inside `SysJit::run`, and the threshold sweep).
+excursion that stays inside `SysJit::run`, `jit/cold-trips`, and the
+threshold sweep). Also measured, not built now: a check of a pending
+interrupt inside the region after an unmasking MSR DAIF instead of the YIELD
+exit (at most ~4–5% of the busy Worker; the interrupt must still be taken at
+the same instruction as in the interpreter); a larger jump cache
+(`jit/jump-cache`, at most ~3–4%). The chain overhead inside region code
+(RET, BL across pages, in-page exits) cannot be separated from the region
+code in these profiles: page units and return caches stay unbuilt until it
+can.
 
 ## Consequences
 
