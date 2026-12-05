@@ -678,6 +678,8 @@ async function firstAction() {
   // After the window: what the guest did in it (adb costs guest work).
   await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
   first.focus = await focus();
+  // Where adb's connection time went (the Worker's adbTimes: first try, attempts, connect, setup check).
+  first.adbTimes = await ev('window.vetroAndroid.state().adb.times ?? null');
   first.guestUptimeS = Number((await sh('cat /proc/uptime')).split(' ')[0]);
   first.guestNowS = (await stats())?.guest ?? null;
   first.procStarts = (await sh("logcat -d -v monotonic -b events | grep -E 'am_proc_start|am_kill|am_proc_died' | tail -n 200")).split('\n').filter(Boolean);
