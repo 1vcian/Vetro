@@ -542,6 +542,17 @@ async function guestLoad(label) {
 const LIGHT = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 > 180; })()`;
 const DARK = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 < 130 && d[1] > d[0] + 20 && Math.abs(d[1] - d[2]) < 40; })()`;
 const LONG = 240_000;
+/** The darkest pixel (mean of RGB) in a 9x9 box around (fx, fy), fractions of the screen. */
+const darkest = (fx, fy) => `(() => { const c = document.getElementById('screen'); const x = Math.round(c.width * ${fx}) - 4, y = Math.round(c.height * ${fy}) - 4;
+  const d = c.getContext('2d').getImageData(x, y, 9, 9).data; let m = 255; for (let i = 0; i < d.length; i += 4) m = Math.min(m, (d[i] + d[i + 1] + d[i + 2]) / 3); return m; })()`;
+// The app drawer fully drawn: its light background and Settings' icon opaque
+// at its place in the grid (while the drawer still fades in, the icons are pale).
+const DRAWER_READY = `(${LIGHT} && ${darkest(0.1, 0.473)} < 130)`;
+// Settings' window (not its splash screen): the splash is the teal icon in the
+// middle of a light screen; done once it was seen and is gone.
+const SPLASH = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(Math.round(c.width * 0.42), Math.round(c.height * 0.37), 1, 1).data;
+  return d[1] > d[0] + 30 && d[2] > d[0] + 40 && (d[0] + d[1] + d[2]) / 3 < 140; })()`;
+const SETTINGS_SHOWN = `(() => { const s = ${SPLASH}; if (s) window.__vetroSplash = true; return !!window.__vetroSplash && !s; })()`;
 
 // ---- --first-action -----------------------------------------------------------
 
@@ -672,11 +683,13 @@ async function firstAction() {
     first.dmesg = (await sh('su 0 dmesg | tail -n 300')).split('\n');
   }
   if (FIRST === 'drawer' || FIRST === 'settings') {
-    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: LIGHT, limitMs: LONG }));
+    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: LONG }));
   }
   if (FIRST === 'settings') {
     const [sx, sy] = (arg('settings', '') || `${W * 0.1},${H * 0.473}`).split(',').map(Number);
-    done.push(await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: LONG }));
+    await ev('window.__vetroSplash = false');
+    // Settled = its window shown after the splash screen (`doneMs`), not the splash.
+    done.push(await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 120_000, until: SETTINGS_SHOWN }));
   }
   if (FIRST === 'app') {
     const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
