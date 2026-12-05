@@ -28,8 +28,10 @@
 //     sh -c 'node tests/web/browser-taps.mjs --out $HOME/taps-out/<name>'
 // Options (environment): VETRO_TAPS_PROFILE (phone-light), VETRO_TAPS_N
 // (taps per length, 20), VETRO_TAPS_LENGTHS (ms, "50,100,200"),
-// VETRO_TAPS_AT (physical pixel "x,y" of the entry; phone-light:
-// "Connected devices"), VETRO_TAPS_UIAUTOMATOR=1, VETRO_TAPS_MINUTES (stop
+// VETRO_TAPS_AT (physical pixels "x,y;x,y;..." of entries to try, the first
+// that `input tap` opens twice is used; phone-light: Apps, Network & internet,
+// Notifications. Not Connected devices: Settings crashes opening it on this
+// image, job 00074), VETRO_TAPS_UIAUTOMATOR=1, VETRO_TAPS_MINUTES (stop
 // tapping after so many minutes; the run then fails as incomplete). Outside a job it serves the
 // app itself on port 8080 with the published image. Needs the release wasm
 // build and Chrome (VETRO_CHROME); SKIP without Chrome unless
@@ -48,8 +50,10 @@ const PROFILE = process.env.VETRO_TAPS_PROFILE ?? 'phone-light';
 const N = Number(process.env.VETRO_TAPS_N ?? 20);
 const LENGTHS = (process.env.VETRO_TAPS_LENGTHS ?? '50,100,200').split(',').map(Number);
 const UIA = process.env.VETRO_TAPS_UIAUTOMATOR === '1';
-// "Connected devices" on phone-light's Settings home page (job 00053-rotate).
-const AT = (process.env.VETRO_TAPS_AT ?? '248,343').split(',').map(Number);
+// Entries of phone-light's Settings home page (540x960): Apps, Network &
+// internet, Notifications.
+const CANDIDATES = (process.env.VETRO_TAPS_AT ?? '248,500;248,240;248,620').split(';').map((p) => p.split(',').map(Number));
+let AT = CANDIDATES[0];
 /** How long an entry may take to open after the release (guest busy, one core). */
 const OPEN_MS = 30_000;
 /** Stop tapping after this many minutes of the run (VETRO_TAPS_MINUTES; the summary still comes). */
@@ -86,7 +90,7 @@ run(async () => {
   const base = srv ? `${srv.url}/app/?cpus=1` : `${process.env.VETRO_APP_URL}&cpus=1`;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-taps-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
-  const results = { profile: PROFILE, uiautomator: UIA, at: AT, lengths: LENGTHS, n: N, control: [], taps: [] };
+  const results = { profile: PROFILE, uiautomator: UIA, at: null, lengths: LENGTHS, n: N, control: [], taps: [] };
   const save = () => outDir && writeFileSync(join(outDir, 'taps.json'), JSON.stringify(results, null, 1));
   try {
     const { page } = await openPage(cdp, `${base}&profile=${PROFILE}`);
@@ -102,7 +106,7 @@ run(async () => {
     check(boot.mode === 'snapshot', `restored (${boot.mode})`);
     await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'", 10 * 60_000);
     const fb = await ev("(() => { const c = document.getElementById('screen'); return { w: c.width, h: c.height }; })()");
-    log(`adb ready; the frame is ${fb.w}x${fb.h}; taps at physical ${AT}${UIA ? '; uiautomator dump before every tap' : '; no uiautomator in this session'}`);
+    log(`adb ready; the frame is ${fb.w}x${fb.h}; candidate points ${CANDIDATES.join(' ')}${UIA ? '; uiautomator dump before every tap' : '; no uiautomator in this session'}`);
     // Settings' home page: the window `am start` puts in front (its
     // component, learnt below); an entry: any other Settings window.
     let homeWindow = null;
@@ -133,6 +137,8 @@ run(async () => {
         f = (await waitFocus('home', 20_000)) === null ? await focus() : 'home';
       }
       if (f !== 'home') {
+        // A window without a component (a crash dialog) is closed first.
+        if (f !== null && !f.includes('/')) await sh('input keyevent KEYCODE_BACK');
         await sh('am start -W -n com.android.settings/.Settings');
         if ((await waitFocus('home', 60_000)) === null) throw new Fail(`Settings' home page not in front (${await focus()})`);
       }
@@ -158,17 +164,35 @@ run(async () => {
     results.guestPace = ((await uptime()) - g0) / ((Date.now() - r0) / 1000);
     log(`the guest's clock runs at ${results.guestPace.toFixed(2)} x real time (uptime over 10 s); ahead of the real clock by ${(await ahead())?.toFixed(0)} ms`);
 
-    // The control: the same point, injected in the guest.
-    for (let i = 0; i < 2; i++) {
-      await home();
-      const t = Date.now();
-      await sh(`input tap ${AT[0]} ${AT[1]}`);
-      const ms = await waitFocus('entry', OPEN_MS, t);
-      results.control.push(ms);
-      log(`control ${i + 1}: input tap at ${AT} ${ms === null ? `did NOT open the entry (${await focus()})` : `opened the entry in ${ms} ms`}`);
-      if (i === 0) await shot('control-opened');
+    // The control: the point, tapped twice from inside the guest (`input
+    // tap`, not through the page), opens an entry; the first candidate that
+    // does is the target. A crash of Settings is shown from its log.
+    AT = null;
+    for (const c of CANDIDATES) {
+      const got = [];
+      for (let i = 0; i < 2; i++) {
+        await home();
+        const t = Date.now();
+        await sh(`input tap ${c[0]} ${c[1]}`);
+        const ms = await waitFocus('entry', OPEN_MS, t);
+        got.push(ms);
+        log(`control: input tap at ${c} ${ms === null ? `did NOT open an entry (${lastRaw})` : `opened an entry in ${ms} ms`}`);
+        if (ms === null) {
+          const crash = (await sh('logcat -d -b crash | tail -n 12')).trim();
+          if (crash) log(`  the crash log:\n${crash}`);
+          break;
+        }
+        if (i === 0) await shot(`control-${c.join('-')}`);
+      }
+      results.control.push({ at: c, ms: got });
+      if (got.length === 2 && got.every((x) => x !== null)) {
+        AT = c;
+        break;
+      }
     }
-    check(results.control.every((x) => x !== null), `the point ${AT} opens a Settings entry (input tap)`);
+    check(AT, `a point of ${CANDIDATES.join(' ')} opens a Settings entry (input tap)`);
+    results.at = AT;
+    log(`target: ${AT}`);
     save();
 
     const L = await ev(`(() => { const r = document.getElementById('screen-wrap').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
