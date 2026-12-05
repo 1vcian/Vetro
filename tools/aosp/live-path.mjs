@@ -576,7 +576,7 @@ async function firstWatch(tStart) {
       clock: s?.restoreShell ? (s.restoreShell.ms === null ? 'sent' : 'done') : null,
       boot: !!window.vetroState?.boot,
       s: s ? { guest: s.guestSecs, ahead: Math.round(s.aheadMs), mips: Math.round(s.mips), speed: s.speed, waitMs: Math.round(s.feeder.waitMs), httpMiB: +(http / 2 ** 20).toFixed(1),
-        prefetched: s.feeder.prefetched ?? null, compileMs: s.jitHost ? Math.round(s.jitHost.compileMs) : null, modules: s.jitHost?.modules ?? null } : null }; })()`;
+        prefetched: s.feeder.prefetched ?? null, prefetchWaitMs: Math.round(s.feeder.prefetchWaitMs ?? 0), compileMs: s.jitHost ? Math.round(s.jitHost.compileMs) : null, modules: s.jitHost?.modules ?? null } : null }; })()`;
   const last = {};
   let lastGuest = null;
   while (sampling) {
