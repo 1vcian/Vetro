@@ -107,9 +107,23 @@ export function visit(m) {
   };
 }
 
-/** The visits under `out`, by action and delay: { action: { at: [visit...] } }. */
+/**
+ * The visits under `out`, by action and delay: { action: { at: [visit...] } }.
+ * A job of variants (first-action.sh run once per variant and round into
+ * OUT/<variant>-<round>/): { '<action> at +<delay>': { variant: [visit...] } }.
+ */
 export function collect(out) {
   const by = {};
+  const variants = readdirSync(out).filter((n) => /^[\w.]+-\d+$/.test(n) && !/^r\d+-/.test(n));
+  if (variants.length) {
+    for (const name of variants.sort()) {
+      const [, variant, round] = /^(.*)-(\d+)$/.exec(name);
+      for (const [action, ats] of Object.entries(collect(join(out, name)))) {
+        for (const [at, vs] of Object.entries(ats)) for (const v of vs) ((by[`${action} at ${at}`] ??= {})[variant] ??= []).push({ ...v, round: Number(round) });
+      }
+    }
+    return by;
+  }
   for (const name of readdirSync(out).sort()) {
     const r = /^r(\d+)-(\w+)-(\d+|cores)$/.exec(name);
     const file = join(out, name, 'measurements-first.json');
@@ -162,8 +176,9 @@ const fmt = (x) => (x === null || x === undefined ? '-' : typeof x === 'number' 
 export function table(by) {
   const lines = [];
   for (const [action, ats] of Object.entries(by)) {
-    const delays = Object.keys(ats).sort((a, b) => (a === 'cores' ? 30 : Number(a)) - (b === 'cores' ? 30 : Number(b)));
-    lines.push(`## ${action}`, `| metric | ${delays.map((a) => `${a === 'cores' ? 'cores online' : `+${a} s`} (median) | rounds`).join(' | ')} |`, `|---|${delays.map(() => '---|---').join('|')}|`);
+    const num = (a) => (a === 'cores' ? 30 : Number(a));
+    const delays = Object.keys(ats).every((a) => Number.isFinite(num(a))) ? Object.keys(ats).sort((a, b) => num(a) - num(b)) : Object.keys(ats);
+    lines.push(`## ${action}`, `| metric | ${delays.map((a) => `${a === 'cores' ? 'cores online' : Number.isFinite(Number(a)) ? `+${a} s` : a} (median) | rounds`).join(' | ')} |`, `|---|${delays.map(() => '---|---').join('|')}|`);
     for (const [label, get] of ROWS) {
       const cells = delays.map((a) => {
         const vs = ats[a].map(get);
@@ -171,9 +186,9 @@ export function table(by) {
       });
       lines.push(`| ${label} | ${cells.join(' | ')} |`);
     }
-    const tapCores = delays.map((a) => `+${a} s: ${ats[a].map((v) => v.tapCores).join(' / ')}`).join('; ');
+    const tapCores = delays.map((a) => `${a}: ${ats[a].map((v) => v.tapCores).join(' / ')}`).join('; ');
     lines.push(`cores online at the tap: ${tapCores}`);
-    for (const a of delays) for (const v of ats[a]) if (v.error) lines.push(`round ${v.round} +${a} s: ${v.error.split('\n')[0]}`);
+    for (const a of delays) for (const v of ats[a]) if (v.error) lines.push(`round ${v.round} ${a}: ${v.error.split('\n')[0]}`);
     lines.push('');
   }
   return lines.join('\n');
