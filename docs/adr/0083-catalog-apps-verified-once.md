@@ -1,6 +1,6 @@
 # ADR 0083 — Catalog apps verified once, not at every cold start
 
-- Status: proposed (M5, 2026-12-05). Follows ADR 0067 (installs without
+- Status: proposed (M5, 2026-12-05; the dex metadata path measured the same day). Follows ADR 0067 (installs without
   dex2oat). Nothing here is built yet; the ready-made phones and the catalog
   are unchanged.
 
@@ -52,6 +52,35 @@ build VM, headless Chrome with WebGL, one core online (docs/progress/M5.md,
 - ArtService's cleanup (`ArtManagerLocal.cleanup`) keeps a vdex that the
   runtime can use.
 
+## Measured: the dex metadata file (2026-12-05, job 00046)
+Light phone from the VM's mirror, `cpus=1`, functional job, Minesweeper
+(6,238,865-byte APK) uninstalled and installed again before each first cold
+start, `pm.dexopt.install=skip` as the page sets it, 2 interleaved rounds:
+
+| first cold start after the install | app's process CPU | whole guest busy | am TotalTime (guest clock) |
+|---|---|---|---|
+| APK only | 5.71, 5.82 s (5.03 s in job 00040) | 11.9, 12.1 s (11.4 s) | 8.26, 8.26 s (7.48 s) |
+| APK + base.dm | 3.35, 3.31 s | 11.2, 10.6 s | 5.85, 5.53 s |
+| APK + damaged dm (random bytes) | 5.27 s | 11.6 s | 7.64 s |
+
+- The vdex was made on the phone by `dex2oat64 --compiler-filter=verify
+  --copy-dex-files=false` (class loader context `PCL[]`, as artd used):
+  133,168 bytes; the dm (stored zip, `tools/aosp/art/zip.mjs`) 133,296.
+- With the dm, `pm art dump` shows `status=verify reason=vdex`, "primary.vdex
+  mapped directly in memory from …/base.dm", artd logs it `kOatUpToDate`,
+  and the app maps `base.dm`. No dex2oat ran.
+- `pm install A.apk A.dm` fails (the shell command parses every file as an
+  APK); an install session works (`pm install-create`, `install-write` of
+  `base.apk` and `base.dm`, `install-commit`).
+- The damaged dm: the install succeeds, ART logs "The dex metadata .vdex is
+  not valid. Ignoring it.", the app runs from the APK as without one.
+- The app saves ~2.4 s of guest CPU and TotalTime falls by ~2.6 s (31%);
+  the whole guest's busy CPU falls by only ~1.1 s because system_server
+  took ~1.4 s more in the two dm windows (275 and 251 ticks against
+  114–123); not explained yet.
+- The install with the dm: 83–100 s wall and 27–32 s of guest CPU against
+  75–87 s and 23–26 s (artd ~1.6 s checking the vdex); one run each, noisy.
+
 ## Proposal
 1. **Ready-made phones with catalog apps** (the demo phone): when they are
    next remade (with the image rebuild), the maker runs
@@ -64,7 +93,7 @@ build VM, headless Chrome with WebGL, one core online (docs/progress/M5.md,
 2. **Installs from the page** (the first opening right after an install):
    the catalog ships, per image, a dex metadata file with a `primary.vdex`
    (no dex section) made once by the maker for that image, and the page's
-   install pushes it with the APK and runs `pm install -r A.apk A.dm`
+   install pushes it with the APK and runs an install session with `base.apk` and `base.dm`
    (still `pm.dexopt.install=skip`: no dex2oat). Expected: the dex file
    verifier and class verification gone from every cold start, including
    the first; the zlib inflate stays. To be checked by one functional run
