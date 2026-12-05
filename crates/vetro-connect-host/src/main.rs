@@ -8,7 +8,8 @@
 //!   port 5555 (the body: bytes for adbd, at most 32 KiB); 4 and 6 drop the
 //!   connection held before.
 //! - 9, 10, 11: the same for Connect's own adb connection (ADR 0081
-//!   amendment: the rotation's stream), independent of 4 to 6.
+//!   amendment: the rotation's stream), independent of 4 to 6. Only for a
+//!   helper whose `features` lists `system-adb`; an older one exits on them.
 //!
 //! Kinds the helper writes (stdout):
 //! - 0: an Ethernet frame for QEMU; 1: a relay frame for the lane;
@@ -170,6 +171,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("boot") => boot(Path::new(&args.next().ok_or("missing image directory")?)),
         Some("inspect") => inspect(&args.next().ok_or("missing inspection operation")?.to_string_lossy()),
         Some("network") => Ok(network()?),
-        _ => Err("expected boot DIRECTORY or network".into()),
+        // What this helper can do, one word per line: Connect asks before it
+        // uses a later addition (a helper built from older sources has no
+        // `features` and exits with an error).
+        Some("features") => {
+            println!("system-adb");
+            Ok(())
+        }
+        _ => Err("expected boot DIRECTORY, network or features".into()),
     }
 }

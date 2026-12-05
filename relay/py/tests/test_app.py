@@ -425,6 +425,25 @@ class Program(unittest.TestCase):
         p.terminate()
         p.wait(timeout=10)
 
+    @unittest.skipIf(sys.platform == "win32", "symbolic links")
+    def test_the_ready_file_never_follows_a_planted_link(self):
+        import tempfile
+        folder = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        victim = os.path.join(folder, "victim")
+        with open(victim, "w") as f:
+            f.write("untouched")
+        os.chmod(victim, 0o644)
+        ready = os.path.join(folder, "ready.json")
+        os.symlink(victim, ready + ".tmp")
+        app.write_ready_file(ready, {"page": "secret"})
+        with open(victim) as f:
+            self.assertEqual(f.read(), "untouched")
+        self.assertFalse(os.path.islink(ready))
+        self.assertEqual(os.stat(ready).st_mode & 0o777, 0o600)
+        with open(ready) as f:
+            self.assertEqual(json.load(f), {"page": "secret"})
+
     def test_a_port_asked_for_and_taken_is_an_error(self):
         busy = socket.socket()
         self.addCleanup(busy.close)

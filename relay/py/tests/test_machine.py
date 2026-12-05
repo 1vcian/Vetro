@@ -829,6 +829,7 @@ class Rotation(unittest.IsolatedAsyncioTestCase):
         adbd = FakeAdbd(network, kinds=(9, 10, 11), reply="system_reply",
                         output=b"rotation 0\nDisplay id=0 rotation changed to 3 from 0, x\npartial")
         network.proc = SimpleNamespace(stdin=adbd)
+        network.system_adb = True
         network.lease = "the-page-s-lease"
         lines = []
         await asyncio.wait_for(network.guest_lines("echo", lines.append), 5)
@@ -855,6 +856,8 @@ class Rotation(unittest.IsolatedAsyncioTestCase):
         boots = iter(["0", "1"])
 
         class Net:
+            system_adb = True
+
             async def guest_lines(self, command, on_line):
                 commands.append(command)
                 if command == "getprop sys.boot_completed":
@@ -1055,3 +1058,48 @@ class QemuStartFailure(unittest.IsolatedAsyncioTestCase):
                 await machine._launch(str(qemu), "tcg", 1)
             self.assertIn("built without a crypto library", str(e.exception))
             await machine.proc.wait()
+
+
+class OlderHelper(unittest.IsolatedAsyncioTestCase):
+    """A helper built from older sources (a checkout updated without
+    rebuilding it) has no second adb connection: Connect learns it at the
+    start and keeps the rotation off instead of failing the phone."""
+
+    async def helper(self, script):
+        import stat as st
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        path = folder / "helper"
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(path.stat().st_mode | st.S_IXUSR)
+        return str(path)
+
+    @unittest.skipIf(__import__("os").name == "nt", "shell scripts as helpers")
+    async def test_the_helper_says_what_it_can_do(self):
+        from vetro_connect.machine_net import helper_features
+        new = await self.helper('[ "$1" = features ] && echo system-adb\n')
+        old = await self.helper('echo "Error: expected boot DIRECTORY or network" >&2; exit 1\n')
+        self.assertEqual(await helper_features(new), {"system-adb"})
+        self.assertEqual(await helper_features(old), set())
+        self.assertEqual(await helper_features("/nonexistent/vetro-connect-host"), set())
+
+    async def test_no_rotation_with_an_older_helper(self):
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        commands = []
+
+        class Net:
+            system_adb = False
+
+            async def guest_lines(self, command, on_line):
+                commands.append(command)
+
+        machine.network = Net()
+        await asyncio.wait_for(machine._follow_rotation(machine.network), 5)
+        self.assertEqual((commands, machine.rotation), ([], 0))
+
+    async def test_the_stream_says_to_rebuild_the_helper(self):
+        from vetro_connect.machine_net import MachineNetwork
+        network = MachineNetwork(SimpleNamespace(limits=limits_from({}), cfg=SimpleNamespace(enabled=False)))
+        with self.assertRaises(RuntimeError) as e:
+            await network.guest_lines("echo", lambda line: None)
+        self.assertIn("cargo build --release -p vetro-connect-host", str(e.exception))

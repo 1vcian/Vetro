@@ -659,6 +659,9 @@ class LocalMachine:
         connection (ADR 0081 amendment): once Android has booted, ROTATION_LOG
         until it ends, then again; never the page's adb lease."""
         self.rotation = 0
+        if not getattr(network, "system_adb", False):
+            # An older helper: no rotation (the viewer shows rotation 0), the phone runs.
+            return
 
         def line(text):
             rotation = rotation_line(text)

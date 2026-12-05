@@ -44,6 +44,18 @@ def adb_messages(buffer):
     return out
 
 
+async def helper_features(helper):
+    """What the network helper can do (`vetro-connect-host features`, one
+    word per line); none for an older helper, which does not know the word."""
+    try:
+        proc = await asyncio.create_subprocess_exec(helper, "features", stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+    except (OSError, asyncio.TimeoutError):
+        return set()
+    return set(out.decode(errors="replace").split()) if proc.returncode == 0 else set()
+
+
 class MachineNetwork:
     def __init__(self, gateway):
         self.gateway = gateway
@@ -63,6 +75,7 @@ class MachineNetwork:
         #: amendment): a long-lived stream that never takes the page's lease.
         self.system_lock = asyncio.Lock()
         self.system_reply = None
+        self.system_adb = False
         self.connected = asyncio.Event()
         self.failed = asyncio.Event()
         self.ledger = Ledger(gateway.limits, enabled=lambda: gateway.cfg.enabled)
@@ -71,6 +84,10 @@ class MachineNetwork:
 
     async def start(self, helper):
         self.helper = helper
+        # Connect's own adb connection needs a helper that knows kinds 9 to 11:
+        # one built from older sources (a checkout updated without
+        # `cargo build --release -p vetro-connect-host`) would exit on them.
+        self.system_adb = "system-adb" in await helper_features(helper)
         self.proc = await asyncio.create_subprocess_exec(helper, "network", stdin=asyncio.subprocess.PIPE,
                                                          stdout=asyncio.subprocess.PIPE)
         self.server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
@@ -205,6 +222,9 @@ class MachineNetwork:
         (helper kinds 9 to 11), independent of the page's, and hands each line
         of its output to `on_line` as it arrives, until the command ends.
         Raises ConnectionError when adbd is not there or goes away."""
+        if not self.system_adb:
+            raise RuntimeError("This vetro-connect-host has no second adb connection: rebuild it "
+                               "(cargo build --release -p vetro-connect-host)")
         async with self.system_lock:
             if self.failed.is_set():
                 raise ConnectionError("Network helper stopped")

@@ -507,7 +507,13 @@ def write_ready_file(path: Path, record: Dict[str, Any]) -> None:
     under another name, then renamed."""
     path = Path(path)
     temp = path.with_name(path.name + ".tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # A new file only: a link or a readable file planted at that name never
+    # receives the key.
+    try:
+        temp.unlink()
+    except FileNotFoundError:
+        pass
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     with open(fd, "w") as f:
         json.dump(record, f)
     os.replace(temp, path)
