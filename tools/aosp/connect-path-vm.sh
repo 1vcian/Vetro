@@ -13,6 +13,9 @@ cd "$(dirname "$0")/../.."
 out="$HOME/connect-out/$(date -u +%Y%m%d-%H%M%S)"
 mkdir -p "$out" "$HOME/connect-machine"
 cargo build --release -p vetro-connect-host
+# The QEMU built for these runs (tools/aosp/connect-qemu-vm.sh): the VM's own
+# has no crypto library for VNC's password.
+if [ -x "$HOME/connect-qemu/bin/qemu-system-aarch64" ]; then PATH="$HOME/connect-qemu/bin:$PATH"; export PATH; fi
 command -v qemu-system-aarch64 >/dev/null && command -v qemu-img >/dev/null || { echo "qemu-system-aarch64 and qemu-img must be on PATH" >&2; exit 1; }
 {
   qemu-system-aarch64 --version | head -n 1
