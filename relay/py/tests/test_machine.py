@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vetro_connect.gateway import Request
-from vetro_connect.machine import LocalMachine, accelerators, guest_cpus, guest_memory_mib, machine_option
+from vetro_connect.machine import LocalMachine, accelerators, guest_cpus, guest_memory_mib, machine_option, qemu_problem, qemu_version
 from vetro_connect import machine_image
 from vetro_connect.machine_image import assemble_disk
 from vetro_connect.server import Gateway
@@ -65,6 +65,59 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(accelerators("tcg hvf whpx kvm"), ["tcg"])
 
 
+def device_help(*names):
+    """`qemu-system-aarch64 -device help` listing `names` (and a few others)."""
+    return "Input devices:\n" + "".join('name "%s", bus virtio-bus\n' % n for n in ("virtio-tablet-device", *names))
+
+
+ALL_DEVICES = ("virtio-multitouch-device", "virtio-gpu-device", "virtio-keyboard-device", "virtio-net-device", "virtio-blk-device")
+
+
+async def qemu_10(qemu, *args):
+    """A QEMU 10 that has every device (machine.output's answer)."""
+    return "QEMU emulator version 10.0.2\n" if args == ("--version",) else device_help(*ALL_DEVICES)
+
+
+class QemuVersion(unittest.TestCase):
+    """Connect says plainly when QEMU is too old for the phone (8.1: the
+    multitouch screen), before the image's 1.7 GB download, instead of
+    "QEMU did not start"."""
+
+    def test_the_version(self):
+        self.assertEqual(qemu_version("QEMU emulator version 7.2.15 (Debian 1:7.2+dfsg-7+deb12u18)\nCopyright"), (7, 2))
+        self.assertEqual(qemu_version("QEMU emulator version 11.1.3\n"), (11, 1))
+        self.assertIsNone(qemu_version("garbage"))
+
+    def test_a_new_qemu_is_fine(self):
+        self.assertIsNone(qemu_problem("QEMU emulator version 8.1.0\n", device_help(*ALL_DEVICES)))
+        # The version alone never refuses: the devices decide.
+        self.assertIsNone(qemu_problem("", device_help(*ALL_DEVICES)))
+
+    def test_qemu_7_2_is_refused_with_what_is_missing(self):
+        problem = qemu_problem("QEMU emulator version 7.2.15 (Debian 1:7.2+dfsg-7+deb12u18)\n", device_help(*ALL_DEVICES[1:]))
+        self.assertIn("QEMU 7.2 is too old", problem)
+        self.assertIn("virtio-multitouch-device", problem)
+        self.assertIn("8.1 or later", problem)
+        self.assertIn("bookworm-backports", problem)
+        self.assertNotIn("virtio-gpu-device", problem)
+
+    def test_the_check_comes_before_the_download(self):
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        prepared = []
+
+        async def qemu_7_2(qemu, *args):
+            return "QEMU emulator version 7.2.15\n" if args == ("--version",) else device_help(*ALL_DEVICES[1:])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            machine.directory = Path(tmp)
+            with patch("vetro_connect.machine.executable", lambda name: name), \
+                 patch("vetro_connect.machine.output", qemu_7_2), \
+                 patch("vetro_connect.machine.prepare", lambda *a: prepared.append(a)):
+                asyncio.run(machine._run())
+        self.assertEqual(prepared, [])
+        self.assertTrue(machine.status.startswith("Failed: QEMU 7.2 is too old for Vetro"), machine.status)
+
+
 class HostFitTests(unittest.TestCase):
     def test_kvm_uses_the_host_interrupt_controller(self):
         # A Raspberry Pi 4 (GICv2): "KVM does not support GICv3 emulation".
@@ -101,6 +154,7 @@ class HostFitTests(unittest.TestCase):
             with patch("vetro_connect.machine.executable", lambda name: name), \
                  patch("vetro_connect.machine.prepare", lambda *a: None), \
                  patch("vetro_connect.machine.command", command), \
+                 patch("vetro_connect.machine.output", qemu_10), \
                  patch("vetro_connect.machine.accelerators", lambda text: ["kvm", "tcg"]), \
                  patch("vetro_connect.machine.MachineNetwork", lambda gateway: Net()), \
                  patch.object(Path, "read_text", lambda self, *a, **k: pi4), \

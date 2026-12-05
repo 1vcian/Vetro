@@ -118,9 +118,13 @@ To keep the phone offline on purpose, do not start Vetro Connect, or add
 This needs Vetro Connect 0.1.1-rc.4 or later (see
 [Get Vetro Connect](#get-vetro-connect)). In Vetro Connect select **Run
 Android on this computer**. Connect opens a
-local browser display. Install QEMU on the host first, including
+local browser display. Install QEMU 8.1 or later on the host first, including
 `qemu-system-aarch64` with VNC/WebSocket and virtio multitouch support,
-and `qemu-img`. On Apple silicon the Homebrew `qemu` package provides
+and `qemu-img`. An older QEMU has no multitouch screen for the phone: Connect
+says so and stops before downloading the image. Debian 12 and Raspberry Pi
+OS 12 (bookworm) ship QEMU 7.2; install a newer one from bookworm-backports
+(`sudo apt install -t bookworm-backports qemu-system-arm qemu-utils`) or use
+Debian 13 (trixie). Ubuntu 22.04 ships 6.2; Ubuntu 24.04 has 8.2. On Apple silicon the Homebrew `qemu` package provides
 both. On Windows Connect also looks under `Program Files\qemu`. On Linux
 install your distribution's ARM system emulator, image utilities and UI
 modules. When running Connect from source, first run

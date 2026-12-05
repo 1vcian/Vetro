@@ -46,6 +46,45 @@ def accelerators(available):
     return ["tcg"]
 
 
+QEMU_MINIMUM = (8, 1)
+"""The oldest QEMU that has every device Connect gives the phone: the
+multitouch screen (`virtio-multitouch-device`) is new in QEMU 8.1 (its
+source, hw/input/virtio-input-hid.c, has it from tag v8.1.0, not in
+v8.0.0). The other devices and options are older; `-run-with
+exit-with-parent` is used only where QEMU lists it (exit_with_parent)."""
+QEMU_DEVICES = ("virtio-multitouch-device", "virtio-gpu-device", "virtio-keyboard-device",
+                "virtio-net-device", "virtio-blk-device")
+
+
+def qemu_version(text):
+    """(major, minor) from `qemu-system-aarch64 --version`, or None."""
+    m = re.search(r"\bversion (\d+)\.(\d+)", text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def qemu_problem(version_text, device_help):
+    """None if this QEMU has every device Connect passes it (`-device help`
+    lists it), else what is missing and what to do, in plain words."""
+    missing = [d for d in QEMU_DEVICES if not re.search(r'name "%s"' % re.escape(d), device_help or "")]
+    if not missing:
+        return None
+    version = qemu_version(version_text)
+    have = "QEMU %d.%d" % version if version else "This QEMU"
+    return ("%s is too old for Vetro: it has no %s. Vetro needs QEMU %d.%d or later. "
+            "Debian 12 and Raspberry Pi OS 12 (bookworm) ship QEMU 7.2: install a newer one from "
+            "bookworm-backports (sudo apt install -t bookworm-backports qemu-system-arm qemu-utils), "
+            "or use Debian 13 (trixie); Ubuntu 22.04 ships 6.2: Ubuntu 24.04 or later has it."
+            % (have, ", ".join(missing), *QEMU_MINIMUM))
+
+
+async def check_qemu(qemu):
+    """Raises with qemu_problem's text when this QEMU cannot run the phone,
+    before the image is downloaded."""
+    problem = qemu_problem(await output(qemu, "--version"), await output(qemu, "-device", "help"))
+    if problem:
+        raise RuntimeError(problem)
+
+
 def machine_option(accel):
     """QEMU's machine for the accelerator. KVM uses the host's own interrupt
     controller: a Raspberry Pi 4 (GIC-400) only has GICv2, and KVM cannot
@@ -495,6 +534,8 @@ class LocalMachine:
             qemu = executable("qemu-system-aarch64")
             img = executable("qemu-img")
             helper = executable("vetro-connect-host")
+            # Before the 1.7 GB download: an older QEMU could not run it.
+            await check_qemu(qemu)
             await asyncio.to_thread(self.directory.mkdir, parents=True, exist_ok=True)
             lock = DirectoryLock(self.directory/LOCKFILE)
             if not await asyncio.to_thread(lock.acquire):
