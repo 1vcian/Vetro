@@ -304,6 +304,35 @@ qemu-wasm's other choices (one module per translation block, a global cap
 on instances with eviction of the older half) are what Vetro already does
 better: 16 regions per module and eviction by use (ADR 0041).
 
+## The time outside the regions (2026-12-05)
+
+The same `--jit-count` run's Worker CPU profiles, each sample given to the
+first recognisable frame from its leaf, against the same 30 s window's own
+JIT counters (Minesweeper opening: 29.0 s busy, 569 M region instructions,
+16.7 M interpreted; the install and Settings windows within a few points):
+region code 39%; the dispatcher and V8's lazy Liftoff compilation 10%; the
+machine loop (`run_cpu`: clock and interrupt checks, `sync_irqs`) 10%; the
+interpreter 9%; `SysJit::run` entry and exit (state copies, `set_time`,
+`Engine::run`) 6%; our compilation 6%; jump cache misses resolved by the
+host 5%; software TLB misses 4%; devices, GL, snapshot and JS glue 8%.
+
+| cost | measured |
+|---|---|
+| one guest instruction in a region | 20 ns (31 M region calls, ~366 ns each with its 18 instructions) |
+| one host round trip (`SysJit::run` call) | ~2.2 µs (2.15 M in the window) |
+| one jump cache miss resolved by the host | ~0.69 µs (2.13 M) |
+| one interpreted instruction | 155 ns; ~0.53 µs with the round trips it causes |
+| one module compiled (16 regions: translation, `Module`, lazy Liftoff) | ~3.6 ms |
+
+85% of the round trips (1.83 M of 2.15 M) are cold code: a lookup finds a
+region below the hot threshold, the interpreter runs ~9 instructions to the
+next branch and the JIT is entered again. YIELD after an unmasking MSR DAIF
+is 23% (overlapping); faults and SVCs together about 1% (exception entry and
+ERET are not a lever). The round trips' own host code is 21% of the busy
+Worker, 30% with the interpreted instructions they exist for: the largest
+bucket outside the regions, and the next speed work (a cheaper cold
+excursion that stays inside `SysJit::run`, and the threshold sweep).
+
 ## Consequences
 
 - Speed work goes to the transitions, compilation and cold code (above),
