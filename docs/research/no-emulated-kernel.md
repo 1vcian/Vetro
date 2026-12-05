@@ -30,11 +30,14 @@ code inside the JIT's kernel regions takes **25–30% of the machine
 Worker's busy time**, against 7–25% for user regions. The other **50–67%**
 is spent outside regions (dispatcher and lazy compilation, the JIT's
 lookups, the interpreter, exception entry, MMU walks), and a CPU profile
-cannot split that part by EL. A fit over busy 5 s windows charges about
-120 ns per kernel instruction against 5–10 ns per user instruction. That
-would put about 85% of wall time on the kernel's side, but it is
-confounded with JIT warm-up, so it is an upper bound and not a result.
-TIME_PLACEHOLDER
+cannot split that part by EL. **Measured directly** (job 00048: the host clock read at every point
+where the EL may change, so the time includes dispatch, lookups, the
+interpreter, exception entry and ERET), the kernel takes **43% of the
+machine's host time with one core online and 45% with four**. That is 57
+ns per kernel instruction against 45 ns per user instruction, so a kernel
+instruction costs about 1.3 times a user one. Across actions the share is
+34–53%; the install is the highest. (A fit over 5 s windows had suggested
+85%; the direct measurement shows it was confounded with code warm-up.)
 
 **What the kernel spends its time on** is flat. No kernel function takes
 more than about 2% of kernel time. By subsystem: scheduler and PSI 25%,
@@ -51,17 +54,17 @@ return to user mode). A page fault costs 3,900.
 
 **What it means.**
 - **Variants 1 and 2** (no emulated kernel at all) could remove at most
-  that kernel share. If they removed all of it they would save 26–30% of
-  the Worker's time, a 1.35–1.4x speed-up, rising to several times only if
-  the time outside regions is mostly kernel-boundary cost. In exchange
-  they cost years of work, the snapshots, the oracle, Vetro Connect's
-  identical image, and the property the project is built on: apps cannot
-  tell.
+  that share. An infinitely fast kernel with a free boundary would make
+  the machine **at most ×1.8 faster** (×2.1 for the install). A real one
+  less: its services and the user/kernel boundary still cost host time.
+  In exchange they cost years of work, the snapshots, the oracle, Vetro
+  Connect's identical image, and the property the project is built on:
+  apps cannot tell.
 - **Variant 3**, as replacing hot kernel functions with host code, finds
   no hot spots: the best candidates together are under 1% of the Worker's
   time.
-- **What remains promising is the cost of crossing the boundary**, not
-  the kernel's own code. Every system call, fault and interrupt leaves the
+- **What remains is the cost of crossing the boundary**, not the
+  kernel's own code: a bounded gain within the 43–45%. Every system call, fault and interrupt leaves the
   JIT's regions: the SVC, the exception entry and the ERET go through the
   interpreter, and each side restarts a JIT run with a lookup. There is
   one kernel entry every 19,000 instructions (about 580 per second of
@@ -88,8 +91,11 @@ inside regions. See "First experiment".
     the EC, or IRQ). For each cause, the EL1 instructions on the same core
     from the entry to the next return to EL0 (the "round trip").
   - MMU table walks by privilege (`Mmu::walks`).
-  - Since job 00048, host time by EL (an `env.now_ms` import read at every
-    point where the EL may change; used only when the counters are on).
+  - Since job 00048, host time by EL: a `vetro_host.now_ms` import read at
+    every point where the EL may change (a JIT run's end, an interpreter
+    step that changes the EL, the start of a core's turn). It is used only
+    when the counters are on. The time between the machine's quanta is not
+    counted.
 - **Runs** (build VM through `tools/remote/vm-run.sh`, functional jobs,
   headless Chrome with WebGL2 on SwiftShader, image
   `android-15.0.0_r36-BP1A.250505.005.D1-fc198d7`, ready-made phone and
@@ -99,7 +105,11 @@ inside regions. See "First experiment".
     then two cold boots (`tools/aosp/kstats-cold.mjs`). The two path runs
     were `cpus=1` and `cpus=4&cputurns=1`; the latter also had one core
     online, because `cputurns` brings only one online. So the 4-core path
-    is job 00048's. The cold boots were `cpus=1` and `cpus=4&cputurns=1`
+    is job 00048's.
+  - job 00048: `tools/research/nokernel-time.sh`, two 8-minute paths side
+    by side, both with host time by EL and no CPU profiles: `cpus=1`, and
+    `cpus=4&cputurns=1` with cores 1–3 brought online by adb (`online`
+    read back as `0-3`). The cold boots were `cpus=1` and `cpus=4&cputurns=1`
     (all four cores up during boot).
   - Worker CPU profiles (`--cpu-profile-actions 20`, `?jitcount=1` names
     regions `r<el>_<pc>`) of the drawer, Settings, the four scrolls, the
@@ -131,7 +141,15 @@ inside regions. See "First experiment".
 | Whole session, 661 s (4-core machine, 1 online) | 7,672 M | 38.4% | 270,801 | 98,169 | 14,027 / 19,666 |
 | Cold boot to home, 1 core (1,766 s wall, 189 guest s) | 41,589 M | 41.7% | 1,129,875 | 479,782 | 79,459 / 108,169 |
 | Cold boot to home, 4 cores in turns (1,856 s, 198 guest s) | 42,695 M | 43.1% | 1,198,512 | 497,873 | 78,713 / 114,796 |
-FOURCORE_PLACEHOLDER
+| Job 00048, whole session, 1 core (551 s) | 7,351 M | 37.3% (**43.1% of host time**) | 259,648 | 92,375 | |
+| Job 00048, whole session, **4 cores online** in turns (561 s) | 7,458 M | 38.6% (**44.7% of host time**) | 249,029 | 94,301 | |
+
+Host time by EL per action, job 00048 (1 core / 4 cores online): taps
+50% / 51%, app drawer 37% / 41%, open Settings 41% / 34%, scroll
+Settings 47% / 43%, Home 37% / 38%, app opened 44% / 41%, install
+51% / 53%. The machine's host time was 361 s / 375 s of the 551 s / 561 s
+sessions; the rest is the guest idle (WFI skips) and the page's own work
+outside the machine's quanta.
 
 The interpreter runs 6% of user instructions (cold user code: 23% in the
 app drawer) and only 1% of kernel instructions. The ready-made phone's JIT
@@ -184,17 +202,24 @@ part is coincidence: the same windows start new processes and run new code
 and 83–86% of wall time on the kernel's side. The confounding makes that
 an upper estimate.
 
-**The bound.**
-- Removing the kernel's region time alone saves 25–30% of the Worker's
-  time (×1.35–1.4). That is the floor of what variants 1 and 2 could
-  gain, if host-speed kernel work cost nothing.
-- Removing every kernel-related cost the fit charges would give up to
-  about ×6, but that assumes the dispatcher's lazy compilation and the
-  interpreter's work in those windows belong to the kernel, which a
-  no-kernel design would not remove (new user code still has to be
-  compiled).
-- The honest bracket for an ideal, zero-cost kernel is **×1.4 to ×3**.
-  Job 00048's direct host-time split narrows it (below).
+**The bound, measured directly** (job 00048). Host time inside the
+machine:
+
+| | 1 core | 4 cores online (turns) |
+|---|---|---|
+| User (EL0) | 205.3 s, 44.6 ns per instruction | 207.3 s, 45.2 ns |
+| Kernel (EL1) | 155.5 s, 56.7 ns per instruction | 167.3 s, 58.2 ns |
+| Kernel share of host time | **43.1%** | **44.7%** |
+
+The kernel's time includes all its boundary costs: the SVC and exception
+entry in the interpreter, the ERET, the lookups and JIT run starts at EL1,
+and its slow memory accesses and table walks. An ideal kernel (zero
+cost, free boundary) would make the machine at most **×1.76 to ×1.81**
+faster. By action the bound ranges from ×1.5 (open Settings with 4 cores,
+34%) to ×2.1 (the install, 53%). The fit over windows (×6) was
+confounded; the profiles' region split (25–30% under kernel regions) was
+the floor, since kernel-side dispatch and interpretation sit outside
+regions.
 
 ### What the kernel does
 
@@ -256,10 +281,14 @@ object in the measurements.
 
 ### Not measured
 
-- The 4-core path with every core online in one counted machine: job
-  00048 (`--setup` brings cores 1–3 online in turns).
-- With the cores in parallel Workers, only core 0's machine has counters.
-- Host time per EL inside the machine (job 00048).
+- With the cores in parallel Workers (the default with isolation), only
+  core 0's machine has counters: the 4-core figures are in turns on one
+  thread, where kernel spin-waits do not burn host time. In parallel they
+  do.
+- The split of the kernel's host time between its own code and its
+  boundary (entry, ERET, run starts): the first experiment.
+- Wall time outside the machine's quanta (page glue, GPU executor) by
+  cause.
 - The kernel time of loadable modules (virtio, ...): their code is outside
   the image's symbols, so it shows as "other" or "[kernel ?]".
 - Firefox, and Chrome on another host.
@@ -352,8 +381,9 @@ service above would be Rust:
 - eBPF as an interpreter or faked maps;
 - `/proc` and `/sys` synthesized.
 
-**Gain.** At most the kernel's share, minus what the Rust services cost.
-For an ideal implementation, ×1.4 to ×3 by the bracket above. Starnix
+**Gain.** At most the kernel's share (43–45% of the machine's host
+time), minus what the Rust services cost. An ideal implementation gives
+at most ×1.8; a real one less. Starnix
 needed a new kernel mode to make the boundary cheap, and the boundary is
 the part Vetro would still pay in full: every system call still leaves
 the JIT.
@@ -501,10 +531,10 @@ Candidates, in order of the evidence:
 
 ## Risks
 
-- **The bracket.** If job 00048 shows the time outside regions belongs
-  mostly to user code (lazy compilation of new app code), the kernel's
-  real share is near the 26–30% floor and even boundary work is worth
-  ×1.1–1.2.
+- **The boundary share is unknown.** If most of the kernel's 43–45% is
+  its own code (scheduler, memory management, as the profiles suggest:
+  25–30% of busy time under kernel regions), boundary work recovers
+  little, perhaps ×1.1–1.2.
 - **Spin and scheduling with parallel cores.** With cores in parallel
   Workers, kernel spin-waits (`futex_wake`, `_raw_spin_lock`) cost real
   host time, which counting in turns does not see.
@@ -516,10 +546,10 @@ Candidates, in order of the evidence:
 
 **Goal.** Decide how much of the time outside regions belongs to the
 kernel boundary, and remove its cheapest part.
-1. Days 1–2: from job 00048's host time by EL, and a second profile run
-   with the counters split further (time in exception entry and ERET in
-   the interpreter, JIT run starts per EL), produce the table "time per
-   kernel round trip" for the path.
+1. Days 1–2: split the kernel's measured host time further (the same
+   clock: time in exception entry and ERET in the interpreter, JIT run
+   starts and lookups at EL1, region time at EL1), and produce the table
+   "time per kernel round trip" for the path.
 2. Days 3–5: compile SVC (and only SVC) from EL0 inside regions, taking
    the exception as the interpreter does (ESR, ELR, SPSR, the vector), and
    ERET back to EL0 likewise. Tests:
