@@ -666,6 +666,13 @@ impl Machine {
         self.jit.as_ref().and_then(|j| j.profile())
     }
 
+    /// With the JIT's profile: the instructions its regions executed by how
+    /// their code runs and by class, and the `hot` hottest base blocks
+    /// (`SysJit::path_report`, measurements).
+    pub fn jit_path_report(&mut self, n: usize, hot: usize) -> Option<String> {
+        self.jit.as_mut().and_then(|j| j.path_report(n, hot))
+    }
+
     /// With the cores in parallel, services the GPU only on the host's
     /// thread, core 0's (ADR 0069): its renderer draws with a context that
     /// belongs to that thread (WebGL in the page's Worker). Another core that
