@@ -126,6 +126,63 @@ impl PhysMemory for RamOnly<'_> {
     }
 }
 
+/// RAM only for the plain steps of a cold excursion inside a run
+/// ([`SysJit::cold_steps`]): any other access (a device, a page whose writes
+/// are trapped) is refused and remembered, and the step is undone; a write to
+/// watched code is remembered so the run ends after it.
+struct ColdBus<'a> {
+    phys: &'a mut dyn SysPhys,
+    refused: bool,
+    code_written: bool,
+}
+
+impl PhysMemory for ColdBus<'_> {
+    fn read(&mut self, pa: u64, buf: &mut [u8]) -> Result<(), BusError> {
+        if self.phys.ram_read(pa, buf) {
+            Ok(())
+        } else {
+            self.refused = true;
+            Err(BusError::Decode)
+        }
+    }
+    fn write(&mut self, pa: u64, data: &[u8]) -> Result<(), BusError> {
+        if self.phys.write_trapped(pa >> 12) {
+            self.refused = true;
+            return Err(BusError::Decode);
+        }
+        match self.phys.ram_write(pa, data) {
+            Some(watched) => {
+                self.code_written |= watched;
+                Ok(())
+            }
+            None => {
+                self.refused = true;
+                Err(BusError::Decode)
+            }
+        }
+    }
+    fn read_ram(&mut self, pa: u64, buf: &mut [u8]) -> bool {
+        self.phys.ram_read(pa, buf)
+    }
+}
+
+/// How a cold excursion inside a run ended ([`SysJit::cold_steps`]).
+enum Cold {
+    /// At a branch target (or the budget): back to the lookup.
+    Lookup,
+    /// The run ends: the machine goes on (`Next::Cold` at `cpu.pc`, or
+    /// `Next::Jit` after a write to watched code).
+    End(Next),
+}
+
+/// Cold code runs inside [`SysJit::run`] with plain steps instead of
+/// returning to the machine (prototype, `jit/cold-trips`; a build with
+/// `VETRO_COLD_STEPS=0` turns it off for comparisons).
+const COLD_STEPS: bool = match option_env!("VETRO_COLD_STEPS") {
+    Some(v) => !(v.len() == 1 && v.as_bytes()[0] == b'0'),
+    None => true,
+};
+
 /// CPU translation registers (like `Cpu::translation_regs`).
 pub fn translation_regs(cpu: &Cpu) -> TranslationRegs {
     let s = &cpu.sys;
@@ -262,6 +319,8 @@ pub struct SysJitStats {
     /// Jump cache installs that pushed a valid entry of another `pc` out of
     /// the second way, and installs over the same `pc` with another context.
     pub jc_evicts: u64,
+    /// Plain steps of cold code done inside runs (`VETRO_COLD_STEPS`).
+    pub cold_inline: u64,
     pub jc_ctx: u64,
     /// Entries of the block map now (a gauge, not a counter).
     pub map_entries: u64,
@@ -1461,6 +1520,58 @@ impl<E: Engine> SysJit<E> {
         self.time = Some(c);
     }
 
+    /// A cold excursion without leaving the run: the plain steps
+    /// ([`Cpu::step_plain`], ADR 0057) the machine would do after `Next::Cold`,
+    /// up to the next branch, within the run's budget. The run's guarantees
+    /// hold for them as for regions: the machine starts a run only with no
+    /// interrupt to take and grants steps only up to the next platform event,
+    /// and a plain step changes neither PSTATE.{A,I,F} nor, touching RAM
+    /// only, an interrupt line. Anything else goes back to the machine
+    /// exactly where it would have been: a step that is not plain, takes an
+    /// exception or touches anything but RAM is undone (registers restored;
+    /// a store it already made is made again, with the same value, by the
+    /// machine's step), and a stop point, the class profile and cores in
+    /// parallel are left to the machine. Instruction counts do not change.
+    fn cold_steps(
+        &mut self,
+        cpu: &mut Cpu,
+        mmu: &mut Mmu,
+        phys: &mut dyn SysPhys,
+        budget: u64,
+        done: &mut u64,
+    ) -> Cold {
+        if self.parallel || self.profile.is_some() {
+            return Cold::End(Next::Cold);
+        }
+        let mut n = 0u64;
+        while *done < budget {
+            let old = cpu.pc;
+            if self.stops.contains(&old) {
+                break;
+            }
+            let saved = cpu.clone();
+            let mut bus = ColdBus { phys: &mut *phys, refused: false, code_written: false };
+            let ev = cpu.step_plain(&mut MmuBus::new(mmu, &mut bus));
+            if ev != Some(vetro_cpu::SysEvent::Executed) || bus.refused {
+                *cpu = saved;
+                break;
+            }
+            *done += 1;
+            n += 1;
+            if bus.code_written {
+                self.cache.stats.cold_inline += n;
+                return Cold::End(Next::Jit);
+            }
+            let next = old.wrapping_add(4);
+            if cpu.pc != next || next >> 12 != old >> 12 {
+                self.cache.stats.cold_inline += n;
+                return Cold::Lookup;
+            }
+        }
+        self.cache.stats.cold_inline += n;
+        if *done >= budget { Cold::Lookup } else { Cold::End(Next::Cold) }
+    }
+
     /// Interpreter instructions per class, if `cfg.profile`.
     pub fn profile(&self) -> Option<&Profile> {
         self.profile.as_ref()
@@ -1800,6 +1911,19 @@ impl<E: Engine> SysJit<E> {
             let w = match look {
                 Look::Hot(w) => w,
                 Look::One => break Next::One,
+                Look::Cold if COLD_STEPS => {
+                    if in_jit {
+                        JitState::load(self.engine.memory(), at).to_cpu_sys(cpu);
+                        in_jit = false;
+                    }
+                    match self.cold_steps(cpu, mmu, phys, budget, &mut done) {
+                        Cold::Lookup => {
+                            pc = cpu.pc;
+                            continue;
+                        }
+                        Cold::End(n) => break n,
+                    }
+                }
                 Look::Cold => break Next::Cold,
                 Look::Translate(pa) => {
                     // Compiling may reset the engine and its

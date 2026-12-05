@@ -716,6 +716,7 @@ fn sistema_interprete_e_jit_identici() {
         total.tlb_flushes += s.tlb_flushes;
         total.tlb_fills += s.tlb_fills;
         total.yields += s.yields;
+        total.cold_inline += s.cold_inline;
     }
     eprintln!("{cases} programs, {exceptions} exceptions; JIT: {total:?}");
     // The test is valid only if the JIT really did work, even in the
