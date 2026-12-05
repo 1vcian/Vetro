@@ -27,6 +27,19 @@ Notes:
 - A touchscreen or a pen on your computer works too: each finger becomes a
   touch on the phone (up to ten).
 
+## When an app turns the screen (preview)
+
+Many phone apps only work upright. On the landscape screen (the default
+profile) Android turns its display for them, and the page normally shows
+them sideways. Add `rotate=1` to the app's address (`app/?rotate=1`) to try
+the page that turns with the phone: the screen becomes a portrait box with
+the app upright, and turns back when you go Home. Taps and drags land where
+you see them. The same works the other way on the portrait profiles, for an
+app that only works in landscape.
+
+It is a preview: the phone runs a small helper to learn when it turns,
+which costs it a few seconds of work after it starts.
+
 ## Keyboard
 
 When the screen has the focus, the keys go to the phone as if a USB keyboard
