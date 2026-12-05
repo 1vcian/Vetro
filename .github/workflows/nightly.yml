@@ -60,6 +60,9 @@ jobs:
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      # The threads build too: with several cores (the default where the page is
+      # isolated) the page loads vetro_wasm_threads.wasm, and a 404 there is a CompileError.
+      - run: tools/wasm-threads.sh
       - name: Test APK (Android SDK of the runner)
         run: |
           plat=$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)
@@ -126,6 +129,9 @@ jobs:
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      # The threads build too: with several cores (the default where the page is
+      # isolated) the page loads vetro_wasm_threads.wasm, and a 404 there is a CompileError.
+      - run: tools/wasm-threads.sh
       # The Node gateway's only dependency (ws, pinned in relay/package-lock.json).
       - run: npm ci --prefix relay --omit=dev --ignore-scripts --no-audit --no-fund
       - name: Prebuilt snapshot for this vetro-wasm
@@ -187,6 +193,9 @@ jobs:
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      # The threads build too: with several cores (the default where the page is
+      # isolated) the page loads vetro_wasm_threads.wasm, and a 404 there is a CompileError.
+      - run: tools/wasm-threads.sh
       - name: Prebuilt snapshot for this vetro-wasm
         run: node tools/aosp/prebuilt-key.mjs --require
       - name: The live path in Chrome
@@ -244,6 +253,9 @@ jobs:
         with:
           node-version: 22
       - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      # The threads build too: with several cores (the default where the page is
+      # isolated) the page loads vetro_wasm_threads.wasm, and a 404 there is a CompileError.
+      - run: tools/wasm-threads.sh
       - name: Test APK (Android SDK of the runner)
         run: |
           plat=$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)
