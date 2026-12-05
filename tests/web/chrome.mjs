@@ -119,12 +119,10 @@ export function findChrome() {
 /**
  * Starts headless Chrome. `webgl`: WebGL2 on Chrome's own SwiftShader
  * (ANGLE), the same rasteriser on every host, for the rendering tests of the
- * accelerated path (ADR 0037); 'native': Chrome's own choice, the host's GPU
- * where it has one (Metal on a Mac; measurements, ADR 0080); otherwise the
- * GPU is off.
+ * accelerated path (ADR 0037); otherwise the GPU is off.
  */
 export async function launch(chrome, profile, { webgl = false } = {}) {
-  const gpu = webgl === 'native' ? [] : webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu'];
+  const gpu = webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu'];
   const proc = spawn(chrome, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', ...gpu, '--window-size=1400,1000',

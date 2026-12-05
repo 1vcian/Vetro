@@ -37,17 +37,6 @@ fn stop_code(s: Stop) -> u32 {
     }
 }
 
-/// How far past the host's quantum the other cores may run, in guest
-/// microseconds (`Machine::set_horizon_slack`; at the next start).
-///
-/// # Safety
-/// `vm` comes from `vetro_machine_new*`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn vetro_set_horizon_slack(vm: *mut Vm, us: u64) {
-    // SAFETY: see above.
-    unsafe { &mut *vm }.m.set_horizon_slack(us);
-}
-
 /// Splits the machine for parallel execution: the number of cores that need
 /// a Worker (cores 1..n), or 0 if refused (one core, recording or replay;
 /// `vetro_message` says why) or not the threads build.
@@ -152,9 +141,7 @@ pub unsafe extern "C" fn vetro_core_set_jit(core: *mut Core, hot_threshold: u32,
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_core_run(core: *mut Core, budget: u64) -> u32 {
     // SAFETY: see above.
-    let core = unsafe { &mut *core };
-    vetro_machine::hosttime::set_core(core.index());
-    stop_code(core.run(budget))
+    stop_code(unsafe { &mut *core }.run(budget))
 }
 
 /// 1 once the cores must stop (the host asked, or the machine powered off).

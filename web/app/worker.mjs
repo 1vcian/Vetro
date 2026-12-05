@@ -116,7 +116,7 @@
 // WebGL2 at save time, uploaded to a fresh context at restore); their key
 // differs from the SwiftShader path's (devices and boot parameters).
 
-import { DEV, horizonSlackUs, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
+import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
@@ -489,10 +489,7 @@ async function build(c, sources) {
   // saved with another core count).
   feeder?.close();
   m = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
-  if (glExec) {
-    m.glEnable();
-    m.hostTimingOn();
-  }
+  if (glExec) m.glEnable();
   feeder = new DiskFeeder(m);
   for (const [i, d] of (c.disks ?? []).entries()) await openDisk(d, i, sources);
 }
@@ -534,8 +531,6 @@ async function resumeCores() {
     const n = await m.startParallel({
       jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
-      // How far past core 0's quantum the other cores run (guest µs; null: the engine's default).
-      horizonSlackUs: cfg.horizonSlackUs ?? null,
     });
     showCores(n + 1, true);
   } catch (e) {
@@ -554,7 +549,6 @@ function showCores(cores, parallel) {
 
 /** Machine snapshot in OPFS, together with the overlays (saved first). */
 async function saveSnapshot(why) {
-  m?.hostPhase(5);
   await pauseCores();
   try {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
@@ -1751,8 +1745,6 @@ async function loop() {
   };
   let steps0 = m.steps;
   let wall0 = performance.now();
-  /** The other cores' slack last given to the machine (guest µs; -1: none yet). */
-  let slackSet = -1;
   for (;;) {
     while (control.length) await rr(control.shift());
     if (wantCores) {
@@ -1778,7 +1770,6 @@ async function loop() {
     if (realtime && !input && !relayed) {
       const ahead = aheadMs();
       if (ahead > AHEAD_MS) {
-        m.hostPhase(3);
         await rest(Math.min(ahead - AHEAD_MS, 50));
         adjustSpeed(performance.now());
         continue;
@@ -1798,16 +1789,6 @@ async function loop() {
       if (realtime) budget = Math.min(budget, Math.max(MIN_QUANTUM * speed, Math.floor((AHEAD_MS - aheadMs()) * STEPS_PER_MS * speed)));
       const q0 = performance.now();
       const s0 = m.steps;
-      if (m.parallel) {
-        // The other cores' slack for this quantum: at most the guest's lag
-        // behind the real clock (ADR 0042), in steps of 1 ms.
-        const su = horizonSlackUs({ realtime, aheadMs: aheadMs(), maxUs: cfg.horizonSlackUs ?? 10_000 });
-        const q = Math.floor(su / 1000) * 1000;
-        if (q !== slackSet) {
-          m.setHorizonSlack(q);
-          slackSet = q;
-        }
-      }
       stop = budget > 0 ? m.run(budget) : 'Budget';
       const qMs = performance.now() - q0;
       // Speed from whole quanta that took measurable time (a WFI jump counts
@@ -1817,7 +1798,6 @@ async function loop() {
       if (stop === 'Blocked') {
         activity();
         const w = performance.now();
-        m.hostPhase(4);
         await feeder.serve();
         clock.paused += performance.now() - w;
         continue;
@@ -1838,8 +1818,6 @@ async function loop() {
       if (stop !== 'Budget' || performance.now() - slice > SLICE_MS) break;
       if (realtime && aheadMs() > AHEAD_MS) break;
     }
-    // The page's bookkeeping until the next run (the other cores' horizon waits are charged to it).
-    m.hostPhase(2);
     if (mode === 'paused') continue;
     adjustSpeed(performance.now());
     if (flush()) activity();
@@ -1909,13 +1887,6 @@ async function loop() {
         timeCores: m.timeCores,
         // ADR 0074: the cores brought online (or parked) after adb connected.
         coresOnline,
-        // Host time of the graphics (ADR 0080's measurement, cumulative ms):
-        // this thread's clock, the executor's WebGL calls and synchronous
-        // points, the GPU's service and the board lock's waits per core.
-        // The other cores' waits at the horizon by core 0's phase (cumulative ms).
-        holdTime: m.holdTiming(),
-        gpuTime: glExec ? { wallMs: performance.now(), exec: { ...glExec.timing }, host: m.hostTiming(cfg.cpus ?? 1),
-          renderer: (glExec.rendererName ??= (({ unmaskedRenderer, renderer }) => unmaskedRenderer ?? renderer)(glExec.deviceInfo())) } : null,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

@@ -1196,8 +1196,6 @@ async function start() {
     // against the real clock (the install freeze of 2026-12-04 reproduced on
     // the build VM with it, ADR 0042).
     pace: Number(q.get('pace')) > 0 ? Number(q.get('pace')) : 1,
-    // How far past core 0's quantum the other cores run, guest µs (a measurement knob; ADR 0042).
-    horizonSlackUs: q.has('horizonslack') ? Math.max(0, Math.floor(Number(q.get('horizonslack')) || 0)) : null,
     jitThreshold: Number(q.get('jitthreshold')) || null,
     jitBatch: Number(q.get('jitbatch')) || null,
     jitBudget: Number(q.get('jitbudget')) ? Number(q.get('jitbudget')) << 20 : null,

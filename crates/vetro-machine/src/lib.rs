@@ -41,7 +41,6 @@ mod board;
 pub mod boot;
 pub mod files;
 pub mod hooks;
-pub mod hosttime;
 pub mod introspect;
 mod machine;
 pub mod net;

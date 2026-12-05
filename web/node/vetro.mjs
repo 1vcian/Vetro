@@ -246,7 +246,6 @@ export async function instantiate(wasmBytes, { jitBudget } = {}) {
         const view = new Uint8Array(exports.memory.buffer, ptr >>> 0, len >>> 0);
         return assemblerFile.read(view, { at: Number(at) }) === view.length ? 0 : 1;
       },
-      now_ms: () => performance.now(),
       gl_execute: (wp, wn, bp, bn, op, on) => {
         if (!glExecutor) return;
         const buf = exports.memory.buffer;
@@ -478,57 +477,6 @@ export class Machine {
     if (!this.#x.vetro_gl_capture_keyframe) return null;
     const n = this.#x.vetro_gl_capture_keyframe(this.#vm, BigInt(maxBytes));
     return n ? this.#result(n) : null;
-  }
-
-  /**
-   * The host's wall-time counters (ADR 0080; on after `hostTimingOn()`):
-   * { gpuMs, gpuRuns, cores: [{ waitMs, waits, waitGpuMs, waitsGpu }] } for
-   * the first `cores` cores, or null from an older build. `gpuMs` is the time
-   * the GPU was serviced (decoding and executing, under the board's lock);
-   * a core's wait is for the board's lock, `Gpu` the waits begun while the
-   * GPU held it.
-   */
-  hostTiming(cores = 1) {
-    if (!this.#x.vetro_host_timing) return null;
-    const p = this.#scratch(8 * 34);
-    const n = this.#x.vetro_host_timing(p, 34);
-    if (n < 34) return null;
-    const v = Array.from(new BigUint64Array(this.#x.memory.buffer, p, n), Number);
-    const k = (i, c) => v[2 + i * 8 + c];
-    return { gpuMs: v[0] / 1e6, gpuRuns: v[1], cores: Array.from({ length: Math.min(cores, 8) }, (_, c) => ({ waitMs: k(0, c) / 1e6, waits: k(1, c), waitGpuMs: k(2, c) / 1e6, waitsGpu: k(3, c) })) };
-  }
-
-  /** The other cores' slack past core 0's quantum, guest µs (at once with the cores in parallel; `horizonSlackUs`). */
-  setHorizonSlack(us) {
-    this.#x.vetro_set_horizon_slack?.(this.#vm, BigInt(Math.max(0, Math.floor(us))));
-  }
-
-  /** Core 0's host thread enters phase `p` (1 between quanta, 2 bookkeeping, 3 rest, 4 disk, 5 other). */
-  hostPhase(p) {
-    this.#x.vetro_host_phase?.(p);
-  }
-
-  /**
-   * The other cores' waits at the horizon (wall ms, cumulative; on with
-   * `hostTimingOn()`), by what core 0's host thread was doing: { runMs (the
-   * cores' time in their runs), phaseMs, heldMs, holds } with the phases
-   * run (core 0 executing), between, slice, rest, disk, other, wfi (core 0 in WFI inside run), sync (core 0 servicing devices inside run), acks (core 0 waiting for TLBI acknowledgements). Null from an older build.
-   */
-  holdTiming() {
-    if (!this.#x.vetro_hold_timing) return null;
-    const N = 9;
-    const p = this.#scratch(8 * (1 + 3 * N + 8));
-    const n = this.#x.vetro_hold_timing(p, 1 + 3 * N + 8);
-    if (n < 1 + 3 * N + 8) return null;
-    const v = Array.from(new BigUint64Array(this.#x.memory.buffer, p, n), Number);
-    const names = ['run', 'between', 'slice', 'rest', 'disk', 'other', 'wfi', 'sync', 'acks'];
-    const pick = (o, f) => Object.fromEntries(names.map((k, i) => [k, f(v[1 + o * N + i])]));
-    return { runMs: v[0] / 1e6, runCoreMs: v.slice(1 + 3 * N, 1 + 3 * N + 8).map((x) => x / 1e6), phaseMs: pick(0, (x) => x / 1e6), heldMs: pick(1, (x) => x / 1e6), holds: pick(2, (x) => x) };
-  }
-
-  /** Turns the host's wall-time counters on (ADR 0080). */
-  hostTimingOn() {
-    this.#x.vetro_host_timing_on?.();
   }
 
   /** New lines of the gfxstream decoder's log (unhandled calls…). */
@@ -1434,14 +1382,13 @@ export class Machine {
    * rejects if one does not start within `readyMs` (it is terminated and
    * the cores are back in turns).
    */
-  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, horizonSlackUs = null } = {}) {
+  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000 } = {}) {
     const x = this.#x;
     if (this.#lost) throw this.#lost;
     if (this.#par) throw new Error('the cores already run in parallel');
     if (!x.module || typeof SharedArrayBuffer === 'undefined' || !(x.memory.buffer instanceof SharedArrayBuffer)) {
       throw new Error('parallel cores need the threads build of vetro-wasm (tools/wasm-threads.sh)');
     }
-    if (horizonSlackUs !== null) x.vetro_set_horizon_slack?.(this.#vm, BigInt(horizonSlackUs));
     const n = x.vetro_parallel_start(this.#vm);
     if (n === 0) throw new Error(`vetro_parallel_start: ${this.#message()}`);
     const tlsSize = x.__tls_size.value;
@@ -1556,20 +1503,6 @@ export class Machine {
     this.#par = null;
     return reports;
   }
-}
-
-/**
- * The other cores' slack past core 0's quantum for the next quantum, guest
- * microseconds (ADR 0042): on a page paced to the real clock, no more than
- * the guest's lag behind it (`aheadMs` < 0), so that while the guest is at
- * or ahead of the real clock the other cores stop at the horizon itself and
- * never take core 0's share of guest time (with a 10 ms slack at
- * `pace=0.1` they did: core 0, which carries adb, starved for minutes);
- * without real-time pacing, `maxUs`.
- */
-export function horizonSlackUs({ realtime, aheadMs, maxUs = 10_000 }) {
-  if (!realtime) return maxUs;
-  return Math.max(0, Math.min(maxUs, Math.floor(-aheadMs * 1000)));
 }
 
 /** A freed Machine's exports: any use throws (see `Machine.free`). */

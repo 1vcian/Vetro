@@ -52,12 +52,6 @@ const SLICE: u64 = 1 << 15;
 /// Any timer or GIC access adds the pending ones at once.
 const LAZY_FLUSH: u64 = 256;
 
-/// How far past the host's quantum (guest microseconds) the other cores
-/// run before they wait for the next one ([`Machine::set_horizon_slack`]):
-/// they go on while core 0 is out of `Machine::run` for that long, and guest
-/// time can never get more than that ahead of the host.
-pub const HORIZON_SLACK_US: u64 = 10_000;
-
 /// Longest a core waits in WFI on the host's own thread (core 0) before
 /// returning to the host, which must keep handling its inputs: this many
 /// sleeps of [`MAIN_NAP`] (no clock is needed, which wasm32 lacks).
@@ -254,17 +248,6 @@ impl ParCore {
     /// requests, applying its own meanwhile (two cores may wait for each
     /// other). Gives up only if the host stops the cores.
     fn wait_acks(&mut self, cores: &Cores) {
-        let timed = self.idx == 0 && !cores.acked(&self.waits);
-        if timed {
-            crate::hosttime::set_phase(crate::hosttime::phase::ACKS);
-        }
-        self.wait_acks_inner(cores);
-        if timed {
-            crate::hosttime::set_phase(crate::hosttime::phase::RUN);
-        }
-    }
-
-    fn wait_acks_inner(&mut self, cores: &Cores) {
         let mut spins = 0u32;
         while !cores.acked(&self.waits) {
             self.service(cores);
@@ -457,17 +440,6 @@ impl ParCore {
     /// as running for the clock's share all the time the host spent outside
     /// `run`, and a busy core's steps went one for one.
     fn wait(&mut self, cell: &BoardCell, main: bool) -> Wait {
-        if main {
-            crate::hosttime::set_phase(crate::hosttime::phase::WFI);
-        }
-        let out = self.wait_inner(cell, main);
-        if main {
-            crate::hosttime::set_phase(crate::hosttime::phase::RUN);
-        }
-        out
-    }
-
-    fn wait_inner(&mut self, cell: &BoardCell, main: bool) -> Wait {
         let cores = &*cell.cores;
         let slot = &cores.slots[self.idx];
         // The kick count before looking at the line: a kick from here on
@@ -582,7 +554,6 @@ impl ParCore {
         self.flush(cores);
         let slot = &cores.slots[self.idx];
         let seen = slot.kick.load(Ordering::SeqCst);
-        let timed = crate::hosttime::hold_start();
         slot.held.store(true, Ordering::SeqCst);
         {
             let g = crate::board::lock_slot(&slot.sleep);
@@ -596,7 +567,6 @@ impl ParCore {
             }
         }
         slot.held.store(false, Ordering::SeqCst);
-        crate::hosttime::hold_end(timed);
     }
 
     /// Core 0 no longer counts as waiting ([`ParCore::parked`]).
@@ -629,9 +599,7 @@ impl ParCore {
             if main && cores.host_due.load(Ordering::SeqCst) {
                 // A device another core touched that only this thread may
                 // service (the WebGL-backed GPU, ADR 0069).
-                crate::hosttime::set_phase(crate::hosttime::phase::SYNC);
                 self.sync(cell);
-                crate::hosttime::set_phase(crate::hosttime::phase::RUN);
             }
             if cores.stop.load(Ordering::SeqCst) {
                 self.flush(cores);
@@ -687,9 +655,7 @@ impl ParCore {
             let mut n = left.min(SLICE);
             let (c, h) =
                 (cores.clock.load(Ordering::SeqCst) + self.pending, cores.horizon.load(Ordering::SeqCst));
-            // Cores 1..n may run up to `slack` past the horizon.
-            let limit = if main { h } else { h.saturating_add(cores.slack.load(Ordering::Relaxed)) };
-            if !main && c >= limit {
+            if !main && c >= h {
                 // The host's quantum is over: this core waits for the next
                 // one, as in turns. Running on, the other cores pushed guest
                 // time ahead of the host without bound while core 0 waited
@@ -704,7 +670,7 @@ impl ParCore {
             }
             // The quantum is a stretch of the clock: in this core's steps,
             // its share of it.
-            n = n.min(core_steps(cores, limit.saturating_sub(c)).max(1));
+            n = n.min(core_steps(cores, h.saturating_sub(c)).max(1));
             let (done, ev) = self.stretch(cell, n);
             left -= done.min(left);
             match ev {
@@ -829,12 +795,7 @@ impl Core {
     /// host asks the cores to stop or the machine stops).
     pub fn run(&mut self, budget: u64) -> Stop {
         let board = self.board.clone();
-        let t0 = crate::hosttime::now_ns();
-        let stop = self.core.run(&board, budget, false);
-        if let Some(t0) = t0 {
-            crate::hosttime::core_run(crate::hosttime::now_ns().unwrap_or(t0).saturating_sub(t0));
-        }
-        stop
+        self.core.run(&board, budget, false)
     }
 
     /// True once the host asked the cores to stop ([`Machine::request_stop`]):
@@ -870,22 +831,6 @@ impl Core {
 }
 
 impl Machine {
-    /// How far past the host's quantum the other cores may run, in guest
-    /// microseconds (default [`HORIZON_SLACK_US`]; 0: they wait at the
-    /// horizon itself): the bound on guest time's lead over the host while
-    /// core 0 is out of `Machine::run`. With the cores in parallel it takes
-    /// effect at once (the host may set it before every quantum: a page paced
-    /// to the real clock gives no more than the guest's lag behind it, so the
-    /// other cores never take core 0's share of guest time); otherwise at the
-    /// next [`Machine::start_parallel`].
-    pub fn set_horizon_slack(&mut self, us: u64) {
-        self.horizon_slack_us = us;
-        if self.par.is_some() {
-            let slack = us.saturating_mul(100).saturating_mul(self.rate());
-            self.board.cores.slack.store(slack, Ordering::SeqCst);
-        }
-    }
-
     /// True while the cores run in parallel ([`Machine::start_parallel`]).
     pub fn is_parallel(&self) -> bool {
         self.par.is_some()
@@ -921,9 +866,6 @@ impl Machine {
         // the rate: nothing else needs to know about the speed.
         let rate = self.rate();
         cores.clock.store(self.clock(), Ordering::SeqCst);
-        // The slack in clock steps: 100 nominal steps per guest microsecond,
-        // times the rate.
-        cores.slack.store(self.horizon_slack_us.saturating_mul(100).saturating_mul(rate), Ordering::SeqCst);
         cores.idle.store(0, Ordering::SeqCst);
         cores.stop.store(false, Ordering::SeqCst);
         cores.halt.store(0, Ordering::SeqCst);
@@ -1085,26 +1027,15 @@ impl Machine {
     pub(super) fn run_parallel(&mut self, budget: u64) -> Stop {
         let board = self.board.clone();
         let cores = &board.cores;
+        let mut left = budget;
         // Like the cores in turns, a quantum is a stretch of the clock.
         let end = cores.clock.load(Ordering::SeqCst).saturating_add(budget);
         cores.set_horizon(end);
-        crate::hosttime::set_phase(crate::hosttime::phase::RUN);
-        let stop = self.run_parallel_quantum(&board, budget, end);
-        crate::hosttime::set_phase(crate::hosttime::phase::BETWEEN);
-        stop
-    }
-
-    fn run_parallel_quantum(&mut self, board: &Arc<BoardCell>, budget: u64, end: u64) -> Stop {
-        let board = board.clone();
-        let cores = &board.cores;
-        let mut left = budget;
         loop {
             // The network stack (core 0's duty) and the devices it feeds.
             let clock = cores.clock.load(Ordering::SeqCst);
             self.steps = self.steps_of(clock);
-            crate::hosttime::set_phase(crate::hosttime::phase::SYNC);
             self.par_sync(counter(clock / self.rate()));
-            crate::hosttime::set_phase(crate::hosttime::phase::RUN);
             let mut core0 = self.par.take().expect("parallel");
             // The network's deadline is on the clock: in core 0's steps, its
             // share of the distance.
@@ -1776,21 +1707,24 @@ mod tests {
         0x14000000, // b 0x18 <spin>
     ];
 
-    /// Core 1 spins while core 0's host stays out of [`Machine::run`] for
-    /// `away` (after one quantum), with the other cores' slack set to
-    /// `slack_us`: returns how far the clock got past the host's quantum, the
-    /// slack in clock steps, and the clock before and after ten more quanta.
-    fn lead_while_the_host_is_away(slack_us: u64, away: Duration) -> (u64, u64, u64, u64) {
+    /// While core 0's host is out of [`Machine::run`] (the page waits for
+    /// the real clock, a disk block, its own work), the other cores run no
+    /// further than the host's quantum (the horizon), and they go on once
+    /// the host runs the next one. Red without the horizon for the other
+    /// cores: core 1 pushed guest time ahead without bound; in the page the
+    /// guest ran minutes ahead of the real clock during an app install,
+    /// core 0 stayed out waiting for the real clock to catch up, and the
+    /// cores that needed it (a TLBI acknowledgement) spun: the phone froze.
+    #[test]
+    fn other_cores_wait_for_the_host_at_the_horizon() {
         let mut m = with_code(2, &SPIN);
         while !m.cpu_on(1) {
             assert_eq!(m.run(10), Stop::Budget);
         }
-        m.set_horizon_slack(slack_us);
         let board = m.board.clone();
         let cores = &board.cores;
         let quantum = 20_000u64;
         let others = m.start_parallel().expect("parallel");
-        let slack = cores.slack.load(Ordering::SeqCst);
         let (out, late, next) = std::thread::scope(|s| {
             let handles: Vec<_> = others
                 .into_iter()
@@ -1808,10 +1742,10 @@ mod tests {
             assert_eq!(m.run(quantum), Stop::Budget);
             let horizon = cores.horizon.load(Ordering::SeqCst);
             // The host is away: core 1 keeps spinning in the guest.
-            std::thread::sleep(away);
+            std::thread::sleep(Duration::from_millis(300));
             let out = cores.clock.load(Ordering::SeqCst);
             let late = out.saturating_sub(horizon);
-            // The next quanta: the clock moves on.
+            // The next quantum: the clock moves on.
             for _ in 0..10 {
                 assert_eq!(m.run(quantum), Stop::Budget);
             }
@@ -1821,166 +1755,9 @@ mod tests {
             m.stop_parallel(back);
             (out, late, next)
         });
-        assert!(next >= out + quantum, "the next quanta move the clock on ({out} -> {next})");
-        (late, slack, out, next)
-    }
-
-    /// While core 0's host is out of [`Machine::run`] (the page waits for
-    /// the real clock, a disk block, its own work), the other cores run no
-    /// further than the host's quantum (the horizon), and they go on once
-    /// the host runs the next one. Red without the horizon for the other
-    /// cores: core 1 pushed guest time ahead without bound; in the page the
-    /// guest ran minutes ahead of the real clock during an app install,
-    /// core 0 stayed out waiting for the real clock to catch up, and the
-    /// cores that needed it (a TLBI acknowledgement) spun: the phone froze.
-    #[test]
-    fn other_cores_wait_for_the_host_at_the_horizon() {
-        // No slack: they wait at the horizon itself. One stretch of core 1
-        // may end past it, by its share of what was left: never more than a
-        // slice times the cores.
-        let (late, slack, ..) = lead_while_the_host_is_away(0, Duration::from_millis(300));
-        assert_eq!(slack, 0);
+        // One stretch of core 1 may end past the horizon, by its share of
+        // what was left: never more than a slice times the cores.
         assert!(late <= 2 * SLICE, "guest time ran {late} clock steps past the host's quantum");
-    }
-
-    /// The other cores' slack (the cost of the horizon, ADR 0042): while the
-    /// host is away they run on up to the slack past its quantum and no
-    /// further, however long it stays away: guest time's lead over the host
-    /// is bounded by the slack (10 ms of guest time by default) and a slice.
-    /// Red with an unbounded slack (the install freeze: core 1 ran tens of
-    /// millions of steps past the quantum in 300 ms).
-    #[test]
-    fn the_other_cores_lead_is_bounded_by_the_slack() {
-        // A slack of 1 ms of guest time: 100 nominal steps per microsecond,
-        // times the rate (speed 1, two cores sharing the clock).
-        let (late, slack, ..) = lead_while_the_host_is_away(1_000, Duration::from_millis(300));
-        assert_eq!(slack, 1_000 * 100 * 2);
-        assert!(late <= slack + 2 * SLICE, "{late} clock steps past the quantum, slack {slack}");
-        // The slack is used: core 1 ran past the horizon itself.
-        assert!(late > 2 * SLICE, "{late} clock steps past the quantum, slack {slack}");
-        // Without a bound the lead grows with the time the host is away.
-        let (unbounded, ..) = lead_while_the_host_is_away(u64::MAX / 1000, Duration::from_millis(300));
-        assert!(unbounded > 2 * (slack + 2 * SLICE), "unbounded slack: {unbounded} steps past the quantum");
-        // The default: 10 ms of guest time.
-        let mut m = with_code(2, &SPIN);
-        while !m.cpu_on(1) {
-            assert_eq!(m.run(10), Stop::Budget);
-        }
-        let others = m.start_parallel().expect("parallel");
-        assert_eq!(m.board.cores.slack.load(Ordering::SeqCst), HORIZON_SLACK_US * 100 * 2);
-        m.request_stop();
-        m.stop_parallel(others);
-    }
-
-    /// The slack can change between two quanta with the cores in parallel
-    /// (the page sets it from the guest's lag behind the real clock): set to
-    /// 0 it holds core 1 at the horizon itself from the next quantum on.
-    #[test]
-    fn the_slack_changes_between_quanta() {
-        let mut m = with_code(2, &SPIN);
-        while !m.cpu_on(1) {
-            assert_eq!(m.run(10), Stop::Budget);
-        }
-        m.set_horizon_slack(1_000);
-        let board = m.board.clone();
-        let cores = &board.cores;
-        let others = m.start_parallel().expect("parallel");
-        assert_eq!(cores.slack.load(Ordering::SeqCst), 1_000 * 100 * 2);
-        let late = std::thread::scope(|s| {
-            let handles: Vec<_> = others
-                .into_iter()
-                .map(|mut c| {
-                    s.spawn(move || {
-                        c.set_jit(None);
-                        while !c.stopped() {
-                            let _ = c.run(1 << 16);
-                        }
-                        c.drop_jit();
-                        c
-                    })
-                })
-                .collect();
-            m.set_horizon_slack(0);
-            assert_eq!(cores.slack.load(Ordering::SeqCst), 0);
-            assert_eq!(m.run(20_000), Stop::Budget);
-            let horizon = cores.horizon.load(Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(300));
-            let late = cores.clock.load(Ordering::SeqCst).saturating_sub(horizon);
-            m.request_stop();
-            let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
-            m.stop_parallel(back);
-            late
-        });
-        assert!(late <= 2 * SLICE, "{late} clock steps past the quantum with the slack set to 0");
-    }
-
-    /// Core 0's share of the instructions with the host paced to a real
-    /// clock that allows less guest time than the cores can run (`allow`
-    /// clock steps per real millisecond), as the page does: a quantum only
-    /// while the guest is at most `ahead_max` past the clock, a rest
-    /// otherwise; the other cores' slack set before each quantum by `slack`
-    /// (given the guest's lead, clock steps, returns guest microseconds).
-    fn core_0_share_when_paced(slack: impl Fn(i64) -> u64) -> f64 {
-        let mut m = with_code(2, &SPIN);
-        while !m.cpu_on(1) {
-            assert_eq!(m.run(10), Stop::Budget);
-        }
-        let board = m.board.clone();
-        let cores = &board.cores;
-        let (allow, ahead_max, min_quantum) = (400u64, 4_000i64, 200u64);
-        let others = m.start_parallel().expect("parallel");
-        let (core0, core1) = std::thread::scope(|s| {
-            let handles: Vec<_> = others
-                .into_iter()
-                .map(|mut c| {
-                    s.spawn(move || {
-                        c.set_jit(None);
-                        while !c.stopped() {
-                            let _ = c.run(1 << 16);
-                        }
-                        c.drop_jit();
-                        c
-                    })
-                })
-                .collect();
-            let c0 = cores.clock.load(Ordering::SeqCst);
-            let start0 = m.par.as_ref().expect("parallel").executed;
-            let t0 = std::time::Instant::now();
-            while t0.elapsed() < Duration::from_millis(600) {
-                let real = (t0.elapsed().as_micros() as u64 * allow / 1000) as i64;
-                let ahead = (cores.clock.load(Ordering::SeqCst) - c0) as i64 - real;
-                if ahead > ahead_max {
-                    std::thread::sleep(Duration::from_micros(200));
-                    continue;
-                }
-                m.set_horizon_slack(slack(ahead));
-                let budget = ((ahead_max - ahead) as u64).max(min_quantum);
-                assert_eq!(m.run(budget), Stop::Budget);
-            }
-            let core0 = m.par.as_ref().expect("parallel").executed - start0;
-            m.request_stop();
-            let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
-            let core1 = back[0].executed();
-            m.stop_parallel(back);
-            (core0, core1)
-        });
-        core0 as f64 / (core0 + core1).max(1) as f64
-    }
-
-    /// The other cores' slack on a page paced to the real clock (ADR 0042):
-    /// a fixed slack lets them take the guest time the clock allows while
-    /// core 0 rests, and core 0 (which carries adb on the phone) starves; the
-    /// page's rule (no more than the guest's lag behind the clock) keeps
-    /// core 0's share, like no slack at all.
-    #[test]
-    fn a_paced_host_keeps_core_0s_share_with_the_slack_rule() {
-        // Two cores: 200 clock steps per guest microsecond.
-        let to_us = |clock: i64| (clock.max(0) as u64) / 200;
-        let none = core_0_share_when_paced(|_| 0);
-        let fixed = core_0_share_when_paced(|_| HORIZON_SLACK_US);
-        let rule = core_0_share_when_paced(|ahead| to_us(-ahead).min(HORIZON_SLACK_US));
-        assert!(none > 0.3, "no slack: core 0 ran {none:.2} of the instructions");
-        assert!(rule > 0.3 && rule > none * 0.8, "the rule: core 0 ran {rule:.2} (no slack {none:.2})");
-        assert!(fixed < rule / 2.0, "a fixed slack: core 0 ran {fixed:.2} (the rule {rule:.2})");
+        assert!(next >= out + quantum, "the next quanta move the clock on ({out} -> {next})");
     }
 }

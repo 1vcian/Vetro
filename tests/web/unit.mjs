@@ -41,7 +41,7 @@ import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
   prefsToXml, sizeString,
 } from '../../web/app/files.mjs';
-import { encodeSqlArgs, horizonSlackUs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
+import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
 import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
@@ -65,17 +65,6 @@ const eq = (a, b, what) => check(JSON.stringify(a) === JSON.stringify(b), `${wha
 let count = 0;
 const cases = [];
 const test = (name, f) => cases.push([name, f]);
-
-test('the other cores\' slack: never more than the guest\'s lag behind the real clock (ADR 0042)', () => {
-  // Paced to the real clock: the lag, up to the maximum; nothing at or ahead of it.
-  eq(horizonSlackUs({ realtime: true, aheadMs: -3.5 }), 3500, 'guest 3.5 ms behind: 3.5 ms');
-  eq(horizonSlackUs({ realtime: true, aheadMs: -50 }), 10_000, 'far behind: the 10 ms maximum');
-  eq([horizonSlackUs({ realtime: true, aheadMs: 0 }), horizonSlackUs({ realtime: true, aheadMs: 4 })], [0, 0], 'at or ahead of the real clock: none (core 0 keeps its share)');
-  eq(horizonSlackUs({ realtime: true, aheadMs: -50, maxUs: 0 }), 0, '?horizonslack=0: none');
-  eq(horizonSlackUs({ realtime: false, aheadMs: 100 }), 10_000, 'not paced: the maximum');
-  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(worker.includes('horizonSlackUs({ realtime, aheadMs: aheadMs(), maxUs: cfg.horizonSlackUs ?? 10_000 })'), 'the page sets it before each quantum');
-});
 
 test('automatic snapshots wait for the guest at rest', () => {
   const q = SAVE_QUIET_MS;

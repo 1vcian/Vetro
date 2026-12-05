@@ -429,17 +429,21 @@ busy core now runs at 0.65-0.92 of that pace instead of 0.59-0.69.
   each of core 0's short quanta, the guest got ahead, core 0 rested, and
   core 0, which carries adb, starved: the install's transfer crawled for
   minutes and an adb shell timed out. The original freeze, bounded.
-- **The rule:** the page sets the slack before every quantum to no more
-  than the guest's lag behind the real clock, `min(10 ms, max(0,
-  -ahead))` (`horizonSlackUs`); without real-time pacing the full 10 ms.
-  While the guest is at or ahead of the real clock the others stop at the
-  horizon itself, as before the slack, and guest time's lead over the real
-  clock is never more than without a slack; when the guest lags (a slow
-  host), the others may use the lag. Tests:
-  `parallel::tests::the_other_cores_lead_is_bounded_by_the_slack` (the lead
-  past the quantum within slack + 2 slices; red with an unbounded slack),
-  `the_slack_changes_between_quanta`,
-  `a_paced_host_keeps_core_0s_share_with_the_slack_rule` (a host paced to a
-  simulated real clock: core 0 runs 0.50 of the instructions with no slack
-  and with the rule, 0.002 with a fixed 10 ms slack), and the unit test of
-  `horizonSlackUs`.
+- **A bounded rule, tested and not adopted.** The page set the slack before
+  every quantum to no more than the guest's lag behind the real clock,
+  `min(10 ms, max(0, -ahead))`, the full 10 ms without real-time pacing.
+  Native tests held (the lead past the quantum within slack + 2 slices, red
+  with an unbounded slack; with a host paced to a simulated real clock core
+  0 ran 0.50 of the instructions with no slack and with the rule, 0.002 with
+  the fixed 10 ms slack). The safety job on the VM (00057: 4 cores,
+  `pace=0.1`, Flowit, 10 installs with the rule and 3 with today's rule,
+  interleaved; pass = every install within 1.3 times today's median and
+  core 0's share of wall time inside `Machine::run` during the transfer not
+  below today's lowest) failed: no stall and every install within the time
+  limit (29.1–31.2 s against 28.2–29.2 s), but core 0's share was 0.74–0.83
+  against 0.82–0.83, below today's lowest in 9 of 10 runs: the rule still
+  takes some of core 0's time. As agreed beforehand, this was the last
+  variant: **today's rule stays** (cores 1..n wait at the horizon itself),
+  with its cost (2 cores: 81.6 s against 73.2 s before the fix on the user
+  path). The code of the variants and of the measurement is on branch
+  `smp/horizon-slack` (commits 8c87c63 to 8b01916), not merged.

@@ -818,28 +818,8 @@ impl Board {
     /// [`Board::host_slot_touched`] called.
     pub(crate) fn service_virtio_on(&mut self, core: usize) {
         let skip = if core != 0 && self.cores.parallel.load(Ordering::Relaxed) { self.host_slots } else { 0 };
-        let Board { ram, virt, host_slots, .. } = self;
-        let timed = *host_slots & !skip;
-        if timed == 0 || crate::hosttime::now_ns().is_none() {
-            virt.service_virtio_except(&mut RamRef(ram), skip);
-        } else {
-            // In slot order, the host's slots (the GPU) timed on their own
-            // (ADR 0080's measurement).
-            let mut done = skip;
-            for k in 0..map::VIRTIO_SLOTS as u32 {
-                let bit = 1u32 << k;
-                if done & bit != 0 {
-                    continue;
-                }
-                let only = !bit;
-                if timed & bit != 0 {
-                    crate::hosttime::gpu(|| virt.service_virtio_except(&mut RamRef(ram), only));
-                } else {
-                    virt.service_virtio_except(&mut RamRef(ram), only);
-                }
-                done |= bit;
-            }
-        }
+        let Board { ram, virt, .. } = self;
+        virt.service_virtio_except(&mut RamRef(ram), skip);
         self.host_wait = (0..map::VIRTIO_SLOTS as u32).any(|k| {
             self.virt.virtio(k).and_then(|t| t.device_as::<VirtioBlk>()).is_some_and(VirtioBlk::has_pending)
         });
@@ -924,11 +904,6 @@ pub(crate) struct Cores {
     /// instructions of the other cores (they wait for the next quantum), so
     /// the guest waits for the host as with the cores in turns (ADR 0039).
     pub horizon: AtomicU64,
-    /// How far past the horizon (clock steps) cores 1..n may run before they
-    /// wait for the host's next quantum: the bound on how far guest time can
-    /// get ahead of the host while core 0 is out of `Machine::run` (the
-    /// page's bookkeeping, its real-time rest, a disk wait).
-    pub slack: AtomicU64,
     /// Clock steps skipped by the all-idle time jumps since core 0 last
     /// looked (its `perf.wfi_steps`, as with the cores in turns).
     pub skipped: AtomicU64,
@@ -1050,7 +1025,6 @@ impl Cores {
             halt: AtomicU8::new(0),
             net_deadline: AtomicU64::new(u64::MAX),
             horizon: AtomicU64::new(u64::MAX),
-            slack: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
             host_due: AtomicBool::new(false),
             lost: AtomicUsize::new(0),
@@ -1199,7 +1173,7 @@ impl BoardCell {
             thread_tag(),
             "board lock taken twice by the same thread"
         );
-        let g = crate::hosttime::lock(&self.dev);
+        let g = lock(&self.dev);
         #[cfg(debug_assertions)]
         self.owner.store(thread_tag(), Ordering::SeqCst);
         BoardGuard {
