@@ -38,7 +38,12 @@ pub fn memory_import() -> vetro_jit::wasm::MemoryImport {
 /// True in the threads build (atomics and a shared memory).
 pub const THREADS: bool = cfg!(target_feature = "atomics");
 
-pub const SHARED_LEN: usize = 1024 * 1024;
+/// At least 1 MiB, and room for `JitState` at 16 and its area (a larger jump
+/// cache makes the area larger).
+pub const SHARED_LEN: usize = {
+    let n = 16 + vetro_jit::state::area::SIZE as usize;
+    if n <= 1 << 20 { 1 << 20 } else { n.next_multiple_of(1 << 16) }
+};
 
 #[repr(C, align(16))]
 struct Shared([u8; SHARED_LEN]);
