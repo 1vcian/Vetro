@@ -81,7 +81,10 @@ const GUEST_PHASES = process.argv.includes('--guest-phases');
 // --first-action: one action right after the phone shows (see the top).
 const FIRST = arg('first-action', null);
 if (FIRST && !['drawer', 'settings', 'app'].includes(FIRST)) throw new Error(`--first-action ${FIRST}: drawer, settings or app`);
-const FIRST_AT = Number(arg('first-at', 0));
+// A number of seconds, or `cores`: one second after the page reports the
+// guest's cores online (`stats.coresOnline`).
+const FIRST_AT_ARG = arg('first-at', '0');
+const FIRST_AT = FIRST_AT_ARG === 'cores' ? 'cores' : Number(FIRST_AT_ARG);
 const FIRST_PROFILE = Number(arg('first-profile', 0));
 mkdirSync(OUT, { recursive: true });
 
@@ -358,6 +361,19 @@ async function profileWorker(label, secs) {
   }
 }
 
+/** The `n` functions with the most self time (ms) in one CPU profile. */
+function profileTop(profile, n) {
+  const self = new Map();
+  const dt = (profile.endTime - profile.startTime) / Math.max(1, profile.samples.length) / 1000;
+  const byId = new Map(profile.nodes.map((x) => [x.id, x]));
+  for (const sid of profile.samples) {
+    const f = byId.get(sid).callFrame;
+    const k = `${f.functionName || '(anonymous)'} ${f.url.split('/').pop()}`;
+    self.set(k, (self.get(k) ?? 0) + dt);
+  }
+  return [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([fn, ms]) => ({ fn, ms: Math.round(ms) }));
+}
+
 /** Self time (ms) by profileCategory of one CPU profile. */
 function profileCategories(profile) {
   const cats = {};
@@ -421,7 +437,7 @@ async function workerProfiler() {
         const out = [];
         for (const w of ws0) {
           const r = await send('Profiler.stop', {}, w.session);
-          if (r.result?.profile) out.push({ worker: w.url.split('/').pop(), categories: profileCategories(r.result.profile) });
+          if (r.result?.profile) out.push({ worker: w.url.split('/').pop(), categories: profileCategories(r.result.profile), top: profileTop(r.result.profile, 25) });
         }
         return { secs, workers: out };
       } finally {
@@ -591,6 +607,21 @@ function firstTimes() {
   const cores = at('cores', (v) => v !== null);
   first.adbReady = adb ? rel(adb.t) : null;
   first.coresOnline = cores ? { online: cores.value, ...rel(cores.t) } : null;
+  // The kernel's lines in wall time: guest seconds placed on the timeline.
+  const tl = first.timeline;
+  const wallOf = (g) => {
+    for (let i = 1; i < tl.length; i++) {
+      const a = tl[i - 1];
+      const b = tl[i];
+      if (g >= a.guest && g <= b.guest) return a.t + (b.guest > a.guest ? ((g - a.guest) / (b.guest - a.guest)) * (b.t - a.t) : 0);
+    }
+    return null;
+  };
+  first.kernelCoreTimes = (first.kernelCores ?? []).map((line) => {
+    const g = Number(/^\[\s*([\d.]+)\]/.exec(line)?.[1]);
+    const t = Number.isFinite(g) ? wallOf(g) : null;
+    return { line, guest: Number.isFinite(g) ? g : null, ...(t === null ? { fromShownS: null, fromTapS: null } : rel(t)) };
+  });
 }
 
 /** --first-action: the one action, FIRST_AT s after the phone showed. */
@@ -600,9 +631,16 @@ async function firstAction() {
   const W = Number(await ev("document.getElementById('screen').width"));
   const H = Number(await ev("document.getElementById('screen').height"));
   result.screen = { W, H };
+  // The profiler attaches when the machine is restored, in parallel with the first frame.
+  if (FIRST_PROFILE) await page.waitFor('Worker profiler', () => firstProfiler, 30_000);
   const profiler = firstProfiler ? await firstProfiler : null;
-  const wait = shownAt + FIRST_AT * 1000 - Date.now();
-  if (wait > 0) await sleep(wait);
+  if (FIRST_AT === 'cores') {
+    await page.waitFor('cores online', () => ev('window.vetroState.stats?.coresOnline ?? null'), 10 * 60_000);
+    await sleep(1000);
+  } else {
+    const wait = shownAt + FIRST_AT * 1000 - Date.now();
+    if (wait > 0) await sleep(wait);
+  }
   const st = await ev('window.vetroState.stats ?? null');
   const adb = await ev('window.vetroAndroid.state().adb.state');
   const h0 = hostTimes();
@@ -611,7 +649,7 @@ async function firstAction() {
     afterShownS: (tapAt - shownAt) / 1000, adb, coresOnline: st?.coresOnline?.online ?? null, aheadMs: st ? Math.round(st.aheadMs) : null, guestS: st?.guestSecs ?? null,
     speed: st?.speed ?? null, hostLoad: loadavg().map((x) => +x.toFixed(2)), jitHint: st?.jitHint ?? null, prefetched: st?.feeder?.prefetched ?? null,
   };
-  log(`first action ${FIRST} ${first.tap.afterShownS.toFixed(1)} s after the phone showed: adb ${adb}, cores online ${first.tap.coresOnline ?? '0 (not yet)'}, guest ahead ${first.tap.aheadMs} ms, host load ${first.tap.hostLoad[0]}`);
+  log(`first action ${FIRST} (at ${FIRST_AT}) ${first.tap.afterShownS.toFixed(1)} s after the phone showed: adb ${adb}, cores online ${first.tap.coresOnline ?? '0 (not yet)'}, guest ahead ${first.tap.aheadMs} ms, host load ${first.tap.hostLoad[0]}`);
   const prof = profiler ? profiler.run(FIRST_PROFILE) : null;
   const done = [];
   if (FIRST === 'drawer' || FIRST === 'settings') {
@@ -649,6 +687,10 @@ async function firstAction() {
     const trace = await ev('window.vetroState.stats?.diskTrace ?? null');
     if (trace) writeFileSync(TRACE, JSON.stringify(trace));
   }
+  // The kernel's own lines about the cores (guest seconds): when each came
+  // up, which the page only learns once its whole adb command ends.
+  const consoleText = await ev("document.getElementById('console')?.textContent ?? ''");
+  first.kernelCores = consoleText.split('\n').filter((l) => /secondary processor|CPU\d+: shutdown|CPU\d+ killed|psci: CPU\d+/.test(l)).slice(-24);
   firstTimes();
   log(`adb ready ${first.adbReady?.fromShownS} s after the phone showed; cores ${first.coresOnline?.online ?? '(none)'} online ${first.coresOnline?.fromShownS ?? '-'} s after it (${first.coresOnline?.fromTapS ?? '-'} s from the tap)`);
   save();

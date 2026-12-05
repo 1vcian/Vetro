@@ -87,7 +87,7 @@ export function visit(m) {
 export function collect(out) {
   const by = {};
   for (const name of readdirSync(out).sort()) {
-    const r = /^r(\d+)-(\w+)-(\d+)$/.exec(name);
+    const r = /^r(\d+)-(\w+)-(\d+|cores)$/.exec(name);
     const file = join(out, name, 'measurements-first.json');
     if (!r || !existsSync(file)) continue;
     const v = { round: Number(r[1]), ...visit(JSON.parse(readFileSync(file, 'utf8'))) };
@@ -128,8 +128,8 @@ const fmt = (x) => (x === null || x === undefined ? '-' : typeof x === 'number' 
 export function table(by) {
   const lines = [];
   for (const [action, ats] of Object.entries(by)) {
-    const delays = Object.keys(ats).sort((a, b) => a - b);
-    lines.push(`## ${action}`, `| metric | ${delays.map((a) => `+${a} s (median) | rounds`).join(' | ')} |`, `|---|${delays.map(() => '---|---').join('|')}|`);
+    const delays = Object.keys(ats).sort((a, b) => (a === 'cores' ? 30 : Number(a)) - (b === 'cores' ? 30 : Number(b)));
+    lines.push(`## ${action}`, `| metric | ${delays.map((a) => `${a === 'cores' ? 'cores online' : `+${a} s`} (median) | rounds`).join(' | ')} |`, `|---|${delays.map(() => '---|---').join('|')}|`);
     for (const [label, get] of ROWS) {
       const cells = delays.map((a) => {
         const vs = ats[a].map(get);

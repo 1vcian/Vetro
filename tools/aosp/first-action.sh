@@ -10,8 +10,9 @@
 # OUT: a directory outside the synced worktree (a submit's sync wipes out/);
 # ROUNDS: default 1; ACTIONS: default "settings drawer app"; the page is
 # $VETRO_APP_URL (tools/remote/with-app.sh) with $FIRST_QUERY (default
-# "&profile=light&cpus=4") and $FIRST_AT (default 60, the warm comparison's
-# delay in seconds). Each visit's log and measurements are in
+# "&profile=light&cpus=4") and $FIRST_DELAYS (default "0 60": the action at
+# once and the warm comparison; `cores` = 1 s after the guest's cores are
+# reported online). Each visit's log and measurements are in
 # OUT/r<round>-<action>-<at>/.
 set -u
 out=${1:?usage: first-action.sh OUT [ROUNDS] [ACTIONS] [args...]}
@@ -19,7 +20,8 @@ rounds=${2:-1}
 actions=${3:-settings drawer app}
 [ $# -ge 3 ] && shift 3 || shift $#
 query=${FIRST_QUERY:-&profile=light&cpus=4}
-late=${FIRST_AT:-60}
+delays=${FIRST_DELAYS:-0 60}
+rdelays=$(for d in $delays; do echo "$d"; done | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) printf "%s ", a[i] }')
 url="${VETRO_APP_URL:?not inside tools/remote/with-app.sh}$query"
 tmp=${VETRO_RUN_TMP:-${TMPDIR:-/tmp}}
 mkdir -p "$out"
@@ -28,7 +30,7 @@ r=1
 while [ "$r" -le "$rounds" ]; do
   for action in $actions; do
     # Alternate the order per round, so neither delay always runs first.
-    if [ $((r % 2)) -eq 1 ]; then order="0 $late"; else order="$late 0"; fi
+    if [ $((r % 2)) -eq 1 ]; then order=$delays; else order=$rdelays; fi
     for at in $order; do
       dir="$out/r$r-$action-$at"
       mkdir -p "$dir"
