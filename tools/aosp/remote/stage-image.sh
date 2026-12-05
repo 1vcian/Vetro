@@ -38,7 +38,8 @@ echo "version: $version"
 (cd "$build/out" && sha256sum -c --quiet SHA256SUMS)
 
 # The disk and its map.
-export PATH="$tree/out/host/linux-x86/bin:$PATH"
+# Appended, not prepended: AOSP host tools include an sgdisk that lacks -a.
+export PATH="$PATH:$tree/out/host/linux-x86/bin"
 command -v simg2img >/dev/null || { echo "simg2img missing ($tree/out/host/linux-x86/bin)" >&2; exit 1; }
 (cd "$build" && sh "$src/tools/aosp/remote/disk-layout.sh" | tail -n 8)
 node "$src/tools/aosp/web-disk.mjs" --aosp="$build"
