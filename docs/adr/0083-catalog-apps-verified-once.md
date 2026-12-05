@@ -1,4 +1,4 @@
-# ADR 0082 — Catalog apps verified once, not at every cold start
+# ADR 0083 — Catalog apps verified once, not at every cold start
 
 - Status: proposed (M5, 2026-12-05). Follows ADR 0067 (installs without
   dex2oat). Nothing here is built yet; the ready-made phones and the catalog
