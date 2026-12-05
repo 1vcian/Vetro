@@ -2659,6 +2659,7 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   const decide = (url, { nav = 'navigate', stored = null, blocked = false, threads = 8 } = {}) => {
     const u = new URL(url);
     const window = {};
+    window.top = window;
     const sessionStorage = { getItem: (k) => { if (blocked) throw new Error('blocked'); return k === 'vetro.local-key' ? stored : null; } };
     const performance = { getEntriesByType: (t) => (t === 'navigation' ? [{ type: nav }] : []) };
     const navigator = { hardwareConcurrency: threads };
@@ -2669,7 +2670,7 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   check(!decide('https://1vcian.me/Vetro/app/?cpus=1'), 'one core: none');
   check(decide('https://1vcian.me/Vetro/app/'), 'the default (auto) from 4 threads: isolation');
   check(!decide('https://1vcian.me/Vetro/app/', { threads: 2 }), 'auto below 4 threads: none');
-  check(!decide('https://1vcian.me/Vetro/app/?embed=1&cpus=4'), 'an embedded phone: never');
+  check(decide('https://1vcian.me/Vetro/app/?embed=1&cpus=4'), 'embed=1 opened at the top level: isolation as any page (frames: the DIP test below)');
   check(!decide('https://1vcian.me/Vetro/app/#local=abc'), 'Connect\'s local phone with auto: none');
   check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
   check(!decide('https://1vcian.me/Vetro/app/?threads=1#local=abc'), 'Connect\'s local phone with threads: none');
@@ -2686,6 +2687,82 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
     const { LOCAL_KEY } = await import('../../web/app/local-key.mjs');
     eq(LOCAL_KEY, 'vetro.local-key', 'local-key.mjs keeps the key under the name isolation.js reads');
   }
+});
+
+test('Document-Isolation-Policy in frames (ADR 0076): who registers the worker (isolation.js), which headers it adds (coi-serviceworker.js)', async () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  const decide = (url, { framed = false, brands = null, mobile = false, threads = 8 } = {}) => {
+    const u = new URL(url);
+    const window = {};
+    window.top = framed ? {} : window;
+    const navigator = { hardwareConcurrency: threads, ...(brands ? { userAgentData: { brands, mobile } } : {}) };
+    const performance = { getEntriesByType: () => [{ type: 'navigate' }] };
+    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage: { getItem: () => null }, performance });
+    return window.coi.shouldRegister();
+  };
+  const chromium = (v) => [{ brand: 'Not.A/Brand', version: '99' }, { brand: 'Chromium', version: String(v) }, { brand: 'Google Chrome', version: String(v) }];
+  const edge = (v) => [{ brand: 'Microsoft Edge', version: String(v) }, { brand: 'Chromium', version: String(v) }];
+  const embed = 'https://1vcian.me/Vetro/app/?embed=1';
+  check(decide(embed, { framed: true, brands: chromium(137) }), 'a frame, Chromium 137, auto: the worker (it adds DIP)');
+  check(decide(`${embed}&app=minesweeper`, { framed: true, brands: chromium(158) }), 'a frame with app=: the worker');
+  check(decide(`${embed}&demo=1`, { framed: true, brands: edge(140) }), 'a frame in Edge 140 with demo=1: the worker');
+  check(!decide(`${embed}&dip=0`, { framed: true, brands: chromium(158) }), 'dip=0: no worker, one core, no reload');
+  check(!decide(embed, { framed: true, brands: chromium(136) }), 'Chromium 136: no worker, no wasted reload');
+  check(!decide(embed, { framed: true }), 'no client hints (not Chromium): no worker');
+  check(!decide(embed, { framed: true, brands: chromium(158), mobile: true }), 'mobile: no worker');
+  check(!decide(embed, { framed: true, brands: chromium(158), threads: 2 }), 'auto below 4 threads: no worker, as at the top level');
+  check(!decide(`${embed}&cpus=1`, { framed: true, brands: chromium(158) }), 'cpus=1: no worker');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { brands: chromium(120) }), 'top level, old browser: COOP/COEP as before');
+  check(decide('https://1vcian.me/Vetro/app/?dip=0'), 'top level: dip=0 changes nothing');
+
+  // The service worker: a frame's navigation gets DIP and no COOP/COEP; a
+  // top-level one COOP/COEP; dip=0 COOP/COEP; subresources as before.
+  const sw = readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8');
+  const handlers = {};
+  const self = { addEventListener: (t, f) => (handlers[t] = f) };
+  runInNewContext(sw, { self, fetch: async () => new Response('x', { headers: { 'Content-Type': 'text/html' } }), Request, Response, Headers, URL, console });
+  const headers = async (url, mode, destination) => {
+    let p;
+    handlers.fetch({ request: { url, mode, destination, cache: 'default' }, respondWith: (x) => (p = x) });
+    const h = Object.fromEntries((await p).headers);
+    return [h['document-isolation-policy'], h['cross-origin-embedder-policy'], h['cross-origin-opener-policy']];
+  };
+  eq(await headers(embed, 'navigate', 'iframe'), ['isolate-and-require-corp', undefined, undefined], 'a frame');
+  eq(await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate', 'document'), [undefined, 'require-corp', 'same-origin'], 'the top level');
+  eq(await headers(`${embed}&dip=0`, 'navigate', 'iframe'), [undefined, 'require-corp', 'same-origin'], 'a frame with dip=0');
+  eq(await headers('https://1vcian.me/Vetro/app/main.mjs', 'cors', 'script'), [undefined, 'require-corp', 'same-origin'], 'a subresource');
+});
+
+test('the app waits for the isolation reload before it starts (isolation.js vetroIsolation, ADR 0076)', async () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  // `sw`: what the browser's service worker container does: 'refused'
+  // (register rejects), 'reload' (uncontrolled; coi-serviceworker reloads),
+  // 'stale' (controlled, still not isolated), null (no service workers).
+  const outcome = async ({ sw, isolated = false, framed = true }) => {
+    const window = { crossOriginIsolated: isolated, isSecureContext: true };
+    window.top = framed ? {} : window;
+    let reloads = 0;
+    const listeners = {};
+    const container = sw && {
+      controller: sw === 'stale' ? {} : null,
+      register: () => (sw === 'refused' ? Promise.reject(new Error('denied')) : Promise.resolve({})),
+      ready: Promise.resolve({}),
+      addEventListener: (t, f) => (listeners[t] = f),
+    };
+    const navigator = { hardwareConcurrency: 8, userAgentData: { brands: [{ brand: 'Chromium', version: '158' }], mobile: false }, ...(container ? { serviceWorker: container } : {}) };
+    const u = new URL('https://1vcian.me/Vetro/app/?embed=1');
+    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash, href: u.href, reload: () => reloads++ }, document: { currentScript: { src: 'https://1vcian.me/Vetro/app/isolation.js' } }, URLSearchParams, URL, sessionStorage: { getItem: () => null, setItem: () => {} }, performance: { getEntriesByType: () => [] }, setTimeout, Promise });
+    if (sw === 'reload') setTimeout(() => window.coi.doReload(), 10);
+    const r = await Promise.race([window.vetroIsolation.then(() => 'started'), new Promise((ok) => setTimeout(() => ok('waiting'), 1500))]);
+    return { r, reloads };
+  };
+  eq(await outcome({ sw: 'reload' }), { r: 'waiting', reloads: 1 }, 'a reload under way: the app is not started');
+  eq(await outcome({ sw: 'refused' }), { r: 'started', reloads: 0 }, 'service workers refused in the frame: started at once, no reload');
+  eq(await outcome({ sw: null }), { r: 'started', reloads: 0 }, 'no service workers: started at once');
+  eq(await outcome({ sw: 'stale' }), { r: 'started', reloads: 0 }, 'controlled and not isolated: started after a moment');
+  eq(await outcome({ sw: 'reload', isolated: true }), { r: 'started', reloads: 0 }, 'already isolated: started at once');
+  const start = readFileSync(join(root, 'web/app/start.mjs'), 'utf8');
+  check(/await globalThis\.vetroIsolation;\s*await import\('\.\/main\.mjs'\)/.test(start), 'start.mjs waits for it before it loads the app');
 });
 
 test('product strings: the cold boot\'s measured time, Vetro never presented as Android (web/app)', () => {
