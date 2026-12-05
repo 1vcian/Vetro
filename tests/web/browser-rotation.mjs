@@ -232,7 +232,7 @@ run(async () => {
         // long the guest saw each (the dispatcher's DOWN and UP), the guest's
         // speed against real time, and whether Settings opened the entry.
         // Logged only: it is not a rotation matter.
-        if (r === 0 && PROFILE === 'phone-light') {
+        if (r === 0 && PROFILE === 'phone-light' && process.env.VETRO_TAP_LENGTHS === '1') {
           const uptime = async () => Number((await sh('cat /proc/uptime')).split(' ')[0]);
           const g0 = await uptime();
           const t0 = Date.now();
@@ -304,7 +304,6 @@ run(async () => {
         // (job 00043, the control), so it says nothing about rotation.
         const opened = await page.waitFor(`"${target.text}" opened`, async () => ((await dump()).includes('text="Pair new device"') ? true : null), 60_000).catch(() => false);
         log(`rotation ${r}: "${target.text}" ${opened ? 'opened' : 'did not open (not counted, see the control at rotation 0)'}`);
-        log(`rotation ${r}: pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened`);
         await shot(`rotation-${PROFILE}-settings-${r}-pressed`);
         // And exactly (after the end-to-end press: a held press on an entry
         // could open it when released).
