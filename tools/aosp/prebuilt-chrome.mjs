@@ -31,6 +31,10 @@
 //   --out=DIR       output directory (default target/aosp/prebuilt-chrome)
 //   --minutes=N     gives up after N minutes (default 300)
 //   --settle=S, --settle-load=L, --warm, --no-compact: see above
+//   --verify-apps   with --app: each catalog app verify-compiled (`cmd
+//                   package compile -m verify -f`, a vdex) after the installs
+//                   and before the compaction and save (ADR 0083); the run
+//                   fails if an app's dexopt status is not `verify`
 //   --app=ID        a catalog app's own snapshot (ADR 0052): the app is
 //                   installed from the catalog before the compaction, opened
 //                   after it, given --app-settle=S seconds (default 60) and
@@ -92,6 +96,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMounts, serve } from '../web-serve.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
+import { verifyAppCommand } from './prebuilt-steps.mjs';
 import { ANDROID_COMPACT, ANDROID_CORES, ANDROID_TUNING, ANDROID_WARMUP, coresOnlineCommand, DEFAULT_MANIFEST, openAppCommand, setupMark, TUNING_PROP } from '../../web/node/android.mjs';
 import { JIT_HINT_ENTRY, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, snapshotApps } from '../../web/node/prebuilt.mjs';
 
@@ -128,6 +133,9 @@ const appId = appIds.at(-1) ?? null;
 const apkArg = arg('apk', null);
 if (appId && apkArg) throw new Error('--app and --apk: one or the other');
 const appOnly = flag('app-only');
+/** ADR 0083: the catalog apps verify-compiled (a vdex) before the save. */
+const verifyApps = flag('verify-apps');
+if (verifyApps && !appId) throw new Error('--verify-apps needs --app');
 if (appOnly && !appId && !apkArg) throw new Error('--app-only needs --app or --apk');
 if (appOnly && appIds.length > 1) throw new Error('--app-only pins one app: give one --app');
 const site = arg('site', null);
@@ -282,6 +290,20 @@ try {
       })()`);
       if (!r.package) throw new Error(`the APK was not installed: ${r.error}`);
       target = { package: r.package };
+    }
+    if (verifyApps) {
+      // ADR 0083: a vdex for each catalog app, so a visitor's cold start does
+      // not verify its classes again (Minesweeper 5.0 -> 1.6 s of app CPU).
+      const tv = Date.now();
+      for (const pkg of [...behind, target.package]) {
+        const c = verifyAppCommand(pkg);
+        const out = (await sh(c)).trim();
+        if (!/^Success/m.test(out)) throw new Error(`${c}: ${out}`);
+        const st = (await sh(`pm art dump ${pkg} | grep -m1 -o 'status=[a-z-]*'`)).trim();
+        log(`verified ${pkg}: ${st}`);
+        if (st !== 'status=verify') throw new Error(`${pkg} not verified: ${st || 'no status'}`);
+      }
+      measures.verifyApps = { ms: Date.now() - tv };
     }
     measures.app = { id: appId, apk: apkArg ? basename(apkArg) : null, package: target.package, installMs: Date.now() - ta, appOnly, ...(behind.length ? { ids: appIds, behind } : {}) };
     log(`app${behind.length ? 's' : ''} ${[...behind, target.package].join(', ')} installed in ${((Date.now() - ta) / 1000).toFixed(0)} s`);
