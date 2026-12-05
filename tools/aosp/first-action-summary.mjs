@@ -78,6 +78,9 @@ export function visit(m) {
     adbFromShownS: f.adbReady?.fromShownS ?? null,
     coresFromShownS: f.coresOnline?.fromShownS ?? null,
     coresFromTapS: f.coresOnline?.fromTapS ?? null,
+    restoreShellS: f.restoreShell?.ms != null ? f.restoreShell.ms / 1000 : null,
+    restoreGuestS: f.restoreShell?.guestS ?? null,
+    inputHeldMs: f.inputHold?.ms ?? null,
     shares: profileShares(f.profile),
     error: m.error ?? null,
   };
@@ -118,6 +121,11 @@ const ROWS = [
   ['adb ready after showing (s)', (v) => v.adbFromShownS],
   ['cores 1-3 online after showing (s)', (v) => v.coresFromShownS],
   ['cores 1-3 online after the tap (s)', (v) => v.coresFromTapS],
+  ['clock+zone+tuning shell, wall (s)', (v) => v.restoreShellS],
+  ['  guest s: clock', (v) => v.restoreGuestS?.clock],
+  ['  guest s: zone', (v) => v.restoreGuestS?.zone],
+  ['  guest s: tuning', (v) => v.restoreGuestS?.tuning],
+  ['first input held (ms)', (v) => v.inputHeldMs],
   ['host load (1 min) at tap', (v) => v.hostLoad],
   ['host busy in it', (v) => v.hostBusy],
 ];

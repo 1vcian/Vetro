@@ -604,6 +604,34 @@ export function timeZoneCommand(tz) {
   return `{ ${c} || su 0 ${c}; }`;
 }
 
+/**
+ * The guest commands a page runs after adb connects to a restored phone
+ * (ADR 0084), as two adb shells in this order:
+ *
+ * - `cores`: the guest cores brought online or parked (ADR 0074), ALONE and
+ *   first, before the setup check: a restored phone runs on one core until
+ *   it ends, and every other command (and the visitor's first action) is
+ *   slower on one core. Null without hotplug.
+ * - `rest`: the guest clock and time zone (`clock`, `zone`), then the tuning
+ *   (`tuning`), each followed by a mark with the guest's uptime
+ *   (`at:<name> <seconds>`, a shell builtin read, no process) so the page can
+ *   say which command cost what (`restoreMarks`). Null if there is nothing.
+ */
+export function afterRestoreShells({ cores = null, clock = null, zone = null, tuning = null } = {}) {
+  const mark = (name) => `read u _ < /proc/uptime; echo "at:${name} $u"`;
+  const parts = [['clock', clock], ['zone', zone], ['tuning', tuning]].filter(([, c]) => c);
+  const rest = parts.length ? [mark('start'), ...parts.flatMap(([name, c]) => [c, mark(name)])].join('; ') : null;
+  return { cores, rest };
+}
+
+/** The marks of `afterRestoreShells().rest`'s output: guest seconds each command took, in order. */
+export function restoreMarks(stdout) {
+  const at = [...String(stdout ?? '').matchAll(/^at:(\w+) ([\d.]+)$/gm)].map((m) => [m[1], Number(m[2])]);
+  const out = {};
+  for (let i = 1; i < at.length; i++) out[at[i][0]] = +(at[i][1] - at[i - 1][1]).toFixed(2);
+  return out;
+}
+
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */
 export function setupMark(commands) {
   let h = 0x811c9dc5;

@@ -1205,6 +1205,12 @@ async function start() {
     // ?restoreclock=0 (a measurement knob, ADR 0084): after a restore the
     // guest's clock and time zone are left as the snapshot had them.
     restoreClock: q.get('restoreclock') !== '0',
+    // ?coresfirst=0 (a measurement knob, ADR 0084): the guest cores online
+    // after the setup check, in the clock's shell, as before.
+    coresFirst: q.get('coresfirst') !== '0',
+    // ?holdinput=S (a measurement option, ADR 0084): after a restore the
+    // visitor's inputs wait up to S s for the guest cores to come online.
+    holdInput: Number(q.get('holdinput')) > 0 ? Math.min(30, Number(q.get('holdinput'))) : null,
     realtime: el.realtime.checked,
     opfs: el.opfs.checked,
     snapshot: el.snapshot.checked,

@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, afterRestoreShells, restoreMarks, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -2192,7 +2192,7 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
   const light = profileAdbCommands(parseProfile(readFileSync(join(root, 'web/app/profiles/light.json'), 'utf8')));
   check(!adbSetupCommands('light', light).some((c) => c.includes('use_compaction')), 'the setup and its mark unchanged (no rerun after a prebuilt restore)');
   // The page runs it after every adb connection, the prebuilt tool before its snapshot.
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('tuningCommand()].filter(Boolean)'), 'the page applies it');
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('tuning: tuningCommand() })'), 'the page applies it');
   check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
 });
 
@@ -2712,7 +2712,25 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   eq(sh(true), '', 'AlarmManager set it: nothing else');
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(worker.includes('adb.shell([cores, clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join(\'; \'))'), 'the page sets it after every adb connection (after the cores, ADR 0074)');
+  check(worker.includes("afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
+});
+
+test('after a restore the cores come online first, in an adb shell of their own (ADR 0084)', () => {
+  const cores = coresOnlineCommand(4);
+  const { cores: first, rest } = afterRestoreShells({ cores, clock: clockCommand(1796330000123), zone: timeZoneCommand('Europe/Rome'), tuning: tuningCommand() });
+  eq(first, cores, 'the cores command alone');
+  check(!rest.includes('/sys/devices/system/cpu'), 'not in the clock shell');
+  check(rest.indexOf('set-time') < rest.indexOf('set-timezone') && rest.indexOf('set-timezone') < rest.indexOf(TUNING_PROP), 'clock, zone, tuning in that order');
+  eq(afterRestoreShells({ cores }).rest, null, 'nothing else: no second shell');
+  eq(afterRestoreShells({ clock: 'true' }).cores, null, 'no hotplug: no cores shell');
+  // The marks run in a real shell: guest seconds per command.
+  const out = execFileSync('sh', ['-c', afterRestoreShells({ clock: 'true', zone: 'true', tuning: 'true' }).rest.replaceAll('/proc/uptime', '"$F"')], { encoding: 'utf8', env: { ...process.env, F: '/dev/null' } });
+  eq(out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]), ['at:start', 'at:clock', 'at:zone', 'at:tuning'], 'a mark after each');
+  eq(restoreMarks('at:start 100.00\nat:clock 104.50\nat:zone 105.00\nat:tuning 105.25\n'), { clock: 4.5, zone: 0.5, tuning: 0.25 }, 'seconds per command');
+  // The page: the cores shell is awaited before the setup check, the rest after it.
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  const i = worker.indexOf('await adb.shell(cores)');
+  check(i > 0 && i < worker.indexOf('getprop ${SETUP_PROP}') && worker.indexOf('getprop ${SETUP_PROP}') < worker.indexOf('afterRestoreShells({ clock:'), 'cores, then the setup check, then the clock');
 });
 
 test('no requests that can only fail: no prebuilt lookup without WebGL2, a missing prefetch list not asked again for a week (web/app/worker.mjs)', async () => {
