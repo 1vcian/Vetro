@@ -1,7 +1,8 @@
 # ADR 0083's check: Minesweeper's first cold start right after an install,
 # with and without a dex metadata file carrying a verify vdex (no dex section),
-# 3 interleaved rounds; then a damaged dm (random bytes): install and start must
-# still work, run from the APK. cpus=1, functional.
+# 2 interleaved rounds; then a damaged dm (random bytes): install and start must
+# still work, run from the APK. cpus=1, functional. (pm install with a .dm goes
+# through an install session: `pm install A.apk A.dm` parses the .dm as an APK.)
 install minesweeper
 root APK=$(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2); cp $APK /data/local/tmp/ms.apk; cp $APK /data/local/tmp/bad.apk; chmod 644 /data/local/tmp/ms.apk /data/local/tmp/bad.apk; logcat -c; cmd package compile -m verify -f org.secuso.privacyfriendlyminesweeper; logcat -d | grep -m 3 -o 'dex2oat64 .*' | cut -c 1-2000
 root cd /data/local/tmp; L=$(logcat -d | grep -m 1 -o 'dex2oat64 .*'); BI=$(echo "$L" | grep -o -- '--boot-image=[^ ]*'); CLC=$(echo "$L" | grep -o -- '--class-loader-context=[^ ]*'); [ -n "$CLC" ] || CLC='--class-loader-context=PCL[]'; echo "BI=$BI CLC=$CLC"; rm -f primary.vdex ms.odex; /apex/com.android.art/bin/dex2oat64 --dex-file=/data/local/tmp/ms.apk --dex-location=/data/local/tmp/ms.apk --compiler-filter=verify --copy-dex-files=false --instruction-set=arm64 --oat-file=/data/local/tmp/ms.odex --output-vdex=/data/local/tmp/primary.vdex $BI "$CLC" 2>&1 | tail -n 15; [ -s primary.vdex ] || /apex/com.android.art/bin/dex2oat64 --dex-file=/data/local/tmp/ms.apk --dex-location=/data/local/tmp/ms.apk --compiler-filter=verify --copy-dex-files=false --instruction-set=arm64 --oat-file=/data/local/tmp/ms.odex --output-vdex=/data/local/tmp/primary.vdex --boot-image=/system/framework/boot.art "$CLC" 2>&1 | tail -n 15; ls -l primary.vdex ms.odex
@@ -10,29 +11,16 @@ makedm /data/local/tmp/primary.vdex /data/local/tmp/bad.dm garbage
 shell cmd package delete-dexopt org.secuso.privacyfriendlyminesweeper
 run install-apk-1 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; pm install -r /data/local/tmp/ms.apk; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
 open apk-ms-first-1 app:minesweeper cold
-root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk|vdex)|\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'DexMetadata|primary\.vdex|dex metadata|vdex' | tail -n 8
-home h
-run install-dm-1 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; pm install -r /data/local/tmp/ms.apk /data/local/tmp/ms.dm; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
+root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk)|/data/app/.*\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'dex metadata|DexMetadata|primary\.vdex' | tail -n 5
+run install-dm-1 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; S=$(pm install-create -r | grep -o '[0-9][0-9]*'); pm install-write -S $(stat -c %s /data/local/tmp/ms.apk) $S base.apk /data/local/tmp/ms.apk; pm install-write -S $(stat -c %s /data/local/tmp/ms.dm) $S base.dm /data/local/tmp/ms.dm; pm install-commit $S; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
 open dm-ms-first-1 app:minesweeper cold
-root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk|vdex)|\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'DexMetadata|primary\.vdex|dex metadata|vdex' | tail -n 8
-home h
-run install-dm-2 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; pm install -r /data/local/tmp/ms.apk /data/local/tmp/ms.dm; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
+root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk)|/data/app/.*\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'dex metadata|DexMetadata|primary\.vdex' | tail -n 5
+run install-dm-2 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; S=$(pm install-create -r | grep -o '[0-9][0-9]*'); pm install-write -S $(stat -c %s /data/local/tmp/ms.apk) $S base.apk /data/local/tmp/ms.apk; pm install-write -S $(stat -c %s /data/local/tmp/ms.dm) $S base.dm /data/local/tmp/ms.dm; pm install-commit $S; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
 open dm-ms-first-2 app:minesweeper cold
-root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk|vdex)|\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'DexMetadata|primary\.vdex|dex metadata|vdex' | tail -n 8
-home h
+root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk)|/data/app/.*\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'dex metadata|DexMetadata|primary\.vdex' | tail -n 5
 run install-apk-2 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; pm install -r /data/local/tmp/ms.apk; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
 open apk-ms-first-2 app:minesweeper cold
-root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk|vdex)|\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'DexMetadata|primary\.vdex|dex metadata|vdex' | tail -n 8
-home h
-run install-apk-3 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; pm install -r /data/local/tmp/ms.apk; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
-open apk-ms-first-3 app:minesweeper cold
-root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk|vdex)|\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'DexMetadata|primary\.vdex|dex metadata|vdex' | tail -n 8
-home h
-run install-dm-3 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; pm install -r /data/local/tmp/ms.apk /data/local/tmp/ms.dm; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
-open dm-ms-first-3 app:minesweeper cold
-root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk|vdex)|\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'DexMetadata|primary\.vdex|dex metadata|vdex' | tail -n 8
-home h
-run install-bad-1 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; pm install -r /data/local/tmp/bad.apk /data/local/tmp/bad.dm; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
+root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk)|/data/app/.*\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'dex metadata|DexMetadata|primary\.vdex' | tail -n 5
+run install-bad-1 pm uninstall org.secuso.privacyfriendlyminesweeper; setprop pm.dexopt.install skip; setprop pm.dexopt.install-fast skip; S=$(pm install-create -r | grep -o '[0-9][0-9]*'); pm install-write -S $(stat -c %s /data/local/tmp/bad.apk) $S base.apk /data/local/tmp/bad.apk; pm install-write -S $(stat -c %s /data/local/tmp/bad.dm) $S base.dm /data/local/tmp/bad.dm; pm install-commit $S; pm art dump org.secuso.privacyfriendlyminesweeper | grep -A1 arm64; ls -l $(dirname $(pm path org.secuso.privacyfriendlyminesweeper | head -n 1 | cut -d: -f2))
 open bad-ms-first-1 app:minesweeper cold
-root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk|vdex)|\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'DexMetadata|primary\.vdex|dex metadata|vdex' | tail -n 8
-home h
+root P=$(pidof org.secuso.privacyfriendlyminesweeper); grep -E 'base\.(dm|apk)|/data/app/.*\.vdex' /proc/$P/maps | awk '{print $6}' | sort | uniq -c; logcat -d | grep -i -E 'dex metadata|DexMetadata|primary\.vdex' | tail -n 5

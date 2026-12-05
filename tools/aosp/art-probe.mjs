@@ -223,6 +223,13 @@ try {
         component = (await shell(`cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER ${component}`)).trim().split('\n').pop();
         rec.component = component;
       }
+      // Nothing to open (the app is not installed): say so, do not wait for the screen.
+      if (!component || !/^[\w.]+\/[\w.$]+$/.test(component)) {
+        rec.error = `no activity to open: ${component || '(none)'}`;
+        log(`  ${label}: ${rec.error}`);
+        save();
+        continue;
+      }
       if (kind === 'open' && cold === 'cold') {
         await shell(`am force-stop ${component.split('/')[0]}`);
         await sleep(3000);
