@@ -1,10 +1,11 @@
 # ADR 0081 — The page follows the guest display's rotation
 
-- Status: proposed (M10, 2026-12-04), behind `?rotate=1` (off by default).
+- Status: accepted (M10), on by default since 2026-12-05 ("The default"
+  below); proposed 2026-12-04 behind `?rotate=1`. `?rotate=0` turns it off.
   Extends ADR 0035 (device profiles) and ADR 0052 (the embedded phone: the
   strip, the portrait and landscape rule). Interfaces: the page's URL and
-  the embed protocol (`docs/user/embedding.md`: a new `vetro:screen`
-  message, sent only with `rotate=1`).
+  the embed protocol (`docs/user/embedding.md`: a `vetro:screen` message,
+  sent unless `rotate=0`).
 
 ## Context
 The default profile is a landscape screen (`light`, 960 x 600). A
