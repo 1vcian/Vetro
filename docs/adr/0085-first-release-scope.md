@@ -2,7 +2,9 @@
 
 - Status: the scope is accepted (M4, 2026-12-05: the owner's decision);
   every target in the exit criteria's tables in docs/PLAN.md is a proposal
-  until the owner agrees to it.
+  that the owner read on 2026-12-05 and found fine; a target can still be
+  adjusted once its first measurement on the reference computer (the
+  owner's M2 Pro Mac) exists.
 
 ## Context
 
@@ -55,8 +57,8 @@ record keeps the decision.
   docs).
 - Numbers that are not measured are written as "not measured yet", never
   estimated (CLAUDE.md: "Performance is measured, not estimated").
-- A reference computer for the browser targets has to be chosen by the
-  owner; until then the build VM and the hosted runners stand in, and their
-  numbers say so.
+- The reference computer for the browser targets is the owner's M2 Pro
+  Mac; until its numbers exist, the build VM and the hosted runners stand
+  in, and their numbers say so.
 - Version numbers in plans, docs and examples are 0.x. A release named 1.0
   is not planned work.

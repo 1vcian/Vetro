@@ -62,17 +62,17 @@ after another, each closed by a measurement or a test.
 **How to read the tables.** "Today" is the latest value written down in
 the repository, with its source and date; "not measured yet" means nothing
 in the repository measures it. "How" is the existing command or test, or
-"to build" when there is none. **Every target is a proposal for the
-owner**; none has been agreed yet. "Build VM" is the project's Linux build
+"to build" when there is none. **Every target is a proposal**: the owner
+read them on 2026-12-05 and found the plan fine; a target can still be
+adjusted once its first measurement on the reference computer exists. "Build VM" is the project's Linux build
 machine (8 threads, no graphics card: Chrome draws with its software
 renderer); "hosted runners" are GitHub's 4-thread Linux machines. Neither
 is an ordinary desktop computer.
 
-**The reference computer (to choose).** "An ordinary computer" needs a
-named machine, or the browser targets cannot be checked. Proposal: one
-laptop with 4 cores, 8 threads, 16 GB of memory and an integrated graphics
-card, plus the owner's M2 Pro Mac. Until one is chosen, the build VM and
-the hosted runners stand in for it, and their numbers say so.
+**The reference computer.** The browser targets are measured on the
+owner's M2 Pro Mac (the owner's choice, 2026-12-05; he agreed to
+measurement runs on it). Until its numbers exist, the build VM and the
+hosted runners stand in for it, and their numbers say so.
 
 ### In the browser
 
@@ -94,9 +94,11 @@ the hosted runners stand in for it, and their numbers say so.
 
 | # | Criterion | What is measured | How | Today (source, date) | Target (proposal) |
 |---|---|---|---|---|---|
-| R1 | The phone starts and is usable on a Raspberry Pi 4 | Minutes from Connect's start to the home screen; seconds to open Settings; an app installed from the catalog | To build (a timed run through Connect, with the browser path's steps where they apply) | Works, "slow but it works" (the owner's Pi 4 with 2 GB, KVM, 2 cores, 1280 MiB for the phone, Connect 0.1.1-rc.3; docs/progress/M7.md, 2026-12-03). Numbers: not measured yet | Measured and published. Provisional bars until the first measurement: home within 5 minutes, Settings within 10 s, an app installed and opened |
+| R1 | The phone starts and is usable on a Raspberry Pi 4 | Minutes from Connect's start to the home screen; seconds to open Settings; an app installed from the catalog | To build (a timed run through Connect, with the browser path's steps where they apply) | Works, "slow but it works" (the owner's Pi 4 with 2 GB, KVM, 2 cores, 1280 MiB for the phone, Connect 0.1.1-rc.3; docs/progress/M7.md, 2026-12-03). Numbers: not measured yet | It starts and is usable (home screen, Settings, an app installed and opened), with the measured numbers published as they are. The Pi must work; speed is not the bar (the owner, 2026-12-05) |
 | R2 | An install guide a newcomer can follow | Someone who has not seen the project goes from a blank microSD card to the phone on another computer's screen, without help | A walk-through by a newcomer, written down in docs/progress | The steps exist in docs/user/internet.md ("A computer without a screen", one SSH tunnel); never followed by a newcomer | One newcomer succeeds, and the guide is fixed wherever they got stuck |
 | R3 | Which Pi models are supported | The boards the release promises | A run on each board named | Pi 4 with 2 GB only (above); a Pi 5 not tried | The guide names the boards tried, with their numbers |
+
+A public demo phone hosted on a Pi is not part of the first release.
 
 ### On a computer, with Vetro Connect
 
@@ -111,7 +113,7 @@ the hosted runners stand in for it, and their numbers say so.
 
 | # | Criterion | How | Today (source, date) | Target (proposal) |
 |---|---|---|---|---|
-| X1 | 0.x version numbers | Release notes and tags | The web app has no version of its own (the Rust workspace says 0.0.0); Connect is at 0.1.x; phone images are named after their build (`image-fc198d7-r2`) | One 0.x number for the release, shown on the page and on the Downloads page. Which number is the owner's call (Connect is already at 0.1; one shared number such as 0.2.0 is a possibility) |
+| X1 | 0.x version numbers | Release notes and tags | The web app has no version of its own (the Rust workspace says 0.0.0); Connect is at 0.1.x; phone images are named after their build (`image-fc198d7-r2`) | One 0.x number for the release, shown on the page and on the Downloads page: 0.2.0 unless the owner changes it (Connect is already at 0.1) |
 | X2 | The Downloads page | `tests/web/pages.mjs` and the unit tests over `web/site/downloads/data.json` | Live, built from data.json: Connect 0.1.1-rc.5, image fc198d7 revision 2 with its ready-made phones and sources (ADR 0073; docs/progress/M10.md, 2026-12-04) | It names the release's stable Connect and image, with checksums |
 | X3 | The image bucket behind the project's own domain | A ready-made phone downloaded through that domain on the live site | The files come from a `pub-….r2.dev` address (docs/user/faq.md). The product track below names `assets.vetro.lol` (phase B2); the site itself is at 1vcian.me | Served from a domain of the project's (which one is the owner's call), the old address kept working for a while |
 | X4 | Published numbers up to date | The numbers in README "Speed and cores" and docs/user/speed-and-cores.md, each dated | Measured on 2026-12-02 and 2026-12-03, before the freeze fix (2 cores 13 % slower) and before the revision-2 phones | Every number measured again on the release's build, with its date |
