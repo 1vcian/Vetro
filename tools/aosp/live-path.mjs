@@ -674,9 +674,11 @@ async function firstAction() {
     // No action: the restored phone left alone (what the guest does by
     // itself after a restore). The guest's CPU per process once adb is
     // ready and again at --first-none S seconds after the phone showed.
-    await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
+    // --first-quiet: no guest reads until the end (a profile of the untouched window).
+    const quiet = process.argv.includes('--first-quiet');
+    if (!quiet) await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
     first.adbReadAtS = (Date.now() - shownAt) / 1000;
-    await guestCpu('adb ready');
+    if (!quiet) await guestCpu('adb ready');
     await sleep(Math.max(0, shownAt + Number(arg('first-none', 70)) * 1000 - Date.now()));
     first.endReadAtS = (Date.now() - shownAt) / 1000;
     await guestCpu('end');
