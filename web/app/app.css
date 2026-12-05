@@ -1362,6 +1362,13 @@ body[data-mode='local'] #power:hover { background: rgb(255 255 255 / 0.1); }
 body[data-mode='local'] #nav svg,
 body[data-mode='local'] #power svg { width: 15px; height: 15px; margin: 0; color: currentColor; }
 html:not([data-screen='landscape']) body[data-mode='local'] #nav { display: none; }
+/* Connect's viewer sets data-keys by the same rule as the emulated page
+   (ADR 0081, systemNavBar in rotation.mjs): the page's keys exactly when
+   the system draws none, whatever the screen's orientation. Only Connect's
+   workspace page has body[data-mode='local'] (the emulated page is 'simple'
+   or 'advanced'), so these never change the emulated phone. */
+html[data-keys='page'] body[data-mode='local'] #nav { display: flex; }
+html[data-keys='system'] body[data-mode='local'] #nav { display: none; }
 
 /* ---- Embedded phone (ADR 0052, ?embed=1) ----------------------------------
    Only the guest's screen, whole, at its own aspect ratio (--screen-ratio,
