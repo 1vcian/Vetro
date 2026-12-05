@@ -371,6 +371,65 @@ timings).
   per round trip is the excursion's work, not the boundary: not taken.
   What remains for cold code is making it cheaper to run (the interpreter's
   decode and execute, ~9% of the busy Worker) or to compile.
+  The two versions, so that nobody retries it from the old bound (branch
+  `jit/cold-trips`, not merged; CI green for both):
+  - v1 (288ca06): the plain steps with a copy of the whole `Cpu` before
+    each step and a fetch translation per step. Round trips 14.77 M → 2.49 M
+    (cold 12.81 M → 0.54 M); `run_cpu` self 5.1% → 0.7%, but `cold_steps`
+    self 5.8% and `step_plain` 6.4% new: outside the regions 51.4% → 55.6%
+    of the busy Worker.
+  - v2 (4a5e5c9): the code page cached by TLB stamp and the copy only for
+    instructions that can touch memory or fault. Round trips 14.88 M →
+    2.27 M (cold 13.09 M → 0.53 M); outside the regions 55.0% → 54.3%.
+  - Why: the ~2.2 µs per round trip measured above was mostly the
+    excursion's own work, which stays inside the run: the lookup that
+    finds the code cold, the `JitState` copies to enter the dispatcher
+    again, decoding and executing each instruction. The boundary itself
+    (the machine loop, `run_cpu`) was ~4–5%.
+
+## Off by default (what this ADR adds to the code)
+
+- The base block counters exist only with `SysJitConfig::profile`
+  (`?jitprofile=1`, `--profile`, `VETRO_JIT_PROFILE=1`). Without it
+  `SysJit::counts` is `None`, `compile_pending` passes no counters, and the
+  translator emits exactly what it emitted before:
+  `counting_off_emits_the_same_code` (`translate.rs`) checks that
+  `module_chained` equals `module_counted` without counters and with zero
+  addresses, that recording the paths does not change a function, and that
+  real counters do change it; and 20,000 random regions in 5,000 modules
+  hash the same (FNV over 34,292,880 bytes) with this branch's `vetro-jit`
+  and with the one it branched from (4d0a1a5).
+- Code sharing between cores (ADR 0068) is refused only when counting is
+  on.
+- The machine loop does nothing extra: `Machine::jit_path_report` runs only
+  when asked (`vetro_jit_profile`, i.e. with the class profile on).
+- The tools (`hot-routines.py`, the bench, `android-perf.mjs` writing the
+  profile after a cold boot) run only when invoked.
+
+## The first ~40 s after a restore (a bound for another agent)
+
+Another agent saw the host run guest code at about a tenth of its later
+speed for ~40 s after a restore, every core's Worker mostly in the
+interpreter. These profiles do not cover that window (they start at the
+drawer). In the windows they do cover, the interpreter's ~9% of the busy
+Worker splits into: executing and memory access ~40%, decoding ~22%, the
+fetch translation (`SysBus::translate` and the page walk) ~25%, the
+per-step loop (`step_system`) ~10%. So:
+
+- a **decoded-instruction cache** (per physical code page, valid while the
+  TLB stamp holds) removes at most the decode and the fetch translation,
+  ~45% of the interpreter's time: if the window is ~70% interpreter, at
+  most ~30% of the window's Worker time;
+- **cheaper compilation of code that runs a few dozen times** cannot be
+  bounded from these profiles: it needs the window's own split between
+  interpretation and compilation, and how many times its cold regions run.
+
+The measurement that gives both, one functional job: `live-path.mjs
+--jit-count --cpu-profile-ready 40` with one core, the Worker profile
+digested by sample category (the classification used here) and by
+interpreter function (decode, translate, execute), and the JIT counters of
+the same 40 s from the timeline (interpreted steps, cold trips, regions
+compiled, lookups of regions still cold).
 
 ## Consequences
 
