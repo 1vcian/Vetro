@@ -23,6 +23,8 @@
 //                    (tools/aosp/perf-report.mjs; no other cost)
 //   --no-jit         interpreter only
 //   --threshold=N    JIT hot threshold (default 64, the app's)
+//   --hint           seeds the ready-made phone's published JIT hint after the
+//                    restore, as the page does (ADR 0063, 0064)
 //   --jit-budget=MIB live JIT code budget in V8 (default CODE_BUDGET of jit-engine.mjs)
 //   --cpus=N         guest cores (ADR 0042; default 1): the snapshot (--snap)
 //                    must come from prebuilt-snapshot.mjs --cpus=N
@@ -57,7 +59,7 @@ import { AdbClient } from '../../web/node/adb.mjs';
 import { DiskFeeder, LayoutSource } from '../../web/node/disk.mjs';
 import { ANDROID_DISK, ANDROID_MACHINE, ANDROID_PARAMS, ANDROID_WAKE, DEFAULT_MANIFEST, HOME_QUERY, machineDevices } from '../../web/node/android.mjs';
 import { parseProfile, profileBootParams, profileMachine, STARTER_PROFILES } from '../../web/node/profiles.mjs';
-import { androidSnapshotKey, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
+import { androidSnapshotKey, fetchJitHint, prebuiltJitUrl, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
 import { CATALOG_URL, loadCatalog } from '../../web/node/catalog.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -195,6 +197,13 @@ async function main() {
   if (jit) {
     const withFlags = !!exports.vetro_machine_set_jit_with;
     m.setJit(Number(arg('threshold', 64)), 16, { profile: profile && withFlags, names: flag('names') && withFlags });
+    if (flag('hint') && !cold) {
+      // The ready-made phone's published JIT hint (ADR 0063, 0064), as the page seeds it.
+      const hot = await fetchJitHint(prebuiltJitUrl(manifestUrl, key));
+      if (hot) m.jitSeed(hot);
+      res.hintStarts = hot ? hot.length / 9 : 0;
+      log(`JIT hint: ${res.hintStarts} region starts`);
+    }
   }
   const parallel = flag('parallel');
   if (parallel) {
