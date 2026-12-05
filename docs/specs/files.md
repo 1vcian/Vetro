@@ -49,6 +49,13 @@ longer than 1 MiB + 16 KiB; the client a frame longer than 64 MiB.
 | 12 WATCH | `str` path | `u32` wd |
 | 13 UNWATCH | `u32` wd | empty |
 | 14 SQL | `str` database · `u8` flags (bit 0: read-only) · `u32` expected changed rows (`0xffffffff` = any) · `bytes` SQL (UTF-8, one or more statements) · `u16` n · n × `value` (parameters `?1`..`?n`) | `u32` SQLite code (0 = success) · `str` message (empty on success); if 0: `u64` changed rows · `i64` last rowid · `u8` truncated · `u16` columns · names (`str`) · `u32` rows · rows × columns × `value` |
+| 15 CPU | `u8` core (1–3) · `u8` online (1) or parked (0) | `str` the kernel's online mask after the write (`/sys/devices/system/cpu/online`, e.g. `0-3`) |
+
+Type 15 (CPU, ADR 0084) came after version 2 **without a version change**:
+clients of version 2 refuse a greeting with a higher version, so a new
+version would cut the file manager off from every page already published.
+A daemon without it answers `ENOSYS` (as for any unknown type), and the
+client then does the same through adb.
 
 `value` = `u8` type · 0 NULL (nothing) · 1 integer (`i64`) · 2 real (`f64`,
 IEEE bits) · 3 text (`bytes`, UTF-8) · 4 BLOB (`bytes`).
@@ -88,6 +95,13 @@ kernel WATCH answers `ENOSYS`.
 - **Events** for names starting with `.vetro-tmp.` are not sent.
 - **DELETE** on a directory: `rmdir` (empty) or, with the recursive bit,
   depth-first `nftw` without following links.
+- **CPU** (ADR 0084): guest CPU hotplug for the page right after a
+  restore, without adb. The daemon builds the path itself
+  (`/sys/devices/system/cpu/cpu<core>/online`), opens it `O_WRONLY` and
+  writes `1` or `0` in place (no temporary file: sysfs cannot rename);
+  any core outside 1–3 or value other than 0/1 is `EINVAL`, a failed open
+  or write its errno (the kernel's, e.g. `EBUSY`). Nothing else can be
+  written this way.
 - **SQL** (ADR 0021): the database must exist (`ENOENT`, `EISDIR`,
   `EINVAL` for a special file). The daemon does `fork`; the child switches to
   uid and gid of the file's owner (`setgroups(0)`, `setresgid`,
@@ -205,6 +219,10 @@ exit 0/1 when they are finished (`crates/vetro-cli/src/files.rs`).
   1 and 2); `cargo test -p vetro-wasm files` (JSON with surrogateescape and
   SQL values, API without a kernel); `cargo test -p vetro-cli files` (`ls`
   lines).
+- `tests/web/unit.mjs`: the CPU operation's code (between the `cpu-op`
+  markers of `vetro-files.c`) built with the host's `cc` against a fake
+  sysfs tree: cores 1–3 written in place, the mask read back, every
+  other core and value refused without touching a file.
 - `tests/boot/tests/files_modifica.rs` (guest kernel, release, ADR 0021):
   a guest process with uid 10057 keeps a WAL database open;
   UPDATE/INSERT/DELETE from the host reread by the guest with `sqlite3`,
