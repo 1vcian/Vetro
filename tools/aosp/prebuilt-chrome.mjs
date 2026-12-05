@@ -31,6 +31,8 @@
 //   --out=DIR       output directory (default target/aosp/prebuilt-chrome)
 //   --minutes=N     gives up after N minutes (default 300)
 //   --settle=S, --settle-load=L, --warm, --no-compact: see above
+//   --catalog=URL   the app catalog (default the page's, on R2: its CORS
+//                   needs --port=8080); e.g. the build VM's mirror's
 //   --verify-apps   with --app: each catalog app verify-compiled (`cmd
 //                   package compile -m verify -f`, a vdex) after the installs
 //                   and before the compaction and save (ADR 0083); the run
@@ -156,6 +158,8 @@ const query = new URLSearchParams({ os: 'android', ...(hintOnly ? {} : { cold: '
 // Always explicit: the app's default is webgl since ADR 0047, so leaving the
 // parameter out for swiftshader made a webgl snapshot.
 query.set('gpu', gpu);
+// --catalog=URL: another app catalog (the build VM's mirror of the bucket, any port).
+if (arg('catalog', null)) query.set('catalog', arg('catalog', null));
 const url = site ? new URL(`app/?${query}`, site).href : `${srv.url}/app/?${query}`;
 log(`page ${url}`);
 const chrome = findChrome();
