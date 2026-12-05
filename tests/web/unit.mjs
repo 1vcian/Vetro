@@ -3199,6 +3199,31 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
     if (mode === 'fetcher gives') check(!checkedGives.length, 'the machine\'s thread gave none as checked: the fetcher gave them');
     check(lp2.stats.ramDoneMs > 0 && lp2.stats.ramDoneMs <= lp2.stats.completeMs, `${mode}: the RAM complete before the file's check`);
   }
+  // A side file the module refuses (another snapshot's) is marked so the
+  // page downloads the whole phone instead; one for another length is
+  // refused before anything is downloaded.
+  {
+    const refusing = { ...m, snapshotRestoreLazy: () => {
+      throw Object.assign(new Error('vetro_snapshot_restore_lazy: Corrupt: the side file is not this snapshot\'s'), { code: 'Corrupt' });
+    } };
+    const lp4 = new LazyPhone({ m: refusing, info, url: 'x', index: side, file: new MemFile(), fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex') });
+    let err = null;
+    try {
+      await lp4.restore();
+    } catch (e) {
+      err = e;
+    }
+    check(err?.sideFile === true, `a refused side file is marked: ${err}`);
+    let sized = null;
+    try {
+      new LazyPhone({ m, info: { ...info, size: info.size + 1 }, url: 'x', index: side, file: new MemFile() });
+    } catch (e) {
+      sized = e;
+    }
+    check(/side file for/.test(sized?.message), 'a side file for another length refused at once');
+    const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/if \(e\.sideFile\) \{\n\s*status\([^\n]*\n\s*return null;/.test(w), 'the page downloads the whole phone after a refused side file');
+  }
   // A save while pieces are still missing (no background download): the
   // download stops being kept (its file closed: the save writes that file),
   // and a fault still gets its piece through the blocking fetch.

@@ -270,7 +270,14 @@ export class LazyPhone {
     this.stats.headMs = performance.now() - this.t0;
     const head = new Uint8Array(this.headLen);
     this.file.read(head, { at: 0 });
-    this.m.snapshotRestoreLazy(head, this.index);
+    try {
+      this.m.snapshotRestoreLazy(head, this.index);
+    } catch (e) {
+      // A side file that is not this snapshot's (or this module's), refused
+      // before the machine changed: the caller downloads the whole phone.
+      if (e.code !== 'Corrupt' || /side file/.test(e.message)) e.sideFile = true;
+      throw e;
+    }
     // The pieces inside the chunks already here (the RAM section's start).
     this.#giveKept();
     // The pool the fetcher Worker fills (shared with the core Workers).

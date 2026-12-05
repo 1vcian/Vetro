@@ -1147,17 +1147,30 @@ async function lazyPrebuilt(times, found) {
   ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
   const target = await store.downloadTarget(phoneKey);
-  const lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
-    // The background download in a Worker of its own (needs the isolation's SharedArrayBuffer).
-    fetcher: () => new Worker(new URL('./lazy-fetcher.mjs', import.meta.url), { type: 'module' }),
-    hostCheck: cfg.lazyHostCheck !== false, giver: cfg.lazyGiver !== false,
-    saveResume: (s) => target.saveResume({ ...s, image: android.manifest.version }) });
+  let lp;
+  try {
+    lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
+      // The background download in a Worker of its own (needs the isolation's SharedArrayBuffer).
+      fetcher: () => new Worker(new URL('./lazy-fetcher.mjs', import.meta.url), { type: 'module' }),
+      hostCheck: cfg.lazyHostCheck !== false, giver: cfg.lazyGiver !== false,
+      saveResume: (s) => target.saveResume({ ...s, image: android.manifest.version }) });
+  } catch (e) {
+    // A side file for another snapshot (another length): the whole phone.
+    target.close();
+    status(`side file not used (${e.message ?? e}): the whole phone is downloaded`);
+    return null;
+  }
   post({ type: 'prebuilt', state: 'downloading', size: lp.headLen, lazy: true, key: snapKey });
   status(`downloading the phone's first ${(lp.headLen / 2 ** 20).toFixed(0)} MiB (of ${(info.size / 2 ** 20).toFixed(0)}); the rest arrives while it runs`);
   try {
     await lp.restore();
   } catch (e) {
     target.close();
+    // Refused by the module before the machine changed: the whole phone.
+    if (e.sideFile) {
+      status(`side file not used (${e.message ?? e}): the whole phone is downloaded`);
+      return null;
+    }
     post({ type: 'prebuilt', state: 'failed', error: String(e.message ?? e) });
     throw Object.assign(new Error(`downloading the prebuilt snapshot failed (${e.message ?? e}): reload the page to try again`), { prebuilt: true });
   }

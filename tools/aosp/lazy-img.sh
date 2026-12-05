@@ -49,11 +49,19 @@ for spec in "$@"; do
   key=${spec%%:*}
   order=
   [ "$spec" != "$key" ] && order=${spec#*:}
-  # shellcheck disable=SC2086
-  target/release/examples/lazy-index "$src/snapshots/$key.snap" "$dst/snapshots/$key.lazy" $order
-  if [ -f "$src/apps/demo/snapshots/$key.snap" ]; then
-    cp "$dst/snapshots/$key.lazy" "$dst/apps/demo/snapshots/$key.lazy"
-  fi
-  ls -l "$dst/snapshots/$key.lazy"
-  sha256sum "$dst/snapshots/$key.lazy" 2>/dev/null || shasum -a 256 "$dst/snapshots/$key.lazy"
+  # Next to each copy of the phone: the image's snapshots/ and the demo's folder.
+  made=
+  for d in snapshots apps/demo/snapshots; do
+    [ -f "$src/$d/$key.snap" ] || continue
+    if [ -z "$made" ]; then
+      # shellcheck disable=SC2086
+      target/release/examples/lazy-index "$src/$d/$key.snap" "$dst/$d/$key.lazy" $order
+      made=$dst/$d/$key.lazy
+    else
+      cp "$made" "$dst/$d/$key.lazy"
+    fi
+    target/release/examples/lazy-index --check "$src/$d/$key.snap" "$dst/$d/$key.lazy"
+    ls -l "$dst/$d/$key.lazy"
+  done
+  [ -n "$made" ] || { echo "lazy-img.sh: no $key.snap in $src/snapshots or $src/apps/demo/snapshots" >&2; exit 1; }
 done

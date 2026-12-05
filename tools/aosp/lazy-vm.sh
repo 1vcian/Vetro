@@ -12,48 +12,58 @@
 set -u
 cd "$(dirname "$0")/../.."
 KEY=${VETRO_LAZY_KEY:-562c41b8c47383f2a1069c3d245fe107}
-IMG=$HOME/lazy-img
-OUTROOT=$HOME/lazy-out
+OUTROOT=${VETRO_LAZY_OUTROOT:-$HOME/lazy-out}
+IMG=${VETRO_LAZY_IMG:-$HOME/lazy-img}
 cmd=$1
 shift
 say() { echo "$(date -u +%T) $*"; }
 
 case $cmd in
 prepare)
-  # The side files of the published phones (light, phone-light, default; the
-  # demo folder gets phone-light's), each with the order of first use of a
-  # session of its own profile; copies and SHA256SUMS in ~/lazy-out/side/.
+  # The side files of an image's ready-made phones, each with the order of
+  # first use of a session of its own (4 cores, every piece on demand, the
+  # short path and 5 more minutes); copies and SHA256SUMS in $OUTROOT/side/.
+  #   VETRO_MIRROR_DIR    the bucket-shaped folder holding aosp/<version>/ (default ~/vetro-mirror)
+  #   VETRO_IMAGE_VERSION the image (default fc198d7's)
+  #   VETRO_LAZY_PHONES   "PAGE-OPTIONS=KEY ..." (default fc198d7's light,
+  #                       phone-light, default); PAGE-OPTIONS is the page's
+  #                       profile and more, e.g. light, phone-light&demo=1
+  #   VETRO_LAZY_OUTROOT  where prepare/ and side/ go (default ~/lazy-out)
   out=$OUTROOT/prepare
-  mkdir -p "$out" "$OUTROOT/side"
+  mkdir -p "$out"
+  phones=${VETRO_LAZY_PHONES:-light=$KEY phone-light=354c1bc2163ea00b6a880ed736975308 default=ac296c854b0cf556be45913cfb8577a8}
+  keys=
+  for pk in $phones; do keys="$keys ${pk#*=}"; done
   set -e
   cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
   tools/wasm-threads.sh
   set +e
   node tests/web/lazy.mjs; say "VERDICT lazy.mjs exit $?"
   set -e
-  tools/aosp/lazy-img.sh "$IMG" "$KEY" 354c1bc2163ea00b6a880ed736975308 ac296c854b0cf556be45913cfb8577a8
+  rm -rf "$IMG"
+  # shellcheck disable=SC2086
+  tools/aosp/lazy-img.sh "$IMG" $keys
   set +e
   specs=
-  for pk in light:$KEY phone-light:354c1bc2163ea00b6a880ed736975308 default:ac296c854b0cf556be45913cfb8577a8; do
-    prof=${pk%%:*}
-    key=${pk#*:}
-    # Every piece on demand, 4 cores, the short path and some more minutes.
-    rm -rf "$out/order-$prof"
-    VETRO_LAZY_PROFILE=$prof VETRO_EXTRA='&cpus=4' tools/aosp/lazy-path.sh lazy-nobg 0 "$IMG" "$out/order-$prof" --hold 300 > "$out/order-$prof.log" 2>&1
+  for pk in $phones; do
+    prof=${pk%%=*}
+    key=${pk#*=}
+    tag=$(printf '%s' "$prof" | tr -c 'A-Za-z0-9-' '_')
+    rm -rf "$out/order-$tag"
+    VETRO_LAZY_PROFILE=$prof VETRO_EXTRA='&cpus=4' tools/aosp/lazy-path.sh lazy-nobg 0 "$IMG" "$out/order-$tag" --hold 300 > "$out/order-$tag.log" 2>&1
     say "VERDICT order session $prof exit $?"
-    node tools/aosp/lazy-summary.mjs --touched "$out/order-$prof" --order "$out/order-$prof.txt"
-    n=$(wc -l < "$out/order-$prof.txt")
-    if [ "$n" -gt 100 ]; then specs="$specs $key:$out/order-$prof.txt"; else say "VERDICT order $prof: only $n pieces, no order used"; specs="$specs $key"; fi
+    node tools/aosp/lazy-summary.mjs --touched "$out/order-$tag" --order "$out/order-$tag.txt"
+    n=$(wc -l < "$out/order-$tag.txt")
+    if [ "$n" -gt 100 ]; then specs="$specs $key:$out/order-$tag.txt"; else say "VERDICT order $prof: only $n pieces, no order used"; specs="$specs $key"; fi
   done
   set -e
   # shellcheck disable=SC2086
   tools/aosp/lazy-img.sh "$IMG" $specs
-  v=$(ls "$IMG/aosp")
+  v=${VETRO_IMAGE_VERSION:-android-15.0.0_r36-BP1A.250505.005.D1-fc198d7}
   rm -rf "$OUTROOT/side"
-  mkdir -p "$OUTROOT/side/snapshots" "$OUTROOT/side/apps/demo/snapshots"
-  cp "$IMG/aosp/$v/snapshots/"*.lazy "$OUTROOT/side/snapshots/"
-  cp "$IMG/aosp/$v/apps/demo/snapshots/"*.lazy "$OUTROOT/side/apps/demo/snapshots/" 2>/dev/null || true
-  (cd "$OUTROOT/side" && find . -name '*.lazy' | sort | xargs sha256sum > SHA256SUMS && ls -l snapshots apps/demo/snapshots && cat SHA256SUMS)
+  mkdir -p "$OUTROOT/side/aosp/$v"
+  (cd "$IMG/aosp/$v" && find . -name '*.lazy' -type f | while read -r f; do mkdir -p "$OUTROOT/side/aosp/$v/$(dirname "$f")"; cp "$f" "$OUTROOT/side/aosp/$v/$f"; done)
+  (cd "$OUTROOT/side" && find . -name '*.lazy' | sort | xargs sha256sum > SHA256SUMS && cat SHA256SUMS)
   ;;
 matrix)
   name=$1
