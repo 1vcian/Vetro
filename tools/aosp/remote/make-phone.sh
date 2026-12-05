@@ -15,12 +15,9 @@
 # 2. every phone made so far laid into the stage (stage-phones.mjs, a
 #    release definition written from the made phones:
 #    ~/image-out/phones/def.json), so pages find them as on the bucket;
-# 3. the hint from a visit: a fresh Chrome profile restores the phone as a
-#    visitor would, live-path.mjs (the drawer, Settings, Minesweeper
-#    installed and opened), and the hint the page saved in OPFS is read out
-#    (hint-out.mjs). The maker's own hint is kept as <key>.jit.maker, the
-#    session's as <key>.jit.session; <key>.jit stays the maker's until the
-#    choice is made.
+# The JIT hint published is the maker's own (<key>.jit; a copy kept as
+# <key>.jit.maker): a hint from a later visitor's session was measured and
+# gave nothing inside the spread (2026-12-05).
 set -u
 version=${1:?VERSION}
 phone=${2:?PHONE}
@@ -42,8 +39,7 @@ tools/wasm-threads.sh
 mkdir -p "$stage/.mirror" "$out"
 node tools/remote/mirror-serve.mjs --root "$stage" --port $((port + 50)) --host 127.0.0.1 > "$VETRO_RUN_TMP/stage-serve.log" 2>&1 &
 srv=$!
-trap 'kill $srv $app 2>/dev/null || true' EXIT
-app=
+trap 'kill $srv 2>/dev/null || true' EXIT
 M="http://127.0.0.1:$((port + 50))/aosp/$version/manifest.json"
 C="$VETRO_MIRROR/catalog/v1.json"
 for _ in $(seq 1 50); do curl -fsS -o /dev/null "$M" && break; sleep 0.2; done
@@ -76,19 +72,9 @@ fs.writeFileSync(path.join(dir, "def.json"), JSON.stringify({ version, revision:
 node tools/release/stage-phones.mjs --def "$phones/def.json" --mirror "$stage" \
   --phones "$(ls -d "$phones"/*/ | sed 's|/$||' | grep -v /check$ | paste -sd, -)" --out "$phones/check"
 
-# A visitor's session, and its hint.
-echo "=== $(date -u +%T) hint session on $phone"
-node tools/web-serve.mjs --port $((port + 2)) --host 127.0.0.1 > "$VETRO_RUN_TMP/app-serve.log" 2>&1 &
-app=$!
-for _ in $(seq 1 50); do curl -fsS -o /dev/null "http://127.0.0.1:$((port + 2))/app/" && break; sleep 0.2; done
-url="http://127.0.0.1:$((port + 2))/app/?os=android&manifest=$M&catalog=$C&profile=$profile$extra"
-set +e
-node tools/aosp/live-path.mjs --url "$url&cpus=1" --webgl --minutes 4 --jit-count \
-  --profile "$VETRO_RUN_TMP/chrome-visit" --out "$out/visit" > "$out/visit.log" 2>&1
-echo "live-path exit $?"
-set -e
-name="$key.jit"
-[ "$phone" = demo ] && name="$key-demo.jit"
-node tools/aosp/hint-out.mjs "$VETRO_RUN_TMP/chrome-visit" "$url" "$name" "$out/$key.jit.session"
+# The prefetch list (ADR 0044) is a later step of its own: a visitor-like
+# session on the staged phone recording its disk trace, the list built from
+# it, the info file stamped (tools/aosp/stamp-prefetch.mjs true) and the
+# stage laid out again. Until then the info file says "prefetch": false.
 ls -l "$out"
 echo "=== $(date -u +%T) done $phone"
