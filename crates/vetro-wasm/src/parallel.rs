@@ -48,17 +48,6 @@ pub unsafe extern "C" fn vetro_set_horizon_slack(vm: *mut Vm, us: u64) {
     unsafe { &mut *vm }.m.set_horizon_slack(us);
 }
 
-/// Whether a core that reaches the horizon wakes core 0 at once
-/// (`Machine::set_horizon_wake`).
-///
-/// # Safety
-/// `vm` comes from `vetro_machine_new*`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn vetro_set_horizon_wake(vm: *mut Vm, on: u32) {
-    // SAFETY: see above.
-    unsafe { &mut *vm }.m.set_horizon_wake(on != 0);
-}
-
 /// Splits the machine for parallel execution: the number of cores that need
 /// a Worker (cores 1..n), or 0 if refused (one core, recording or replay;
 /// `vetro_message` says why) or not the threads build.

@@ -536,7 +536,6 @@ async function resumeCores() {
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
       // How far past core 0's quantum the other cores run (guest µs; null: the engine's default).
       horizonSlackUs: cfg.horizonSlackUs ?? null,
-      horizonWake: cfg.horizonWake ?? null,
     });
     showCores(n + 1, true);
   } catch (e) {

@@ -584,9 +584,6 @@ impl ParCore {
         let seen = slot.kick.load(Ordering::SeqCst);
         let timed = crate::hosttime::hold_start();
         slot.held.store(true, Ordering::SeqCst);
-        if cores.wake_on_hold.load(Ordering::Relaxed) {
-            cores.wake_host(h);
-        }
         {
             let g = crate::board::lock_slot(&slot.sleep);
             if cores.horizon.load(Ordering::SeqCst) == h
@@ -880,13 +877,6 @@ impl Machine {
     /// [`Machine::start_parallel`].
     pub fn set_horizon_slack(&mut self, us: u64) {
         self.horizon_slack_us = us;
-    }
-
-    /// Whether a core that reaches the horizon wakes core 0 at once (on by
-    /// default; off: core 0 notices at the end of its WFI nap, up to 1 ms,
-    /// as before). Host configuration, for measurements.
-    pub fn set_horizon_wake(&mut self, on: bool) {
-        self.board.cores.wake_on_hold.store(on, Ordering::SeqCst);
     }
 
     /// True while the cores run in parallel ([`Machine::start_parallel`]).

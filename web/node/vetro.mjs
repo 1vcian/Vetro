@@ -1429,7 +1429,7 @@ export class Machine {
    * rejects if one does not start within `readyMs` (it is terminated and
    * the cores are back in turns).
    */
-  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, horizonSlackUs = null, horizonWake = null } = {}) {
+  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, horizonSlackUs = null } = {}) {
     const x = this.#x;
     if (this.#lost) throw this.#lost;
     if (this.#par) throw new Error('the cores already run in parallel');
@@ -1437,7 +1437,6 @@ export class Machine {
       throw new Error('parallel cores need the threads build of vetro-wasm (tools/wasm-threads.sh)');
     }
     if (horizonSlackUs !== null) x.vetro_set_horizon_slack?.(this.#vm, BigInt(horizonSlackUs));
-    if (horizonWake !== null) x.vetro_set_horizon_wake?.(this.#vm, horizonWake ? 1 : 0);
     const n = x.vetro_parallel_start(this.#vm);
     if (n === 0) throw new Error(`vetro_parallel_start: ${this.#message()}`);
     const tlsSize = x.__tls_size.value;
