@@ -106,8 +106,11 @@ run(async () => {
     // Settings' home page: the window `am start` puts in front (its
     // component, learnt below); an entry: any other Settings window.
     let homeWindow = null;
+    let lastRaw;
     const focus = async () => {
       const w = focusOf(await sh('dumpsys window | grep mCurrentFocus'));
+      if (w !== lastRaw) log(`  focus: ${w}`);
+      lastRaw = w;
       if (w === null || !w.startsWith('com.android.settings/')) return w;
       return homeWindow === null || w === homeWindow ? 'home' : 'entry';
     };
@@ -119,19 +122,29 @@ run(async () => {
         await sleep(1500);
       }
     };
-    /** Settings' home page in front and settled. */
+    /**
+     * Settings' home page in front and settled: Back from an entry's page,
+     * Settings started again from anything else.
+     */
     const home = async () => {
-      if ((await focus()) !== 'home') {
+      let f = await focus();
+      if (f === 'entry') {
         await sh('input keyevent KEYCODE_BACK');
-        if ((await waitFocus('home', 20_000)) === null) {
-          await sh('am start -W -n com.android.settings/.Settings');
-          if ((await waitFocus('home', 60_000)) === null) throw new Fail(`Settings' home page not in front (${await focus()})`);
-        }
+        f = (await waitFocus('home', 20_000)) === null ? await focus() : 'home';
+      }
+      if (f !== 'home') {
+        await sh('am start -W -n com.android.settings/.Settings');
+        if ((await waitFocus('home', 60_000)) === null) throw new Fail(`Settings' home page not in front (${await focus()})`);
       }
       await sleep(4000);
     };
+    /** The guest's clock against the real one (the Worker's stats, ms; < 0: behind). */
+    const ahead = () => ev('window.vetroState.stats?.aheadMs ?? null').catch(() => null);
     const uptime = async () => Number((await sh('cat /proc/uptime')).split(' ')[0]);
 
+    // The screen stays on for the whole run (a long run would otherwise
+    // reach the screen-off timeout between taps).
+    await sh('svc power stayon true; input keyevent KEYCODE_WAKEUP');
     await sh('am start -W -n com.android.settings/.Settings');
     if ((await waitFocus('home', 3 * 60_000)) === null) throw new Fail(`Settings not in front (${await focus()})`);
     await sleep(8000);
@@ -143,7 +156,7 @@ run(async () => {
     const r0 = Date.now();
     await sleep(10_000);
     results.guestPace = ((await uptime()) - g0) / ((Date.now() - r0) / 1000);
-    log(`the guest's clock runs at ${results.guestPace.toFixed(2)} x real time (uptime over 10 s)`);
+    log(`the guest's clock runs at ${results.guestPace.toFixed(2)} x real time (uptime over 10 s); ahead of the real clock by ${(await ahead())?.toFixed(0)} ms`);
 
     // The control: the same point, injected in the guest.
     for (let i = 0; i < 2; i++) {
@@ -176,6 +189,7 @@ run(async () => {
           await sh('uiautomator dump /data/local/tmp/taps-ui.xml >/dev/null 2>&1');
           await sleep(3000);
         }
+        const aheadMs = await ahead();
         const t = Date.now();
         await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
         await sleep(hold);
@@ -190,10 +204,10 @@ run(async () => {
         const up = q.filter((e) => e.action === 'UP').at(-1);
         const guestMs = down && up ? down.age - up.age : null;
         if (ms === null && (await focus()) === 'entry') outcome = 'late';
-        const tap = { hold, real, outcome, open_ms: ms, guest_down_up_ms: guestMs, down: down ?? null, up: up ?? null };
+        const tap = { hold, real, outcome, open_ms: ms, guest_down_up_ms: guestMs, ahead_ms: aheadMs, down: down ?? null, up: up ?? null };
         results.taps.push(tap);
         save();
-        log(`${hold} ms tap ${i + 1}/${N} (real ${real} ms): ${outcome}${ms === null ? '' : ` in ${ms} ms`}; the guest saw DOWN to UP in ${guestMs ?? '?'} ms` +
+        log(`${hold} ms tap ${i + 1}/${N} (real ${real} ms): ${outcome}${ms === null ? '' : ` in ${ms} ms`}; the guest saw DOWN to UP in ${guestMs ?? '?'} ms; clock ahead ${aheadMs?.toFixed(0)} ms before` +
           `${down ? ` at (${down.x}, ${down.y})` : ''}`);
         if (outcome !== 'opened') await shot(`missed-${hold}-${i + 1}`);
       }
