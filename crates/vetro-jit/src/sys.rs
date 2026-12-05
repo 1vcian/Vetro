@@ -2486,6 +2486,27 @@ mod tests {
     /// region is recorded for a key while it is in the front. Fails if a key
     /// pushed out of the front loses its count (tried), or if `record`
     /// forgets it.
+    /// The jump cache keeps three regions whose `pc`s fall in the same set
+    /// of the old 8192-entry cache (4 x 8192 bytes apart): with 32768
+    /// entries they are in different sets and none is evicted (ADR 0082:
+    /// 8.2 M evictions on the user path with 8192 entries, 4.5 M with
+    /// 32768). Red with `JC_ENTRIES` = 8192.
+    #[test]
+    fn the_jump_cache_keeps_pcs_the_small_cache_mixed() {
+        let mut c: Cache<()> = Cache::new(64, 16);
+        let mut mem = vec![0u8; 16 + area::SIZE as usize];
+        let pcs = [0x40_0000u64, 0x40_0000 + 4 * 8192, 0x40_0000 + 8 * 8192];
+        for (k, &pc) in pcs.iter().enumerate() {
+            c.install_jc(&mut mem, pc, 7, (k as u32 + 1) << 8 | 3);
+        }
+        for &pc in &pcs {
+            assert_eq!(c.probe_jc(&mem, pc, 7), Some(3), "pc {pc:#x} evicted");
+        }
+        assert_eq!(c.stats.jc_evicts, 0);
+        // Another context is a miss, not a hit.
+        assert_eq!(c.probe_jc(&mem, pcs[0], 8), None);
+    }
+
     #[test]
     fn the_cold_front_counts_like_the_map() {
         const THRESHOLD: u32 = 300;
