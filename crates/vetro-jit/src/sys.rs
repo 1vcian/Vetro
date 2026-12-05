@@ -166,6 +166,37 @@ impl PhysMemory for ColdBus<'_> {
     }
 }
 
+/// Instructions that neither access memory nor can take an exception when
+/// executed as plain steps (a conservative list: anything else is copied
+/// first so it can be undone, [`SysJit::cold_steps`]).
+fn no_memory(insn: &vetro_cpu::Insn) -> bool {
+    use vetro_cpu::Insn::*;
+    matches!(
+        insn,
+        AddSubImm { .. }
+            | LogicalImm { .. }
+            | MoveWide { .. }
+            | Adr { .. }
+            | Bitfield { .. }
+            | Extract { .. }
+            | LogicalReg { .. }
+            | AddSubReg { .. }
+            | AddSubExt { .. }
+            | AddSubCarry { .. }
+            | CondCmp { .. }
+            | CondSel { .. }
+            | Dp1 { .. }
+            | Dp2 { .. }
+            | Dp3 { .. }
+            | B { .. }
+            | BCond { .. }
+            | Cbz { .. }
+            | Tbz { .. }
+            | BranchReg { .. }
+            | Nop
+    )
+}
+
 /// How a cold excursion inside a run ended ([`SysJit::cold_steps`]).
 enum Cold {
     /// At a branch target (or the budget): back to the lookup.
@@ -1544,16 +1575,44 @@ impl<E: Engine> SysJit<E> {
             return Cold::End(Next::Cold);
         }
         let mut n = 0u64;
+        // The code page of the last fetch: (virtual page, TLB stamp, physical
+        // page), as `Machine::step_plain` keeps it (no fetch translation per
+        // step within a page).
+        let mut code: Option<(u64, u64, u64)> = None;
         while *done < budget {
             let old = cpu.pc;
             if self.stops.contains(&old) {
                 break;
             }
-            let saved = cpu.clone();
+            let pa = match code {
+                Some((vpage, stamp, ppage)) if vpage == old >> 12 && mmu.stamp(old) == stamp => {
+                    ppage | (old & 0xffc)
+                }
+                _ => {
+                    let mut bus = ColdBus { phys: &mut *phys, refused: false, code_written: false };
+                    let Some(pa) = cpu.plain_fetch_pa(&mut MmuBus::new(mmu, &mut bus)) else { break };
+                    code = Some((old >> 12, mmu.stamp(old), pa & !0xfff));
+                    pa
+                }
+            };
+            let mut w = [0u8; 4];
+            if !phys.ram_read(pa, &mut w) {
+                break;
+            }
+            let raw = u32::from_le_bytes(w);
+            // Only an instruction that can touch memory or fault can need
+            // undoing: the others run without a copy of the state.
+            let saved = (!no_memory(&vetro_cpu::decode(raw))).then(|| cpu.clone());
             let mut bus = ColdBus { phys: &mut *phys, refused: false, code_written: false };
-            let ev = cpu.step_plain(&mut MmuBus::new(mmu, &mut bus));
+            let ev = cpu.exec_plain(&mut MmuBus::new(mmu, &mut bus), raw);
             if ev != Some(vetro_cpu::SysEvent::Executed) || bus.refused {
-                *cpu = saved;
+                match saved {
+                    Some(c) => *cpu = c,
+                    // Not plain (nothing done), or an exception of an
+                    // instruction without memory: none can be taken by the
+                    // classes `no_memory` allows.
+                    None => debug_assert!(ev.is_none(), "{ev:?} from an instruction without memory"),
+                }
                 break;
             }
             *done += 1;
