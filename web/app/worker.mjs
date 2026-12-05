@@ -1175,7 +1175,7 @@ async function lazyPrebuilt(times, found) {
 /** The rest of a lazily restored phone, in the background; then kept as a whole in the cache. */
 function finishLazy() {
   const lp = lazyPhone;
-  lazyDone = lp.run().then(async () => {
+  lazyDone = lp.run({ failAfter: cfg.lazyBgFail ?? 0 }).then(async () => {
     setLazySource(null);
     if (!lp.abandoned) await lp.target.finish(lp.meta);
     status(`the phone has fully arrived (${(lp.stats.completeMs / 1000).toFixed(1)} s, ${lp.stats.waits} waits for ${(lp.stats.waitMs / 1000).toFixed(1)} s)`);

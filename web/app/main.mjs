@@ -1213,6 +1213,9 @@ async function start() {
     // them to the module (not the fetcher Worker); `?lazycheck=module`: the
     // module checks their SHA-256 (not the fetcher, with WebCrypto).
     lazyGiver: q.get('lazygive') !== 'main',
+    // Tests only: `?lazybgfail=N`, the background download fails once N
+    // pieces arrived (a save after a download that failed part-way).
+    lazyBgFail: Number(q.get('lazybgfail')) > 0 ? Number(q.get('lazybgfail')) : 0,
     lazyHostCheck: q.get('lazycheck') !== 'module',
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per

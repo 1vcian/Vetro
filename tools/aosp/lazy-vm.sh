@@ -99,7 +99,18 @@ correct)
     cat "$out/lazy-$pace.verdict"
     grep -q 'VERDICT .*: PASS' "$out/lazy-$pace.verdict" || fails=$((fails + 1))
   done
-  if [ "$fails" = 0 ]; then say "VERDICT correct: PASS"; exit 0; else say "VERDICT correct: FAIL ($fails of 2 paces)"; exit 1; fi
+  # A save after a background download that failed part-way (pace 1): the
+  # install's save must still leave a whole phone for the second visit.
+  prof=$VETRO_RUN_TMP/chrome-bgfail
+  VETRO_LAZY_FULL=1 VETRO_PROFILE=$prof VETRO_EXTRA="&cpus=4" tools/aosp/lazy-path.sh lazy-bgfail 0 "$IMG" "$out/lazy-bgfail" --minutes 7 > "$out/lazy-bgfail.first.log" 2>&1
+  say "run lazy first visit, download failed part-way, exit $?"
+  VETRO_LAZY_FULL=1 VETRO_PROFILE=$prof VETRO_VISIT=second VETRO_EXTRA="&cpus=4" tools/aosp/lazy-path.sh lazy 0 "$IMG" "$out/lazy-bgfail" --minutes 4 > "$out/lazy-bgfail.second.log" 2>&1
+  say "run lazy second visit after the failed download exit $?"
+  rm -rf "$prof"
+  node tools/aosp/lazy-verdict.mjs "$out/lazy-bgfail" --eager "$out/eager-1" --expect-failed > "$out/lazy-bgfail.verdict" 2>&1
+  cat "$out/lazy-bgfail.verdict"
+  grep -q 'VERDICT .*: PASS' "$out/lazy-bgfail.verdict" || fails=$((fails + 1))
+  if [ "$fails" = 0 ]; then say "VERDICT correct: PASS"; exit 0; else say "VERDICT correct: FAIL ($fails of 3 cases)"; exit 1; fi
   ;;
 network)
   name=$1

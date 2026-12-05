@@ -20,6 +20,9 @@ let ok = true;
 const opt = (n) => (process.argv.includes(n) ? process.argv[process.argv.indexOf(n) + 1] : null);
 const eagerDir = opt('--eager');
 const factor = Number(opt('--install-factor') ?? 0);
+// --expect-failed: the first visit's background download failed part-way
+// (`?lazybgfail=`): its lazy stats must say so.
+const expectFailed = process.argv.includes('--expect-failed');
 let eagerInstall = null;
 if (eagerDir) {
   try {
@@ -56,7 +59,9 @@ for (const visit of ['first', 'second']) {
   if (visit === 'first') {
     say(!!lazy, `first: lazily restored (${lazy ? `${lazy.faults} faults, ${lazy.pagesLeft} pages still absent at the end` : 'no lazy stats'})`);
     say((r.snapshots ?? []).length > 0, `first: phone saved in the browser (${JSON.stringify((r.snapshots ?? []).map((s) => s.why))})`);
-    for (const l of (r.statusLog ?? []).filter((x) => /snapshot|save|phone/i.test(x)).slice(-6)) console.log(`info first: page says: ${l.slice(0, 200)}`);
+    if (expectFailed) say(!!lazy?.failed, `first: the background download failed part-way (${lazy?.failed ?? 'no failure seen'})`);
+    // What the page said around the save (its kept status lines).
+    for (const l of (r.statusLog ?? []).filter((x) => /snapshot|save|phone|arriv|download/i.test(x)).slice(-12)) console.log(`info first: page says: ${l.slice(0, 200)}`);
     console.log(`info first: cores online ${JSON.stringify(r.coresOnline ?? null)}`);
   } else {
     say(!lazy, 'second: restored from the browser, not lazily');

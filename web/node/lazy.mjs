@@ -342,7 +342,10 @@ export class LazyPhone {
    * still missing; then every chunk checked against the info file. Resolves
    * when the target holds the whole, checked file.
    */
-  async run() {
+  async run({ failAfter = 0 } = {}) {
+    // `failAfter` (tests): the background download stops with an error once
+    // that many pieces arrived, as a connection lost for good would.
+    this.failAfter = failAfter;
     if (this.store) await this.#runFetcher();
     for (;;) {
       const next = this.m.lazyNext(256).filter((p) => !this.have.has(p.at, p.at + p.len));
@@ -456,6 +459,7 @@ export class LazyPhone {
       await new Promise((ok, ko) => {
         w.onmessage = ({ data: msg }) => {
           try {
+            if (this.failAfter && this.stats.background >= this.failAfter) throw new Error(`the background download stopped after ${this.stats.background} pieces (test)`);
             if (msg.type === 'arrived') {
               drain(msg.pieces, msg.how ?? null);
               if (msg.stats) Object.assign(this.stats, msg.stats);
