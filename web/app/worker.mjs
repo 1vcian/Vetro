@@ -122,9 +122,11 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
+import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_WATCH, rotationDex } from '../node/rotation-watch.mjs';
+import { parseRotationLine } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -218,6 +220,8 @@ let feeder = null;
 /** The JIT's host side (web/node/jit-engine.mjs): its compile times go into the stats. */
 let jitHost = null;
 let jitProfileOn = false;
+// ?kstats=1 (research): kernel and user counters in the stats.
+let kstatsOn = false;
 let cfg = null;
 let running = false;
 const inbox = [];
@@ -259,6 +263,12 @@ let bgSave = null;
 const jitHint = { seeded: null, from: null, saved: null };
 /** ADR 0074: the guest cores set online after adb connected ({ wanted, online, ms, afterStartMs }). */
 let coresOnline = null;
+/** ADR 0084: the clock, time zone and tuning shell after adb connects: when sent, wall ms, guest seconds per command. */
+let restoreShell = null;
+/** ADR 0084: the cores asked of vetro-files right after a restore (a promise of coresThroughFiles), or null. */
+let coresFiles = null;
+/** ADR 0084: the clock's shell waiting for the guest to catch up ({ send, deadline }), or null. */
+let deferredRest = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
 let prebuiltHint = null;
 /** Metadata of the last snapshot saved or restored in this session. */
@@ -679,6 +689,8 @@ function snapshotMeta(why) {
     // that served it (its prefetch list and JIT hint are there).
     if (phoneApps) meta.apps = phoneApps;
     if (prebuiltFrom) meta.from = prebuiltFrom;
+    // The display turned (ADR 0081): a restore shows it turned at once.
+    if (android.rotation) meta.rotation = android.rotation;
   }
   return meta;
 }
@@ -902,6 +914,8 @@ async function start(c) {
     post({ type: 'restored', steps: Number(m.steps), size: restored.size, times, savedAt: restored.meta.savedAt, console: tail, prebuilt: restored.prebuilt, app: restored.meta.app ?? null,
       apps: Array.isArray(restored.meta.apps) ? restored.meta.apps : null, front: restored.meta.front ?? null,
       progress: android?.progress.events ?? null, memory: m.memoryBytes }, [tail.buffer]);
+    // Saved with its display turned (ADR 0081): the page turns before the watcher runs.
+    if (android && restored.meta.rotation) post({ type: 'rotation', rotation: (android.rotation = restored.meta.rotation) });
   } else if (android) {
     if (prebuilt) status('the prebuilt snapshot could not be restored: cold boot');
     const [boot, vendorBoot, initBoot] = await androidImages(android);
@@ -918,6 +932,9 @@ async function start(c) {
   // ?jitprofile=1 and ?jitcount=1 name the regions and count their calls,
   // chains and exits (ADR 0041, 0049); only ?jitprofile=1 counts the classes.
   if (c.jit) m.setJit(c.jitThreshold ?? JIT_THRESHOLD, c.jitBatch ?? JIT_BATCH, { profile: !!c.jitProfile, names: !!(c.jitProfile || c.jitCount) });
+  // ?kstats=1 (research): kernel and user counters from here on.
+  kstatsOn = !!c.kstats;
+  if (kstatsOn) m.kstatsEnable();
   // ADR 0063: the region starts that were hot when the snapshot was saved
   // are compiled the first time they are entered.
   if (c.jit && c.jitHot && restored && store) {
@@ -938,6 +955,20 @@ async function start(c) {
   if (c.net) startGateway(c);
   await resumeCores();
   if (c.files) openFiles();
+  // ADR 0084: the guest cores online right after the restore through the
+  // file manager's daemon (already running in the restored guest), not adb;
+  // adb does it if the daemon cannot (an older image).
+  coresFiles = null;
+  if (restored && android && c.hotplug && files && c.coresFirst !== false && c.coresVia !== 'adb') {
+    const t = performance.now();
+    coresFiles = coresThroughFiles({ files, wanted: c.onlineCores ?? 1 }).then((r) => {
+      if (r.via === 'files') {
+        coresOnline = { wanted: c.onlineCores ?? 1, online: r.online, ms: r.ms, afterStartMs: Math.round(performance.now() - startT0), via: 'files' };
+        showCores(c.cpus ?? 1, !!m?.parallel);
+      } else status(`cores through adb (vetro-files: ${r.why})`);
+      return { ...r, sentAfterStartMs: Math.round(t - startT0) };
+    });
+  }
   try {
     recording = new Recording(m, c.opfs ? await SnapshotStore.opfs('vetro-recordings') : SnapshotStore.memory());
     const info = await recording.restore();
@@ -1003,9 +1034,12 @@ async function forgetRetiredImages() {
  */
 async function startPrefetch(layout) {
   const key = phoneKey;
-  if (!prefetchDue(await store?.loadNoPrefetch(key).catch(() => null))) return;
+  // ?prefetchlist=URL (a measurement knob, ADR 0084): this list instead of
+  // the published one, even where the info file says there is none.
+  const given = cfg.android?.prefetchList ?? null;
+  if (!given && !prefetchDue(await store?.loadNoPrefetch(key).catch(() => null))) return;
   const base = prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl;
-  const url = prebuiltBlocksUrl(base, snapKey);
+  const url = given ?? prebuiltBlocksUrl(base, snapKey);
   try {
     // Not awaited by the start; still bounded, like every small file.
     const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {
@@ -1074,6 +1108,10 @@ async function prepareAndroid(c, sources) {
     adbRetryNs: 0n,
     ops: [],
     busy: false,
+    // ADR 0081 (`rotate`): the display's rotation and the guest's watcher.
+    rotation: 0,
+    rotationWatch: null,
+    rotationRetryNs: 0n,
   };
 }
 
@@ -1296,6 +1334,29 @@ function androidTick() {
     post({ type: 'adb-status', state: 'connecting' });
     adb.connect().then(async (banner) => {
       t.connect = Math.round(performance.now() - t0);
+      // ADR 0084: first, alone, as many guest cores online as this page runs
+      // in parallel (the others parked, ADR 0074): for any phone of the
+      // 4-core machine, whatever its saved state. Until it ends the restored
+      // phone has one core, and everything else (the setup check, the clock,
+      // the visitor's first action) waits behind it there.
+      // `?coresfirst=0` (a measurement knob): the order before ADR 0084, the
+      // cores at the start of the clock's shell after the setup check.
+      const coresCmd = cfg.hotplug ? coresOnlineCommand(cfg.onlineCores ?? 1) : null;
+      const { cores } = afterRestoreShells({ cores: cfg.coresFirst === false ? null : coresCmd });
+      // ADR 0084: done by vetro-files already (or it is still trying: adb
+      // waits for its answer, at most CORES_FILES_WAIT_MS).
+      const viaFiles = coresFiles ? await coresFiles : null;
+      if (cores && viaFiles?.via !== 'files') {
+        await step('cores', async () => {
+          const tc = performance.now();
+          // A failure leaves the cores as they were; adb goes on.
+          const r = await adb.shell(cores).catch(() => null);
+          const online = /online=(\S*)/.exec(r?.stdout ?? '')?.[1];
+          if (online === undefined) return;
+          coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tc), afterStartMs: Math.round(performance.now() - startT0), via: 'adb' };
+          showCores(cfg.cpus ?? 1, !!m?.parallel);
+        });
+      }
       // The setup below is idempotent and stays in the guest: in /data, and
       // the screen on. A restored machine had it done already (40-60 s of
       // guest work after a restore, measured): a property in the guest's RAM,
@@ -1318,19 +1379,29 @@ function androidTick() {
       // and expiring server sessions must instead use the visitor's time,
       // and the status bar the visitor's time zone (its name only, from
       // Intl; docs/user/privacy.md). In the same shell, the guest tuning
-      // once (ADR 0070), and first (ADR 0074) as many guest cores online as
-      // this page runs in parallel, the others parked: for any phone of the
-      // 4-core machine, whatever its saved state. Nothing waits for any of
-      // them (adb is ready meanwhile).
-      const zone = timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
-      const cores = cfg.hotplug ? coresOnlineCommand(cfg.onlineCores ?? 1) : null;
-      const tc = performance.now();
-      adb.shell([cores, clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join('; ')).then((r) => {
-        const online = /online=(\S*)/.exec(r.stdout ?? '')?.[1];
-        if (!cores || online === undefined) return;
-        coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tc), afterStartMs: Math.round(performance.now() - startT0) };
-        showCores(cfg.cpus ?? 1, !!m?.parallel);
-      }).catch(() => {});
+      // once (ADR 0070). Nothing waits for it (adb is ready meanwhile); the
+      // guest seconds each command took are in the stats (`restoreShell`).
+      const zone = cfg.restoreClock === false ? null : timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const { rest } = afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() });
+      const late = cfg.coresFirst === false && coresCmd ? coresCmd : null;
+      const sendRest = () => {
+        const tr = performance.now();
+        restoreShell = { sentMs: Math.round(tr - startT0), ms: null, guestS: null };
+        adb.shell([late, rest].filter(Boolean).join('; ')).then((r) => {
+          restoreShell = { ...restoreShell, ms: Math.round(performance.now() - tr), guestS: restoreMarks(r.stdout) };
+          const online = late ? /online=(\S*)/.exec(r.stdout ?? '')?.[1] : undefined;
+          if (online === undefined) return;
+          coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tr), afterStartMs: Math.round(performance.now() - startT0) };
+          showCores(cfg.cpus ?? 1, !!m?.parallel);
+        }).catch(() => {});
+      };
+      // `?clockwhen=idle` (ADR 0084, measured, not the default): the clock
+      // and time zone once the restored guest has caught up with the real
+      // clock, at most CLOCK_DEFER_MS after the restore, at once with a
+      // network path (clockDue); the status bar shows the saved phone's time
+      // until then. By default at once, as before.
+      if (rest && !late && cfg.clockWhen === 'idle') deferredRest = { send: sendRest, deadline: loopStartedAt + CLOCK_DEFER_MS };
+      else if (rest || late) sendRest();
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;
@@ -1345,10 +1416,12 @@ function androidTick() {
     });
   }
   a.adb?.pump();
+  if (cfg.rotate && a.adbReady && !a.rotationWatch && m.guestNs >= a.rotationRetryNs) a.rotationWatch = watchRotation(a);
   if (a.adb?.lost && a.adbReady) {
     const why = a.adb.lost;
     a.adbReady = false;
     a.adb = null;
+    a.rotationWatch = null;
     a.adbRetryNs = m.guestNs + ADB_RETRY_NS;
     post({ type: 'adb-status', state: 'waiting', error: `connection closed (${why})` });
   }
@@ -1392,6 +1465,37 @@ function androidTick() {
       saveWhy = homeReady ? 'home screen' : 'boot finished (home screen not seen)';
     }
   }
+}
+
+/**
+ * The guest display's rotation as it changes (ADR 0081, `?rotate=1`): the
+ * watcher's dex pushed, then run on its own adb stream for as long as the
+ * connection lasts (web/node/rotation-watch.mjs). Each change is posted to
+ * the page (`rotation`) and kept for the snapshot's metadata. If the
+ * watcher ends (it should not), it starts again after ADB_RETRY_NS.
+ */
+function watchRotation(a) {
+  const adb = a.adb;
+  const w = { adb };
+  const log = cfg.rotate === 'log';
+  (log ? Promise.resolve() : adb.push(ROTATION_DEX_PATH, rotationDex()))
+    .then(() => adb.lines(log ? ROTATION_LOG : ROTATION_WATCH, (line) => {
+      const r = parseRotationLine(line);
+      if (r === null || a.adb !== adb) return;
+      // The first line always goes to the page (the watcher runs); then changes.
+      if (w.seen && r === a.rotation) return;
+      w.seen = true;
+      a.rotation = r;
+      post({ type: 'rotation', rotation: r, watching: true });
+    }))
+    .then((s) => s.done)
+    .catch(() => {})
+    .finally(() => {
+      if (a.rotationWatch !== w) return;
+      a.rotationWatch = null;
+      a.rotationRetryNs = m.guestNs + ADB_RETRY_NS;
+    });
+  return w;
 }
 
 /** An ADB request from the page (one at a time). */
@@ -1813,8 +1917,27 @@ async function rr(cmd) {
   if (mode === 'live' && m.rrStatus().state !== 'Recording') await resumeCores();
 }
 
+/** ?holdinput=S: the end of the hold (performance.now()), or null. */
+let holdInput = null;
+/** ADR 0084: how long the first held input waited (ms), and why it went. */
+const inputHold = { ms: null, until: null };
+let heldSince = null;
+function heldInput(now) {
+  if (heldSince === null) heldSince = now;
+  if (coresOnline === null && now < holdInput) return true;
+  inputHold.ms = Math.round(now - heldSince);
+  inputHold.until = coresOnline === null ? 'cap' : 'cores';
+  holdInput = null;
+  return false;
+}
+
+/** When the machine loop started (performance.now()): the restore's end. */
+let loopStartedAt = 0;
+
 async function loop() {
   resetClock();
+  loopStartedAt = performance.now();
+  if (cfg.holdInput > 0 && cfg.hotplug && android) holdInput = performance.now() + cfg.holdInput * 1000;
   const guestMs = () => Number(m.guestNs - clock.g0) / 1e6;
   // The guest CPU speed (ADR 0051): the machine's (a snapshot keeps it), a
   // fixed one if asked for, and the window of its automatic adjustment.
@@ -1880,9 +2003,13 @@ async function loop() {
       wake = null;
       continue;
     }
-    const input = inbox.length > 0;
+    // ?holdinput=S (ADR 0084, a measurement option): the visitor's inputs
+    // wait, at most S s from the start of the loop, until the guest cores
+    // are online, so a first action does not run on one core.
+    const held = holdInput !== null && inbox.length > 0 && heldInput(performance.now());
+    const input = inbox.length > 0 && !held;
     if (input) activity();
-    while (inbox.length) apply(inbox.shift());
+    if (!held) while (inbox.length) apply(inbox.shift());
     pumpFiles();
     const relayed = pumpRelay();
     if (relayed) activity();
@@ -1947,6 +2074,11 @@ async function loop() {
     if (pumpRelay()) activity();
     pumpFiles();
     if (android) androidTick();
+    if (deferredRest && clockDue({ online: !!gateway, aheadMs: aheadMs(), now: performance.now(), deadline: deferredRest.deadline })) {
+      const { send } = deferredRest;
+      deferredRest = null;
+      send();
+    }
     const now = performance.now();
     // With Android there is no separate overlay (see the top of the file).
     if (!android && (stop !== 'Budget' || now - lastPersist > PERSIST_MS)) {
@@ -1996,6 +2128,10 @@ async function loop() {
         // With `?lazybg=0` (measurements) also the pieces in the order of first use.
         lazy: lazyPhone ? { ...lazyPhone.stats, done: lazyPhone.done, resumed: lazyPhone.resumed ?? 0, ...m.lazyStats(), ...(cfg.lazyBackground === false ? { trace: m.lazyTrace() } : {}) } : null,
         jit: m.jitStats(),
+        // ?kstats=1 (research): kernel and user counters (Machine::kstats_flat) and
+        // the machine's step counters.
+        kstats: kstatsOn ? Array.from(m.kstatsRaw() ?? [], Number) : undefined,
+        perf: kstatsOn ? m.perf() : undefined,
         jitHost: jitHost?.stats ?? null,
         jitHint,
         // The network gateway (ADR 0048): state, lanes, connections, counters.
@@ -2013,6 +2149,8 @@ async function loop() {
         timeCores: m.timeCores,
         // ADR 0074: the cores brought online (or parked) after adb connected.
         coresOnline,
+        restoreShell,
+        inputHold,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

@@ -62,6 +62,9 @@ pub struct Mmu {
     /// Hits of the recent cache (tests only).
     #[cfg(test)]
     pub(crate) recent_hits: u64,
+    /// Table walks after a TLB miss, by the access's privilege (EL0, EL1).
+    /// A counter for measurements: not state, no effect on translation.
+    pub walks: [u64; 2],
 }
 
 impl Mmu {
@@ -82,6 +85,7 @@ impl Mmu {
             recent_epoch: 1,
             #[cfg(test)]
             recent_hits: 0,
+            walks: [0; 2],
         }
     }
 
@@ -126,6 +130,7 @@ impl Mmu {
         let t = match self.tlb.lookup(key, regs.asid()) {
             Some(e) => e.translation(key, &regs),
             None => {
+                self.walks[(el != 0) as usize] += 1;
                 let t =
                     walk_tables(&regs, self.pa_bits, phys, va, hi).map_err(|k| fault(k, va, access, el))?;
                 self.tlb.insert(key, TlbEntry::new(key, &t));

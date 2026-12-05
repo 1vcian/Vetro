@@ -156,7 +156,25 @@ pub mod area {
     /// Jump cache: 16-byte entries `{pc: u64, ctx: u32, w: u32}` with
     /// `w = slot << 8 | maximum steps of the block`, index `(pc >> 2) & (JC_ENTRIES - 1)`.
     pub const JC: u32 = 1024;
-    pub const JC_ENTRIES: u32 = 8192;
+    /// Entries of the jump cache (a power of two): 32768, 512 KiB a core
+    /// (ADR 0082: on the user path 8192 entries had 8.2 M evictions and
+    /// 12.9 M host lookups, 32768 4.5 M and 9.8 M, 65536 3.8 M and 9.8 M).
+    /// Measurement builds may set it with `VETRO_JC_ENTRIES` at compile time.
+    pub const JC_ENTRIES: u32 = jc_entries();
+
+    const fn jc_entries() -> u32 {
+        let Some(s) = option_env!("VETRO_JC_ENTRIES") else { return 32768 };
+        let b = s.as_bytes();
+        let mut n = 0u32;
+        let mut i = 0;
+        while i < b.len() {
+            assert!(b[i].is_ascii_digit(), "VETRO_JC_ENTRIES: not a number");
+            n = n * 10 + (b[i] - b'0') as u32;
+            i += 1;
+        }
+        assert!(n.is_power_of_two() && n >= 1024, "VETRO_JC_ENTRIES: a power of two from 1024");
+        n
+    }
     /// Software TLB: 4 tables (EL0 read, EL0 write, EL1 read,
     /// EL1 write) of `TLB_ENTRIES` 16-byte entries `{tag: u64, addend:
     /// u64}`, index [`tlb_slot`]. `tag` is the virtual

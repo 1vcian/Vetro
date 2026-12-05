@@ -65,11 +65,12 @@
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
+import { normRotation, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -89,6 +90,25 @@ let renderer = null;
 let fb = { width: 0, height: 0 };
 let cursor = null;
 let pointerKind = 'tablet';
+/**
+ * The page follows the guest display's rotation (`?rotate=1`, ADR 0081):
+ * `rotation` is the display's Surface.ROTATION_* as the guest reports it
+ * (worker.mjs, `rotation` messages); the frame stays physical, the canvas
+ * is turned (web/app/rotation.mjs). Off: always 0, the page as before.
+ */
+const ROTATE_SOURCE = { 1: 'log', log: 'log', watch: 'watch' }[new URLSearchParams(location.search).get('rotate')] ?? null;
+const ROTATE = !!ROTATE_SOURCE;
+let rotation = 0;
+/** The dpi the system uses (the profile's), for systemNavBar; null: not Android. */
+let screenDensity = null;
+/**
+ * The image draws its own navigation keys on a landscape phone screen too
+ * (ADR 0081: Launcher3 patched; `landscapeNavKeys` of the image in
+ * ANDROID_VERSIONS). Images so far do not: the page keeps its keys there.
+ */
+let imageNavKeys = false;
+/** The shown size last posted to an embedding page (`vetro:screen`). */
+let shownSaid = '';
 /** State visible to tests: how the machine started, saved snapshots, disks. */
 const vetroState = (window.vetroState = { boot: null, snapshots: [], disks: [], stopped: null });
 let startedAt = 0;
@@ -266,8 +286,25 @@ function uncover() {
  */
 function screenDrawn(width, height) {
   const root = document.documentElement;
-  root.style.setProperty('--screen-ratio', String(width / height));
-  root.dataset.screen = width > height ? 'landscape' : 'portrait';
+  // ADR 0081: with rotation, or an image that draws its keys in landscape
+  // too, the page shows its keys exactly when the system shows none
+  // (systemNavBar, the same rule for every profile and rotation); otherwise
+  // the rule of ADR 0052 (the shown screen landscape).
+  const rule = (ROTATE || imageNavKeys) && !!screenDensity;
+  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys }) : null });
+  root.classList.toggle('keys-rule', rule);
+  root.dataset.keys = shown.pageKeys ? 'page' : 'system';
+  root.style.setProperty('--screen-ratio', String(shown.ratio));
+  root.dataset.screen = shown.orientation;
+  if (shown.turn) root.dataset.turn = shown.turn;
+  else delete root.dataset.turn;
+  // ADR 0081: the page around an embedded phone is told the shown size, so
+  // it can give the frame the turned proportions (docs/user/embedding.md).
+  const said = `${shown.width}x${shown.height}`;
+  if (ROTATE && embedded() && parent !== window && said !== shownSaid) {
+    shownSaid = said;
+    parent.postMessage({ type: 'vetro:screen', width: shown.width, height: shown.height, rotation }, '*');
+  }
   if (cover) drawnWhileCovered = [width, height];
   else root.classList.add('embed-ready');
 }
@@ -304,8 +341,32 @@ consoleEl.addEventListener('paste', (e) => {
 
 // ---- Screen ----------------------------------------------------------------
 
+/** A portrait screen as shown (device profiles, ADR 0035; a turned display, ADR 0081) fits the window's height. */
+function fitScreen() {
+  const shown = screenLayout(fb.width, fb.height, rotation);
+  $('screen-wrap').style.maxWidth = fb.width && shown.orientation === 'portrait' ? `calc(85vh * ${shown.ratio})` : '';
+}
+
+/**
+ * The guest display turned (ADR 0081): the canvas turns with it, at once
+ * (the frame already drawn is the turned one, or will be shortly). A wheel
+ * drag in progress was in the old frame: it ends.
+ */
+function setRotation(r, watching = false) {
+  r = normRotation(r);
+  vetroState.rotation = r;
+  if (watching) vetroState.rotationWatch = true;
+  if (!ROTATE || r === rotation) return;
+  rotation = r;
+  wheelTouch.end();
+  fitScreen();
+  if (fb.width) screenDrawn(fb.width, fb.height);
+  placeCursor();
+}
+
 function placeCursor() {
-  if (!cursor || !cursor.resource || !fb.width) {
+  // A touchscreen guest draws no cursor; a turned canvas has none either.
+  if (!cursor || !cursor.resource || !fb.width || rotation) {
     cursorCanvas.hidden = true;
     screen.classList.remove('guest-cursor');
     return;
@@ -327,7 +388,7 @@ function onFrame3d(msg) {
   if (msg.width !== fb.width || msg.height !== fb.height) {
     fb = { width: msg.width, height: msg.height };
     renderer.resize(fb.width, fb.height);
-    $('screen-wrap').style.maxWidth = fb.height > fb.width ? `calc(85vh * ${fb.width / fb.height})` : '';
+    fitScreen();
     placeCursor();
   }
   const t = performance.now();
@@ -358,8 +419,7 @@ function onFrame(msg) {
   if (msg.width !== fb.width || msg.height !== fb.height) {
     fb = { width: msg.width, height: msg.height };
     renderer.resize(fb.width, fb.height);
-    // A portrait screen (device profiles, ADR 0035) fits the window's height.
-    $('screen-wrap').style.maxWidth = fb.height > fb.width ? `calc(85vh * ${fb.width / fb.height})` : '';
+    fitScreen();
     placeCursor();
   }
   const t = performance.now();
@@ -425,9 +485,15 @@ screen.addEventListener('blur', () => {
   held.clear();
 });
 
+/**
+ * The pointer on the touchscreen's axes. The box of a turned canvas
+ * (getBoundingClientRect) is the screen as shown: the position in it goes
+ * back to the physical screen (ADR 0081).
+ */
 function abs(e) {
   const r = screen.getBoundingClientRect();
-  return [absAxis((e.clientX - r.left) / r.width), absAxis((e.clientY - r.top) / r.height)];
+  const [x, y] = toPhysical((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height, rotation);
+  return [absAxis(x), absAxis(y)];
 }
 
 /**
@@ -504,14 +570,20 @@ screen.addEventListener('contextmenu', (e) => e.preventDefault());
 // trackpad motion into a short contact on that same device, so Android scrolls
 // the view under the pointer without adding a mouse or changing guest drivers.
 // The contact goes down only once the motion is a drag (wheel.mjs): small
-// trackpad motion is added up first, so it never becomes a tap.
+// trackpad motion is added up first, so it never becomes a tap. Its
+// positions are on the screen as shown, turned back here (ADR 0081).
+const wheelAt = (x, y) => toPhysical(x, y, rotation).map(absAxis);
 const wheelTouch = wheelDrag({
   down(x, y) {
     const slot = slotFor('wheel');
     if (slot === null) return false;
-    send({ type: 'touch', slot, x: absAxis(x), y: absAxis(y), down: true });
+    const [ax, ay] = wheelAt(x, y);
+    send({ type: 'touch', slot, x: ax, y: ay, down: true });
   },
-  move: (x, y) => send({ type: 'touch', slot: slots.get('wheel'), x: absAxis(x), y: absAxis(y), down: true }),
+  move(x, y) {
+    const [ax, ay] = wheelAt(x, y);
+    send({ type: 'touch', slot: slots.get('wheel'), x: ax, y: ay, down: true });
+  },
   up() {
     send({ type: 'touch', slot: slots.get('wheel'), x: 0, y: 0, down: false });
     slots.delete('wheel');
@@ -1220,6 +1292,10 @@ async function start() {
     // pieces arrived (a save after a download that failed part-way).
     lazyBgFail: Number(q.get('lazybgfail')) > 0 ? Number(q.get('lazybgfail')) : 0,
     lazyHostCheck: q.get('lazycheck') !== 'module',
+    // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
+    // `log` (rotate=1): WindowManager's own text log; `watch` (rotate=watch):
+    // the app_process watcher (ADR 0081, "Candidates").
+    rotate: ROTATE_SOURCE,
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file
@@ -1232,6 +1308,9 @@ async function start() {
     // counters of region calls, chains and exits, without the per-step class
     // profile (ADR 0049: that one costs ~15% of the Worker).
     jitCount: q.get('jitcount') === '1',
+    // Research (docs/research/no-emulated-kernel.md, live-path.mjs): kernel
+    // and user instruction counters in the stats (`stats.kstats`).
+    kstats: q.get('kstats') === '1',
     // Graphics diagnostics (ADR 0071): GL error checks, the ring of recent
     // batches and the capture after the first error; ?gldiag=0 turns them
     // off, ?gldiag=ops checks after every op (slow: for developers).
@@ -1252,12 +1331,32 @@ async function start() {
     // ART's dexopt filter for adb installs (ADR 0067): `skip` by default;
     // ?installdexopt=guest keeps the guest's own, another value sets it.
     installDexopt: q.get('installdexopt') === 'guest' ? null : (q.get('installdexopt') || undefined),
+    // ?restoreclock=0 (a measurement knob, ADR 0084): after a restore the
+    // guest's clock and time zone are left as the snapshot had them.
+    restoreClock: q.get('restoreclock') !== '0',
+    // ?coresfirst=0 (a measurement knob, ADR 0084): the guest cores online
+    // after the setup check, in the clock's shell, as before.
+    coresFirst: q.get('coresfirst') !== '0',
+    // ?coresvia=adb (a measurement knob, ADR 0084): the guest cores online
+    // through adb only, not vetro-files.
+    coresVia: q.get('coresvia') === 'adb' ? 'adb' : 'files',
+    // ?clockwhen=idle (a measurement knob, ADR 0084): the guest clock and
+    // time zone set once the restored guest has caught up with the real
+    // clock (45 s at most) instead of as soon as adb connects. Measured: the
+    // first action 2.5 s faster, the phone busy 17 s longer; not the default.
+    clockWhen: q.get('clockwhen') === 'idle' ? 'idle' : 'adb',
+    // ?holdinput=S (a measurement option, ADR 0084): after a restore the
+    // visitor's inputs wait up to S s for the guest cores to come online.
+    holdInput: Number(q.get('holdinput')) > 0 ? Math.min(30, Number(q.get('holdinput'))) : null,
     realtime: el.realtime.checked,
     opfs: el.opfs.checked,
     snapshot: el.snapshot.checked,
     persist: el.persist.checked,
     android: android ? { manifest: new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, prebuilt: !el.coldBoot.checked,
       graphics: el.fullGraphics.checked ? 'full' : 'light',
+      // ?prefetchlist=URL (a measurement knob, ADR 0084): a disk prefetch list
+      // to use instead of the one published next to the ready-made phone.
+      prefetchList: q.get('prefetchlist') ? new URL(q.get('prefetchlist'), location.href).href : null,
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
       // with snapshots/<key>.json): next to the image by default; the URL's
       // app (ADR 0052) or `demo=1` has its own folder (prebuiltRequest).
@@ -1281,7 +1380,9 @@ async function start() {
       config.android.params = profileBootParams(p);
       config.android.setup = profileAdbCommands(p);
       androidState.profile = { id: p.id, params: config.android.params, setup: config.android.setup, width: config.width, height: config.height, ramMiB: config.ramMiB };
+      screenDensity = p.screen.density;
     }
+    imageNavKeys = landscapeNavKeys(config.android.manifest);
   }
   pointerKind = config.pointer;
   renderer = (el.webgpu.checked && (await WebGpuRenderer.create(screen).catch(() => null))) || new Canvas2DRenderer(screen);
@@ -1381,6 +1482,9 @@ async function start() {
         break;
       case 'cursor':
         onCursor(msg);
+        break;
+      case 'rotation':
+        setRotation(msg.rotation, msg.watching);
         break;
       case 'stats':
         $('stats').textContent = fmtStats(msg);

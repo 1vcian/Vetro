@@ -21,6 +21,13 @@
 // on the home screen every 30 s. Screenshots (canvas PNG) and
 // measurements.json go to --out.
 //
+// --embed: the app as an embedded phone (ADR 0052, 0076): --url (on another
+// site than 127.0.0.1, e.g. http://localhost:PORT/app/?embed=1&...) in an
+// iframe filling a host page on 127.0.0.1 that sends no isolation headers.
+// The page's state is read in the frame; the mouse goes through the top page.
+// The result also says whether the frame was cross-origin isolated, its cores
+// in parallel and the `vetro:ready` messages the host page got.
+//
 // --webgl: Chrome with WebGL2 (its own SwiftShader on a host without a GPU,
 // like the build VM) instead of the GPU turned off: for the accelerated
 // graphics path (`&gpu=webgl` in --url, ADR 0037); use it for both paths when
@@ -29,10 +36,28 @@
 // --trace FILE: writes the disk blocks the session fetched from the network,
 // in order (`stats.diskTrace`, a worker that records it), as a prefetch list
 // (docs/specs/guest-image.md, "Prefetch list").
+//
+// --first-action drawer|settings|app [--first-at S] [--first-profile S]:
+// instead of the path, ONE action S seconds (default 0) after the phone first
+// shows on the screen, with no tap before it: the app drawer; Settings (the
+// drawer, then Settings' icon in it); or the catalog app (--app) installed
+// from the Apps panel and opened. Besides the action's own measurements it
+// records `first`: when adb became ready and the guest cores came online
+// (seconds from the phone showing and from the tap), the page's status
+// lines, a 1 s timeline of guest time ahead of the real clock, MIPS, the
+// disk wait and bytes fetched and the JIT's compile time; at the tap: cores
+// online, guest ahead of the clock, the host's load. --first-profile S: a CPU
+// profile of every Worker of the page (the machine's and each core's) for
+// the S seconds from the tap, as categories (translated code, interpreter,
+// compilation, idle). Then the guest's log (process starts) and its load.
+// The same action at --first-at 60 is the warm comparison
+// (tools/aosp/first-action.sh runs both in one job,
+// tools/aosp/first-action-summary.mjs compares them).
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
-import { findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
+import { findChrome, launch, openFramed, openPage, serveHost } from '../../tests/web/chrome.mjs';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -57,12 +82,21 @@ const MINUTES = Number(arg('minutes', 8));
 const TRACE = arg('trace', null);
 const CATALOG_APP = arg('app', 'minesweeper');
 const WEBGL = process.argv.includes('--webgl');
+const EMBED = process.argv.includes('--embed');
 // --guest-phases: the guest's CPU time per process before and after the
 // install and the opening, and the guest's log of both (guestCpu, guestLog).
 const GUEST_PHASES = process.argv.includes('--guest-phases');
 // --short: the path up to the first Home (three taps, the app drawer,
 // Settings, Home), then the end: no catalog app, no idle minutes.
 const SHORT = process.argv.includes('--short');
+// --first-action: one action right after the phone shows (see the top).
+const FIRST = arg('first-action', null);
+if (FIRST && !['drawer', 'settings', 'app', 'none'].includes(FIRST)) throw new Error(`--first-action ${FIRST}: drawer, settings, app or none`);
+// A number of seconds, or `cores`: one second after the page reports the
+// guest's cores online (`stats.coresOnline`).
+const FIRST_AT_ARG = arg('first-at', '0');
+const FIRST_AT = FIRST_AT_ARG === 'cores' ? 'cores' : Number(FIRST_AT_ARG);
+const FIRST_PROFILE = Number(arg('first-profile', 0));
 mkdirSync(OUT, { recursive: true });
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -74,8 +108,14 @@ const save = () => writeFileSync(join(OUT, `measurements-${VISIT}.json`), JSON.s
 
 const chrome = findChrome();
 if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
+// --host-port N: the host page's port (a vm-run.sh job's own ports); taken
+// before Chrome starts, so that a port in use fails with no Chrome left behind.
+const embedHost = EMBED ? await serveHost({ port: Number(arg('host-port', 0)) }) : null;
 const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
-const { page } = await openPage(cdp, URL_);
+// `page`: where the app runs (eval); `input`: where mouse events go.
+const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
+const page = opened.frame ?? opened.page;
+const input = opened.host ?? page;
 const ev = (e) => page.eval(e);
 
 async function shot(name) {
@@ -96,7 +136,10 @@ async function stats() {
     // A deferred snapshot save in progress (ADR 0046).
     save: s.save ?? null,
     // A lazy restore (ADR 0078): waits, pages and pieces still missing.
-    lazy: s.lazy ? (({ trace, ...l }) => l)(s.lazy) : null };
+    lazy: s.lazy ? (({ trace, ...l }) => l)(s.lazy) : null,
+    // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
+    // and user counters and the machine's step counters (cumulative).
+    kstats: s.kstats ?? null, perf: s.perf ?? null };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
@@ -111,6 +154,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   diskWaitS: s1.waitS - s0.waitS, httpReads: s1.requests - s0.requests, httpMiB: s1.mib - s0.mib, guestS: s1.guest - s0.guest,
   mips: (s1.steps - s0.steps) / 1e6 / ((s1.wall - s0.wall) || 1), steps: s1.steps - s0.steps, jit: jitDelta(s0, s1),
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
+  kstats: s0.kstats && s1.kstats ? s1.kstats.map((v, i) => v - (s0.kstats[i] ?? 0)) : null,
+  perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -144,6 +189,11 @@ async function jitProf() {
   let sec = 'interp';
   for (const line of p.text.split('\n')) {
     if (line.startsWith('env.simd:')) sec = 'simd';
+    // The regions' instructions by path and class (vetro_jit::counts).
+    const j = line.match(/^(path|class)\s+(\d+)\s+[\d.]+%\s+(.*)$/);
+    if (j) out[`jit-${j[1]} | ${j[3]}`] = Number(j[2]);
+    const jt = line.match(/^translated by path: (\d+) instructions counted/);
+    if (jt) out['jit-path | total'] = Number(jt[1]);
     else if (line.startsWith('FP by state')) sec = sec.startsWith('simd') ? 'simd-fp' : 'interp-fp';
     const m = line.match(/^\s*(\d+)\s+[\d.]+%\s+(.*)$/);
     if (m) out[`${sec} | ${m[2]}`] = Number(m[1]);
@@ -172,7 +222,7 @@ async function at(gx, gy) {
   return ev(`(() => { const c = document.getElementById('screen'); c.scrollIntoView({ block: 'center' }); const b = c.getBoundingClientRect();
     return { x: b.left + ${gx} * b.width / c.width, y: b.top + ${gy} * b.height / c.height }; })()`);
 }
-const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons, clickCount: 1 }, page.s);
+const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons, clickCount: 1 }, input.s);
 
 /**
  * One timed action: `act()` presses; then the canvas is sampled every 100 ms
@@ -212,7 +262,7 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
   if (cpu) await cpu;
   const frame = await ev(`window.vetroState.perf.taps[${n0}]?.frameMs ?? null`);
   const s1 = await stats();
-  const a = { name, frameMs: frame, changedMs: changed, doneMs: done, settledMs: settled, ...costs(s0, s1), wallS: (Date.now() - ts) / 1000,
+  const a = { name, frameMs: frame, changedMs: changed, doneMs: done, settledMs: settled, ...costs(s0, s1), wallS: (Date.now() - ts) / 1000, startedAt: ts,
     // Seconds since the page was opened, at the press and at the outcome
     // (done, else settled).
     startS: (ts - t0) / 1000, endS: (ts - t0 + (done ?? settled ?? changed ?? 0)) / 1000,
@@ -335,12 +385,100 @@ async function profileWorker(label, secs) {
     // Self time by kind of code: the regions are thousands of small functions
     // and never show in a list of the top functions.
     const categories = [...cats.entries()].sort((a, b) => b[1] - a[1]).map(pct).map(({ fn, ...r }) => ({ category: fn, ...r }));
-    result[`profile_${label}`] = { secs, totalMs: Math.round(total), guestS: s1.guest - s0.guest, categories, top };
-    log(`Worker profile (${label}, ${secs} s, guest ${(s1.guest - s0.guest).toFixed(1)} s):\n${top.map((t) => `  ${t.pct}% ${t.fn}`).join('\n')}`);
+    const guestS = s0 && s1 ? s1.guest - s0.guest : null;
+    result[`profile_${label}`] = { secs, totalMs: Math.round(total), guestS, categories, top };
+    log(`Worker profile (${label}, ${secs} s, guest ${guestS?.toFixed(1)} s):\n${top.map((t) => `  ${t.pct}% ${t.fn}`).join('\n')}`);
     save();
   } finally {
     ws.close();
   }
+}
+
+/** The `n` functions with the most self time (ms) in one CPU profile. */
+function profileTop(profile, n) {
+  const self = new Map();
+  const dt = (profile.endTime - profile.startTime) / Math.max(1, profile.samples.length) / 1000;
+  const byId = new Map(profile.nodes.map((x) => [x.id, x]));
+  for (const sid of profile.samples) {
+    const f = byId.get(sid).callFrame;
+    const k = `${f.functionName || '(anonymous)'} ${f.url.split('/').pop()}`;
+    self.set(k, (self.get(k) ?? 0) + dt);
+  }
+  // --first-profile-top N: more of them (a digest by function).
+  return [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([fn, ms]) => ({ fn, ms: Math.round(ms) }));
+}
+
+/** Self time (ms) by profileCategory of one CPU profile. */
+function profileCategories(profile) {
+  const cats = {};
+  const dt = (profile.endTime - profile.startTime) / Math.max(1, profile.samples.length) / 1000;
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  for (const sid of profile.samples) {
+    const c = profileCategory(byId.get(sid).callFrame);
+    cats[c] = (cats[c] ?? 0) + dt;
+  }
+  for (const k of Object.keys(cats)) cats[k] = Math.round(cats[k]);
+  return cats;
+}
+
+/**
+ * --first-profile: CPU profiles of every Worker of the page (the machine's
+ * Worker and, nested in it, each core's). Attaches now; `run(secs)` profiles
+ * all of them at once for `secs` seconds and gives the self time by category
+ * per Worker.
+ */
+async function workerProfiler() {
+  const { readFileSync } = await import('node:fs');
+  const [port, path] = readFileSync(join(PROFILE, 'DevToolsActivePort'), 'utf8').trim().split('\n');
+  const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+  await new Promise((ok, ko) => ((ws.onopen = ok), (ws.onerror = ko)));
+  let id = 0;
+  const pending = new Map();
+  const workers = [];
+  const send = (method, params = {}, sessionId) => new Promise((ok) => {
+    pending.set(++id, ok);
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.id && pending.has(m.id)) {
+      pending.get(m.id)(m);
+      pending.delete(m.id);
+    } else if (m.method === 'Target.attachedToTarget' && m.params.targetInfo.type === 'worker') {
+      workers.push({ session: m.params.sessionId, url: m.params.targetInfo.url });
+      // The core Workers are the machine Worker's own: attach to them too.
+      send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, m.params.sessionId);
+    }
+  };
+  const { result: { targetInfos } } = await send('Target.getTargets');
+  const target = targetInfos.find((t) => t.type === 'page' && t.url.includes('/app/'));
+  const { result: { sessionId } } = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true });
+  await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  // The nested Workers attach after their parent's auto-attach.
+  await sleep(1500);
+  const ws0 = workers.filter((w) => /worker\.mjs/.test(w.url));
+  for (const w of ws0) {
+    await send('Profiler.enable', {}, w.session);
+    await send('Profiler.setSamplingInterval', { interval: 1000 }, w.session);
+  }
+  return {
+    workers: ws0.length,
+    async run(secs) {
+      try {
+        const t = Date.now();
+        await Promise.all(ws0.map((w) => send('Profiler.start', {}, w.session)));
+        await sleep(Math.max(0, secs * 1000 - (Date.now() - t)));
+        const out = [];
+        for (const w of ws0) {
+          const r = await send('Profiler.stop', {}, w.session);
+          if (r.result?.profile) out.push({ worker: w.url.split('/').pop(), categories: profileCategories(r.result.profile), top: profileTop(r.result.profile, Number(arg('first-profile-top', 25))) });
+        }
+        return { secs, workers: out };
+      } finally {
+        ws.close();
+      }
+    },
+  };
 }
 
 /**
@@ -432,6 +570,218 @@ async function guestLoad(label) {
   save();
 }
 
+// The app drawer's light background or the home screen's dark teal wallpaper
+// below the middle (Launcher3, the image's wallpaper), Settings covering most
+// of the drawer.
+const LIGHT = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 > 180; })()`;
+const DARK = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 < 130 && d[1] > d[0] + 20 && Math.abs(d[1] - d[2]) < 40; })()`;
+const LONG = 240_000;
+/** The darkest pixel (mean of RGB) in a 9x9 box around (fx, fy), fractions of the screen. */
+const darkest = (fx, fy) => `(() => { const c = document.getElementById('screen'); const x = Math.round(c.width * ${fx}) - 4, y = Math.round(c.height * ${fy}) - 4;
+  const d = c.getContext('2d').getImageData(x, y, 9, 9).data; let m = 255; for (let i = 0; i < d.length; i += 4) m = Math.min(m, (d[i] + d[i + 1] + d[i + 2]) / 3); return m; })()`;
+// The app drawer fully drawn: its light background and Settings' icon opaque
+// at its place in the grid (while the drawer still fades in, the icons are pale).
+const DRAWER_READY = `(${LIGHT} && ${darkest(0.1, 0.473)} < 130)`;
+// Settings' window (not its splash screen): the splash is the teal icon in the
+// middle of a light screen; done once it was seen and is gone.
+const SPLASH = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(Math.round(c.width * 0.42), Math.round(c.height * 0.37), 1, 1).data;
+  return d[1] > d[0] + 30 && d[2] > d[0] + 40 && (d[0] + d[1] + d[2]) / 3 < 140; })()`;
+const SETTINGS_SHOWN = `(() => { const s = ${SPLASH}; if (s) window.__vetroSplash = true; return !!window.__vetroSplash && !s; })()`;
+
+// ---- --first-action -----------------------------------------------------------
+
+/** Host CPU times summed over its threads (ms): busy and total. */
+const hostTimes = () => cpus().reduce((a, c) => {
+  const t = c.times;
+  const all = t.user + t.nice + t.sys + t.idle + t.irq;
+  return { busy: a.busy + all - t.idle, total: a.total + all };
+}, { busy: 0, total: 0 });
+/** The host's busy share (0..1, all threads) between two hostTimes(). */
+const hostBusy = (a, b) => (b.total > a.total ? +((b.busy - a.busy) / (b.total - a.total)).toFixed(3) : null);
+
+/** When the phone first showed (Date.now()), and the tap. */
+let shownAt = null;
+let tapAt = null;
+const first = { action: FIRST, at: FIRST_AT, events: [], timeline: [] };
+let firstProfiler = null;
+
+/**
+ * --first-action: from Start to the end, every 250 ms: the page's status
+ * line, adb's state and the cores brought online (each change as an event),
+ * and a timeline of the Worker's stats each time they change (about every
+ * 500 ms): guest seconds, guest time ahead of the real clock, MIPS, the
+ * disk wait, HTTP bytes and the JIT's compile time and modules (core 0's).
+ */
+async function firstWatch(tStart) {
+  result.first = first;
+  first.startedAt = tStart;
+  const Q = `(() => { const s = window.vetroState?.stats; const a = window.vetroAndroid?.state?.();
+    const http = s ? s.disks.reduce((n, d) => n + d.http.bytes, 0) : 0;
+    return { status: document.getElementById('status')?.textContent ?? null, adb: a?.adb?.state ?? null, cores: s?.coresOnline?.online ?? null,
+      clock: s?.restoreShell ? (s.restoreShell.ms === null ? 'sent' : 'done') : null,
+      boot: !!window.vetroState?.boot,
+      s: s ? { guest: s.guestSecs, ahead: Math.round(s.aheadMs), mips: Math.round(s.mips), speed: s.speed, waitMs: Math.round(s.feeder.waitMs), httpMiB: +(http / 2 ** 20).toFixed(1),
+        prefetched: s.feeder.prefetched ?? null, prefetchWaitMs: Math.round(s.feeder.prefetchWaitMs ?? 0), compileMs: s.jitHost ? Math.round(s.jitHost.compileMs) : null, modules: s.jitHost?.modules ?? null } : null }; })()`;
+  const last = {};
+  let lastGuest = null;
+  while (sampling) {
+    const q = await ev(Q).catch(() => null);
+    const t = Date.now();
+    if (q) {
+      for (const k of ['status', 'adb', 'cores', 'boot', 'clock']) {
+        if (q[k] !== last[k]) {
+          first.events.push({ t, kind: k, value: q[k] });
+          last[k] = q[k];
+        }
+      }
+      if (q.boot && !firstProfiler && FIRST_PROFILE) firstProfiler = workerProfiler().catch((e) => log(`no Worker profiler: ${e.message}`));
+      if (q.s && q.s.guest !== lastGuest) {
+        first.timeline.push({ t, ...q.s });
+        lastGuest = q.s.guest;
+      }
+    }
+    await sleep(250);
+  }
+}
+
+/** The events and timeline with times in seconds from the phone showing and from the tap. */
+function firstTimes() {
+  const rel = (t) => ({ fromShownS: shownAt ? +((t - shownAt) / 1000).toFixed(2) : null, fromTapS: tapAt ? +((t - tapAt) / 1000).toFixed(2) : null });
+  for (const e of [...first.events, ...first.timeline]) Object.assign(e, rel(e.t));
+  const at = (kind, pred) => first.events.find((e) => e.kind === kind && pred(e.value)) ?? null;
+  const adb = at('adb', (v) => v === 'ready');
+  const cores = at('cores', (v) => v !== null);
+  first.adbReady = adb ? rel(adb.t) : null;
+  first.coresOnline = cores ? { online: cores.value, ...rel(cores.t) } : null;
+  // ADR 0084: the guest clock (and the status bar's time) set: its shell sent and done.
+  const clockSent = at('clock', (v) => v === 'sent');
+  const clockDone = at('clock', (v) => v === 'done');
+  first.clockSent = clockSent ? rel(clockSent.t) : null;
+  first.clockDone = clockDone ? rel(clockDone.t) : null;
+  // The kernel's lines in wall time: guest seconds placed on the timeline.
+  const tl = first.timeline;
+  const wallOf = (g) => {
+    for (let i = 1; i < tl.length; i++) {
+      const a = tl[i - 1];
+      const b = tl[i];
+      if (g >= a.guest && g <= b.guest) return a.t + (b.guest > a.guest ? ((g - a.guest) / (b.guest - a.guest)) * (b.t - a.t) : 0);
+    }
+    return null;
+  };
+  first.kernelCoreTimes = (first.kernelCores ?? []).map((line) => {
+    const g = Number(/^\[\s*([\d.]+)\]/.exec(line)?.[1]);
+    const t = Number.isFinite(g) ? wallOf(g) : null;
+    return { line, guest: Number.isFinite(g) ? g : null, ...(t === null ? { fromShownS: null, fromTapS: null } : rel(t)) };
+  });
+}
+
+/** --first-action: the one action, FIRST_AT s after the phone showed. */
+async function firstAction() {
+  shownAt = Date.now();
+  first.shownAfterStartS = (shownAt - first.startedAt) / 1000;
+  const W = Number(await ev("document.getElementById('screen').width"));
+  const H = Number(await ev("document.getElementById('screen').height"));
+  result.screen = { W, H };
+  // The profiler attaches when the machine is restored, in parallel with the first frame.
+  if (FIRST_PROFILE) await page.waitFor('Worker profiler', () => firstProfiler, 30_000);
+  const profiler = firstProfiler ? await firstProfiler : null;
+  if (FIRST_AT === 'cores') {
+    await page.waitFor('cores online', () => ev('window.vetroState.stats?.coresOnline ?? null'), 10 * 60_000);
+    await sleep(1000);
+  } else {
+    const wait = shownAt + FIRST_AT * 1000 - Date.now();
+    if (wait > 0) await sleep(wait);
+  }
+  const st = await ev('window.vetroState.stats ?? null');
+  const adb = await ev('window.vetroAndroid.state().adb.state');
+  const h0 = hostTimes();
+  tapAt = Date.now();
+  first.tap = {
+    afterShownS: (tapAt - shownAt) / 1000, adb, coresOnline: st?.coresOnline?.online ?? null, aheadMs: st ? Math.round(st.aheadMs) : null, guestS: st?.guestSecs ?? null,
+    speed: st?.speed ?? null, hostLoad: loadavg().map((x) => +x.toFixed(2)), jitHint: st?.jitHint ?? null, prefetched: st?.feeder?.prefetched ?? null,
+  };
+  log(`first action ${FIRST} (at ${FIRST_AT}) ${first.tap.afterShownS.toFixed(1)} s after the phone showed: adb ${adb}, cores online ${first.tap.coresOnline ?? '0 (not yet)'}, guest ahead ${first.tap.aheadMs} ms, host load ${first.tap.hostLoad[0]}`);
+  const prof = profiler ? profiler.run(FIRST_PROFILE) : null;
+  const done = [];
+  if (FIRST === 'none') {
+    // No action: the restored phone left alone (what the guest does by
+    // itself after a restore). The guest's CPU per process once adb is
+    // ready and again at --first-none S seconds after the phone showed.
+    // --first-quiet: no guest reads until the end (a profile of the untouched window).
+    const quiet = process.argv.includes('--first-quiet');
+    if (!quiet) await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
+    first.adbReadAtS = (Date.now() - shownAt) / 1000;
+    if (!quiet) await guestCpu('adb ready');
+    await sleep(Math.max(0, shownAt + Number(arg('first-none', 70)) * 1000 - Date.now()));
+    first.endReadAtS = (Date.now() - shownAt) / 1000;
+    await guestCpu('end');
+    first.logcat = (await sh('logcat -d -v uptime -b main,system,events | tail -n 4000', 300_000)).split('\n');
+    first.dmesg = (await sh('su 0 dmesg | tail -n 300')).split('\n');
+  }
+  if (FIRST === 'drawer' || FIRST === 'settings') {
+    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: 60_000 }));
+  }
+  if (FIRST === 'settings' && done[0].doneMs !== null) {
+    const [sx, sy] = (arg('settings', '') || `${W * 0.1},${H * 0.473}`).split(',').map(Number);
+    await ev('window.__vetroSplash = false');
+    // Settled = its window shown after the splash screen (`doneMs`), not the splash.
+    done.push(await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 90_000, until: SETTINGS_SHOWN }));
+  }
+  if (FIRST === 'app') {
+    const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
+    await page.waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
+    const si0 = await stats();
+    const ti = Date.now();
+    await ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    await page.waitFor('catalog app installed', async () => (await ev(`document.querySelector(${JSON.stringify(sel)}).textContent`)) === 'Open', 15 * 60_000);
+    result.install = { app: CATALOG_APP, ms: Date.now() - ti, ...costs(si0, await stats()) };
+    log(`${CATALOG_APP} installed in ${(result.install.ms / 1000).toFixed(1)} s`);
+    done.push(await timed(`open ${CATALOG_APP}`, () => ev(`document.querySelector(${JSON.stringify(sel)}).click()`), { minChange: 0.3, limitMs: LONG }));
+  }
+  // An action whose outcome never came within its limit: LOST (the gesture
+  // did not reach the guest, or did nothing), not slow. The visit exits 2.
+  first.lost = done.filter((a) => a.doneMs === null && a.name !== undefined && /drawer|Settings/.test(a.name)).map((a) => a.name);
+  if (first.lost.length) log(`LOST: ${first.lost.join(', ')} (its outcome never came on the screen)`);
+  first.hostBusy = hostBusy(h0, hostTimes());
+  // From the tap to the last step settled (the drawer and Settings, or the install and the opening).
+  const end = done.at(-1);
+  first.totalS = !end || end.settledMs === null || first.lost.length ? null : (end.startedAt + end.settledMs - tapAt) / 1000;
+  // --trace: also the blocks fetched until the action's end (before any adb
+  // read of the tools), <trace>-action.json: the input of a small prefetch
+  // list (ADR 0084).
+  if (TRACE) {
+    const trace = await ev('window.vetroState.stats?.diskTrace ?? null');
+    if (trace) writeFileSync(TRACE.replace(/(\.json)?$/, '-action.json'), JSON.stringify(trace));
+  }
+  if (prof) first.profile = await prof;
+  // After the window: what the guest did in it (adb costs guest work).
+  await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
+  first.focus = await focus();
+  // Where adb's connection time went (the Worker's adbTimes: first try, attempts, connect, setup check).
+  first.adbTimes = await ev('window.vetroAndroid.state().adb.times ?? null');
+  // ADR 0084: the clock, zone and tuning shell (guest seconds per command) and a held first input.
+  first.restoreShell = await ev('window.vetroState.stats?.restoreShell ?? null');
+  // ADR 0084: how the cores came up ('files': vetro-files right after the restore, 'adb').
+  first.coresVia = await ev('window.vetroState.stats?.coresOnline?.via ?? null');
+  first.inputHold = await ev('window.vetroState.stats?.inputHold ?? null');
+  first.guestUptimeS = Number((await sh('cat /proc/uptime')).split(' ')[0]);
+  first.guestNowS = (await stats())?.guest ?? null;
+  first.procStarts = (await sh("logcat -d -v monotonic -b events | grep -E 'am_proc_start|am_kill|am_proc_died' | tail -n 200")).split('\n').filter(Boolean);
+  await guestLoad('after the action');
+  // --trace: the disk blocks this visit fetched, in order (a prefetch list's input).
+  if (TRACE) {
+    const trace = await ev('window.vetroState.stats?.diskTrace ?? null');
+    if (trace) writeFileSync(TRACE, JSON.stringify(trace));
+  }
+  // The kernel's own lines about the cores (guest seconds): when each came
+  // up, which the page only learns once its whole adb command ends.
+  const consoleText = await ev("document.getElementById('console')?.textContent ?? ''");
+  first.kernelCores = consoleText.split('\n').filter((l) => /secondary processor|CPU\d+: shutdown|CPU\d+ killed|psci: CPU\d+/.test(l)).slice(-24);
+  firstTimes();
+  log(`adb ready ${first.adbReady?.fromShownS} s after the phone showed; cores ${first.coresOnline?.online ?? '(none)'} online ${first.coresOnline?.fromShownS ?? '-'} s after it (${first.coresOnline?.fromTapS ?? '-'} s from the tap)`);
+  save();
+}
+
 try {
   // The page as the user sees it: the zero-choice app starts by itself; the
   // older page (and ?advanced=1) has a setup form with a Start button.
@@ -442,19 +792,25 @@ try {
     return { hidden: f.hidden, os: e.os?.value, profile: e.profile?.value, version: e.androidVersion?.value, width: e.width?.value, height: e.height?.value, ram: e.ramMiB?.value }; })()`);
   log(`form: ${JSON.stringify(result.form)}`);
   if (!result.form.hidden && (await ev("document.getElementById('machine').hidden"))) await ev("document.querySelector('#setup button[type=submit]').click()");
+  if (FIRST) firstWatch(tStart);
   const boot = await page.waitFor('ready', async () => {
     const st = await ev('window.vetroState');
     if (st?.stopped) throw new Error(`machine stopped: ${JSON.stringify(st.stopped)}`);
     return st?.boot;
   }, 60 * 60_000);
   const pb = await ev('window.vetroAndroid.state().prebuilt ?? null');
-  result.ready = { ms: Date.now() - tStart, atS: (Date.now() - t0) / 1000, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"') };
+  result.ready = { ms: Date.now() - tStart, atS: (Date.now() - t0) / 1000, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"'),
+    isolated: await ev('crossOriginIsolated'), cpus: Number(await ev("document.getElementById('setup').elements.cpus.value")) || null };
   log(`ready after ${((Date.now() - tStart) / 1000).toFixed(1)} s (${boot.mode}, prebuilt ${boot.prebuilt}${pb?.ms ? `, download ${(pb.ms / 1000).toFixed(1)} s` : ''})`);
   // --cpu-profile-ready S: the Worker's profile over the S seconds after the restore.
-  if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready')));
+  if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready'))).catch((e) => log(`no Worker profile: ${e.message}`));
   const frame = await page.waitFor('first frame', () => ev('window.vetroState.firstFrame'), 120_000);
   result.firstFrameMs = frame;
   result.firstFrameAtS = (Date.now() - t0) / 1000;
+  if (FIRST) {
+    await firstAction();
+    throw Object.assign(new Error('first action done'), { done: true });
+  }
   await sleep(3000);
   await shot('ready');
   const adbT = Date.now();
@@ -512,9 +868,6 @@ try {
   // the drawer's light background or the home screen's dark teal wallpaper
   // below the middle (Launcher3, the image's wallpaper), Settings covering most of
   // the drawer.
-  const LIGHT = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 > 180; })()`;
-  const DARK = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 < 130 && d[1] > d[0] + 20 && Math.abs(d[1] - d[2]) < 40; })()`;
-  const LONG = 240_000;
   await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: LIGHT, limitMs: LONG });
   // 3. Settings from the drawer: its icon's place in Launcher3's grid
   // (--settings X,Y in guest pixels; the light profile's 960x600 by default).
@@ -528,6 +881,10 @@ try {
   }
   // Home: the page's Home key where the page has one (the tablet taskbar does
   // not recognise the swipe up from the bottom edge), else that swipe.
+  // --scroll N (research): N swipes up through Settings, each one an action.
+  for (let i = 0; i < Number(arg('scroll', 0)); i++) {
+    await timed(`scroll Settings ${i + 1}`, () => swipe(W * 0.6, H * 0.8, W * 0.6, H * 0.3, 400), { minChange: 0.02, stillMs: 1500, limitMs: 60_000 });
+  }
   const hasHomeKey = await ev("!!document.getElementById('nav-home')");
   const goHome = () => (hasHomeKey ? ev("document.getElementById('nav-home').click()") : swipe(W * 0.5, H - 2, W * 0.5, H * 0.5, 200));
   const HOME = hasHomeKey ? 'home (key)' : 'home (swipe up)';
@@ -601,6 +958,7 @@ try {
   // --after FILE: adb shell commands at the end of the session (<out>/<visit>-after.txt).
   if (arg('after', null)) await probe(arg('after'), 'after');
   result.stats = await ev('window.vetroState.stats');
+  if (EMBED) result.embed = { isolated: await ev('crossOriginIsolated'), parallelCores: result.stats?.parallelCores ?? null, readyMessages: await input.eval('window.vetroReady') };
   // The snapshots saved in this session (why, size, ms on the machine's thread
   // and in the saver, ADR 0046).
   result.snapshots = await ev('window.vetroState.snapshots');
@@ -634,5 +992,5 @@ try {
   try {
     process.kill(-proc.pid, 'SIGKILL');
   } catch {}
-  process.exit(result.error ? 1 : 0);
+  process.exit(result.error ? 1 : result.first?.lost?.length ? 2 : 0);
 }

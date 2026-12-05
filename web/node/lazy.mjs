@@ -772,6 +772,7 @@ export function makeGiver({ module, memory, ram, stackTop, tls }, { url, store }
   const host = {
     panic: (ptr, len) => console.error(`vetro-wasm (lazy giver): panic: ${new TextDecoder().decode(new Uint8Array(memory.buffer, ptr >>> 0, len).slice())}`),
     lazy_fetch: (piece, at, len, ptr) => (lazyFetch(piece >>> 0, Number(at), new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0)) ? 1 : 0),
+    now_ms: () => performance.now(),
   };
   // Only the RAM's fill runs on this thread: every other import is a stub
   // that says so.

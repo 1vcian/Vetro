@@ -74,6 +74,33 @@ function ask(msg) {
 }
 ```
 
+## When the app turns the screen (preview)
+
+With `&rotate=1` in the frame's address, the phone follows an app that
+turns the screen (a landscape-only app on the portrait light phone): the
+screen is shown upright, whole, inside your frame, so in a frame made for
+the portrait phone it is smaller, with black margins. The phone then posts
+`{ type: 'vetro:screen', width, height, rotation }` to your page whenever
+the shown size changes (`width` and `height` are the screen as shown, in
+the phone's pixels), so you can give the frame the turned proportions:
+
+```js
+addEventListener('message', (e) => {
+  if (e.origin !== 'https://1vcian.me' || e.data?.type !== 'vetro:screen') return;
+  const { width, height } = e.data;
+  // The screen's long side 640 pixels, plus the 40-pixel strip under it.
+  const long = 640;
+  const [w, h] = width > height ? [long, Math.round(long * height / width)] : [Math.round(long * width / height), long];
+  const frame = document.querySelector('iframe');
+  frame.style.width = `${w}px`;
+  frame.style.height = `${h + 40}px`;
+});
+```
+
+The [live demo](https://1vcian.me/Vetro/live/?rotate=1) does this: with
+`?rotate=1` in its own address it passes the option to the phone, and its
+frame turns with the screen.
+
 ## What visitors get
 
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then
@@ -104,10 +131,20 @@ function ask(msg) {
   8 GB of memory, and a first download of about 0.7 GB. On other browsers
   the frame explains what is missing; the [live demo](https://1vcian.me/Vetro/live/)
   also warns phones and small computers before the download.
-- An embedded phone runs **one core** (the same four-core phone as the
-  full page, the other three parked). Several cores need a cross-origin
-  isolated page, and a frame is isolated only when the page around it is
-  too ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)).
+- Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs
+  as many cores as the full page would on that computer (`auto`: 4 with 8
+  threads or more, 2 with 4 to 7:
+  [Speed and cores](speed-and-cores.md#one-core-or-more)), whatever your
+  page sends: the frame makes itself
+  cross-origin isolated with Document-Isolation-Policy. On its first visit
+  the frame reloads itself once before the phone starts, so a message sent
+  before `vetro:ready` is lost: wait for it, as above. In older browsers, or
+  where the frame cannot install a service worker, it runs one core (the
+  other three parked) and does not reload. Add `&dip=0` to the frame's
+  address to keep it at one core with no reload
+  ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)).
+  Not tried yet: Edge itself (only Chrome was run), and Vetro Connect on the
+  visitor's computer from an embedded phone.
 - It is an emulated phone, slower than a real one: opening and switching
   apps takes seconds, as measured above.
 - The demo phone has Minesweeper and Flowit. Any other catalog app is

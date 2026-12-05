@@ -1517,3 +1517,44 @@ html.embed-ready #embed-note {
 html.embed-ready #embed-note > img,
 html.embed-ready #embed-note #progress-bar { display: none; }
 html.embed-ready #embed-note #progress-line { gap: 0; width: auto; }
+
+/* ---- The guest display turned (?rotate=1, ADR 0081) ------------------------
+   The frame stays the physical screen; when Android turns its display the
+   canvas is turned so the content is upright (data-turn: the CSS angle,
+   web/app/rotation.mjs). The box takes the shown aspect ratio
+   (--screen-ratio) and is a size container, so the turned canvas can take
+   its height as width (cqh) and its width as height (cqw). Pointer positions
+   are turned back in main.mjs (abs). */
+html[data-turn] #screen-wrap {
+  aspect-ratio: var(--screen-ratio);
+  container-type: size;
+}
+html[data-turn] #screen-wrap > #screen {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%) rotate(var(--screen-turn));
+}
+html[data-turn='90'] #screen-wrap > #screen,
+html[data-turn='270'] #screen-wrap > #screen {
+  width: 100cqh;
+  height: 100cqw;
+}
+html[data-turn='180'] #screen-wrap > #screen {
+  width: 100cqw;
+  height: 100cqh;
+}
+html[data-turn='90'] { --screen-turn: 90deg; }
+html[data-turn='180'] { --screen-turn: 180deg; }
+html[data-turn='270'] { --screen-turn: 270deg; }
+
+/* The page's keys follow whether the system draws its own (ADR 0081,
+   systemNavBar in web/app/rotation.mjs), with ?rotate=1 or an image that
+   draws its keys in landscape too:
+   data-keys is 'page' when the page must show them, 'system' otherwise. */
+html.keys-rule[data-keys='system'] #nav { display: none !important; }
+html.keys-rule.embed[data-keys='page'] #nav { display: flex !important; }
+
+/* The embedded strip with the page's keys: the link at its right end, short. */
+html.keys-rule.embed[data-keys='page'] #embed-badge { position: absolute; }
+html.keys-rule.embed[data-keys='page'] .embed-badge-long { display: none; }

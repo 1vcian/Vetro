@@ -4,8 +4,13 @@
 // parent, and a button pressed while the frame is still loading is not
 // lost: the page keeps the last request and sends it once the phone takes
 // requests. The site is served as Pages lays it out (live/ next to app/ and
-// node/); the phone itself does not need to run (no .wasm here): the request
-// must reach the app.
+// node/), without isolation headers as Pages serves it: the phone's frame
+// isolates itself with Document-Isolation-Policy (ADR 0076), reloading once
+// on its first visit, so the early request must survive that reload too
+// (the page keeps it until `vetro:ready`, posted once, after the reload).
+// The isolated frame is an agent cluster of its own: its state is read
+// through its own target. The phone itself does not need to run (no .wasm
+// here): the request must reach the app.
 //
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
 // VETRO_REQUIRE_BROWSER=1 an error).
@@ -15,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
-import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+import { closeChrome, findChrome, followFrame, launch, openPage } from './chrome.mjs';
 
 run(async () => {
   const chrome = findChrome();
@@ -24,30 +29,59 @@ run(async () => {
     console.log('SKIP: Chrome not found (VETRO_CHROME)');
     return;
   }
-  const srv = await serve({ mounts: [['/v/live/', join(root, 'web/site/live')], ['/v/app/', join(root, 'web/app')], ['/v/node/', join(root, 'web/node')]] });
+  const srv = await serve({ mounts: [['/v/live/', join(root, 'web/site/live')], ['/v/app/', join(root, 'web/app')], ['/v/node/', join(root, 'web/node')]], isolation: false });
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-live-'));
   const { proc, cdp } = await launch(chrome, profile);
   try {
     const { page } = await openPage(cdp, `${srv.url}/v/live/`);
     await page.waitFor('the live demo page', () => page.eval("!!document.getElementById('start')"), 30_000);
+    const { frame } = await followFrame(cdp, page);
+    const inPhone = async (expr) => {
+      if (frame.s) return frame.eval(expr);
+      return page.eval(`(() => { const window = document.getElementById('live').contentWindow; return ${expr}; })()`);
+    };
     // Start, then at once (the frame still about:blank) another app.
     await page.eval(`(() => {
       window.readyFromFrame = null;
-      addEventListener('message', (e) => { if (e.source === document.getElementById('live').contentWindow) window.readyFromFrame = e.data; });
+      window.readyCount = 0;
+      addEventListener('message', (e) => { if (e.source === document.getElementById('live').contentWindow && e.data?.type === 'vetro:ready') { window.readyFromFrame = e.data; window.readyCount++; } });
       document.getElementById('start').click();
       document.querySelector('[data-app="flowit"]').click();
     })()`);
-    const got = await page.waitFor('the early request reaching the phone', () => page.eval(`(() => {
-      const r = document.getElementById('live').contentWindow.vetroState?.embedRequest;
-      return r ? { r, ready: window.readyFromFrame } : null; })()`), 30_000);
+    const got = await page.waitFor('the early request reaching the phone', async () => {
+      const r = await inPhone('window.vetroState?.embedRequest ?? null').catch(() => null);
+      return r ? { r, ready: await page.eval('window.readyFromFrame'), readies: await page.eval('window.readyCount'),
+        iso: await inPhone("({ coi: crossOriginIsolated, nav: performance.getEntriesByType('navigation')[0]?.type, threads: navigator.hardwareConcurrency })") } : null;
+    }, 60_000);
     console.log(`request after Start: ${JSON.stringify(got)}`);
     check(got.r.app === 'flowit', `the request kept until the phone took it: ${JSON.stringify(got.r)}`);
-    check(got.ready?.type === 'vetro:ready', `the app posted vetro:ready: ${JSON.stringify(got.ready)}`);
+    check(got.ready?.type === 'vetro:ready' && got.readies === 1, `the app posted vetro:ready once: ${JSON.stringify(got)}`);
+    // Chrome 137+ with auto asking for cores (4+ threads): isolated, after one reload.
+    const { product } = await cdp.send('Browser.getVersion');
+    if (Number(/Chrome\/(\d+)/.exec(product)?.[1] ?? 0) >= 137 && got.iso.threads >= 4) {
+      check(got.iso.coi && got.iso.nav === 'reload', `the phone's frame isolated after one reload: ${JSON.stringify(got.iso)}`);
+    }
     // Once ready, a request goes straight through.
     await page.eval("document.querySelector('[data-app=\"\"]').click()");
-    const home = await page.waitFor('the home request', () => page.eval("document.getElementById('live').contentWindow.vetroState?.embedRequest?.home ? true : null"), 10_000);
+    const home = await page.waitFor('the home request', async () => ((await inPhone('window.vetroState?.embedRequest?.home ?? null').catch(() => null)) ? true : null), 10_000);
     check(home === true, 'home request');
-    console.log('live demo: a request made while the frame loads is kept and delivered after vetro:ready');
+    console.log(`live demo: a request made while the frame loads (and reloads to isolate itself: ${got.iso.coi}, navigation "${got.iso.nav}") is kept and delivered after the one vetro:ready`);
+    // The phone turned (ADR 0081): its vetro:screen gives the frame the turned
+    // shape (the long side 640 pixels, plus the 40-pixel strip), and back. The
+    // message must come from the phone's own frame: through the frame's
+    // target when it is isolated (ADR 0076: the host page cannot reach into
+    // it), through its window otherwise.
+    const screenBox = async (w, h) => {
+      const post = `parent.postMessage({ type: 'vetro:screen', width: ${w}, height: ${h}, rotation: 1 }, '*')`;
+      if (frame.s) await frame.eval(`(${post}, true)`);
+      else await page.eval(`(document.getElementById('live').contentWindow.eval(${JSON.stringify(post)}), true)`);
+      return page.eval(`new Promise((ok) => setTimeout(() => { const r = document.querySelector('.screen').getBoundingClientRect(); ok([Math.round(r.width), Math.round(r.height)]); }, 600))`);
+    };
+    const turned = await screenBox(960, 540);
+    check(turned[0] === 640 && turned[1] === 400, `the frame turned to landscape: ${turned}`);
+    const upright = await screenBox(540, 960);
+    check(upright[0] === 360 && upright[1] === 680, `the frame back to portrait: ${upright}`);
+    console.log(`live demo: the frame takes the turned screen's shape (${turned}) and back (${upright})`);
     // A phone or tablet is told before the download. An iPad's Safari says
     // "Macintosh" (desktop-class browsing, the default) and has no
     // userAgentData: its touch screen tells it apart from a Mac (none).

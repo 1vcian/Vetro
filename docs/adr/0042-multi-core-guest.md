@@ -5,7 +5,9 @@
   review's fixes and a core Worker that dies: "Amendment, second part"), and again
   2026-12-03 (the core count in Chrome on 8 threads, cores in turns, the
   user's path from multi-core snapshots), and 2026-12-04 (one 4-core
-  Android machine with cores parked, the clock in turns: ADR 0074). Carries out the three steps of ADR 0038
+  Android machine with cores parked, the clock in turns: ADR 0074), and
+  2026-12-04 (embedded phones isolated with Document-Isolation-Policy, the
+  service worker no longer unmodified: ADR 0076). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
   0024, 0036 (JIT), 0019 (record & replay), 0028 (Android in the browser).
   Measurements: `docs/progress/M4.md` (2026-10-02).
@@ -31,7 +33,8 @@ against QEMU, determinism as the default, standard browser mechanisms
   one; JIT modules import a shared memory too (`MemoryImport::shared_max`).
   `TextDecoder` cannot read a SharedArrayBuffer view in Chrome: copies.
 - Isolation: COOP/COEP from our server (`tools/web-serve.mjs`), and
-  `coi-serviceworker` 0.1.7 (MIT, vendored unmodified) where the host cannot
+  `coi-serviceworker` 0.1.7 (MIT, vendored; unmodified until ADR 0076, which
+  adds Document-Isolation-Policy for pages loaded in a frame) where the host cannot
   send headers (Pages). It registers only when the page asks for threads
   (`?threads=1` or `cpus` other than 1), so the default page is unchanged.
   Its scope is `app/` (it is served from `web/app/`), and Chrome refuses a
@@ -398,3 +401,52 @@ busy core now runs at 0.65-0.92 of that pace instead of 0.59-0.69.
 - **`?pace=`**, a measurement knob: guest seconds per real second (default
   1). Below 1 a slow host is paced like a fast one, which reproduced the
   freeze on the build VM.
+
+## Amendment (2026-12-05): the cost of the horizon, measured, and the slack past it
+
+- **Where the waiting goes** (build VM, branch `smp/horizon-slack`, host-time
+  counters of the horizon waits by what core 0's thread was doing): on the
+  user path cores 1..n waited 20–31% of their time during the actions with
+  2 cores and 6–29% with 4, almost all of it while core 0 was executing guest
+  code (2 cores: 71 of 80 s; 4 cores: 57 of 76 s), not in WFI (2–3 s), not
+  servicing devices (under 1 s), little in TLBI acknowledgements (1–6 s) or
+  disk waits (5 s); in a 4-core cold boot 13.9% (68% of it while core 0
+  executed, 28% while it waited for a disk block). Core 0 runs a stretch of
+  up to 32K steps planned as its share of the quantum and checks the
+  horizon only between stretches; on the page it is the slow core (it takes
+  the interrupts and the device exits), and the others wait for it.
+- **Variants** (one build, 2 cores, pace 1, interleaved, two runs each; the
+  five actions of the user path and the held share): today's rule 81.6 s,
+  22%; core 0 kicked out of its stretch when another core reaches the
+  horizon 72.7 s, 6.5%; a fixed 10 ms slack 70.5 s, 0%; both 72.9 s. The
+  kick added nothing to the slack and was dropped.
+- **A fixed slack starves core 0 under real-time pacing.** With
+  `pace=0.1`, 4 cores, Flowit, interleaved (job 00049), today's rule
+  installed in 27.2, 27.2, 26.2, 28.2, 26.3 s; the 10 ms slack in 28.1, 28.2,
+  32.2, 70.3 and 281.0 s. In the slow run the guest was not frozen (its
+  clock moved at exactly the pace), but the page's loop rested nearly all
+  the time with the guest 5–14 ms ahead of the clock, core 0 ran 0.18 s in
+  20 s, and every horizon wait of the others fell in the page's rest: when
+  guest time is limited by the real clock (pace 0.1 on the VM, pace 1 on a
+  host faster than the guest speed), the other cores spent the slack past
+  each of core 0's short quanta, the guest got ahead, core 0 rested, and
+  core 0, which carries adb, starved: the install's transfer crawled for
+  minutes and an adb shell timed out. The original freeze, bounded.
+- **A bounded rule, tested and not adopted.** The page set the slack before
+  every quantum to no more than the guest's lag behind the real clock,
+  `min(10 ms, max(0, -ahead))`, the full 10 ms without real-time pacing.
+  Native tests held (the lead past the quantum within slack + 2 slices, red
+  with an unbounded slack; with a host paced to a simulated real clock core
+  0 ran 0.50 of the instructions with no slack and with the rule, 0.002 with
+  the fixed 10 ms slack). The safety job on the VM (00057: 4 cores,
+  `pace=0.1`, Flowit, 10 installs with the rule and 3 with today's rule,
+  interleaved; pass = every install within 1.3 times today's median and
+  core 0's share of wall time inside `Machine::run` during the transfer not
+  below today's lowest) failed: no stall and every install within the time
+  limit (29.1–31.2 s against 28.2–29.2 s), but core 0's share was 0.74–0.83
+  against 0.82–0.83, below today's lowest in 9 of 10 runs: the rule still
+  takes some of core 0's time. As agreed beforehand, this was the last
+  variant: **today's rule stays** (cores 1..n wait at the horizon itself),
+  with its cost (2 cores: 81.6 s against 73.2 s before the fix on the user
+  path). The code of the variants and of the measurement is on branch
+  `smp/horizon-slack` (commits 8c87c63 to 8b01916), not merged.

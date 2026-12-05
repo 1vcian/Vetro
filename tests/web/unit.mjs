@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -47,12 +47,15 @@ import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, h
 import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
+import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
+import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
@@ -2193,7 +2196,7 @@ test('guest tuning: no compaction of cached apps, once per guest, outside the se
   const light = profileAdbCommands(parseProfile(readFileSync(join(root, 'web/app/profiles/light.json'), 'utf8')));
   check(!adbSetupCommands('light', light).some((c) => c.includes('use_compaction')), 'the setup and its mark unchanged (no rerun after a prebuilt restore)');
   // The page runs it after every adb connection, the prebuilt tool before its snapshot.
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('tuningCommand()].filter(Boolean)'), 'the page applies it');
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes('tuning: tuningCommand() })'), 'the page applies it');
   check(readFileSync(join(root, 'tools/aosp/prebuilt-snapshot.mjs'), 'utf8').includes('tuningCommand()'), 'the prebuilt tool applies it');
 });
 
@@ -2658,6 +2661,7 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   const decide = (url, { nav = 'navigate', stored = null, blocked = false, threads = 8 } = {}) => {
     const u = new URL(url);
     const window = {};
+    window.top = window;
     const sessionStorage = { getItem: (k) => { if (blocked) throw new Error('blocked'); return k === 'vetro.local-key' ? stored : null; } };
     const performance = { getEntriesByType: (t) => (t === 'navigation' ? [{ type: nav }] : []) };
     const navigator = { hardwareConcurrency: threads };
@@ -2668,7 +2672,7 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   check(!decide('https://1vcian.me/Vetro/app/?cpus=1'), 'one core: none');
   check(decide('https://1vcian.me/Vetro/app/'), 'the default (auto) from 4 threads: isolation');
   check(!decide('https://1vcian.me/Vetro/app/', { threads: 2 }), 'auto below 4 threads: none');
-  check(!decide('https://1vcian.me/Vetro/app/?embed=1&cpus=4'), 'an embedded phone: never');
+  check(decide('https://1vcian.me/Vetro/app/?embed=1&cpus=4'), 'embed=1 opened at the top level: isolation as any page (frames: the DIP test below)');
   check(!decide('https://1vcian.me/Vetro/app/#local=abc'), 'Connect\'s local phone with auto: none');
   check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
   check(!decide('https://1vcian.me/Vetro/app/?threads=1#local=abc'), 'Connect\'s local phone with threads: none');
@@ -2685,6 +2689,90 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
     const { LOCAL_KEY } = await import('../../web/app/local-key.mjs');
     eq(LOCAL_KEY, 'vetro.local-key', 'local-key.mjs keeps the key under the name isolation.js reads');
   }
+});
+
+test('Document-Isolation-Policy in frames (ADR 0076): who registers the worker (isolation.js), which headers it adds (coi-serviceworker.js)', async () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  const decide = (url, { framed = false, brands = null, mobile = false, threads = 8 } = {}) => {
+    const u = new URL(url);
+    const window = {};
+    window.top = framed ? {} : window;
+    const navigator = { hardwareConcurrency: threads, ...(brands ? { userAgentData: { brands, mobile } } : {}) };
+    const performance = { getEntriesByType: () => [{ type: 'navigate' }] };
+    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash }, URLSearchParams, sessionStorage: { getItem: () => null }, performance });
+    return window.coi.shouldRegister();
+  };
+  const chromium = (v) => [{ brand: 'Not.A/Brand', version: '99' }, { brand: 'Chromium', version: String(v) }, { brand: 'Google Chrome', version: String(v) }];
+  const edge = (v) => [{ brand: 'Microsoft Edge', version: String(v) }, { brand: 'Chromium', version: String(v) }];
+  const embed = 'https://1vcian.me/Vetro/app/?embed=1';
+  check(decide(embed, { framed: true, brands: chromium(137) }), 'a frame, Chromium 137, auto: the worker (it adds DIP)');
+  check(decide(`${embed}&app=minesweeper`, { framed: true, brands: chromium(158) }), 'a frame with app=: the worker');
+  check(decide(`${embed}&demo=1`, { framed: true, brands: edge(140) }), 'a frame in Edge 140 with demo=1: the worker');
+  check(!decide(`${embed}&dip=0`, { framed: true, brands: chromium(158) }), 'dip=0: no worker, one core, no reload');
+  check(!decide(embed, { framed: true, brands: chromium(136) }), 'Chromium 136: no worker, no wasted reload');
+  check(!decide(embed, { framed: true }), 'no client hints (not Chromium): no worker');
+  check(!decide(embed, { framed: true, brands: chromium(158), mobile: true }), 'mobile: no worker');
+  check(!decide(embed, { framed: true, brands: chromium(158), threads: 2 }), 'auto below 4 threads: no worker, as at the top level');
+  check(!decide(`${embed}&cpus=1`, { framed: true, brands: chromium(158) }), 'cpus=1: no worker');
+  check(decide('https://1vcian.me/Vetro/app/?cpus=2', { brands: chromium(120) }), 'top level, old browser: COOP/COEP as before');
+  check(decide('https://1vcian.me/Vetro/app/?dip=0'), 'top level: dip=0 changes nothing');
+
+  // The service worker: a frame's navigation gets DIP and no COOP/COEP; a
+  // top-level one COOP/COEP; dip=0 COOP/COEP; subresources as before.
+  const sw = readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8');
+  const handlers = {};
+  const self = { addEventListener: (t, f) => (handlers[t] = f) };
+  runInNewContext(sw, { self, fetch: async () => new Response('x', { headers: { 'Content-Type': 'text/html' } }), Request, Response, Headers, URL, console });
+  const headers = async (url, mode, destination) => {
+    let p;
+    handlers.fetch({ request: { url, mode, destination, cache: 'default' }, respondWith: (x) => (p = x) });
+    const h = Object.fromEntries((await p).headers);
+    return [h['document-isolation-policy'], h['cross-origin-embedder-policy'], h['cross-origin-opener-policy']];
+  };
+  eq(await headers(embed, 'navigate', 'iframe'), ['isolate-and-require-corp', undefined, undefined], 'a frame');
+  eq(await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate', 'document'), [undefined, 'require-corp', 'same-origin'], 'the top level');
+  eq(await headers(`${embed}&dip=0`, 'navigate', 'iframe'), [undefined, 'require-corp', 'same-origin'], 'a frame with dip=0');
+  eq(await headers('https://1vcian.me/Vetro/app/main.mjs', 'cors', 'script'), [undefined, 'require-corp', 'same-origin'], 'a subresource');
+});
+
+test('the app waits for the isolation reload before it starts (isolation.js vetroIsolation, ADR 0076)', async () => {
+  const src = readFileSync(join(root, 'web/app/isolation.js'), 'utf8');
+  // `sw`: what the browser's service worker container does: 'refused'
+  // (register rejects), 'reload' (uncontrolled; coi-serviceworker reloads),
+  // 'stale' (controlled, still not isolated), null (no service workers).
+  // `storage`: sessionStorage's 'vetro-coi-reload' (null: never reloaded in
+  // this tab), or 'throws'.
+  const outcome = async ({ sw, isolated = false, framed = true, storage = null }) => {
+    const window = { crossOriginIsolated: isolated, isSecureContext: true };
+    window.top = framed ? {} : window;
+    let reloads = 0;
+    const listeners = {};
+    const container = sw && {
+      controller: sw === 'stale' ? {} : null,
+      register: () => (sw === 'refused' ? Promise.reject(new Error('denied')) : Promise.resolve({})),
+      ready: Promise.resolve({}),
+      addEventListener: (t, f) => (listeners[t] = f),
+    };
+    const navigator = { hardwareConcurrency: 8, userAgentData: { brands: [{ brand: 'Chromium', version: '158' }], mobile: false }, ...(container ? { serviceWorker: container } : {}) };
+    const u = new URL('https://1vcian.me/Vetro/app/?embed=1');
+    const refuse = () => { throw new Error('SecurityError'); };
+    const sessionStorage = storage === 'throws' ? { getItem: refuse, setItem: refuse } : { getItem: () => storage, setItem: (_k, v) => (storage = v) };
+    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash, href: u.href, reload: () => reloads++ }, document: { currentScript: { src: 'https://1vcian.me/Vetro/app/isolation.js' } }, URLSearchParams, URL, sessionStorage, performance: { getEntriesByType: () => [] }, setTimeout, Promise });
+    if (sw === 'reload') setTimeout(() => window.coi.doReload(), 10);
+    const r = await Promise.race([window.vetroIsolation.then(() => 'started'), new Promise((ok) => setTimeout(() => ok('waiting'), 1500))]);
+    return { r, reloads };
+  };
+  eq(await outcome({ sw: 'reload' }), { r: 'waiting', reloads: 1 }, 'a reload under way: the app is not started');
+  eq(await outcome({ sw: 'refused' }), { r: 'started', reloads: 0 }, 'service workers refused in the frame: started at once, no reload');
+  eq(await outcome({ sw: null }), { r: 'started', reloads: 0 }, 'no service workers: started at once');
+  // The worker claimed the page before isolation.js ran (a first visit,
+  // tests/web/isolation-first-visit.mjs): reloaded once per tab, not started.
+  eq(await outcome({ sw: 'stale' }), { r: 'waiting', reloads: 1 }, 'controlled and not isolated, first time in the tab: one reload, the app not started');
+  eq(await outcome({ sw: 'stale', storage: '1' }), { r: 'started', reloads: 0 }, 'controlled and not isolated after that reload: started after a moment');
+  eq(await outcome({ sw: 'stale', storage: 'throws' }), { r: 'started', reloads: 0 }, 'controlled and not isolated, sessionStorage refused: no reload (no loop), started');
+  eq(await outcome({ sw: 'reload', isolated: true }), { r: 'started', reloads: 0 }, 'already isolated: started at once');
+  const start = readFileSync(join(root, 'web/app/start.mjs'), 'utf8');
+  check(/await globalThis\.vetroIsolation;\s*await import\('\.\/main\.mjs'\)/.test(start), 'start.mjs waits for it before it loads the app');
 });
 
 test('product strings: the cold boot\'s measured time, Vetro never presented as Android (web/app)', () => {
@@ -2713,7 +2801,108 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   eq(sh(true), '', 'AlarmManager set it: nothing else');
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(worker.includes('adb.shell([cores, clockCommand(Date.now()), zone, tuningCommand()].filter(Boolean).join(\'; \'))'), 'the page sets it after every adb connection (after the cores, ADR 0074)');
+  check(worker.includes("afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
+});
+
+test('first-action summary: when the restored phone stopped being busy, Worker shares (tools/aosp/first-action-summary.mjs, ADR 0084)', () => {
+  const tl = [[0.4, -300], [3, -2700], [20, -18000], [38, -30000], [41, -8000], [43.7, 4], [45, 4], [46.5, 4], [48, 4], [49, 4], [51.5, -683], [54, 4]].map(([fromShownS, ahead]) => ({ fromShownS, ahead }));
+  eq(busyUntil(tl), 43.7, 'the first point that stays within 0.5 s of the clock for 5 s');
+  eq(busyUntil(tl.slice(0, 5)), null, 'never caught up');
+  eq(median([3, null, 1, 2]), 2, 'median without nulls');
+  const p = profileShares({ workers: [{ categories: { idle: 100, 'JIT modules (regions, dispatcher, runtime)': 450, 'vetro-wasm: vetro_cpu': 300, 'vetro-wasm: vetro_jit': 150, other: 0 } }] });
+  eq([p.idle, p.translated, p.interpreter, p.compile], [0.1, 0.5, 0.333, 0.167], 'shares of the busy time');
+});
+
+test("vetro-files' CPU operation: cores 1-3 online or parked in place, nothing else (guest/kernel/initramfs/vetro-files.c, ADR 0084)", () => {
+  const src = readFileSync(join(root, 'guest/kernel/initramfs/vetro-files.c'), 'utf8');
+  const op = /\/\* cpu-op begin[^\n]*\n([\s\S]*?)\/\* cpu-op end \*\//.exec(src)?.[1];
+  check(op && src.includes('case T_CPU:') && /T_CPU = 15,/.test(src), 'the operation, type 15');
+  const dir = join(root, 'target', 'tmp', `cpu-op-${process.pid}`);
+  mkdirSync(dir, { recursive: true });
+  const sys = join(dir, 'sys');
+  for (const c of [1, 2, 3]) {
+    mkdirSync(join(sys, `cpu${c}`), { recursive: true });
+    writeFileSync(join(sys, `cpu${c}`, 'online'), 'x');
+  }
+  writeFileSync(join(sys, 'online'), '0-2\n');
+  writeFileSync(join(dir, 't.c'), `#include <errno.h>\n#include <fcntl.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n${op}
+int main(int argc, char **argv) { char m[64]; int e = cpu_set((unsigned)atoi(argv[1]), (unsigned)atoi(argv[2]), m, sizeof m); printf("%d %s", e, e ? "" : m); return 0; }\n`);
+  execFileSync('cc', ['-Wall', '-Werror', `-DCPU_SYSFS="${sys}"`, '-o', join(dir, 't'), join(dir, 't.c')]);
+  const run = (core, on) => execFileSync(join(dir, 't'), [String(core), String(on)], { encoding: 'utf8' });
+  eq(run(3, 1), '0 0-2', 'core 3 online: written, the mask read back');
+  eq(readFileSync(join(sys, 'cpu3', 'online'), 'utf8'), '1', 'in place: the file holds "1"');
+  eq(run(1, 0), '0 0-2', 'core 1 parked');
+  eq(readFileSync(join(sys, 'cpu1', 'online'), 'utf8'), '0', 'in place: "0"');
+  for (const [core, on] of [[0, 1], [0, 0], [4, 1], [9, 1], [2, 2], [2, 255]]) eq(run(core, on), '22 ', `core ${core} value ${on}: EINVAL`);
+  eq(readFileSync(join(sys, 'cpu2', 'online'), 'utf8'), 'x', 'refused: nothing written');
+  const spec = readFileSync(join(root, 'docs/specs/files.md'), 'utf8');
+  check(spec.includes('| 15 CPU |') && /without a version change/.test(spec) && /#define VERSION 2\n/.test(src), 'in the spec, the protocol version unchanged');
+});
+
+test('after a restore the cores come online through vetro-files, adb when the daemon cannot (web/node/android.mjs, ADR 0084)', async () => {
+  // A fake daemon: the online mask after each request, or an older one (ENOSYS).
+  const fake = (mode) => {
+    const on = [true, false, false, false];
+    const asked = [];
+    return {
+      asked,
+      cpu(core, value) {
+        asked.push([core, value]);
+        if (mode === 'enosys') return Promise.reject(Object.assign(new Error('ENOSYS (38)'), { code: 'ENOSYS', errno: 38 }));
+        if (mode === 'silent') return new Promise(() => {});
+        on[core] = value;
+        return Promise.resolve(on.map((v, i) => (v ? i : null)).filter((v) => v !== null).join(','));
+      },
+    };
+  };
+  const four = fake('ok');
+  const r = await coresThroughFiles({ files: four, wanted: 4 });
+  eq([r.via, r.online], ['files', '0,1,2,3'], 'four online through the daemon');
+  eq(four.asked, [[1, true], [2, true], [3, true]], 'cores 1-3 asked at once');
+  const two = fake('ok');
+  eq((await coresThroughFiles({ files: two, wanted: 2 })).online, '0,1', 'two: cores 2-3 parked');
+  eq(two.asked, [[1, true], [2, false], [3, false]], 'the others parked');
+  const old = await coresThroughFiles({ files: fake('enosys'), wanted: 4 });
+  eq([old.via, old.why], [null, 'ENOSYS'], 'an older daemon: adb does it');
+  eq((await coresThroughFiles({ files: null, wanted: 4 })).why, 'no files channel', 'no files channel: adb');
+  const silent = await coresThroughFiles({ files: fake('silent'), wanted: 4, waitMs: 30 });
+  check(silent.via === null && /no answer/.test(silent.why), 'no answer in time: adb too');
+  check(CORES_FILES_WAIT_MS >= 5000, 'a restored guest has seconds to answer');
+  // The page: asked right after the restore; the adb shell only if the daemon did not.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(w.indexOf('coresThroughFiles({ files, wanted: c.onlineCores ?? 1 })') > w.indexOf('if (c.files) openFiles();'), 'after the files channel opens at the restore');
+  check(w.includes("if (cores && viaFiles?.via !== 'files')"), 'adb only as the fallback');
+});
+
+test('?clockwhen=idle: the guest clock waits for the guest to catch up, unless the phone is online (ADR 0084)', () => {
+  const deadline = 100_000;
+  check(clockDue({ online: true, aheadMs: -30_000, now: 0, deadline }), 'a network path: at once (TLS needs the date)');
+  check(!clockDue({ online: false, aheadMs: -30_000, now: 50_000, deadline }), 'busy and behind the clock: it waits');
+  check(clockDue({ online: false, aheadMs: -CLOCK_CAUGHT_UP_MS, now: 50_000, deadline }), 'caught up with the clock: set');
+  check(clockDue({ online: false, aheadMs: 4, now: 50_000, deadline }), 'ahead (resting): set');
+  check(clockDue({ online: false, aheadMs: -30_000, now: deadline, deadline }), 'never idle: set at the cap');
+  check(CLOCK_DEFER_MS >= 30_000 && CLOCK_DEFER_MS <= 60_000, 'the cap: tens of seconds, not minutes');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(worker.includes('deadline: loopStartedAt + CLOCK_DEFER_MS') && worker.includes('clockDue({ online: !!gateway, aheadMs: aheadMs(), now: performance.now(), deadline: deferredRest.deadline })'), 'the page defers it by that rule');
+  check(worker.includes("cfg.clockWhen === 'idle'"), 'only with ?clockwhen=idle (measured: the phone busy longer, ADR 0084)');
+});
+
+test('after a restore the cores come online first, in an adb shell of their own (ADR 0084)', () => {
+  const cores = coresOnlineCommand(4);
+  const { cores: first, rest } = afterRestoreShells({ cores, clock: clockCommand(1796330000123), zone: timeZoneCommand('Europe/Rome'), tuning: tuningCommand() });
+  eq(first, cores, 'the cores command alone');
+  check(!rest.includes('/sys/devices/system/cpu'), 'not in the clock shell');
+  check(rest.indexOf('set-time') < rest.indexOf('set-timezone') && rest.indexOf('set-timezone') < rest.indexOf(TUNING_PROP), 'clock, zone, tuning in that order');
+  eq(afterRestoreShells({ cores }).rest, null, 'nothing else: no second shell');
+  eq(afterRestoreShells({ clock: 'true' }).cores, null, 'no hotplug: no cores shell');
+  // The marks run in a real shell: guest seconds per command.
+  const out = execFileSync('sh', ['-c', afterRestoreShells({ clock: 'true', zone: 'true', tuning: 'true' }).rest.replaceAll('/proc/uptime', '"$F"')], { encoding: 'utf8', env: { ...process.env, F: '/dev/null' } });
+  eq(out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]), ['at:start', 'at:clock', 'at:zone', 'at:tuning'], 'a mark after each');
+  eq(restoreMarks('at:start 100.00\nat:clock 104.50\nat:zone 105.00\nat:tuning 105.25\n'), { clock: 4.5, zone: 0.5, tuning: 0.25 }, 'seconds per command');
+  // The page: the cores shell is awaited before the setup check, the rest after it.
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  const i = worker.indexOf('await adb.shell(cores)');
+  check(i > 0 && i < worker.indexOf('getprop ${SETUP_PROP}') && worker.indexOf('getprop ${SETUP_PROP}') < worker.indexOf('afterRestoreShells({ clock:'), 'cores, then the setup check, then the clock');
 });
 
 test('no requests that can only fail: no prebuilt lookup without WebGL2, a missing prefetch list not asked again for a week (web/app/worker.mjs)', async () => {
@@ -2724,7 +2913,7 @@ test('no requests that can only fail: no prebuilt lookup without WebGL2, a missi
   check(prefetchDue(new Date(now - PREFETCH_RECHECK_MS).toISOString(), now), 'a week later: asked again (a list published since is found)');
   check(prefetchDue('2027-01-01T00:00:00Z', now), 'a time in the future (clock changed): asked');
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n\s*if \(!prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first');
+  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n(\s*\/\/.*\n)*\s*const given = cfg\.android\?\.prefetchList \?\? null;\n\s*if \(!given && !prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first (unless ?prefetchlist= gives one)');
   check(w.includes("if (res.status === 404) store?.saveNoPrefetch(key, new Date().toISOString())"), 'a 404 is recorded next to the phone (not only in its next save: a phone restored as downloaded is never saved again)');
   const store = SnapshotStore.memory();
   await store.save('k', { size: 1 }, new Uint8Array(1));
@@ -2790,7 +2979,7 @@ test('the info file says whether a prefetch list is published: no request for on
 });
 
 test("the guest's time zone is the visitor's, a checked IANA name only (web/node/android.mjs)", () => {
-  eq(timeZoneCommand('Europe/Rome'), '{ cmd alarm set-timezone Europe/Rome >/dev/null 2>&1 || su 0 cmd alarm set-timezone Europe/Rome >/dev/null 2>&1; }', 'the command');
+  eq(timeZoneCommand('Europe/Rome'), '[ "$(getprop persist.sys.timezone)" = Europe/Rome ] || { cmd alarm set-timezone Europe/Rome >/dev/null 2>&1 || su 0 cmd alarm set-timezone Europe/Rome >/dev/null 2>&1; }', 'the command');
   for (const tz of ['UTC', 'America/Argentina/Buenos_Aires', 'Etc/GMT+1', 'Etc/GMT-14', 'America/Port-au-Prince', 'America/North_Dakota/New_Salem']) {
     check(timeZoneCommand(tz)?.includes(` ${tz} `), `${tz} accepted`);
   }
@@ -2798,9 +2987,10 @@ test("the guest's time zone is the visitor's, a checked IANA name only (web/node
     eq(timeZoneCommand(tz), null, `${JSON.stringify(tz)} refused`);
   }
   // In a shell: AlarmManager as adb's user first, as root if refused.
-  const sh = (ok) => execFileSync('sh', ['-c', `cmd() { echo "shell $*"; return ${ok ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${timeZoneCommand('Asia/Tokyo').replaceAll(' >/dev/null 2>&1', '')}`], { encoding: 'utf8' }).trim();
+  const sh = (ok, zone = 'UTC') => execFileSync('sh', ['-c', `getprop() { echo ${zone}; }\ncmd() { echo "shell $*"; return ${ok ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${timeZoneCommand('Asia/Tokyo').replaceAll(' >/dev/null 2>&1', '')}`], { encoding: 'utf8' }).trim();
   eq(sh(true), 'shell alarm set-timezone Asia/Tokyo', 'the shell user sets it');
   eq(sh(false), 'shell alarm set-timezone Asia/Tokyo\nroot cmd alarm set-timezone Asia/Tokyo', 'refused: as root');
+  eq(sh(true, 'Asia/Tokyo'), '', 'already the guest\'s zone: nothing (no TIMEZONE_CHANGED, ADR 0084)');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   check(worker.includes('timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone)'), "the page gives the visitor's zone");
   check(/time zone/i.test(readFileSync(join(root, 'docs/user/privacy.md'), 'utf8')), 'said in the privacy page');
@@ -3268,6 +3458,96 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   const mainJs = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
   check(/msg\.lazy\s*\?\s*`Downloaded and verified the first \$\{mibText\(msg\.bytes\)\}/.test(mainJs), 'a lazy restore does not say the whole phone was downloaded');
   check(/performance\.now\(\) - lastStatsAt < LAZY_STALL_MS/.test(mainJs) && /progressNote\('lazy', 'Waiting for the network/.test(mainJs), 'the page says it waits for the network');
+});
+
+test('screen rotation: the turned canvas and the touch mapping agree in all four rotations (ADR 0081)', () => {
+  // Where a physical point of a w x h frame appears when the canvas is
+  // turned by turnDegrees (CSS rotate: clockwise on the page, y down) about
+  // its centre, in the shown box: what the visitor sees under the pointer.
+  const onPage = (px, py, w, h, r) => {
+    const a = (turnDegrees(r) * Math.PI) / 180;
+    const x = px * w - w / 2;
+    const y = py * h - h / 2;
+    const [W, H] = shownSize(w, h, r);
+    return [(x * Math.cos(a) - y * Math.sin(a) + W / 2) / W, (x * Math.sin(a) + y * Math.cos(a) + H / 2) / H];
+  };
+  const near = (a, b, what) => check(Math.abs(a[0] - b[0]) < 1e-9 && Math.abs(a[1] - b[1]) < 1e-9, `${what}: ${a} instead of ${b}`);
+  for (const [w, h] of [[960, 600], [540, 960]]) {
+    for (const r of [0, 1, 2, 3]) {
+      for (const [px, py] of [[0, 0], [1, 0], [0, 1], [0.25, 0.1], [0.9, 0.7], [0.5, 0.5]]) {
+        const seen = onPage(px, py, w, h, r);
+        near(toShown(px, py, r), seen, `${w}x${h} rotation ${r}: (${px}, ${py}) shown`);
+        // A press where the visitor sees that point reaches it.
+        near(toPhysical(seen[0], seen[1], r), [px, py], `${w}x${h} rotation ${r}: a press on (${seen}) lands`);
+      }
+    }
+  }
+  // Android's ROTATION_90 is the display turned a quarter counterclockwise:
+  // the page turns the canvas a quarter counterclockwise too (CSS 270
+  // degrees), and the physical top-right corner is shown top-left. Which
+  // way is right was checked on the guest (tests/web/browser-rotation.mjs).
+  eq([0, 1, 2, 3].map(turnDegrees), [0, 270, 180, 90], 'CSS angles');
+  eq(toShown(1, 0, 1), [0, 0], 'ROTATION_90: the physical top-right corner shown top-left');
+  eq(toShown(0, 0, 3), [1, 0], 'ROTATION_270: the physical top-left corner shown top-right');
+  eq(toPhysical(0.5, 0.5, 1), [0.5, 0.5], 'the centre stays');
+  eq([normRotation(4), normRotation('3'), normRotation(-1), normRotation(null)], [0, 3, 0, 0], 'normRotation');
+});
+
+test('screen rotation: the layout rule (shown size, orientation, the page\'s keys)', () => {
+  const light = (r, o) => screenLayout(960, 600, r, o);
+  eq(light(0), { width: 960, height: 600, ratio: 1.6, orientation: 'landscape', turn: '', pageKeys: true }, 'light, not turned');
+  eq(light(1), { width: 600, height: 960, ratio: 0.625, orientation: 'portrait', turn: '270', pageKeys: false }, 'light turned for a portrait app');
+  eq(light(3).turn, '90', 'light turned the other way');
+  eq(light(2), { width: 960, height: 600, ratio: 1.6, orientation: 'landscape', turn: '180', pageKeys: true }, 'upside down');
+  const phone = screenLayout(540, 960, 1);
+  eq([phone.orientation, phone.pageKeys, phone.turn], ['landscape', true, '270'], 'phone-light turned for a landscape app');
+  eq(screenLayout(540, 960, 0).pageKeys, false, 'portrait: Android draws its own bar');
+  // When the page knows whether the system draws its bar, that decides.
+  eq([light(0, { systemBar: true }).pageKeys, light(1, { systemBar: false }).pageKeys], [false, true], 'systemBar decides');
+});
+
+test('screen rotation: the guest watcher (dex and command)', () => {
+  const dex = rotationDex();
+  eq(new TextDecoder().decode(dex.subarray(0, 4)), 'dex\n', 'a dex file');
+  eq(createHash('sha256').update(dex).digest('hex'), ROTATION_DEX_SHA256, 'the dex build.sh wrote');
+  check(dex.length < 4096, `small: ${dex.length} bytes`);
+  // An old watcher (a restored phone's) stopped by name, not the shell running this.
+  check(ROTATION_WATCH.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_WATCH.includes(`CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`), ROTATION_WATCH);
+  // The default source (rotate=1): an old logcat of this kind stopped first, WindowManager's text log
+  // turned on, the current rotation read once in the watcher's format, then only new lines.
+  check(ROTATION_LOG.startsWith('for p in $(pidof logcat)') && ROTATION_LOG.includes('enable-text WM_DEBUG_ORIENTATION')
+    && ROTATION_LOG.includes("sed 's/mRotation=/rotation /'") && /exec logcat -v raw -T "\$t" .*'Display id=0 rotation changed to'$/.test(ROTATION_LOG), ROTATION_LOG);
+  eq(parseRotationLine('rotation 1'), 1, 'the first line of either source');
+  const src = readFileSync(join(root, 'web/node/rotation-watch/RotationWatch.java'), 'utf8');
+  check(/watchRotation\(/.test(src) && /"rotation " \+/.test(src), 'the source prints what parseRotationLine reads');
+});
+
+test('the system\'s navigation keys: one rule for every profile and rotation (ADR 0081)', () => {
+  // Measured on image fc198d7: light (533 dp, naturally landscape) has an
+  // empty bar in every rotation (turned for Flowit: an empty 54-pixel bar
+  // along the side); phone-light (portrait) draws its keys; tablet (600 dp)
+  // by Launcher3's tablet rule (not measured: it has no ready-made phone).
+  const P = { light: [960, 600, 180], default: [1280, 800, 240], 'phone-light': [540, 960, 240], phone: [720, 1280, 320], tablet: [1280, 800, 213] };
+  const bar = (id, r) => systemNavBar(...P[id], r);
+  eq([0, 1, 2, 3].map((r) => bar('light', r)), [false, false, false, false], 'light');
+  eq([0, 1, 3].map((r) => bar('default', r)), [false, false, false], 'default');
+  eq([0, 1, 3].map((r) => bar('phone-light', r)), [true, true, true], 'phone-light');
+  eq([0, 1].map((r) => bar('tablet', r)), [true, true], 'tablet');
+  eq(systemNavBar(960, 600, 160, 0), true, 'light at 160 dpi is a tablet (600 dp)');
+  // The page's keys exactly when the system has none.
+  eq(screenLayout(540, 960, 1, { systemBar: bar('phone-light', 1) }).pageKeys, false, 'phone-light turned: the system\'s side bar, no page keys');
+  eq(screenLayout(960, 600, 0, { systemBar: bar('light', 0) }).pageKeys, true, 'light: page keys');
+  eq(screenLayout(960, 600, 3, { systemBar: bar('light', 3) }).pageKeys, true, 'light turned for Flowit: still the page keys (the system\'s bar is empty)');
+  // An image that draws its keys in landscape (Launcher3 patched): the page never shows its own on a phone.
+  eq([0, 1].map((r) => systemNavBar(...P.light, r, { landscapeKeys: true })), [true, true], 'light, patched image');
+  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, 'the current image draws no keys in landscape');
+  eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
+});
+
+test('screen rotation: the watcher\'s lines', () => {
+  eq(['rotation 0', 'rotation 3', 'rotation 3\r', 'rotation 4', 'x rotation 1', ''].map(parseRotationLine), [0, 3, 3, null, null, null], 'lines');
+  eq(['V/WindowManager(  608): Display id=0 rotation changed to 3 from 0, lastOrientation=1', 'Display id=2 rotation changed to 1 from 0, lastOrientation=1',
+    'Display id=0 selected orientation SCREEN_ORIENTATION_PORTRAIT (1), got rotation ROTATION_270 (3)'].map(parseRotationLine), [3, null, null], 'WindowManager\'s text log');
 });
 
 run(async () => {

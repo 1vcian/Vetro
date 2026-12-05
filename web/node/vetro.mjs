@@ -23,7 +23,7 @@ export const RESTORE = [null, 'BadMagic', 'Version', 'Config', 'Corrupt'];
 export const OVERLAY = ['Loaded', 'New', 'Mismatch', 'Corrupt', 'NoDisk'];
 export const NET_REASON = [null, 'Normal', 'GuestReset', 'RemoteReset', 'Refused', 'Timeout'];
 /** Operations of vetro_files_request (file manager, ABI 7; SQL with ABI 9). */
-export const FILES_OP = { STAT: 1, LIST: 2, READ: 3, WRITE: 4, MKDIR: 5, CREATE: 6, DELETE: 7, RENAME: 8, WATCH: 9, UNWATCH: 10, SQL: 11 };
+export const FILES_OP = { STAT: 1, LIST: 2, READ: 3, WRITE: 4, MKDIR: 5, CREATE: 6, DELETE: 7, RENAME: 8, WATCH: 9, UNWATCH: 10, SQL: 11, CPU: 12 };
 /** Timeline input kinds (vetro_timeline_input, InputKind of vetro-analysis). */
 export const TIMELINE_INPUT = { KEY: 0, POINTER: 1, TOUCH: 2, CONSOLE: 3, FILES: 4, POWER: 5, DISPLAY: 6, OTHER: 7 };
 /** Timeline effect kinds (vetro_timeline_effect, EffectKind). */
@@ -239,6 +239,8 @@ export async function instantiate(wasmBytes, { jitBudget } = {}) {
   let exports = null;
   const imports = {
     vetro_host: {
+      // Research counters only (vetro_kstats_enable): never machine state.
+      now_ms: () => performance.now(),
       panic: (ptr, len) => {
         const msg = utf8.decode(unshared(new Uint8Array(exports.memory.buffer, ptr >>> 0, len)));
         console.error(`vetro-wasm: panic: ${msg}`);
@@ -1409,6 +1411,26 @@ export class Machine {
     return this.#u64s(this.#x.vetro_perf, ['interpSteps', 'wfiSteps', 'wfis', 'syncs', 'services', 'interpCold', 'interpPlain']);
   }
 
+  /** Starts the kernel and user accounting (research; no effect on execution). */
+  kstatsEnable() {
+    this.#x.vetro_kstats_enable(this.#vm);
+  }
+
+  /**
+   * Kernel and user counters (`Machine::kstats_flat`) as a BigUint64Array, or
+   * null when not enabled (or an older build).
+   */
+  kstatsRaw() {
+    const x = this.#x;
+    if (!x.vetro_kstats) return null;
+    const cap = 2048;
+    const p = x.vetro_alloc(8 * cap) >>> 0;
+    const n = x.vetro_kstats(this.#vm, p, cap) >>> 0;
+    const out = n ? new BigUint64Array(x.memory.buffer, p, Math.min(n, cap)).slice() : null;
+    x.vetro_free(p, 8 * cap);
+    return out;
+  }
+
   /** JIT counters (`SysJitStats`), or null without JIT. The `ld*`/`st*` reasons follow `vetro_jit::sys::Why` (ADR 0060). */
   jitStats() {
     const x = this.#x;
@@ -1949,6 +1971,16 @@ export class GuestFiles {
       columns: r.columns,
       rows: r.rows.map((row) => row.map(sqlValue)),
     }));
+  }
+
+  /**
+   * Guest core `core` (1..3) online (`on`) or parked through Linux CPU
+   * hotplug, by the daemon itself (ADR 0084: no adb after a restore).
+   * Resolves with the kernel's online mask (e.g. '0-3'); a daemon without
+   * the request fails with code 'ENOSYS'.
+   */
+  cpu(core, on) {
+    return this.#request(FILES_OP.CPU, '/', null, core, on ? 1 : 0).then((r) => r.online);
   }
 
   /** Advances the client and delivers responses and events; returns how many messages. */

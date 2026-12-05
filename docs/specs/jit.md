@@ -93,7 +93,7 @@ the EL1 ones.
 A separate module imports `env.mem`, `env.tbl` (a `funcref` table of
 `TABLE_SIZE` = 2¹⁸ entries) and `env.resolve: (state: i32) -> i32`, and exports
 `b0: (state: i32) -> i32`. In a loop: it looks up `pc` in the jump cache
-(`area::JC`, index `(pc >> 2) & 8191`); if the entry belongs to another `pc` or
+(`area::JC`, index `(pc >> 2) & 32767`); if the entry belongs to another `pc` or
 another `ctx` it calls `env.resolve` (1 = the host wrote the entry, 0 = return
 with `NEXT`); if `steps + maximum steps of the entry > limit` it returns with
 `NEXT`; otherwise it writes the entry into `JitState::entry` and calls the region
@@ -182,19 +182,19 @@ Offsets from the start of `JitState`:
 
 | Offset | Contents |
 |---|---|
-| 1024 | jump cache: 8192 entries of 16 bytes `{pc: u64, ctx: u32, w: u32}`, `w = entry << 26 \| slot << 8 \| maximum steps of the entry` |
-| 132096 | software TLB for aligned accesses: 4 tables (EL0 read, EL0 write, EL1 read, EL1 write) of 512 entries of 16 bytes `{tag: u64, addend: u64}`, index `(va >> 12) & 511` |
-| 164864 | TLB for unaligned accesses: 4 tables as above (`area::tlb_u`) |
-| 197632 | `TIME_DIV`, `TIME_FLUSHED`: `TIME_DIV` is what the clock (`time_base` + the run's steps) is divided by before the counter is computed, in every region that reads CNTPCT or CNTVCT: cores (in turns the cores that are on, ADR 0074) × guest CPU speed (ADR 0042, ADR 0051; the host writes it before every dispatcher run with `time_ok` 1 or 2). `TIME_FLUSHED`: the cores in parallel (ADR 0042) |
-| 197648 | `CHAINS`, `CHAIN_CALLS`: u64 counters of tail calls between regions and of `CHAIN` returns (ADR 0049, only with `SysJitConfig::names`) |
-| 197664 | `EXITS`: 8 u64 slots, the `NEXT` exits of the regions by kind (`translate::Exit`: in the page, call out, out, RET, BR, BLR, step limit; ADR 0049, only with `SysJitConfig::names`) |
+| 1024 | jump cache: 32768 entries (8192 before ADR 0082) of 16 bytes `{pc: u64, ctx: u32, w: u32}`, `w = entry << 26 \| slot << 8 \| maximum steps of the entry` |
+| 525312 | software TLB for aligned accesses: 4 tables (EL0 read, EL0 write, EL1 read, EL1 write) of 2048 entries of 16 bytes `{tag: u64, addend: u64}`, index `(va >> 12) & 2047` |
+| 656384 | TLB for unaligned accesses: 4 tables as above (`area::tlb_u`); then, at 787456, the second way of the aligned tables (`area::tlb2`, ADR 0060) |
+| 918528 | `TIME_DIV`, `TIME_FLUSHED`: `TIME_DIV` is what the clock (`time_base` + the run's steps) is divided by before the counter is computed, in every region that reads CNTPCT or CNTVCT: cores (in turns the cores that are on, ADR 0074) × guest CPU speed (ADR 0042, ADR 0051; the host writes it before every dispatcher run with `time_ok` 1 or 2). `TIME_FLUSHED`: the cores in parallel (ADR 0042) |
+| 918544 | `CHAINS`, `CHAIN_CALLS`: u64 counters of tail calls between regions and of `CHAIN` returns (ADR 0049, only with `SysJitConfig::names`) |
+| 918560 | `EXITS`: 8 u64 slots, the `NEXT` exits of the regions by kind (`translate::Exit`: in the page, call out, out, RET, BR, BLR, step limit; ADR 0049, only with `SysJitConfig::names`) |
 
 An aligned access of `n` bytes at `va` uses the entry if `tag == va & (!0xfff
 | (n - 1))`; an unaligned one uses the unaligned TLB if `tag == va &
 !0xfff` and it does not spill into the next page. The address in the engine's
 memory is `(va + addend) mod 2³²`. `tag = 0x800` is an empty entry. An
 entry of the unaligned TLB exists only after a successful unaligned access
-(Normal memory, SCTLR_EL1.A = 0). Total area: 197728 bytes.
+(Normal memory, SCTLR_EL1.A = 0). Total area: 918624 bytes (`area::SIZE`; with a 65536-entry cache built for a measurement, `VETRO_JC_ENTRIES`, vetro-wasm's shared buffer grows past 1 MiB to hold it).
 
 `ctx` = context number << 7 | region parameters (EL, TBI0, TBI1, SPSel,
 FP and, at EL0, CNTKCTL_EL1.EL0PCTEN/EL0VCTEN): a jump cache entry is valid
@@ -301,7 +301,19 @@ grant more steps than those up to the next platform event. After
 `YIELD`, `run` returns with `Next::Jit`: the caller rechecks interrupts.
 `SysJitDyn` is the same as a trait object (for `Machine::set_jit`), with
 `set_time`, the per-class profile (`profiling`, `profile_step`,
-`profile`) and `hot_starts`/`seed_hot`.
+`profile`, `path_report`) and `hot_starts`/`seed_hot`.
+
+**Base block counters** (measurements, ADR 0082): with
+`SysJitConfig::profile` every base block of a compiled region first adds 1
+to its own u64 (`translate::module_counted`; one counter per distinct
+address, region parameters and words, `vetro_jit::counts`, at most 2²⁰), in
+a host buffer the regions reach (`Engine::host_address`) or else in the
+engine's memory after what it held. `SysJit::path_report(n, hot)` gives the
+regions' instructions by how their code runs (`translate::path`: inline,
+memory with the inline TLB, `rt.nzcv`, `rt.fp`, `rt.cr`, `env.simd`), by
+class and path, and the `hot` hottest base blocks as `bb <runs> <steps>
+<el> <pc> <words>`; `vetro_jit_profile` appends it. Counted code is never
+shared (ADR 0068). The guest's execution does not change.
 
 Several cores (ADR 0042), settings of the whole JIT (a change forgets every
 block): `set_yields(true)` (cores in turns) leaves WFE and YIELD to the

@@ -686,6 +686,9 @@ mod host {
         /// blocking; 1 if done, 0 if given up (the machine then stops). Called
         /// on the thread of the core whose access needs the piece.
         pub fn lazy_fetch(piece: u32, at: u64, len: usize, ptr: *mut u8) -> u32;
+        /// The host clock in ms (`performance.now()`), for the research
+        /// counters only (`vetro_kstats_enable`); never machine state.
+        pub fn now_ms() -> f64;
     }
 }
 
@@ -894,8 +897,10 @@ pub unsafe extern "C" fn vetro_machine_set_jit_with(vm: *mut Vm, hot_threshold: 
 }
 
 /// Report of the `n` most frequent instruction classes executed by the
-/// interpreter with the JIT active, then those executed by `env.simd`, as text
-/// in the result buffer; 0 without profile.
+/// interpreter with the JIT active, then those executed by `env.simd`, then
+/// the regions' instructions by path and class and their `25 n` hottest base
+/// blocks (`vetro_jit::counts`), as text in the result buffer; 0 without
+/// profile.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_jit_profile(vm: *mut Vm, n: u32) -> usize {
     // SAFETY: `vm` comes from `vetro_machine_new`.
@@ -905,6 +910,11 @@ pub unsafe extern "C" fn vetro_jit_profile(vm: *mut Vm, n: u32) -> usize {
     if let Some(h) = vetro_jit::helper::profile_report(n as usize) {
         s.push_str("env.simd: ");
         s.push_str(&h);
+    }
+    // The regions' instructions by path and class, and the hottest base
+    // blocks (`bb ...` lines: 25 per class line asked).
+    if let Some(r) = vm.m.jit_path_report(n as usize, 25 * n as usize) {
+        s.push_str(&r);
     }
     vm.set_result(s.into_bytes())
 }
@@ -954,6 +964,35 @@ pub unsafe extern "C" fn vetro_perf(vm: *const Vm, out: *mut u64, cap: usize) ->
         unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);
     }
     n
+}
+
+/// Starts the kernel and user accounting (research,
+/// `docs/research/no-emulated-kernel.md`; no effect on execution).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_kstats_enable(vm: *mut Vm) {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let m = &mut unsafe { &mut *vm }.m;
+    m.kstats_enable();
+    #[cfg(target_arch = "wasm32")]
+    m.kstats_set_clock(|| {
+        // SAFETY: `vetro_host` import without arguments.
+        unsafe { host::now_ms() }
+    });
+}
+
+/// The kernel and user counters (`Machine::kstats_flat`) in `out`, at most
+/// `cap`; returns how many there are (0: not enabled).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_kstats(vm: *const Vm, out: *mut u64, cap: usize) -> usize {
+    // SAFETY: `vm` comes from `vetro_machine_new`, `out` is valid for `cap` values.
+    let Some(v) = unsafe { &*vm }.m.kstats_flat() else {
+        return 0;
+    };
+    let n = v.len().min(cap);
+    if n > 0 {
+        unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);
+    }
+    v.len()
 }
 
 /// Instructions executed (the guest clock).
