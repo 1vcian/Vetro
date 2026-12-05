@@ -873,10 +873,17 @@ impl Machine {
     /// How far past the host's quantum the other cores may run, in guest
     /// microseconds (default [`HORIZON_SLACK_US`]; 0: they wait at the
     /// horizon itself): the bound on guest time's lead over the host while
-    /// core 0 is out of `Machine::run`. Takes effect at the next
-    /// [`Machine::start_parallel`].
+    /// core 0 is out of `Machine::run`. With the cores in parallel it takes
+    /// effect at once (the host may set it before every quantum: a page paced
+    /// to the real clock gives no more than the guest's lag behind it, so the
+    /// other cores never take core 0's share of guest time); otherwise at the
+    /// next [`Machine::start_parallel`].
     pub fn set_horizon_slack(&mut self, us: u64) {
         self.horizon_slack_us = us;
+        if self.par.is_some() {
+            let slack = us.saturating_mul(100).saturating_mul(self.rate());
+            self.board.cores.slack.store(slack, Ordering::SeqCst);
+        }
     }
 
     /// True while the cores run in parallel ([`Machine::start_parallel`]).
@@ -1863,5 +1870,117 @@ mod tests {
         assert_eq!(m.board.cores.slack.load(Ordering::SeqCst), HORIZON_SLACK_US * 100 * 2);
         m.request_stop();
         m.stop_parallel(others);
+    }
+
+    /// The slack can change between two quanta with the cores in parallel
+    /// (the page sets it from the guest's lag behind the real clock): set to
+    /// 0 it holds core 1 at the horizon itself from the next quantum on.
+    #[test]
+    fn the_slack_changes_between_quanta() {
+        let mut m = with_code(2, &SPIN);
+        while !m.cpu_on(1) {
+            assert_eq!(m.run(10), Stop::Budget);
+        }
+        m.set_horizon_slack(1_000);
+        let board = m.board.clone();
+        let cores = &board.cores;
+        let others = m.start_parallel().expect("parallel");
+        assert_eq!(cores.slack.load(Ordering::SeqCst), 1_000 * 100 * 2);
+        let late = std::thread::scope(|s| {
+            let handles: Vec<_> = others
+                .into_iter()
+                .map(|mut c| {
+                    s.spawn(move || {
+                        c.set_jit(None);
+                        while !c.stopped() {
+                            let _ = c.run(1 << 16);
+                        }
+                        c.drop_jit();
+                        c
+                    })
+                })
+                .collect();
+            m.set_horizon_slack(0);
+            assert_eq!(cores.slack.load(Ordering::SeqCst), 0);
+            assert_eq!(m.run(20_000), Stop::Budget);
+            let horizon = cores.horizon.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            let late = cores.clock.load(Ordering::SeqCst).saturating_sub(horizon);
+            m.request_stop();
+            let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
+            m.stop_parallel(back);
+            late
+        });
+        assert!(late <= 2 * SLICE, "{late} clock steps past the quantum with the slack set to 0");
+    }
+
+    /// Core 0's share of the instructions with the host paced to a real
+    /// clock that allows less guest time than the cores can run (`allow`
+    /// clock steps per real millisecond), as the page does: a quantum only
+    /// while the guest is at most `ahead_max` past the clock, a rest
+    /// otherwise; the other cores' slack set before each quantum by `slack`
+    /// (given the guest's lead, clock steps, returns guest microseconds).
+    fn core_0_share_when_paced(slack: impl Fn(i64) -> u64) -> f64 {
+        let mut m = with_code(2, &SPIN);
+        while !m.cpu_on(1) {
+            assert_eq!(m.run(10), Stop::Budget);
+        }
+        let board = m.board.clone();
+        let cores = &board.cores;
+        let (allow, ahead_max, min_quantum) = (400u64, 4_000i64, 200u64);
+        let others = m.start_parallel().expect("parallel");
+        let (core0, core1) = std::thread::scope(|s| {
+            let handles: Vec<_> = others
+                .into_iter()
+                .map(|mut c| {
+                    s.spawn(move || {
+                        c.set_jit(None);
+                        while !c.stopped() {
+                            let _ = c.run(1 << 16);
+                        }
+                        c.drop_jit();
+                        c
+                    })
+                })
+                .collect();
+            let c0 = cores.clock.load(Ordering::SeqCst);
+            let start0 = m.par.as_ref().expect("parallel").executed;
+            let t0 = std::time::Instant::now();
+            while t0.elapsed() < Duration::from_millis(600) {
+                let real = (t0.elapsed().as_micros() as u64 * allow / 1000) as i64;
+                let ahead = (cores.clock.load(Ordering::SeqCst) - c0) as i64 - real;
+                if ahead > ahead_max {
+                    std::thread::sleep(Duration::from_micros(200));
+                    continue;
+                }
+                m.set_horizon_slack(slack(ahead));
+                let budget = ((ahead_max - ahead) as u64).max(min_quantum);
+                assert_eq!(m.run(budget), Stop::Budget);
+            }
+            let core0 = m.par.as_ref().expect("parallel").executed - start0;
+            m.request_stop();
+            let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
+            let core1 = back[0].executed();
+            m.stop_parallel(back);
+            (core0, core1)
+        });
+        core0 as f64 / (core0 + core1).max(1) as f64
+    }
+
+    /// The other cores' slack on a page paced to the real clock (ADR 0042):
+    /// a fixed slack lets them take the guest time the clock allows while
+    /// core 0 rests, and core 0 (which carries adb on the phone) starves; the
+    /// page's rule (no more than the guest's lag behind the clock) keeps
+    /// core 0's share, like no slack at all.
+    #[test]
+    fn a_paced_host_keeps_core_0s_share_with_the_slack_rule() {
+        // Two cores: 200 clock steps per guest microsecond.
+        let to_us = |clock: i64| (clock.max(0) as u64) / 200;
+        let none = core_0_share_when_paced(|_| 0);
+        let fixed = core_0_share_when_paced(|_| HORIZON_SLACK_US);
+        let rule = core_0_share_when_paced(|ahead| to_us(-ahead).min(HORIZON_SLACK_US));
+        assert!(none > 0.3, "no slack: core 0 ran {none:.2} of the instructions");
+        assert!(rule > 0.3 && rule > none * 0.8, "the rule: core 0 ran {rule:.2} (no slack {none:.2})");
+        assert!(fixed < rule / 2.0, "a fixed slack: core 0 ran {fixed:.2} (the rule {rule:.2})");
     }
 }

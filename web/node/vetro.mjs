@@ -498,6 +498,11 @@ export class Machine {
     return { gpuMs: v[0] / 1e6, gpuRuns: v[1], cores: Array.from({ length: Math.min(cores, 8) }, (_, c) => ({ waitMs: k(0, c) / 1e6, waits: k(1, c), waitGpuMs: k(2, c) / 1e6, waitsGpu: k(3, c) })) };
   }
 
+  /** The other cores' slack past core 0's quantum, guest µs (at once with the cores in parallel; `horizonSlackUs`). */
+  setHorizonSlack(us) {
+    this.#x.vetro_set_horizon_slack?.(this.#vm, BigInt(Math.max(0, Math.floor(us))));
+  }
+
   /** Core 0's host thread enters phase `p` (1 between quanta, 2 bookkeeping, 3 rest, 4 disk, 5 other). */
   hostPhase(p) {
     this.#x.vetro_host_phase?.(p);
@@ -1551,6 +1556,20 @@ export class Machine {
     this.#par = null;
     return reports;
   }
+}
+
+/**
+ * The other cores' slack past core 0's quantum for the next quantum, guest
+ * microseconds (ADR 0042): on a page paced to the real clock, no more than
+ * the guest's lag behind it (`aheadMs` < 0), so that while the guest is at
+ * or ahead of the real clock the other cores stop at the horizon itself and
+ * never take core 0's share of guest time (with a 10 ms slack at
+ * `pace=0.1` they did: core 0, which carries adb, starved for minutes);
+ * without real-time pacing, `maxUs`.
+ */
+export function horizonSlackUs({ realtime, aheadMs, maxUs = 10_000 }) {
+  if (!realtime) return maxUs;
+  return Math.max(0, Math.min(maxUs, Math.floor(-aheadMs * 1000)));
 }
 
 /** A freed Machine's exports: any use throws (see `Machine.free`). */
