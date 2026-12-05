@@ -45,7 +45,7 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const OUT = arg('out', 'out/dip-embed');
 mkdirSync(OUT, { recursive: true });
 
-async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolatedExpected, top = false }) {
+async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolatedExpected, top = false, viaAdb = false }) {
   const t0 = Date.now();
   const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
   // `top`: the same page at the top level (the standalone page, isolated by
@@ -101,10 +101,13 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
       check(want, `catalog: no app ${install}`);
       const had = (await sh(`pm path ${want.package}`)).includes('package:');
       const ti = Date.now();
-      if (host) await host.eval(`document.getElementById('f').contentWindow.postMessage({ type: 'vetro:open-app', app: ${JSON.stringify(install)} }, '*')`);
+      // viaAdb (--compare): the same action on both pages, started with adb
+      // (the ordinary page has no embed API).
+      if (viaAdb) await sh(`monkey -p ${want.package} -c android.intent.category.LAUNCHER 1`);
+      else if (host) await host.eval(`document.getElementById('f').contentWindow.postMessage({ type: 'vetro:open-app', app: ${JSON.stringify(install)} }, '*')`);
       else await frame.eval(`window.postMessage({ type: 'vetro:open-app', app: ${JSON.stringify(install)} }, '*')`);
       r.install = { app: install, package: want.package, hadIt: had };
-      r.install.front = await frame.waitFor(`${install} opened at the host's request`, async () => { const f = await focus(); return f.includes(want.package) ? f : null; }, 10 * 60_000)
+      r.install.front = await frame.waitFor(`${install} opened at the host's request`, async () => { const f = await focus(); return f.includes(want.package) ? f : null; }, (viaAdb ? 3 : 10) * 60_000)
         .catch(async (e) => `not in front: ${await focus()} (${e.message.split('\n')[0]})`);
       r.install.s = (Date.now() - ti) / 1000;
       r.install.installed = (await sh(`pm path ${want.package}`)).includes('package:');
@@ -160,8 +163,8 @@ run(async () => {
     // time over 60 s at Home and one identical action (Flowit in front).
     const topBase = `http://localhost:${appPort}/app/?${query.slice(1)}`;
     const pair = (n) => [
-      { label: `embedded, ${n}`, url: `${base}&demo=1${n === 1 ? '&dip=0' : `&cpus=${n}`}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1 },
-      { label: `page, ${n}`, url: `${topBase}&demo=1&cpus=${n}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1, top: true },
+      { label: `embedded, ${n}`, url: `${base}&demo=1${n === 1 ? '&dip=0' : `&cpus=${n}`}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1, viaAdb: true },
+      { label: `page, ${n}`, url: `${topBase}&demo=1&cpus=${n}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1, top: true, viaAdb: true },
     ];
     const cases = process.argv.includes('--compare') ? [...pair(4), ...pair(2), ...pair(1), ...pair(4)] : [
       { label: 'demo', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true },
