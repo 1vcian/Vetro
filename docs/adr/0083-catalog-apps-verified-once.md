@@ -81,31 +81,71 @@ start, `pm.dexopt.install=skip` as the page sets it, 2 interleaved rounds:
 - The install with the dm: 83–100 s wall and 27–32 s of guest CPU against
   75–87 s and 23–26 s (artd ~1.6 s checking the vdex); one run each, noisy.
 
-## Proposal
-1. **Ready-made phones with catalog apps** (the demo phone): when they are
-   next remade (with the image rebuild), the maker runs
-   `cmd package compile -m verify -f <package>` on each preinstalled
-   catalog app after the installs and before the settle, compaction and
-   save (`prebuilt-chrome.mjs`, an option such as `--verify-apps`). Cost:
-   30 s of guest CPU and 84 s wall on one core for Minesweeper and Flowit
-   together, +9.5 MB of disk overlay for both; a visitor pays a cold start of these apps only after the guest
-   killed one or the visitor removed it from Recents.
-2. **Installs from the page** (the first opening right after an install):
-   the catalog ships, per image, a dex metadata file with a `primary.vdex`
-   (no dex section) made once by the maker for that image, and the page's
-   install pushes it with the APK and runs an install session with `base.apk` and `base.dm`
-   (still `pm.dexopt.install=skip`: no dex2oat). Expected: the dex file
-   verifier and class verification gone from every cold start, including
-   the first; the zlib inflate stays. To be checked by one functional run
-   (guest CPU and TotalTime of the first opening, with and without the dm)
-   before it is built; the catalog format change needs its spec and this
-   ADR accepted first.
-3. **Not chosen:** `speed` (no faster than verify, 8x the compile);
-   verify at install (ADR 0067: dex2oat on the critical path); a root-copied
-   full vdex in the app's oat directory (removes the inflate too, but
-   bypasses the package manager, 2–3x the bytes); a background verify
-   after the install (competes with the visitor's first opening, which is
-   when it is most likely).
+## Proposal (not implemented)
+The install path works today and stays as it is until step 0 says go.
+
+0. **Measure first.** Install + first cold start together, with and
+   without the dm, interleaved, at least 3 rounds, same phone. Go only if
+   the cold start improves by at least 20% of guest clock (am TotalTime)
+   and install + first open together is not worse; explain or bound the
+   extra system_server time.
+1. **Catalog format** (`web/node/catalog.mjs`, format 1 unchanged): an
+   optional per-entry field `dm: { "<image release>": { "url" (relative to
+   the catalog), "size", "sha256" } }`. A malformed or missing `dm` drops
+   only that field, never the entry: a catalog without it parses exactly as
+   today (older pages ignore unknown fields). The page uses only the key of
+   its running image.
+2. **Install flow:** the page downloads and verifies the dm beside the APK;
+   `adb.mjs` pushes both; `installCommand(path, { dm })` emits an install
+   session (`pm.dexopt.install`/`install-fast` set to `skip`,
+   `pm install-create -r`, `pm install-write -S <size>` of `base.apk` and of
+   `base.dm`, `pm install-commit`, cleanup); without a dm, today's exact
+   command. Any failure of the dm path (download, hash, write) retries the
+   plain install: the dm is only an optimisation.
+3. **Maker step:** `tools/catalog/dm.mjs` (build VM, functional job):
+   restore the image's light phone, install the APK, read the class loader
+   context from artd's dex2oat command line (as `tools/aosp/art/dm.steps`
+   does), run `dex2oat64 --compiler-filter=verify --copy-dex-files=false`,
+   pull `primary.vdex`, zip it stored (`tools/aosp/art/zip.mjs`, moved to
+   `tools/catalog`), write the entry's `dm[<image>]`. Again for every new
+   image.
+4. **Spec:** a new `docs/specs/catalog.md` (format 1, the optional `dm`, the
+   fallback rule, the per-image key): other sites embed the catalog format,
+   documented today only in `catalog.mjs` and ADR 0033.
+5. **Tests that fail without it:** catalog unit tests (an entry with `dm`
+   resolves its URL; without it parses as today; a malformed `dm` keeps the
+   entry); an `installCommand` unit test (the session form with a dm, today's
+   string without); the zip test (`tools/aosp/art/zip.test.mjs`); an
+   Android functional test (`tests/web/android-catalog.mjs`): after an install
+   with the dm `pm art dump` shows `reason=vdex`, and a damaged dm still
+   installs and opens.
+
+**Open points:**
+- system_server took ~1.4 s more guest CPU in both dm windows of job 00046
+  (2.5–2.75 s against 1.1–1.2 s): not explained.
+- A dm that does not match (another boot classpath, another version of the
+  APK) is untested; the sources say the dex checksums and class loader
+  context are checked and the verifier deps validated, so it should be
+  ignored like the damaged one.
+
+**Not chosen:** `speed` (no faster than verify, 8x the compile); verify at
+install (ADR 0067: dex2oat on the critical path); a root-copied full vdex in
+the app's oat directory (removes the inflate too, but bypasses the package
+manager and costs ~4.7 MB per app); a background verify after the install
+(competes with the visitor's first opening, which is when it is most likely,
+and that opening still runs from the APK).
+
+## For the next image remake (proposals)
+- Ready-made phones with catalog apps (the demo phone): `cmd package compile
+  -m verify -f <package>` on each preinstalled catalog app after the installs
+  and before the settle, compaction and save (`prebuilt-chrome.mjs`, an
+  option such as `--verify-apps`): 30 s of guest CPU and 84 s wall on one
+  core for Minesweeper and Flowit together, +9.5 MB of disk overlay.
+- A startup profile, hence an app image, for Settings and the launcher:
+  class loading and linking is ~20% of a Settings cold start; it needs a
+  real profile (from the image build, or collected and kept before the
+  snapshot); `speed-profile` without one falls back to `verify` and is
+  worse than today's prebuilt `speed`.
 
 ## Consequences
 - The system images and the published phones do not change for this.
