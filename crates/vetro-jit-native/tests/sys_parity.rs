@@ -519,7 +519,8 @@ fn run_interp_stops(mut cpu: Cpu, mut ram: Vec<u8>, stops: &[u64]) -> (Trace, u6
 
 /// Offset of guest RAM in wasmtime's memory (after the
 /// JIT area).
-const RAM_IN_ENGINE: usize = 1 << 20;
+/// After `JitState` (at 16) and its area, at a MiB boundary.
+const RAM_IN_ENGINE: usize = (16 + vetro_jit::state::area::SIZE as usize).next_multiple_of(1 << 20);
 
 fn run_jit(cpu: Cpu, ram: &[u8], seed: u64) -> (Trace, vetro_jit::SysJitStats) {
     let (t, s, _) = run_jit_stops(cpu, ram, seed, &[]);

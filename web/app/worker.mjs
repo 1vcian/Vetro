@@ -122,6 +122,8 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
+import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_WATCH, rotationDex } from '../node/rotation-watch.mjs';
+import { parseRotationLine } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
@@ -217,6 +219,8 @@ let feeder = null;
 /** The JIT's host side (web/node/jit-engine.mjs): its compile times go into the stats. */
 let jitHost = null;
 let jitProfileOn = false;
+// ?kstats=1 (research): kernel and user counters in the stats.
+let kstatsOn = false;
 let cfg = null;
 let running = false;
 const inbox = [];
@@ -660,6 +664,8 @@ function snapshotMeta(why) {
     // that served it (its prefetch list and JIT hint are there).
     if (phoneApps) meta.apps = phoneApps;
     if (prebuiltFrom) meta.from = prebuiltFrom;
+    // The display turned (ADR 0081): a restore shows it turned at once.
+    if (android.rotation) meta.rotation = android.rotation;
   }
   return meta;
 }
@@ -875,6 +881,8 @@ async function start(c) {
     post({ type: 'restored', steps: Number(m.steps), size: restored.size, times, savedAt: restored.meta.savedAt, console: tail, prebuilt: restored.prebuilt, app: restored.meta.app ?? null,
       apps: Array.isArray(restored.meta.apps) ? restored.meta.apps : null, front: restored.meta.front ?? null,
       progress: android?.progress.events ?? null, memory: m.memoryBytes }, [tail.buffer]);
+    // Saved with its display turned (ADR 0081): the page turns before the watcher runs.
+    if (android && restored.meta.rotation) post({ type: 'rotation', rotation: (android.rotation = restored.meta.rotation) });
   } else if (android) {
     if (prebuilt) status('the prebuilt snapshot could not be restored: cold boot');
     const [boot, vendorBoot, initBoot] = await androidImages(android);
@@ -891,6 +899,9 @@ async function start(c) {
   // ?jitprofile=1 and ?jitcount=1 name the regions and count their calls,
   // chains and exits (ADR 0041, 0049); only ?jitprofile=1 counts the classes.
   if (c.jit) m.setJit(c.jitThreshold ?? JIT_THRESHOLD, c.jitBatch ?? JIT_BATCH, { profile: !!c.jitProfile, names: !!(c.jitProfile || c.jitCount) });
+  // ?kstats=1 (research): kernel and user counters from here on.
+  kstatsOn = !!c.kstats;
+  if (kstatsOn) m.kstatsEnable();
   // ADR 0063: the region starts that were hot when the snapshot was saved
   // are compiled the first time they are entered.
   if (c.jit && c.jitHot && restored && store) {
@@ -1037,6 +1048,10 @@ async function prepareAndroid(c, sources) {
     adbRetryNs: 0n,
     ops: [],
     busy: false,
+    // ADR 0081 (`rotate`): the display's rotation and the guest's watcher.
+    rotation: 0,
+    rotationWatch: null,
+    rotationRetryNs: 0n,
   };
 }
 
@@ -1259,10 +1274,12 @@ function androidTick() {
     });
   }
   a.adb?.pump();
+  if (cfg.rotate && a.adbReady && !a.rotationWatch && m.guestNs >= a.rotationRetryNs) a.rotationWatch = watchRotation(a);
   if (a.adb?.lost && a.adbReady) {
     const why = a.adb.lost;
     a.adbReady = false;
     a.adb = null;
+    a.rotationWatch = null;
     a.adbRetryNs = m.guestNs + ADB_RETRY_NS;
     post({ type: 'adb-status', state: 'waiting', error: `connection closed (${why})` });
   }
@@ -1306,6 +1323,37 @@ function androidTick() {
       saveWhy = homeReady ? 'home screen' : 'boot finished (home screen not seen)';
     }
   }
+}
+
+/**
+ * The guest display's rotation as it changes (ADR 0081, `?rotate=1`): the
+ * watcher's dex pushed, then run on its own adb stream for as long as the
+ * connection lasts (web/node/rotation-watch.mjs). Each change is posted to
+ * the page (`rotation`) and kept for the snapshot's metadata. If the
+ * watcher ends (it should not), it starts again after ADB_RETRY_NS.
+ */
+function watchRotation(a) {
+  const adb = a.adb;
+  const w = { adb };
+  const log = cfg.rotate === 'log';
+  (log ? Promise.resolve() : adb.push(ROTATION_DEX_PATH, rotationDex()))
+    .then(() => adb.lines(log ? ROTATION_LOG : ROTATION_WATCH, (line) => {
+      const r = parseRotationLine(line);
+      if (r === null || a.adb !== adb) return;
+      // The first line always goes to the page (the watcher runs); then changes.
+      if (w.seen && r === a.rotation) return;
+      w.seen = true;
+      a.rotation = r;
+      post({ type: 'rotation', rotation: r, watching: true });
+    }))
+    .then((s) => s.done)
+    .catch(() => {})
+    .finally(() => {
+      if (a.rotationWatch !== w) return;
+      a.rotationWatch = null;
+      a.rotationRetryNs = m.guestNs + ADB_RETRY_NS;
+    });
+  return w;
 }
 
 /** An ADB request from the page (one at a time). */
@@ -1935,6 +1983,10 @@ async function loop() {
         // The blocks fetched from the network, in order (prefetch lists, tools/aosp/live-path.mjs).
         diskTrace: feeder.disks.map((d) => d.trace),
         jit: m.jitStats(),
+        // ?kstats=1 (research): kernel and user counters (Machine::kstats_flat) and
+        // the machine's step counters.
+        kstats: kstatsOn ? Array.from(m.kstatsRaw() ?? [], Number) : undefined,
+        perf: kstatsOn ? m.perf() : undefined,
         jitHost: jitHost?.stats ?? null,
         jitHint,
         // The network gateway (ADR 0048): state, lanes, connections, counters.

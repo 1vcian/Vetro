@@ -676,6 +676,9 @@ mod host {
         pub fn file_write(at: u64, ptr: *const u8, len: usize) -> u32;
         /// Reads `len` bytes at offset `at` of that file; 0 if done.
         pub fn file_read(at: u64, ptr: *mut u8, len: usize) -> u32;
+        /// The host clock in ms (`performance.now()`), for the research
+        /// counters only (`vetro_kstats_enable`); never machine state.
+        pub fn now_ms() -> f64;
     }
 }
 
@@ -944,6 +947,35 @@ pub unsafe extern "C" fn vetro_perf(vm: *const Vm, out: *mut u64, cap: usize) ->
         unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);
     }
     n
+}
+
+/// Starts the kernel and user accounting (research,
+/// `docs/research/no-emulated-kernel.md`; no effect on execution).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_kstats_enable(vm: *mut Vm) {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let m = &mut unsafe { &mut *vm }.m;
+    m.kstats_enable();
+    #[cfg(target_arch = "wasm32")]
+    m.kstats_set_clock(|| {
+        // SAFETY: `vetro_host` import without arguments.
+        unsafe { host::now_ms() }
+    });
+}
+
+/// The kernel and user counters (`Machine::kstats_flat`) in `out`, at most
+/// `cap`; returns how many there are (0: not enabled).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_kstats(vm: *const Vm, out: *mut u64, cap: usize) -> usize {
+    // SAFETY: `vm` comes from `vetro_machine_new`, `out` is valid for `cap` values.
+    let Some(v) = unsafe { &*vm }.m.kstats_flat() else {
+        return 0;
+    };
+    let n = v.len().min(cap);
+    if n > 0 {
+        unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&v[..n]);
+    }
+    v.len()
 }
 
 /// Instructions executed (the guest clock).

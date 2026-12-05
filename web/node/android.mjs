@@ -43,6 +43,18 @@ export const ANDROID_VERSIONS = [
 ].map((v) => ({ ...v, manifest: `${R2_AOSP}/${v.version}/manifest.json` }));
 
 /**
+ * Whether the image of `manifest` (its URL) draws the system's own Back,
+ * Home and Recents on a landscape phone screen (ADR 0081: Launcher3's
+ * NavButtonLayoutFactory patched, guest/aosp/patches): true only for an
+ * entry of ANDROID_VERSIONS marked `landscapeNavKeys`. Images so far are
+ * not, and an image the page does not know is taken as not: the page then
+ * keeps its own keys there.
+ */
+export function landscapeNavKeys(manifest) {
+  return !!ANDROID_VERSIONS.find((v) => v.manifest === manifest)?.landscapeNavKeys;
+}
+
+/**
  * Images removed from R2: what a visitor's browser keeps for them (ready-made
  * or saved snapshots, boot images, the disk's block cache) can never be used
  * again, and the page deletes it (`forgetRetired`) when it runs a published
