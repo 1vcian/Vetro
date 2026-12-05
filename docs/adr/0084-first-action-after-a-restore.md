@@ -3,8 +3,11 @@
 - Status: accepted (M4, 2026-12-05). The guest cores come online first, in
   an adb shell of their own: taken, the default. The guest clock deferred
   until the restored guest is idle: measured, not taken (`?clockwhen=idle`).
-  The time zone set only when it differs: taken. The input hold, the
-  prefetch list and a fuller JIT hint: see "Results, part 2".
+  The time zone set only when it differs: taken. The cores through
+  vetro-files' new CPU request, adb as the fallback: taken (needs the next
+  image). The input hold: measured, dropped. A prefetch list for the
+  published phone: measured, the small one recommended (a bucket upload).
+  A fuller JIT hint: measured, no gain in this window.
 
 ## Context
 The owner, on his Mac, on the live site (4-core light phone): opening
@@ -111,6 +114,41 @@ fading in: they understated both.
    protocol version bump (version-2 clients refuse a higher greeting); an
    older daemon answers `ENOSYS` and the page falls back to the adb shell.
 
+## Results, part 2 (timing job 00083 on top of the cores first; functional 00091)
+
+| Settings as the first action | cores first | + input held 3 s | + held 12 s | + prefetch list, 116 MiB | + fuller JIT hint |
+|---|---|---|---|---|---|
+| tap to Settings' window | 43.3 s (41.5 / 45.1) | lost 2/2 | lost 2/2 | 39.2 s (45.2 / 33.2) | 47.3 s (44.4 / 50.2) |
+| cores 1-3 online after showing | 29.9 s | 22.5 s | 10.6 s | 33.7 s | 31.5 s |
+| disk wait / fetched in it | 0.72 s / 38 MiB | 0.75 / 36 | 0.70 / 36 | 0.06 s / 91 MiB | 0.75 / 38 |
+| MiB fetched in the first minute | 42.8 | 29.8 | 28.8 | 115 | 41.8 |
+
+- **Input hold** (`?holdinput=S`, kept as a measurement option): the held
+  swipe reaches the guest in one instant when released and Launcher does
+  not take it as a swipe; the drawer never opens. It shows the cores would
+  be online ~10 s after showing if nothing competed with adb, which is
+  what the vetro-files request gives without holding anything.
+- **Prefetch list**: no guest wait behind it. The small list (41 blocks:
+  the restore's own reads, the drawer, Settings; from the traces of these
+  jobs cut where Settings' window showed) took Settings' disk wait from
+  0.93 s to 0.06 s with the same 42.8 MiB fetched in the first minute; on
+  the owner's Mac the Settings step waited 2.8 s for the disk. Its upload
+  and the info file's `prefetch: true` are a bucket change; a new image's
+  phones need their own list (`first-action.sh` writes `trace.json`).
+- **A fuller JIT hint** (saved after a session through the drawer,
+  Settings and an install): no gain in this window (the idle phone busy
+  until 48.8 s against 50.8 s, one run).
+- **Where the window's host time goes** (40 s after showing, no input, CPU
+  profile of every Worker, shares of busy time; core 0 / cores 1-3): waits
+  32% / 60% of all time; decode 3.5 / 5.4%, execute 5.2 / 7.9%, step
+  bookkeeping 6.2 / 8.8%, MMU and memory 12 / 18%, compilation 5.8 / 5.0%,
+  JIT dispatch and lookup 13.6 / 14.0%, translated code 20 / 14%,
+  `ParCore::run` itself 9.8 / 14.7%. The interpreter proper is 15-22% of
+  it, not most of it.
+- **The fallback with today's image**: its daemon answers the CPU request
+  with ENOSYS within about a second of the phone showing, and adb brings
+  the cores online as before.
+
 ## Rejected
 - **Never setting the clock after a restore**: TLS needs the date with a
   network path (the gateway, Vetro Connect) and the status bar shows it.
@@ -124,5 +162,8 @@ fading in: they understated both.
   action on the reference computer; on the VM the bar comes from these
   numbers).
 - What is left of the first action is the cold host after a restore (the
-  JIT agent's work) and the cores waiting for adb when the visitor taps at
-  once.
+  JIT and SMP sides: cores 1-3 waiting 60% of the window while the guest is
+  37 s behind) and, until the next image, the cores waiting for adb when
+  the visitor taps at once.
+- Measurement knobs: `?coresfirst=0`, `?coresvia=adb`, `?clockwhen=idle`,
+  `?restoreclock=0`, `?holdinput=S`, `?prefetchlist=URL`.
