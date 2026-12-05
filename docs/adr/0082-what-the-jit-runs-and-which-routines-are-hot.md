@@ -439,6 +439,9 @@ compiled, lookups of regions still cold).
   verifier's 6.6% of the user path's instructions mostly move into compiled
   code and to install time; the classic routines' share of what remains
   grows a little, but their time share stays small: the decision holds.
+- Where the time goes in the first 40 s after a restore, per Worker (decode,
+  execute, MMU, compilation, dispatch, translated code, waiting): the table
+  in ADR 0084.
 
 ## Maintenance burden
 
