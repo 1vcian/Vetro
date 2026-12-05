@@ -236,6 +236,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     t = p.add_argument_group("test only (never needed to use Vetro)")
     t.add_argument("--test-connect-map", type=parse_connect_map, default={}, metavar="IP:PORT=IP:PORT,...", help="TEST ONLY: connections to these destinations go to these local servers instead (after the destination policy has passed on the address asked for)")
     t.add_argument("--test-hosts", type=parse_hosts, default=None, metavar="NAME=IP,...", help="TEST ONLY: resolve names from this table (* = any other name) instead of the system resolver")
+    t.add_argument("--test-ready-file", type=Path, default=None, metavar="PATH", help="TEST ONLY: once listening, write {url, port, page} as JSON to PATH (this user only): the phone's address with its key, for a packaged program without a console")
     t.add_argument("--test-control", action="store_true", help="TEST ONLY: JSON lines on stdout, and commands on stdin (counters, disable, enable, quit); quits when stdin ends")
     # (Older macOS versions hand an app started from the Finder a "-psn_…"
     # argument: not ours, and no reason to refuse to start.)
@@ -500,6 +501,18 @@ class _Signals:
                 pass  # not the main thread, or no such signal here
 
 
+def write_ready_file(path: Path, record: Dict[str, Any]) -> None:
+    """TEST ONLY (--test-ready-file): `record` as JSON in `path`, readable by
+    this user only (it holds the phone's key), complete or absent: written
+    under another name, then renamed."""
+    path = Path(path)
+    temp = path.with_name(path.name + ".tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with open(fd, "w") as f:
+        json.dump(record, f)
+    os.replace(temp, path)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     # An executable without a console (the packaged app) has no streams.
     for name in ("stdout", "stderr"):
@@ -554,6 +567,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # The browser gets a one-time address that leads to the phone's: the key
     # itself is never in a command line (which other users can read).
     browser_url = runner.call(gateway.machine.open_url) if args.local_compute else url
+    if args.test_ready_file:
+        write_ready_file(args.test_ready_file, {"url": gateway.url, "port": gateway.port, "page": initial_url})
     if args.test_control:
         print(json.dumps({"test": "ready", "url": gateway.url, "port": gateway.port, "page": initial_url}, separators=(",", ":")), file=out, flush=True)
     else:

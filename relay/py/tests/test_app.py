@@ -400,6 +400,31 @@ class Program(unittest.TestCase):
         with self.assertRaises(OSError):
             fetch(url + "/health")
 
+    def test_the_ready_file_says_where_for_a_program_without_a_console(self):
+        # A packaged Connect on Windows has no console: --test-ready-file is
+        # how a test finds its address (tools/aosp/connect-path.mjs, the
+        # connect workflow's phone job).
+        import tempfile
+        import time
+        folder = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        ready = os.path.join(folder, "ready.json")
+        p = self.start("--port", "0", "--test-ready-file", ready)
+        for _ in range(200):
+            if os.path.exists(ready):
+                break
+            time.sleep(0.05)
+        with open(ready) as f:
+            record = json.load(f)
+        self.assertEqual(sorted(record), ["page", "port", "url"])
+        self.assertEqual(record["url"], "http://127.0.0.1:%d" % record["port"])
+        self.assertEqual(fetch(record["url"] + "/health"), {"ok": True, "enabled": True})
+        if sys.platform != "win32":
+            self.assertEqual(os.stat(ready).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.exists(ready + ".tmp"))
+        p.terminate()
+        p.wait(timeout=10)
+
     def test_a_port_asked_for_and_taken_is_an_error(self):
         busy = socket.socket()
         self.addCleanup(busy.close)

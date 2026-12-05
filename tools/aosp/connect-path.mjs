@@ -8,15 +8,15 @@
 //
 //   node tools/aosp/connect-path.mjs --machine-dir DIR [--fresh] [--out DIR]
 //        [--label NAME] [--app minesweeper] [--flowit] [--connect PROGRAM]
-//        [--python python3] [--port N] [--boot-limit-min 120]
+//        [--python python3] [--port N] [--boot-limit-min 120] [--home-only]
 //   node tools/aosp/connect-path.mjs --attach http://127.0.0.1:8787 --key KEY [--out DIR] ...
 //
 // Without --attach the tool starts Connect itself (`relay/py/connect.py` with
 // --python, or the packaged program given with --connect) with
-// `--local-compute --no-ui --no-browser --test-control --port 0` and the
+// `--local-compute --no-ui --no-browser --port 0` and the
 // phone's directory --machine-dir (its image is downloaded there on the first
-// run, 1.7 GB), and quits it at the end (QEMU is told to quit, the guest's
-// disks synced). --fresh deletes the phone's writable disk (userdata.qcow2)
+// run, 1.7 GB), and ends it with SIGTERM at the end (Connect syncs the
+// guest's disks and tells QEMU to quit). --fresh deletes the phone's writable disk (userdata.qcow2)
 // first: a first start of Android, as after installing Connect; without it,
 // a later start. --fresh needs --machine-dir, so it never touches the phone
 // in Connect's default place.
@@ -27,6 +27,10 @@
 // when the tool starts; the guest's own uptime at the home screen
 // (/proc/uptime) is the boot time.
 //
+// --home-only: no browser, only Connect's start to the home screen (Android
+// booted and the launcher in focus, read with adb): the connect workflow's
+// phone job, on runners where a browser on the phone's screen is not needed.
+//
 // --flowit: also installs and opens Flowit (a portrait-only app) and saves
 // its screen, to see how the viewer shows a turned display (ADR 0081).
 //
@@ -35,10 +39,9 @@
 // screens to <out>/<label>-*.png. Exit status 1 if a step failed.
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { connectShell } from './connect-adb.mjs';
@@ -59,6 +62,7 @@ const OUT = resolve(arg('out', join(tmpdir(), 'connect-path')));
 const LABEL = arg('label', ATTACH ? 'attach' : FRESH ? 'fresh' : 'warm');
 const APP = arg('app', 'minesweeper');
 const FLOWIT = flag('flowit');
+const HOME_ONLY = flag('home-only');
 const BOOT_LIMIT_MS = Number(arg('boot-limit-min', 120)) * 60_000;
 const LONG = 240_000;
 
@@ -99,19 +103,21 @@ if (ATTACH) {
   if (FRESH) rmSync(join(dir, 'userdata.qcow2'), { force: true });
   result.imageCached = existsSync(join(dir, 'base/disk.img'));
   const program = arg('connect');
-  const opts = ['--local-compute', '--no-ui', '--no-browser', '--test-control', '--port', arg('port', '0'), '--machine-dir', dir];
+  // The address and key come in a file (TEST ONLY option): a packaged
+  // Connect on Windows has no console to print them on.
+  const readyFile = join(mkdtempSync(join(tmpdir(), 'connect-ready-')), 'ready.json');
+  const opts = ['--local-compute', '--no-ui', '--no-browser', '--port', arg('port', '0'), '--machine-dir', dir, '--test-ready-file', readyFile];
   const [cmd, args] = program ? [program, opts] : [arg('python', 'python3'), [join(ROOT, 'relay/py/connect.py'), ...opts]];
-  connect = spawn(cmd, args, { stdio: ['pipe', 'pipe', 'inherit'] });
-  const ready = await new Promise((ok, ko) => {
-    const lines = createInterface({ input: connect.stdout });
-    lines.on('line', (line) => {
-      try {
-        const m = JSON.parse(line);
-        if (m.test === 'ready') ok(m);
-      } catch { /* not ours */ }
-    });
-    connect.once('exit', (code) => ko(new Error(`Connect exited (${code}) before it was ready`)));
-  });
+  connect = spawn(cmd, args, { stdio: ['ignore', 'inherit', 'inherit'] });
+  let exited = null;
+  connect.once('exit', (code) => { exited = code; });
+  for (;;) {
+    if (existsSync(readyFile)) break;
+    if (exited !== null) throw new Error(`Connect exited (${exited}) before it was ready`);
+    await sleep(100);
+  }
+  const ready = JSON.parse(readFileSync(readyFile, 'utf8'));
+  rmSync(readyFile);
   gateway = ready.url;
   key = ready.page.split('#local=')[1] ?? ready.page.split('#')[1];
   milestone('Connect listening', { gateway });
@@ -145,17 +151,20 @@ const pollStatus = (async () => {
 
 // ---- The page ------------------------------------------------------------------
 
-const chrome = findChrome();
-if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
+// --home-only (the connect workflow's phone job): no browser; the home screen
+// from adb alone (Android booted, the launcher in focus).
+const chrome = HOME_ONLY ? null : findChrome();
+if (!chrome && !HOME_ONLY) throw new Error('Chrome not found (VETRO_CHROME)');
 const profile = mkdtempSync(join(tmpdir(), 'connect-path-'));
-const { proc, cdp } = await launch(chrome, profile);
+const { proc, cdp } = chrome ? await launch(chrome, profile) : {};
 const PAGE = `${gateway}/machine/app/#${key}`;
-let { page, targetId } = await openPage(cdp, PAGE);
+let { page, targetId } = chrome ? await openPage(cdp, PAGE) : {};
 const ev = (e) => page.eval(e);
 const CANVAS = "document.querySelector('#local-display canvas')";
 const C = conditions(CANVAS);
 
 async function shot(name) {
+  if (!page) return;
   try {
     const url = await ev(`${CANVAS}.toDataURL('image/png')`);
     writeFileSync(join(OUT, `${LABEL}-${name}.png`), Buffer.from(url.split(',')[1], 'base64'));
@@ -208,24 +217,27 @@ const waitFor = async (what, fn, limitMs, everyMs = 250) => {
 let failed = false;
 try {
   // 1. Connect's start to the home screen.
+  if (page) {
   await waitFor('the display', () => ev(`(() => { const c = ${CANVAS}; return c && c.width > 1 ? [c.width, c.height] : null; })()`), BOOT_LIMIT_MS)
     .then((size) => milestone('display connected', { size }));
   await waitFor('a picture', () => ev(`(() => { const c = ${CANVAS}; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
     for (let i = 0; i < d.length; i += 4 * 97) if (d[i] + d[i + 1] + d[i + 2] > 60) return true; return false; })()`), BOOT_LIMIT_MS, 500);
   milestone('first picture');
+  }
   await waitFor('adb', async () => {
     const out = await shell('getprop sys.boot_completed', { waitMs: 2000 });
     milestone('adb answers');
     return out.trim() === '1';
   }, BOOT_LIMIT_MS, 3000);
   milestone('boot completed');
-  await waitFor('the home screen', async () => (await ev(C.DARK)) && /launcher/i.test(await focus()), BOOT_LIMIT_MS, 1000);
+  await waitFor('the home screen', async () => (!page || (await ev(C.DARK))) && /launcher/i.test(await focus()), BOOT_LIMIT_MS, 1000);
   const uptime = Number((await shell('cat /proc/uptime')).split(' ')[0]);
   milestone('home screen', { guestUptimeS: uptime });
   result.backend = status.backend;
   result.connectVersion = status.version;
   result.guest = (await shell('getprop ro.build.fingerprint; nproc; grep MemTotal /proc/meminfo')).trim();
   await shot('home');
+  if (HOME_ONLY) throw Object.assign(new Error('home only'), { done: true });
   // Let the phone settle as a user would see it, then the path.
   await sleep(5000);
 
@@ -287,30 +299,33 @@ try {
     await step(`home (key) after ${id}`, home, { until: C.DARK, limitMs: LONG });
   }
 } catch (e) {
-  failed = true;
-  result.error = String(e.stack ?? e);
-  log(`error: ${e.message ?? e}`);
-  await shot('error');
+  if (!e.done) {
+    failed = true;
+    result.error = String(e.stack ?? e);
+    log(`error: ${e.message ?? e}`);
+    await shot('error');
+  }
 } finally {
   result.end = new Date().toISOString();
   save();
   table();
   polling = false;
   await pollStatus;
-  await closeChrome(proc, cdp, profile).catch(() => {});
-  if (connect) {
-    connect.stdin.end('quit\n');
+  if (cdp) await closeChrome(proc, cdp, profile).catch(() => {});
+  if (connect && connect.exitCode === null) {
+    // SIGTERM: Connect syncs the guest's disks and tells QEMU to quit (on
+    // Windows the process ends at once, and its Job Object ends QEMU).
+    connect.kill('SIGTERM');
     const exited = await Promise.race([new Promise((ok) => connect.once('exit', () => ok(true))), sleep(90_000).then(() => false)]);
     if (!exited) {
-      log('Connect did not quit in 90 s: SIGTERM');
-      connect.kill('SIGTERM');
-      await Promise.race([new Promise((ok) => connect.once('exit', ok)), sleep(30_000)]);
+      log('Connect did not quit in 90 s: SIGKILL');
+      connect.kill('SIGKILL');
     }
   }
   if (MACHINE_DIR) {
     try {
       // Blocks really used (the base disk and the writable one are sparse).
-      const used = (f) => (existsSync(f) ? statSync(f).blocks * 512 : 0);
+      const used = (f) => (existsSync(f) ? (statSync(f).blocks ?? 0) * 512 : 0);
       const d = resolve(MACHINE_DIR);
       result.diskMiB = Math.round((used(join(d, 'base/disk.img')) + used(join(d, 'userdata.qcow2'))) / 2 ** 20);
       save();
