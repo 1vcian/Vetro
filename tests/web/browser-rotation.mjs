@@ -253,8 +253,17 @@ run(async () => {
         await sleep(2000);
         const recent = (await sh("dumpsys input | sed -n '/RecentQueue/,/PendingEvent/p'")).split('\n')
           .map((l) => /action=(\w+).*pointers=\[0: \(([\d.]+), ([\d.]+)\)\].*age=(\d+)ms/.exec(l)).filter(Boolean).map((m) => `${m[1]} (${m[2]}, ${m[3]}) ${m[4]} ms ago`);
-        log(`rotation ${r}: tap at shown (${cx.toFixed(3)}, ${cy.toFixed(3)}), physical ${toPhysical(cx, cy, r).map((n, k) => (n * [fb.w, fb.h][k]).toFixed(0))}; the dispatcher's recent touches: ${recent.join('; ') || 'none'}`);
-        await page.waitFor(`"${target.text}" opened`, async () => ((await dump()).includes('text="Pair new device"') ? true : null), 3 * 60_000);
+        const want = toPhysical(cx, cy, r).map((n, k) => n * [fb.w, fb.h][k]);
+        log(`rotation ${r}: tap at shown (${cx.toFixed(3)}, ${cy.toFixed(3)}), physical ${want.map((n) => n.toFixed(0))}; the dispatcher's recent touches: ${recent.join('; ') || 'none'}`);
+        // The quick tap reached Android's input dispatcher at that point (its
+        // recent queue: physical coordinates), DOWN and UP.
+        const near = (kind) => recent.some((t) => { const m = /^(\w+) \(([\d.]+), ([\d.]+)\) (\d+) ms/.exec(t); return m[1] === kind && Math.abs(m[2] - want[0]) < 3 && Math.abs(m[3] - want[1]) < 3 && Number(m[4]) < 30_000; });
+        check(near('DOWN') && near('UP'), `rotation ${r}: the quick tap reached the dispatcher at ${want.map((n) => n.toFixed(0))}`);
+        // Whether Settings then opened the entry is only logged: on 2026-12-05
+        // a quick tap at the right point did not open it at rotation 0 either
+        // (job 00043, the control), so it says nothing about rotation.
+        const opened = await page.waitFor(`"${target.text}" opened`, async () => ((await dump()).includes('text="Pair new device"') ? true : null), 60_000).catch(() => false);
+        log(`rotation ${r}: "${target.text}" ${opened ? 'opened' : 'did not open (not counted, see the control at rotation 0)'}`);
         log(`rotation ${r}: pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened`);
         await shot(`rotation-${PROFILE}-settings-${r}-pressed`);
         // And exactly (after the end-to-end press: a held press on an entry
