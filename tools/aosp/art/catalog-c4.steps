@@ -1,0 +1,88 @@
+# The catalog part of catalog.steps, for a run with four cores online.
+install minesweeper
+install flowit
+sleep 30
+open warmup-ms app:minesweeper cold
+home h
+open warmup-fl app:flowit cold
+home h
+perf 70
+open perf-ms-skip app:minesweeper cold
+perfreport ndlyminesweeper
+home h
+run skip-1 cmd package delete-dexopt org.secuso.privacyfriendlyminesweeper; cmd package delete-dexopt com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open skip-ms-cold-1 app:minesweeper cold
+home h
+open skip-ms-warm-1 app:minesweeper
+home h
+open skip-fl-cold-1 app:flowit cold
+home h
+run verify-1 cmd package compile -m verify -f org.secuso.privacyfriendlyminesweeper; cmd package compile -m verify -f com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open verify-ms-cold-1 app:minesweeper cold
+home h
+open verify-ms-warm-1 app:minesweeper
+home h
+open verify-fl-cold-1 app:flowit cold
+home h
+run speed-1 cmd package compile -m speed -f org.secuso.privacyfriendlyminesweeper; cmd package compile -m speed -f com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open speed-ms-cold-1 app:minesweeper cold
+home h
+open speed-ms-warm-1 app:minesweeper
+home h
+open speed-fl-cold-1 app:flowit cold
+home h
+run skip-2 cmd package delete-dexopt org.secuso.privacyfriendlyminesweeper; cmd package delete-dexopt com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open skip-ms-cold-2 app:minesweeper cold
+home h
+open skip-ms-warm-2 app:minesweeper
+home h
+open skip-fl-cold-2 app:flowit cold
+home h
+run verify-2 cmd package compile -m verify -f org.secuso.privacyfriendlyminesweeper; cmd package compile -m verify -f com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open verify-ms-cold-2 app:minesweeper cold
+home h
+open verify-ms-warm-2 app:minesweeper
+home h
+open verify-fl-cold-2 app:flowit cold
+home h
+run speed-2 cmd package compile -m speed -f org.secuso.privacyfriendlyminesweeper; cmd package compile -m speed -f com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open speed-ms-cold-2 app:minesweeper cold
+home h
+open speed-ms-warm-2 app:minesweeper
+home h
+open speed-fl-cold-2 app:flowit cold
+home h
+run skip-3 cmd package delete-dexopt org.secuso.privacyfriendlyminesweeper; cmd package delete-dexopt com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open skip-ms-cold-3 app:minesweeper cold
+home h
+open skip-ms-warm-3 app:minesweeper
+home h
+open skip-fl-cold-3 app:flowit cold
+home h
+run verify-3 cmd package compile -m verify -f org.secuso.privacyfriendlyminesweeper; cmd package compile -m verify -f com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open verify-ms-cold-3 app:minesweeper cold
+home h
+open verify-ms-warm-3 app:minesweeper
+home h
+open verify-fl-cold-3 app:flowit cold
+home h
+run speed-3 cmd package compile -m speed -f org.secuso.privacyfriendlyminesweeper; cmd package compile -m speed -f com.bytehamster.flowitgame
+shell pm art dump org.secuso.privacyfriendlyminesweeper | grep arm64; pm art dump com.bytehamster.flowitgame | grep arm64
+open speed-ms-cold-3 app:minesweeper cold
+home h
+open speed-ms-warm-3 app:minesweeper
+home h
+open speed-fl-cold-3 app:flowit cold
+home h
+perf 70
+open perf-ms-speed app:minesweeper cold
+perfreport ndlyminesweeper
+home h

@@ -1,0 +1,29 @@
+# Step 1 of the ART question: compiler filters and an app start's cost.
+shell getprop | grep -E 'dalvik|pm\.dexopt|dex2oat|ro\.product\.cpu|persist\.device_config\.runtime' | sort
+shell cat /proc/loadavg; cat /sys/devices/system/cpu/online
+root ls -la /apex/com.android.art/javalib/arm64/ /system/framework/arm64/ /system/framework/oat/arm64/ /data/misc/apexdata/com.android.art/dalvik-cache/arm64/ 2>&1 | head -n 80
+root cat /proc/$(pidof system_server)/maps | grep -E '\.(art|oat|odex|vdex)$' | awk '{print $6}' | sort | uniq -c
+root pm art dump 2>&1 | head -n 600
+root ls -laR /system_ext/priv-app/SystemUI /system_ext/priv-app/Settings /system_ext/priv-app/Launcher3QuickStep 2>&1 | head -n 60
+sleep 20
+perf 100
+open settings-cold com.android.settings/.Settings cold
+sleep 10
+home home1
+perfreport com.android.settings
+root cat /proc/$(pidof com.android.settings)/maps | grep -E '\.(art|oat|odex|vdex|apk)$|jit' | awk '{print $6}' | sort | uniq -c
+shell ps -T -p $(pidof com.android.settings) -o TID,TIME,NAME | head -n 40
+open settings-cold2 com.android.settings/.Settings cold
+home home2
+open settings-warm com.android.settings/.Settings
+home home3
+install minesweeper
+install flowit
+shell pm list packages -3
+root for p in $(pm list packages -3 | cut -d: -f2); do pm art dump $p 2>&1 | head -n 20; done
+sleep 20
+perf 100
+open ms-cold app:minesweeper cold
+sleep 10
+home home4
+perfreport

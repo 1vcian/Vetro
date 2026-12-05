@@ -1,0 +1,36 @@
+# Minesweeper's cold and warm start, its dex run from the APK (the page's
+# install) against verified once (a vdex), 3 interleaved rounds.
+install minesweeper
+sleep 20
+open warmup app:minesweeper cold
+home h
+run skip-1 cmd package delete-dexopt org.secuso.privacyfriendlyminesweeper
+open skip-ms-cold-1 app:minesweeper cold
+home h
+open skip-ms-warm-1 app:minesweeper
+home h
+run verify-1 cmd package compile -m verify -f org.secuso.privacyfriendlyminesweeper
+open verify-ms-cold-1 app:minesweeper cold
+home h
+open verify-ms-warm-1 app:minesweeper
+home h
+run skip-2 cmd package delete-dexopt org.secuso.privacyfriendlyminesweeper
+open skip-ms-cold-2 app:minesweeper cold
+home h
+open skip-ms-warm-2 app:minesweeper
+home h
+run verify-2 cmd package compile -m verify -f org.secuso.privacyfriendlyminesweeper
+open verify-ms-cold-2 app:minesweeper cold
+home h
+open verify-ms-warm-2 app:minesweeper
+home h
+run skip-3 cmd package delete-dexopt org.secuso.privacyfriendlyminesweeper
+open skip-ms-cold-3 app:minesweeper cold
+home h
+open skip-ms-warm-3 app:minesweeper
+home h
+run verify-3 cmd package compile -m verify -f org.secuso.privacyfriendlyminesweeper
+open verify-ms-cold-3 app:minesweeper cold
+home h
+open verify-ms-warm-3 app:minesweeper
+home h
