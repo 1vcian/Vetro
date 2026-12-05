@@ -1,7 +1,7 @@
 #!/bin/bash
 # On the build VM, as one job of the queue (functional, --weight 2: the phone
 # is made with 4 cores online): one ready-made phone of a staged image
-# (stage-image.sh), then its JIT hint from a visitor's session.
+# (stage-image.sh), laid into the stage.
 #
 #   tools/remote/vm-run.sh --weight 2 functional OWNER 150 -- \
 #     tools/aosp/remote/make-phone.sh VERSION PHONE
