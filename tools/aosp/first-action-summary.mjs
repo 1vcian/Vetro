@@ -114,7 +114,7 @@ export function visit(m) {
  */
 export function collect(out) {
   const by = {};
-  const variants = readdirSync(out).filter((n) => /^[\w.]+-\d+$/.test(n) && !/^r\d+-/.test(n));
+  const variants = readdirSync(out).filter((n) => /^[\w.-]+-\d+$/.test(n) && !/^r\d+-/.test(n));
   if (variants.length) {
     for (const name of variants.sort()) {
       const [, variant, round] = /^(.*)-(\d+)$/.exec(name);

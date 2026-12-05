@@ -2725,7 +2725,7 @@ test('first-action summary: when the restored phone stopped being busy, Worker s
   eq([p.idle, p.translated, p.interpreter, p.compile], [0.1, 0.5, 0.333, 0.167], 'shares of the busy time');
 });
 
-test('after a restore the guest clock waits for the guest to catch up, unless the phone is online (ADR 0084)', () => {
+test('?clockwhen=idle: the guest clock waits for the guest to catch up, unless the phone is online (ADR 0084)', () => {
   const deadline = 100_000;
   check(clockDue({ online: true, aheadMs: -30_000, now: 0, deadline }), 'a network path: at once (TLS needs the date)');
   check(!clockDue({ online: false, aheadMs: -30_000, now: 50_000, deadline }), 'busy and behind the clock: it waits');
@@ -2735,7 +2735,7 @@ test('after a restore the guest clock waits for the guest to catch up, unless th
   check(CLOCK_DEFER_MS >= 30_000 && CLOCK_DEFER_MS <= 60_000, 'the cap: tens of seconds, not minutes');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   check(worker.includes('deadline: loopStartedAt + CLOCK_DEFER_MS') && worker.includes('clockDue({ online: !!gateway, aheadMs: aheadMs(), now: performance.now(), deadline: deferredRest.deadline })'), 'the page defers it by that rule');
-  check(worker.includes("cfg.clockWhen !== 'adb'"), 'by default; ?clockwhen=adb sets it at once');
+  check(worker.includes("cfg.clockWhen === 'idle'"), 'only with ?clockwhen=idle (measured: the phone busy longer, ADR 0084)');
 });
 
 test('after a restore the cores come online first, in an adb shell of their own (ADR 0084)', () => {

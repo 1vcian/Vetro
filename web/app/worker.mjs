@@ -1238,12 +1238,12 @@ function androidTick() {
           showCores(cfg.cpus ?? 1, !!m?.parallel);
         }).catch(() => {});
       };
-      // ADR 0084: the clock and time zone once the restored guest has caught
-      // up with the real clock (its own work after the restore done), at
-      // most CLOCK_DEFER_MS after the restore, at once with a network path
-      // (clockDue). Until then the status bar shows the saved phone's time.
-      // `?clockwhen=adb`: at once, as before.
-      if (rest && !late && cfg.clockWhen !== 'adb') deferredRest = { send: sendRest, deadline: loopStartedAt + CLOCK_DEFER_MS };
+      // `?clockwhen=idle` (ADR 0084, measured, not the default): the clock
+      // and time zone once the restored guest has caught up with the real
+      // clock, at most CLOCK_DEFER_MS after the restore, at once with a
+      // network path (clockDue); the status bar shows the saved phone's time
+      // until then. By default at once, as before.
+      if (rest && !late && cfg.clockWhen === 'idle') deferredRest = { send: sendRest, deadline: loopStartedAt + CLOCK_DEFER_MS };
       else if (rest || late) sendRest();
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
