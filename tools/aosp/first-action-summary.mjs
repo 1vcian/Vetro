@@ -43,6 +43,21 @@ export function profileShares(profile) {
 }
 
 /**
+ * When the restored phone's own work ended: the first moment after the phone
+ * showed from which the guest stays within 0.5 s of the real clock for 5 s
+ * (seconds from the phone showing), or null.
+ */
+export function busyUntil(timeline) {
+  const tl = timeline.filter((e) => typeof e.fromShownS === 'number' && e.fromShownS >= 0 && typeof e.ahead === 'number');
+  for (let i = 0; i < tl.length; i++) {
+    if (tl[i].ahead < -500) continue;
+    const run = tl.filter((e) => e.fromShownS >= tl[i].fromShownS && e.fromShownS <= tl[i].fromShownS + 5);
+    if (run.length >= 3 && run.at(-1).fromShownS >= tl[i].fromShownS + 4 && run.every((e) => e.ahead >= -500)) return tl[i].fromShownS;
+  }
+  return null;
+}
+
+/**
  * One visit's numbers from its measurements: the action's time from the tap
  * to the last step settled, each step's first frame and settle, and over
  * that window (the 1 s timeline): the disk wait and MiB fetched, the JIT's
@@ -81,6 +96,8 @@ export function visit(m) {
     restoreShellS: f.restoreShell?.ms != null ? f.restoreShell.ms / 1000 : null,
     restoreGuestS: f.restoreShell?.guestS ?? null,
     inputHeldMs: f.inputHold?.ms ?? null,
+    clockDoneS: f.clockDone?.fromShownS ?? null,
+    busyUntilS: busyUntil(f.timeline ?? []),
     shares: profileShares(f.profile),
     error: m.error ?? null,
   };
@@ -126,6 +143,8 @@ const ROWS = [
   ['  guest s: zone', (v) => v.restoreGuestS?.zone],
   ['  guest s: tuning', (v) => v.restoreGuestS?.tuning],
   ['first input held (ms)', (v) => v.inputHeldMs],
+  ['guest clock right after showing (s)', (v) => v.clockDoneS],
+  ['phone busy until, after showing (s)', (v) => v.busyUntilS],
   ['host load (1 min) at tap', (v) => v.hostLoad],
   ['host busy in it', (v) => v.hostBusy],
 ];

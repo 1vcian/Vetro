@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, afterRestoreShells, restoreMarks, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, afterRestoreShells, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -47,6 +47,7 @@ import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, h
 import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
@@ -2715,6 +2716,28 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   check(worker.includes("afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
 });
 
+test('first-action summary: when the restored phone stopped being busy, Worker shares (tools/aosp/first-action-summary.mjs, ADR 0084)', () => {
+  const tl = [[0.4, -300], [3, -2700], [20, -18000], [38, -30000], [41, -8000], [43.7, 4], [45, 4], [46.5, 4], [48, 4], [49, 4], [51.5, -683], [54, 4]].map(([fromShownS, ahead]) => ({ fromShownS, ahead }));
+  eq(busyUntil(tl), 43.7, 'the first point that stays within 0.5 s of the clock for 5 s');
+  eq(busyUntil(tl.slice(0, 5)), null, 'never caught up');
+  eq(median([3, null, 1, 2]), 2, 'median without nulls');
+  const p = profileShares({ workers: [{ categories: { idle: 100, 'JIT modules (regions, dispatcher, runtime)': 450, 'vetro-wasm: vetro_cpu': 300, 'vetro-wasm: vetro_jit': 150, other: 0 } }] });
+  eq([p.idle, p.translated, p.interpreter, p.compile], [0.1, 0.5, 0.333, 0.167], 'shares of the busy time');
+});
+
+test('after a restore the guest clock waits for the guest to catch up, unless the phone is online (ADR 0084)', () => {
+  const deadline = 100_000;
+  check(clockDue({ online: true, aheadMs: -30_000, now: 0, deadline }), 'a network path: at once (TLS needs the date)');
+  check(!clockDue({ online: false, aheadMs: -30_000, now: 50_000, deadline }), 'busy and behind the clock: it waits');
+  check(clockDue({ online: false, aheadMs: -CLOCK_CAUGHT_UP_MS, now: 50_000, deadline }), 'caught up with the clock: set');
+  check(clockDue({ online: false, aheadMs: 4, now: 50_000, deadline }), 'ahead (resting): set');
+  check(clockDue({ online: false, aheadMs: -30_000, now: deadline, deadline }), 'never idle: set at the cap');
+  check(CLOCK_DEFER_MS >= 30_000 && CLOCK_DEFER_MS <= 60_000, 'the cap: tens of seconds, not minutes');
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(worker.includes('deadline: loopStartedAt + CLOCK_DEFER_MS') && worker.includes('clockDue({ online: !!gateway, aheadMs: aheadMs(), now: performance.now(), deadline: deferredRest.deadline })'), 'the page defers it by that rule');
+  check(worker.includes("cfg.clockWhen !== 'adb'"), 'by default; ?clockwhen=adb sets it at once');
+});
+
 test('after a restore the cores come online first, in an adb shell of their own (ADR 0084)', () => {
   const cores = coresOnlineCommand(4);
   const { cores: first, rest } = afterRestoreShells({ cores, clock: clockCommand(1796330000123), zone: timeZoneCommand('Europe/Rome'), tuning: tuningCommand() });
@@ -2741,7 +2764,7 @@ test('no requests that can only fail: no prebuilt lookup without WebGL2, a missi
   check(prefetchDue(new Date(now - PREFETCH_RECHECK_MS).toISOString(), now), 'a week later: asked again (a list published since is found)');
   check(prefetchDue('2027-01-01T00:00:00Z', now), 'a time in the future (clock changed): asked');
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n\s*if \(!prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first');
+  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n(\s*\/\/.*\n)*\s*const given = cfg\.android\?\.prefetchList \?\? null;\n\s*if \(!given && !prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first (unless ?prefetchlist= gives one)');
   check(w.includes("if (res.status === 404) store?.saveNoPrefetch(key, new Date().toISOString())"), 'a 404 is recorded next to the phone (not only in its next save: a phone restored as downloaded is never saved again)');
   const store = SnapshotStore.memory();
   await store.save('k', { size: 1 }, new Uint8Array(1));
@@ -2807,7 +2830,7 @@ test('the info file says whether a prefetch list is published: no request for on
 });
 
 test("the guest's time zone is the visitor's, a checked IANA name only (web/node/android.mjs)", () => {
-  eq(timeZoneCommand('Europe/Rome'), '{ cmd alarm set-timezone Europe/Rome >/dev/null 2>&1 || su 0 cmd alarm set-timezone Europe/Rome >/dev/null 2>&1; }', 'the command');
+  eq(timeZoneCommand('Europe/Rome'), '[ "$(getprop persist.sys.timezone)" = Europe/Rome ] || { cmd alarm set-timezone Europe/Rome >/dev/null 2>&1 || su 0 cmd alarm set-timezone Europe/Rome >/dev/null 2>&1; }', 'the command');
   for (const tz of ['UTC', 'America/Argentina/Buenos_Aires', 'Etc/GMT+1', 'Etc/GMT-14', 'America/Port-au-Prince', 'America/North_Dakota/New_Salem']) {
     check(timeZoneCommand(tz)?.includes(` ${tz} `), `${tz} accepted`);
   }
@@ -2815,9 +2838,10 @@ test("the guest's time zone is the visitor's, a checked IANA name only (web/node
     eq(timeZoneCommand(tz), null, `${JSON.stringify(tz)} refused`);
   }
   // In a shell: AlarmManager as adb's user first, as root if refused.
-  const sh = (ok) => execFileSync('sh', ['-c', `cmd() { echo "shell $*"; return ${ok ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${timeZoneCommand('Asia/Tokyo').replaceAll(' >/dev/null 2>&1', '')}`], { encoding: 'utf8' }).trim();
+  const sh = (ok, zone = 'UTC') => execFileSync('sh', ['-c', `getprop() { echo ${zone}; }\ncmd() { echo "shell $*"; return ${ok ? 0 : 1}; }\nsu() { shift; echo "root $*"; }\n${timeZoneCommand('Asia/Tokyo').replaceAll(' >/dev/null 2>&1', '')}`], { encoding: 'utf8' }).trim();
   eq(sh(true), 'shell alarm set-timezone Asia/Tokyo', 'the shell user sets it');
   eq(sh(false), 'shell alarm set-timezone Asia/Tokyo\nroot cmd alarm set-timezone Asia/Tokyo', 'refused: as root');
+  eq(sh(true, 'Asia/Tokyo'), '', 'already the guest\'s zone: nothing (no TIMEZONE_CHANGED, ADR 0084)');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   check(worker.includes('timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone)'), "the page gives the visitor's zone");
   check(/time zone/i.test(readFileSync(join(root, 'docs/user/privacy.md'), 'utf8')), 'said in the privacy page');

@@ -124,7 +124,7 @@ import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchB
 import { AdbClient } from '../node/adb.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { afterRestoreShells, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -254,6 +254,8 @@ const jitHint = { seeded: null, from: null, saved: null };
 let coresOnline = null;
 /** ADR 0084: the clock, time zone and tuning shell after adb connects: when sent, wall ms, guest seconds per command. */
 let restoreShell = null;
+/** ADR 0084: the clock's shell waiting for the guest to catch up ({ send, deadline }), or null. */
+let deferredRest = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
 let prebuiltHint = null;
 /** Metadata of the last snapshot saved or restored in this session. */
@@ -1225,7 +1227,7 @@ function androidTick() {
       const zone = cfg.restoreClock === false ? null : timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
       const { rest } = afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() });
       const late = cfg.coresFirst === false && coresCmd ? coresCmd : null;
-      if (rest || late) {
+      const sendRest = () => {
         const tr = performance.now();
         restoreShell = { sentMs: Math.round(tr - startT0), ms: null, guestS: null };
         adb.shell([late, rest].filter(Boolean).join('; ')).then((r) => {
@@ -1235,7 +1237,14 @@ function androidTick() {
           coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tr), afterStartMs: Math.round(performance.now() - startT0) };
           showCores(cfg.cpus ?? 1, !!m?.parallel);
         }).catch(() => {});
-      }
+      };
+      // ADR 0084: the clock and time zone once the restored guest has caught
+      // up with the real clock (its own work after the restore done), at
+      // most CLOCK_DEFER_MS after the restore, at once with a network path
+      // (clockDue). Until then the status bar shows the saved phone's time.
+      // `?clockwhen=adb`: at once, as before.
+      if (rest && !late && cfg.clockWhen !== 'adb') deferredRest = { send: sendRest, deadline: loopStartedAt + CLOCK_DEFER_MS };
+      else if (rest || late) sendRest();
       a.adbReady = true;
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;
@@ -1732,8 +1741,12 @@ function heldInput(now) {
   return false;
 }
 
+/** When the machine loop started (performance.now()): the restore's end. */
+let loopStartedAt = 0;
+
 async function loop() {
   resetClock();
+  loopStartedAt = performance.now();
   if (cfg.holdInput > 0 && cfg.hotplug && android) holdInput = performance.now() + cfg.holdInput * 1000;
   const guestMs = () => Number(m.guestNs - clock.g0) / 1e6;
   // The guest CPU speed (ADR 0051): the machine's (a snapshot keeps it), a
@@ -1871,6 +1884,11 @@ async function loop() {
     if (pumpRelay()) activity();
     pumpFiles();
     if (android) androidTick();
+    if (deferredRest && clockDue({ online: !!gateway, aheadMs: aheadMs(), now: performance.now(), deadline: deferredRest.deadline })) {
+      const { send } = deferredRest;
+      deferredRest = null;
+      send();
+    }
     const now = performance.now();
     // With Android there is no separate overlay (see the top of the file).
     if (!android && (stop !== 'Budget' || now - lastPersist > PERSIST_MS)) {

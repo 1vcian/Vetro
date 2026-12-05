@@ -573,6 +573,7 @@ async function firstWatch(tStart) {
   const Q = `(() => { const s = window.vetroState?.stats; const a = window.vetroAndroid?.state?.();
     const http = s ? s.disks.reduce((n, d) => n + d.http.bytes, 0) : 0;
     return { status: document.getElementById('status')?.textContent ?? null, adb: a?.adb?.state ?? null, cores: s?.coresOnline?.online ?? null,
+      clock: s?.restoreShell ? (s.restoreShell.ms === null ? 'sent' : 'done') : null,
       boot: !!window.vetroState?.boot,
       s: s ? { guest: s.guestSecs, ahead: Math.round(s.aheadMs), mips: Math.round(s.mips), speed: s.speed, waitMs: Math.round(s.feeder.waitMs), httpMiB: +(http / 2 ** 20).toFixed(1),
         prefetched: s.feeder.prefetched ?? null, compileMs: s.jitHost ? Math.round(s.jitHost.compileMs) : null, modules: s.jitHost?.modules ?? null } : null }; })()`;
@@ -582,7 +583,7 @@ async function firstWatch(tStart) {
     const q = await ev(Q).catch(() => null);
     const t = Date.now();
     if (q) {
-      for (const k of ['status', 'adb', 'cores', 'boot']) {
+      for (const k of ['status', 'adb', 'cores', 'boot', 'clock']) {
         if (q[k] !== last[k]) {
           first.events.push({ t, kind: k, value: q[k] });
           last[k] = q[k];
@@ -607,6 +608,11 @@ function firstTimes() {
   const cores = at('cores', (v) => v !== null);
   first.adbReady = adb ? rel(adb.t) : null;
   first.coresOnline = cores ? { online: cores.value, ...rel(cores.t) } : null;
+  // ADR 0084: the guest clock (and the status bar's time) set: its shell sent and done.
+  const clockSent = at('clock', (v) => v === 'sent');
+  const clockDone = at('clock', (v) => v === 'done');
+  first.clockSent = clockSent ? rel(clockSent.t) : null;
+  first.clockDone = clockDone ? rel(clockDone.t) : null;
   // The kernel's lines in wall time: guest seconds placed on the timeline.
   const tl = first.timeline;
   const wallOf = (g) => {

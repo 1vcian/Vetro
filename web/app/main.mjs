@@ -1208,6 +1208,10 @@ async function start() {
     // ?coresfirst=0 (a measurement knob, ADR 0084): the guest cores online
     // after the setup check, in the clock's shell, as before.
     coresFirst: q.get('coresfirst') !== '0',
+    // ?clockwhen=adb (a measurement knob, ADR 0084): the guest clock and
+    // time zone set as soon as adb connects after a restore, as before; by
+    // default once the restored guest has caught up with the real clock.
+    clockWhen: q.get('clockwhen') === 'adb' ? 'adb' : 'idle',
     // ?holdinput=S (a measurement option, ADR 0084): after a restore the
     // visitor's inputs wait up to S s for the guest cores to come online.
     holdInput: Number(q.get('holdinput')) > 0 ? Math.min(30, Number(q.get('holdinput'))) : null,

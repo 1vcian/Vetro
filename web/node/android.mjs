@@ -601,7 +601,27 @@ const TIME_ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,3}$/;
 export function timeZoneCommand(tz) {
   if (typeof tz !== 'string' || tz.length > 64 || !TIME_ZONE.test(tz)) return null;
   const c = `cmd alarm set-timezone ${tz} >/dev/null 2>&1`;
-  return `{ ${c} || su 0 ${c}; }`;
+  // ADR 0084: nothing when the guest already has it (no TIMEZONE_CHANGED
+  // broadcast and its receivers, seconds of a restored guest's time).
+  return `[ "$(getprop persist.sys.timezone)" = ${tz} ] || { ${c} || su 0 ${c}; }`;
+}
+
+/** The longest a restored phone shows the saved phone's time with no network (ms from the restore, ADR 0084). */
+export const CLOCK_DEFER_MS = 45_000;
+/** Guest time this close to the real clock (ms behind at most) counts as caught up: its work after the restore done. */
+export const CLOCK_CAUGHT_UP_MS = 250;
+
+/**
+ * Whether the guest clock and time zone are set now after a restore (ADR
+ * 0084): at once if the phone has a network path (TLS needs the date), else
+ * once the guest has caught up with the real clock (`aheadMs`, its work after
+ * the restore done: setting the clock starts broadcast receivers in a
+ * handful of apps, seconds of guest work that would compete with the
+ * visitor's first action), or at `deadline` (performance.now() ms) at the
+ * latest, so a visitor who never stops tapping still gets the right time.
+ */
+export function clockDue({ online = false, aheadMs = 0, now = 0, deadline = 0 } = {}) {
+  return !!online || aheadMs >= -CLOCK_CAUGHT_UP_MS || now >= deadline;
 }
 
 /**
