@@ -42,6 +42,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { ANDROID_COMPACT } from '../../web/node/android.mjs';
+import { Settle } from './art/settle.mjs';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -143,38 +144,18 @@ try {
     for (let y = 4; y < c.height; y += 12) for (let x = 4; x < c.width; x += 12) { const o = (y * c.width + x) * 4; out.push((d[o] >> 3) << 10 | (d[o + 1] >> 3) << 5 | d[o + 2] >> 3); }
     return out;
   })()`;
-  const diff = (a, b) => (a && b && a.length === b.length ? a.reduce((n, v, i) => n + (v !== b[i]), 0) / a.length : 1);
-  /**
-   * Runs `act` and samples the screen every 100 ms until it changed
-   * (> minChange of the grid), `act` returned (am -W: the launch reported
-   * done) and the screen stayed still `stillMs`. The first change is often
-   * SystemUI's splash, not the app: `settledMs` is the last change, and
-   * `changes` every moment the screen moved (ms after the press).
-   */
-  const settle = async (act, { minChange = 0.3, stillMs = 3000, limitMs = 240_000 } = {}) => {
-    const before = await ev(SIG);
+  /** Runs `act` and samples the screen every 100 ms until the start is over (art/settle.mjs). */
+  const settle = async (act, { minChange = 0.3, stillMs = 5000, limitMs = 240_000 } = {}) => {
+    const rule = new Settle(await ev(SIG), { minChange, stillMs });
     const ts = Date.now();
     let done = false;
     const actDone = act().then((v) => { done = true; return { v, ms: Date.now() - ts }; });
-    let changed = null;
-    let last = before;
-    let lastChange = ts;
-    let settled = null;
-    const changes = [];
     for (;;) {
       await sleep(100);
-      const now = Date.now();
-      const sig = await ev(SIG);
-      if (diff(sig, last) > 0.002) {
-        lastChange = now;
-        if (changes.length < 200) changes.push(now - ts);
-      }
-      if (changed === null && diff(sig, before) > minChange) changed = now - ts;
-      last = sig;
-      if (changed !== null && done && now - lastChange >= stillMs) { settled = lastChange - ts; break; }
-      if (now - ts > limitMs) break;
+      if (rule.sample(Date.now() - ts, await ev(SIG), done)) break;
+      if (Date.now() - ts > limitMs) break;
     }
-    return { changedMs: changed, settledMs: settled, changes, act: await actDone };
+    return { changedMs: rule.changedMs, settledMs: rule.settledMs, changes: rule.changes, act: await actDone };
   };
   /** The guest's CPU and the page's stats around `fn`. */
   const measured = async (rec, fn) => {
