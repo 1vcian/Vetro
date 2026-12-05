@@ -207,7 +207,8 @@ run(async () => {
     // uiautomator (bounds in the turned display, i.e. on the screen as
     // shown) pressed at its shown place must open its page.
     const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
-    for (const [i, r] of (PROFILE === 'light' ? [1] : [1, 3]).entries()) {
+    // Rotation 0 first: the same quick tap on a screen not turned, as the control.
+    for (const [i, r] of (PROFILE === 'light' ? [0, 1] : [0, 1, 3]).entries()) {
       // Settings at its top level, in front (the launcher keeps its own
       // orientation: the user rotation turns only an app that lets it). Back
       // leaves the entry's page a press opened before.
@@ -250,7 +251,9 @@ run(async () => {
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
         // What the guest's input dispatcher got (for the log, and a failure's diagnosis).
         await sleep(2000);
-        log(`dispatched: ${(await sh("dumpsys input | grep -A12 'RecentQueue' | grep -E 'MotionEvent|action'")).trim().split('\n').slice(-4).join(' | ').slice(0, 900)}`);
+        const recent = (await sh("dumpsys input | sed -n '/RecentQueue/,/PendingEvent/p'")).split('\n')
+          .map((l) => /action=(\w+).*pointers=\[0: \(([\d.]+), ([\d.]+)\)\].*age=(\d+)ms/.exec(l)).filter(Boolean).map((m) => `${m[1]} (${m[2]}, ${m[3]}) ${m[4]} ms ago`);
+        log(`rotation ${r}: tap at shown (${cx.toFixed(3)}, ${cy.toFixed(3)}), physical ${toPhysical(cx, cy, r).map((n, k) => (n * [fb.w, fb.h][k]).toFixed(0))}; the dispatcher's recent touches: ${recent.join('; ') || 'none'}`);
         await page.waitFor(`"${target.text}" opened`, async () => ((await dump()).includes('text="Pair new device"') ? true : null), 3 * 60_000);
         log(`rotation ${r}: pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened`);
         await shot(`rotation-${PROFILE}-settings-${r}-pressed`);
