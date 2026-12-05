@@ -1289,12 +1289,32 @@ async function start() {
     // ART's dexopt filter for adb installs (ADR 0067): `skip` by default;
     // ?installdexopt=guest keeps the guest's own, another value sets it.
     installDexopt: q.get('installdexopt') === 'guest' ? null : (q.get('installdexopt') || undefined),
+    // ?restoreclock=0 (a measurement knob, ADR 0084): after a restore the
+    // guest's clock and time zone are left as the snapshot had them.
+    restoreClock: q.get('restoreclock') !== '0',
+    // ?coresfirst=0 (a measurement knob, ADR 0084): the guest cores online
+    // after the setup check, in the clock's shell, as before.
+    coresFirst: q.get('coresfirst') !== '0',
+    // ?coresvia=adb (a measurement knob, ADR 0084): the guest cores online
+    // through adb only, not vetro-files.
+    coresVia: q.get('coresvia') === 'adb' ? 'adb' : 'files',
+    // ?clockwhen=idle (a measurement knob, ADR 0084): the guest clock and
+    // time zone set once the restored guest has caught up with the real
+    // clock (45 s at most) instead of as soon as adb connects. Measured: the
+    // first action 2.5 s faster, the phone busy 17 s longer; not the default.
+    clockWhen: q.get('clockwhen') === 'idle' ? 'idle' : 'adb',
+    // ?holdinput=S (a measurement option, ADR 0084): after a restore the
+    // visitor's inputs wait up to S s for the guest cores to come online.
+    holdInput: Number(q.get('holdinput')) > 0 ? Math.min(30, Number(q.get('holdinput'))) : null,
     realtime: el.realtime.checked,
     opfs: el.opfs.checked,
     snapshot: el.snapshot.checked,
     persist: el.persist.checked,
     android: android ? { manifest: new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, prebuilt: !el.coldBoot.checked,
       graphics: el.fullGraphics.checked ? 'full' : 'light',
+      // ?prefetchlist=URL (a measurement knob, ADR 0084): a disk prefetch list
+      // to use instead of the one published next to the ready-made phone.
+      prefetchList: q.get('prefetchlist') ? new URL(q.get('prefetchlist'), location.href).href : null,
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
       // with snapshots/<key>.json): next to the image by default; the URL's
       // app (ADR 0052) or `demo=1` has its own folder (prebuiltRequest).
