@@ -37,15 +37,20 @@ Linux. With **Run Android on this computer** it downloads the same phone
 image (about 1.7 GB, once) and runs it in QEMU on your computer:
 
 - On an ARM64 computer QEMU uses the computer's hardware virtualization:
-  KVM on Linux (a Raspberry Pi 4 included), HVF on macOS, WHPX on Windows.
-  The guest's instructions run on the processor itself instead of being
-  emulated one by one.
+  KVM on Linux (a Raspberry Pi 4 included) and HVF on macOS. The guest's
+  instructions run on the processor itself instead of being emulated one
+  by one. Windows on ARM64 is **not verified**: QEMU supports its hardware
+  virtualization (WHPX) for ARM guests only from QEMU 11.0, on Windows 11
+  24H2 with its May 2025 updates and the Windows Hypervisor Platform
+  feature turned on, and the project has not run the phone there yet.
 - On an x64 computer (Intel or AMD) QEMU emulates the ARM64 processor with
   its TCG translator. It works, more slowly. The same happens on an ARM64
   computer whose accelerator QEMU cannot use; the page shows which one
   runs.
 - The phone gets half the computer's cores (at least 2, at most 4) and up
   to 3 GB of memory.
+- QEMU 8.1 or later is needed (the phone's multitouch screen); Connect
+  says so before downloading anything if QEMU is older.
 
 How fast this is has not been measured through Vetro Connect yet. Two
 reference points: on a Raspberry Pi 4 (2 GB, KVM, 2 cores) the
