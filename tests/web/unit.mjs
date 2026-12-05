@@ -2738,7 +2738,9 @@ test('the app waits for the isolation reload before it starts (isolation.js vetr
   // `sw`: what the browser's service worker container does: 'refused'
   // (register rejects), 'reload' (uncontrolled; coi-serviceworker reloads),
   // 'stale' (controlled, still not isolated), null (no service workers).
-  const outcome = async ({ sw, isolated = false, framed = true }) => {
+  // `storage`: sessionStorage's 'vetro-coi-reload' (null: never reloaded in
+  // this tab), or 'throws'.
+  const outcome = async ({ sw, isolated = false, framed = true, storage = null }) => {
     const window = { crossOriginIsolated: isolated, isSecureContext: true };
     window.top = framed ? {} : window;
     let reloads = 0;
@@ -2751,7 +2753,9 @@ test('the app waits for the isolation reload before it starts (isolation.js vetr
     };
     const navigator = { hardwareConcurrency: 8, userAgentData: { brands: [{ brand: 'Chromium', version: '158' }], mobile: false }, ...(container ? { serviceWorker: container } : {}) };
     const u = new URL('https://1vcian.me/Vetro/app/?embed=1');
-    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash, href: u.href, reload: () => reloads++ }, document: { currentScript: { src: 'https://1vcian.me/Vetro/app/isolation.js' } }, URLSearchParams, URL, sessionStorage: { getItem: () => null, setItem: () => {} }, performance: { getEntriesByType: () => [] }, setTimeout, Promise });
+    const refuse = () => { throw new Error('SecurityError'); };
+    const sessionStorage = storage === 'throws' ? { getItem: refuse, setItem: refuse } : { getItem: () => storage, setItem: (_k, v) => (storage = v) };
+    runInNewContext(src, { window, navigator, location: { pathname: u.pathname, search: u.search, hash: u.hash, href: u.href, reload: () => reloads++ }, document: { currentScript: { src: 'https://1vcian.me/Vetro/app/isolation.js' } }, URLSearchParams, URL, sessionStorage, performance: { getEntriesByType: () => [] }, setTimeout, Promise });
     if (sw === 'reload') setTimeout(() => window.coi.doReload(), 10);
     const r = await Promise.race([window.vetroIsolation.then(() => 'started'), new Promise((ok) => setTimeout(() => ok('waiting'), 1500))]);
     return { r, reloads };
@@ -2759,7 +2763,11 @@ test('the app waits for the isolation reload before it starts (isolation.js vetr
   eq(await outcome({ sw: 'reload' }), { r: 'waiting', reloads: 1 }, 'a reload under way: the app is not started');
   eq(await outcome({ sw: 'refused' }), { r: 'started', reloads: 0 }, 'service workers refused in the frame: started at once, no reload');
   eq(await outcome({ sw: null }), { r: 'started', reloads: 0 }, 'no service workers: started at once');
-  eq(await outcome({ sw: 'stale' }), { r: 'started', reloads: 0 }, 'controlled and not isolated: started after a moment');
+  // The worker claimed the page before isolation.js ran (a first visit,
+  // tests/web/isolation-first-visit.mjs): reloaded once per tab, not started.
+  eq(await outcome({ sw: 'stale' }), { r: 'waiting', reloads: 1 }, 'controlled and not isolated, first time in the tab: one reload, the app not started');
+  eq(await outcome({ sw: 'stale', storage: '1' }), { r: 'started', reloads: 0 }, 'controlled and not isolated after that reload: started after a moment');
+  eq(await outcome({ sw: 'stale', storage: 'throws' }), { r: 'started', reloads: 0 }, 'controlled and not isolated, sessionStorage refused: no reload (no loop), started');
   eq(await outcome({ sw: 'reload', isolated: true }), { r: 'started', reloads: 0 }, 'already isolated: started at once');
   const start = readFileSync(join(root, 'web/app/start.mjs'), 'utf8');
   check(/await globalThis\.vetroIsolation;\s*await import\('\.\/main\.mjs'\)/.test(start), 'start.mjs waits for it before it loads the app');

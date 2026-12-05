@@ -94,6 +94,9 @@
 #      work; the feature switched off isolates nothing
 #      (tests/web/dip-isolation.mjs); the embedded Linux phone with `dip=1`
 #      runs two cores in parallel, without it one (tests/web/browser-dip-embed.mjs);
+#      a first visit claimed by the worker before isolation.js runs is
+#      reloaded once and isolated, framed and top-level, and never loops
+#      (tests/web/isolation-first-visit.mjs);
 #  19. the app online in headless Chrome (tests/web/browser-online.mjs, ADR
 #      0048): the Worker's gateway client with the browser's fetch and
 #      WebSocket against the Node gateway, DNS, a 600 KB GET, a refusal, a
@@ -234,6 +237,7 @@ $limit 15 node tests/web/browser-isolation.mjs
 echo "==> Document-Isolation-Policy in a cross-site frame, and an embedded phone isolated under it (ADR 0076)"
 $limit 15 node tests/web/dip-isolation.mjs
 $limit 15 node tests/web/browser-dip-embed.mjs
+$limit 15 node tests/web/isolation-first-visit.mjs
 
 echo "==> the app online through the gateway in Chrome (ADR 0048)"
 $limit 15 node tests/web/browser-online.mjs
