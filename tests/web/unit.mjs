@@ -3061,7 +3061,8 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
     lazyNext: (max) => pieces.slice().reverse().filter((p) => !given.has(p.piece)).slice(0, max),
     lazyGive: (piece, bytes) => {
       const p = pieces[piece];
-      check(Buffer.compare(Buffer.from(bytes), Buffer.from(snap.subarray(p.at, p.at + p.len))) === 0, `piece ${piece}: its bytes`);
+      // The module refuses a piece whose bytes are not its own.
+      if (Buffer.compare(Buffer.from(bytes), Buffer.from(snap.subarray(p.at, p.at + p.len))) !== 0) throw new Error(`piece ${piece}: SHA-256 differs`);
       check(!given.has(piece), `piece ${piece} given twice`);
       given.set(piece, true);
       return 1;
@@ -3123,23 +3124,61 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   }
   // The background download in a fetcher "Worker" (here in-process) through
   // the shared pool: every piece given once, in the order of first use, the
-  // whole file kept; a fault takes its piece from the pool.
-  {
+  // whole file kept; a fault takes its piece from the pool. Three ways
+  // (ADR 0078, the cost on a fast line): the module checks and the machine's
+  // thread gives; the fetcher checks (WebCrypto) and the machine's thread
+  // gives the piece as checked; the fetcher checks and gives it itself. A
+  // piece damaged on the way is refused by the fetcher's check, then
+  // fetched again and checked by the module.
+  for (const mode of ['module checks', 'host checks', 'fetcher gives']) {
     given.clear();
     requests.length = 0;
     const file2 = new MemFile();
+    const checkedGives = [];
+    const sums = new Uint8Array(32 * pieces.length);
+    for (const p of pieces) sums.set(createHash('sha256').update(snap.subarray(p.at, p.at + p.len)).digest(), 32 * p.piece);
+    const mm = { ...m,
+      lazySums: () => sums,
+      lazyGive: (piece, bytes, checked) => {
+        if (checked) checkedGives.push(piece);
+        return m.lazyGive(piece, bytes);
+      },
+      lazyGiver: mode === 'fetcher gives' ? () => ({ fake: true }) : () => null,
+      lazyGiverFree: () => {},
+    };
+    // One piece arrives damaged the first time it is asked for.
+    const damaged = pieces[pieces.length - 3];
+    let spoiled = false;
+    const spoiling = async (url, opts) => {
+      const r = await fetchRange(url, opts);
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(opts.headers.Range).map(Number);
+      if (spoiled || a > damaged.at || b < damaged.at) return r;
+      spoiled = true;
+      const body = new Uint8Array(await r.arrayBuffer());
+      body[damaged.at - a] ^= 1;
+      return { status: 206, arrayBuffer: async () => body.buffer };
+    };
+    let workerStats = null;
     const fakeWorker = () => {
       const w = {
         terminate() {},
         postMessage(msg) {
           const store = attachStore(msg.shared, msg.lens);
-          fetchPieces({ url: msg.url, store, order: msg.order, inFlight: 2, fetch: fetchRange, onArrived: (pieces) => w.onmessage({ data: { type: 'arrived', pieces } }) })
-            .then(() => w.onmessage({ data: { type: 'done' } }));
+          // The giver: the fake module's give from the fetcher's side.
+          const give = msg.giver ? (piece, bytes) => m.lazyGive(piece, bytes) : null;
+          const stats = {};
+          fetchPieces({ url: msg.url, store, order: msg.order, inFlight: 2, fetch: spoiling, sums: msg.sums, give, stats,
+            onArrived: (pieces, how) => w.onmessage({ data: { type: 'arrived', pieces, how } }) })
+            .then(() => {
+              workerStats = stats;
+              w.onmessage({ data: { type: 'done', stats } });
+            });
         },
       };
       return w;
     };
-    const lp2 = new LazyPhone({ m, info, url: 'x', index: side, file: file2, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), fetcher: fakeWorker });
+    const lp2 = new LazyPhone({ m: mm, info, url: 'x', index: side, file: file2, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), fetcher: fakeWorker,
+      hostCheck: mode !== 'module checks', giver: mode === 'fetcher gives' });
     await lp2.restore();
     check(lp2.store && lp2.coreSource.shared, 'a shared pool for the core Workers');
     const pf = pieces.find((p) => p.at >= 2 * PREBUILT_CHUNK && !given.has(p.piece));
@@ -3149,9 +3188,16 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
     check(lp2.source(FakeXhr)(pf.piece, pf.at, v) && Buffer.compare(Buffer.from(v), Buffer.from(snap.subarray(pf.at, pf.at + pf.len))) === 0, 'a fault gets its piece');
     given.set(pf.piece, true);
     await running;
-    check(lp2.done && given.size === pieces.length, 'every piece given once');
-    check(lp2.stats.background > 0, 'pieces from the fetcher');
-    check(Buffer.compare(Buffer.from(file2.bytes()), Buffer.from(snap)) === 0, 'the whole file kept, checked');
+    check(lp2.done && given.size === pieces.length, `${mode}: every piece given once`);
+    check(lp2.stats.background > 0, `${mode}: pieces from the fetcher`);
+    eq(lp2.stats.mode, mode, 'the mode');
+    check(Buffer.compare(Buffer.from(file2.bytes()), Buffer.from(snap)) === 0, `${mode}: the whole file kept, checked`);
+    check(spoiled, `${mode}: a piece arrived damaged`);
+    if (mode === 'module checks') check(!checkedGives.length && workerStats.hashRefused === 0 && lp2.stats.refused === 1, 'nothing given as checked; the damaged piece refused by the module');
+    else check(workerStats.hashRefused === 1 && !checkedGives.includes(damaged.piece), `${mode}: the damaged piece refused by the fetcher, given later unchecked`);
+    if (mode === 'host checks') check(checkedGives.length > 0, 'pieces given as checked by the machine\'s thread');
+    if (mode === 'fetcher gives') check(!checkedGives.length, 'the machine\'s thread gave none as checked: the fetcher gave them');
+    check(lp2.stats.ramDoneMs > 0 && lp2.stats.ramDoneMs <= lp2.stats.completeMs, `${mode}: the RAM complete before the file's check`);
   }
   // A broken connection for a blocking fetch: retried, then given up.
   let calls = 0;

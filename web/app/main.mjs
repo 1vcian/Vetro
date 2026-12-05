@@ -1204,6 +1204,12 @@ async function start() {
     // Measurements only: `?lazybg=0` no background download (what the phone
     // touches, and the order of first use, `stats.lazy.trace`).
     lazyBackground: q.get('lazybg') !== '0',
+    // Measurements only: who takes the arriving pieces in (ADR 0078, the
+    // cost on a fast line). `?lazygive=main`: the machine's Worker gives
+    // them to the module (not the fetcher Worker); `?lazycheck=module`: the
+    // module checks their SHA-256 (not the fetcher, with WebCrypto).
+    lazyGiver: q.get('lazygive') !== 'main',
+    lazyHostCheck: q.get('lazycheck') !== 'module',
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file

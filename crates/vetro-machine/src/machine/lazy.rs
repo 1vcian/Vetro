@@ -148,7 +148,7 @@ mod tests {
 
     /// The fetch of a test: pieces read from the file, counted.
     fn fetch_from(file: Arc<Vec<u8>>, count: Arc<AtomicU64>) -> LazyFetch {
-        Box::new(move |_: u32, p: &Piece| {
+        Arc::new(move |_: u32, p: &Piece| {
             count.fetch_add(1, Ordering::SeqCst);
             Ok(file[p.at as usize..p.at as usize + p.len as usize].to_vec())
         })
@@ -233,7 +233,8 @@ mod tests {
                     }
                     for (p, at, len) in next.into_iter().take(background) {
                         let bytes = file[at as usize..at as usize + len as usize].to_vec();
-                        ram.lazy_give(p, bytes).unwrap();
+                        // Odd pieces as from a host that checked them itself.
+                        ram.lazy_give(p, bytes, p % 2 == 1).unwrap();
                     }
                 });
                 let first = first.expect("one quantum at least");
@@ -301,7 +302,8 @@ mod tests {
                 assert!(got == want, "page {p}");
                 if background {
                     for (q, at, len) in ram.lazy_next(1) {
-                        ram.lazy_give(q, file[at as usize..at as usize + len as usize].to_vec()).unwrap();
+                        ram.lazy_give(q, file[at as usize..at as usize + len as usize].to_vec(), false)
+                            .unwrap();
                     }
                 }
             }
@@ -463,7 +465,7 @@ mod tests {
             let pieces = ix.pieces.len();
             let mut m = Machine::with_devices(&cfg(2), &Devices::none());
             let file2 = file.clone();
-            let fetch: LazyFetch = Box::new(move |i: u32, p: &Piece| {
+            let fetch: LazyFetch = Arc::new(move |i: u32, p: &Piece| {
                 f2.lock().unwrap().push((i, std::thread::current().id()));
                 // A slow network: the other core runs (or waits) meanwhile.
                 std::thread::sleep(std::time::Duration::from_micros(200));
@@ -484,6 +486,271 @@ mod tests {
             let threads: std::collections::HashSet<_> = f.iter().map(|x| x.1).collect();
             assert!(threads.len() >= 2, "jit {jit}: faults on both cores' threads");
         }
+    }
+
+    /// A fault's fetch does not hold the lazy restore's lock: while one
+    /// thread waits for its piece (a slow network), the host gives other
+    /// pieces and other threads' faults are served; a second thread needing
+    /// the same piece waits for that fetch instead of fetching it again.
+    /// (Before: the lock was held through the fetch, and the machine's
+    /// Worker giving an arrived piece stopped for as long as a core's fetch
+    /// lasted.)
+    #[test]
+    fn a_fetch_does_not_hold_the_lock() {
+        use crate::board::Ram;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let file = snapshot(1, 30_000, Level::Fast);
+        let ix = Index::build(&file, TARGET).unwrap();
+        let held = ix.piece_of(256).expect("page 256 is written");
+        let other = (0..ix.pieces.len() as u32).find(|&p| p != held).unwrap();
+        let page_of = |p: u32| (0..ix.pages()).find(|&i| ix.piece_of(i) == Some(p)).unwrap();
+        let other_page = page_of(other);
+        let third = (0..ix.pieces.len() as u32).find(|&p| p != held && p != other).unwrap();
+        let third_page = page_of(third);
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let fetched = Arc::new(Mutex::new(Vec::new()));
+        let f2 = fetched.clone();
+        let file2 = file.clone();
+        let fetch: LazyFetch = Arc::new(move |i: u32, p: &Piece| {
+            f2.lock().unwrap().push(i);
+            if i == held {
+                // The network is slow for this piece until the test says so.
+                gate.lock().unwrap().recv_timeout(Duration::from_secs(30)).ok();
+            }
+            Ok(file2[p.at as usize..p.at as usize + p.len as usize].to_vec())
+        });
+        let ram = Arc::new(Ram::new(RAM));
+        ram.lazy_arm(ix.clone(), fetch).unwrap();
+        let read = |ram: &Ram, page: usize| {
+            let mut b = [0u8; 8];
+            assert!(ram.read(R + page as u64 * 4096, &mut b));
+        };
+        std::thread::scope(|s| {
+            let r1 = ram.clone();
+            let a = s.spawn(move || read(&r1, 256));
+            let r2 = ram.clone();
+            // Same piece from a second thread: waits for the first fetch.
+            let b = s.spawn(move || read(&r2, 256));
+            while !fetched.lock().unwrap().contains(&held) {
+                std::thread::yield_now();
+            }
+            // Meanwhile: the host gives a piece, another access faults one in.
+            let (done, finished) = mpsc::channel();
+            let r3 = ram.clone();
+            let at = ix.pieces[other as usize].at as usize;
+            let bytes = file[at..at + ix.pieces[other as usize].len as usize].to_vec();
+            s.spawn(move || {
+                r3.lazy_give(other, bytes, false).unwrap();
+                read(&r3, third_page);
+                done.send(()).unwrap();
+            });
+            let served = finished.recv_timeout(Duration::from_secs(10));
+            release.send(()).unwrap();
+            assert!(served.is_ok(), "a give and a fault waited for another thread's fetch");
+            a.join().unwrap();
+            b.join().unwrap();
+        });
+        assert!(!ram.is_absent_for_test(other_page * 4096));
+        let f = fetched.lock().unwrap();
+        assert_eq!(
+            f.iter().filter(|&&p| p == held).count(),
+            1,
+            "the piece both threads needed fetched once: {f:?}"
+        );
+    }
+
+    /// A core waiting for a piece another thread is fetching is woken by the
+    /// piece being given (here by the host, while that fetch is still
+    /// blocked), not before: until the give it has not returned; right after
+    /// it, it returns with the snapshot's bytes; the fetch it waited behind
+    /// is the only fetch of that piece.
+    #[test]
+    fn a_waiting_core_wakes_when_its_piece_is_in() {
+        use crate::board::Ram;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let file = snapshot(1, 30_000, Level::Fast);
+        let eager = Machine::restore(&cfg(1), &Devices::none(), &file).unwrap();
+        let ix = Index::build(&file, TARGET).unwrap();
+        let page = 256usize;
+        let p = ix.piece_of(page).unwrap();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let fetches = Arc::new(AtomicU64::new(0));
+        let f2 = fetches.clone();
+        let file2 = file.clone();
+        let fetch: LazyFetch = Arc::new(move |i: u32, pc: &Piece| {
+            if i == p {
+                f2.fetch_add(1, Ordering::SeqCst);
+                gate.lock().unwrap().recv_timeout(Duration::from_secs(30)).ok();
+            }
+            Ok(file2[pc.at as usize..pc.at as usize + pc.len as usize].to_vec())
+        });
+        let ram = Arc::new(Ram::new(RAM));
+        ram.lazy_arm(ix.clone(), fetch).unwrap();
+        let mut want = [0u8; 4096];
+        assert!(eager.board.borrow().ram.read(R + page as u64 * 4096, &mut want));
+        std::thread::scope(|s| {
+            // A: faults first, its fetch blocked by the gate.
+            let ra = ram.clone();
+            let a = s.spawn(move || {
+                let mut b = [0u8; 4096];
+                assert!(ra.read(R + page as u64 * 4096, &mut b));
+                b
+            });
+            while fetches.load(Ordering::SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            // B: the same page: waits for A's fetch.
+            let rb = ram.clone();
+            let back = Arc::new(AtomicBool::new(false));
+            let back2 = back.clone();
+            let b = s.spawn(move || {
+                let mut b = [0u8; 4096];
+                assert!(rb.read(R + page as u64 * 4096, &mut b));
+                back2.store(true, Ordering::SeqCst);
+                b
+            });
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!back.load(Ordering::SeqCst), "B returned before its piece was in");
+            assert!(ram.is_absent_for_test(page * 4096), "the page present before its piece was given");
+            // The host gives the piece (as checked): B wakes, A's fetch still blocked.
+            let at = ix.pieces[p as usize].at as usize;
+            ram.lazy_give(p, file[at..at + ix.pieces[p as usize].len as usize].to_vec(), true).unwrap();
+            let t = std::time::Instant::now();
+            while !back.load(Ordering::SeqCst) {
+                assert!(t.elapsed() < Duration::from_secs(10), "B not woken by the give");
+                std::thread::yield_now();
+            }
+            assert!(b.join().unwrap() == want, "B's bytes");
+            release.send(()).unwrap();
+            assert!(a.join().unwrap() == want, "A's bytes");
+        });
+        assert_eq!(fetches.load(Ordering::SeqCst), 1, "the piece fetched once");
+    }
+
+    /// No thread ever reads a byte of a page before its piece has been given
+    /// whole and checked: readers on several threads sweep every snapshot
+    /// page (each read compared with the eager restore's bytes; absent pages
+    /// hold a poison pattern in debug builds, so a read before the fill
+    /// differs) while a host thread gives the pieces, first damaged and
+    /// unchecked (refused, nothing written: its pages stay absent), then
+    /// right. Repeated with the readers ahead of and behind the giver.
+    #[test]
+    fn no_byte_of_a_piece_before_it_is_given_and_checked() {
+        use crate::board::Ram;
+        use std::sync::atomic::AtomicBool;
+        let file = snapshot(1, 30_000, Level::Fast);
+        let eager = Machine::restore(&cfg(1), &Devices::none(), &file).unwrap();
+        let ix = Index::build(&file, TARGET).unwrap();
+        let pages: Vec<usize> = (0..ix.pages()).filter(|&i| ix.piece_of(i).is_some()).collect();
+        let want: Vec<[u8; 4096]> = pages
+            .iter()
+            .map(|&i| {
+                let mut b = [0u8; 4096];
+                assert!(eager.board.borrow().ram.read(R + i as u64 * 4096, &mut b));
+                b
+            })
+            .collect();
+        // The snapshot pages of each piece (as indices into `pages`).
+        let mut of_piece: Vec<Vec<usize>> = vec![Vec::new(); ix.pieces.len()];
+        for (j, &i) in pages.iter().enumerate() {
+            of_piece[ix.piece_of(i).unwrap() as usize].push(j);
+        }
+        for round in 0..3 {
+            let count = Arc::new(AtomicU64::new(0));
+            let ram = Arc::new(Ram::new(RAM));
+            ram.lazy_arm(ix.clone(), fetch_from(file.clone(), count.clone())).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            // The piece the host is giving now: the readers hammer those of
+            // its pages that look present (one seen present before its bytes
+            // are written would show the poison); in the last round one
+            // reader sweeps everything instead (its own faults).
+            let current = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            std::thread::scope(|s| {
+                for k in 0..3usize {
+                    let ram = ram.clone();
+                    let stop = stop.clone();
+                    let current = current.clone();
+                    let (pages, want, of_piece) = (&pages, &want, &of_piece);
+                    s.spawn(move || {
+                        let mut n = 0usize;
+                        while !stop.load(Ordering::SeqCst) || n < pages.len() {
+                            let j = if k == 0 && round == 2 {
+                                (n * 7 + round * 7) % pages.len()
+                            } else {
+                                let c = &of_piece[current.load(Ordering::SeqCst)];
+                                if c.is_empty() {
+                                    n += 1;
+                                    continue;
+                                }
+                                let j = c[(n + k) % c.len()];
+                                // Only pages that look present (no fault: a
+                                // fault waits for the give's lock).
+                                if ram.is_absent_for_test(pages[j] * 4096) {
+                                    n += 1;
+                                    continue;
+                                }
+                                j
+                            };
+                            let mut b = [0u8; 4096];
+                            assert!(ram.read(R + pages[j] as u64 * 4096, &mut b));
+                            assert!(b == want[j], "page {}: bytes before its piece was in", pages[j]);
+                            n += 1;
+                        }
+                    });
+                }
+                for (p, piece) in ix.pieces.iter().enumerate() {
+                    current.store(p, Ordering::SeqCst);
+                    let at = piece.at as usize;
+                    let good = file[at..at + piece.len as usize].to_vec();
+                    let mut bad = good.clone();
+                    let mid = bad.len() / 2;
+                    bad[mid] ^= 0x10;
+                    if ram.lazy_give(p as u32, bad, false).is_ok() {
+                        // Filled by a reader's fault meanwhile: nothing to refuse.
+                        assert!(!(0..ix.pages()).any(|i| ix.piece_of(i) == Some(p as u32) && ram.is_absent_for_test(i * 4096)));
+                    }
+                    ram.lazy_give(p as u32, good, round == 1).unwrap();
+                }
+                stop.store(true, Ordering::SeqCst);
+            });
+            assert_eq!(ram.lazy_left(), 0, "round {round}");
+            assert_eq!(ram.hash(), eager.board.borrow().ram.hash(), "round {round}");
+        }
+    }
+
+    /// A piece the host has checked itself (`lazy_give` with `checked`) is
+    /// written without its SHA-256 being computed again; its length and its
+    /// entries are still checked, and an unchecked damaged piece is refused.
+    #[test]
+    fn a_piece_checked_by_the_host() {
+        use crate::board::Ram;
+        let file = snapshot(1, 30_000, Level::Fast);
+        let eager = Machine::restore(&cfg(1), &Devices::none(), &file).unwrap();
+        let ix = Index::build(&file, TARGET).unwrap();
+        let count = Arc::new(AtomicU64::new(0));
+        let ram = Ram::new(RAM);
+        ram.lazy_arm(ix.clone(), fetch_from(file.clone(), count.clone())).unwrap();
+        let sums = ram.lazy_sums();
+        assert_eq!(sums.len(), ix.pieces.len());
+        for (p, piece) in ix.pieces.iter().enumerate() {
+            let at = piece.at as usize;
+            let good = file[at..at + piece.len as usize].to_vec();
+            assert_eq!(crate::board::sha256_for_test(&good), sums[p]);
+            let mut bad = good.clone();
+            let mid = bad.len() / 2;
+            bad[mid] ^= 0x40;
+            assert!(ram.lazy_give(p as u32, bad, false).unwrap_err().contains("SHA-256"));
+            assert!(ram.lazy_give(p as u32, good[..good.len() - 1].to_vec(), true).is_err(), "short piece");
+            assert!(ram.lazy_give(p as u32, good, true).unwrap() > 0);
+        }
+        assert_eq!(ram.lazy_left(), 0);
+        assert_eq!(count.load(Ordering::SeqCst), 0, "nothing fetched");
+        assert_eq!(ram.hash(), eager.board.borrow().ram.hash());
     }
 
     fn run_parallel(m: &mut Machine, jit: bool) -> Stop {

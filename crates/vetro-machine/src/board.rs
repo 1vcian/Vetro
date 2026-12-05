@@ -300,6 +300,9 @@ pub struct Ram {
     /// A lazy restore in progress (ADR 0078): where the absent pages come
     /// from. Its lock also makes fills one at a time.
     lazy: Mutex<Option<LazyState>>,
+    /// Signalled when a piece fetched outside `lazy`'s lock has been filled
+    /// (or its fetch has failed).
+    lazy_cv: Condvar,
     /// The pieces the accesses waited for, in order (the order of first
     /// use, for the side file; kept after the restore completes).
     lazy_trace: Mutex<Vec<u32>>,
@@ -309,7 +312,9 @@ pub struct Ram {
 
 /// How the pieces of a lazily restored RAM are fetched: blocking, on the
 /// thread of the core (or device) whose access needs one (ADR 0078).
-pub type LazyFetch = Box<dyn FnMut(u32, &LazyPiece) -> Result<Vec<u8>, String> + Send>;
+/// Shared and callable without the lazy restore's lock: a fault fetches its
+/// piece while other cores fill theirs (and the host gives arrived pieces).
+pub type LazyFetch = Arc<dyn Fn(u32, &LazyPiece) -> Result<Vec<u8>, String> + Send + Sync>;
 pub use vetro_snapshot::lazy::{Index as LazyIndex, Piece as LazyPiece};
 
 struct LazyState {
@@ -317,6 +322,10 @@ struct LazyState {
     fetch: LazyFetch,
     /// Accesses that found their page absent and waited for its piece.
     faults: u64,
+    /// Pieces a thread is fetching now, outside the lock: another thread that
+    /// needs one of them waits for it (`Ram::lazy_cv`) instead of fetching it
+    /// again.
+    fetching: std::collections::HashSet<u32>,
 }
 
 /// Counters of a lazy restore ([`Ram::lazy_stats`]).
@@ -379,6 +388,7 @@ impl Ram {
                 epoch: AtomicU64::new(0),
             },
             lazy: Mutex::new(None),
+            lazy_cv: Condvar::new(),
             lazy_trace: Mutex::new(Vec::new()),
             lazy_last: Mutex::new(LazyStats::default()),
         }
@@ -430,7 +440,8 @@ impl Ram {
         *lock(&self.lazy_last) = LazyStats::default();
         let loader = vetro_snapshot::lazy::Loader::new(index);
         let done = loader.left() == 0;
-        *lock(&self.lazy) = (!done).then_some(LazyState { loader, fetch, faults: 0 });
+        *lock(&self.lazy) =
+            (!done).then(|| LazyState { loader, fetch, faults: 0, fetching: Default::default() });
         self.bytes.left.store(n, Ordering::SeqCst);
         self.touch(0, len);
         Ok(())
@@ -445,6 +456,8 @@ impl Ram {
             a.store(0, Ordering::SeqCst);
         }
         self.bytes.left.store(0, Ordering::SeqCst);
+        drop(g);
+        self.lazy_cv.notify_all();
     }
 
     /// True if the page at RAM offset `o` is absent (tests).
@@ -506,16 +519,39 @@ impl Ram {
     }
 
     /// Fills piece `p` with `bytes` fetched by the host (checked against its
-    /// SHA-256 first); a copy whose source is in another piece may still
-    /// fetch that one. Returns the pages written (0 if it was filled already).
-    pub fn lazy_give(&self, p: u32, bytes: Vec<u8>) -> Result<usize, String> {
+    /// SHA-256 first, unless `checked`: the host compared them with the sum
+    /// [`Ram::lazy_sums`] gave); a copy whose source is in another piece may
+    /// still fetch that one. Returns the pages written (0 if it was filled
+    /// already). Callable from any thread (the host's fetcher, ADR 0078).
+    pub fn lazy_give(&self, p: u32, bytes: Vec<u8>, checked: bool) -> Result<usize, String> {
         let mut g = lock(&self.lazy);
         let Some(s) = g.as_mut() else { return Ok(0) };
         if p as usize >= s.loader.index.pieces.len() {
             return Err(format!("no piece {p}"));
         }
+        let n = Self::fill_given(s, p, bytes, checked, &self.bytes)?;
+        if s.loader.left() == 0 {
+            self.lazy_end(&mut g);
+        }
+        drop(g);
+        self.lazy_cv.notify_all();
+        Ok(n)
+    }
+
+    /// Fills piece `p` from `bytes` (under the lock).
+    fn fill_given(
+        s: &mut LazyState,
+        p: u32,
+        bytes: Vec<u8>,
+        checked: bool,
+        store: &Store,
+    ) -> Result<usize, String> {
+        if s.loader.is_filled(p) {
+            return Ok(0);
+        }
         let mut given = Some(bytes);
         let LazyState { loader, fetch, .. } = s;
+        let fetch = fetch.clone();
         let mut f = |q: u32, piece: &LazyPiece| match given.take() {
             Some(b) if q == p => Ok(b),
             other => {
@@ -523,26 +559,81 @@ impl Ram {
                 fetch(q, piece)
             }
         };
-        let n = loader.fill(p, &mut f, &mut |i, d| self.bytes.fill(i, d)).map_err(|e| e.to_string())?;
-        if loader.left() == 0 {
-            self.lazy_end(&mut g);
+        loader.trust(checked.then_some(p));
+        let r = loader.fill(p, &mut f, &mut |i, d| store.fill(i, d)).map_err(|e| e.to_string());
+        loader.trust(None);
+        r
+    }
+
+    /// The SHA-256 of every piece of the lazy restore in progress, in piece
+    /// order (empty without one): for a host that checks the pieces it
+    /// downloads itself ([`Ram::lazy_give`] with `checked`).
+    pub fn lazy_sums(&self) -> Vec<[u8; 32]> {
+        let g = lock(&self.lazy);
+        g.as_ref().map_or_else(Vec::new, |s| s.loader.index.pieces.iter().map(|p| p.sha256).collect())
+    }
+
+    /// Brings piece `p` in (blocking): fetched outside the lock (a piece
+    /// another thread is fetching is waited for), then filled under it. Each
+    /// piece is fetched by one thread at a time. `on_fill` runs under the
+    /// lock right before the fill (the fault's counters).
+    fn bring(&self, p: u32, mut on_fill: impl FnMut(&mut LazyState)) -> Result<(), String> {
+        let mut g = lock(&self.lazy);
+        loop {
+            let Some(s) = g.as_mut() else { return Ok(()) };
+            if s.loader.is_filled(p) {
+                return Ok(());
+            }
+            if !s.fetching.contains(&p) {
+                break;
+            }
+            g = self.lazy_cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
-        Ok(n)
+        let s = g.as_mut().expect("checked above");
+        s.fetching.insert(p);
+        let fetch = s.fetch.clone();
+        let piece = s.loader.index.pieces[p as usize].clone();
+        drop(g);
+        let got = fetch(p, &piece);
+        let mut g = lock(&self.lazy);
+        let r = match (g.as_mut(), got) {
+            (None, _) => Ok(()),
+            (Some(s), got) => {
+                s.fetching.remove(&p);
+                match got {
+                    Err(e) => Err(format!("piece {p}: {e}")),
+                    Ok(bytes) => {
+                        on_fill(s);
+                        let r = Self::fill_given(s, p, bytes, false, &self.bytes).map(|_| ());
+                        if s.loader.left() == 0 {
+                            self.lazy_end(&mut g);
+                        }
+                        r
+                    }
+                }
+            }
+        };
+        drop(g);
+        self.lazy_cv.notify_all();
+        r
     }
 
     /// Brings in every absent page (blocking): before a save, a hash, a
-    /// comparison, which read the whole RAM.
+    /// comparison, which read the whole RAM. The lock is not held while a
+    /// piece is fetched.
     pub fn lazy_complete(&self) -> Result<(), String> {
         if self.lazy_left() == 0 {
             return Ok(());
         }
-        let mut g = lock(&self.lazy);
-        if let Some(s) = g.as_mut() {
-            let LazyState { loader, fetch, .. } = s;
-            for p in loader.index.fetch_order() {
-                loader.fill(p, &mut **fetch, &mut |i, d| self.bytes.fill(i, d)).map_err(|e| e.to_string())?;
+        let order = {
+            let g = lock(&self.lazy);
+            match g.as_ref() {
+                Some(s) => s.loader.index.fetch_order(),
+                None => return Ok(()),
             }
-            self.lazy_end(&mut g);
+        };
+        for p in order {
+            self.bring(p, |_| {})?;
         }
         Ok(())
     }
@@ -571,43 +662,44 @@ impl Ram {
         }
     }
 
-    /// Page `i` is absent: its piece is fetched (blocking) and filled. A
-    /// piece that cannot be had (network given up, SHA-256 different, a side
-    /// file contradicted by the snapshot) stops the machine: going on would
-    /// give the guest other bytes than its own.
+    /// Page `i` is absent: its piece is fetched (blocking, without holding
+    /// the lock: other cores fill theirs meanwhile) and filled. A piece that
+    /// cannot be had (network given up, SHA-256 different, a side file
+    /// contradicted by the snapshot) stops the machine: going on would give
+    /// the guest other bytes than its own.
     #[cold]
     fn fault(&self, i: usize) {
-        let mut g = lock(&self.lazy);
-        if !self.bytes.is_absent(i) {
-            return; // filled meanwhile by another core
-        }
-        let s = g.as_mut().expect("an absent page without a lazy restore");
-        s.faults += 1;
-        let LazyState { loader, fetch, .. } = s;
+        let mut counted = false;
         // At most two pieces: the page's own, and for a copy whose source
         // was not there yet, the source's (`Loader::route` then names it).
-        for _ in 0..2 {
-            let p = loader.route(i).expect("an absent page is written by a piece");
-            if loader.is_filled(p) {
-                break;
-            }
-            {
+        // A fill by another thread meanwhile can route the page once more.
+        for _ in 0..4 {
+            let p = {
+                let g = lock(&self.lazy);
+                if !self.bytes.is_absent(i) {
+                    return; // filled meanwhile by another core or the host
+                }
+                let s = g.as_ref().expect("an absent page without a lazy restore");
+                s.loader.route(i).expect("an absent page is written by a piece")
+            };
+            let r = self.bring(p, |s| {
+                if !counted {
+                    s.faults += 1;
+                    counted = true;
+                }
                 let mut t = lock(&self.lazy_trace);
                 if t.len() < 1 << 20 {
                     t.push(p);
                 }
-            }
-            if let Err(e) = loader.fill(p, &mut **fetch, &mut |k, d| self.bytes.fill(k, d)) {
+            });
+            if let Err(e) = r {
                 panic!("lazy restore: page {i} (piece {p}): {e}");
             }
             if !self.bytes.is_absent(i) {
-                break;
+                return;
             }
         }
-        assert!(!self.bytes.is_absent(i), "lazy restore: page {i} not written by its piece");
-        if loader.left() == 0 {
-            self.lazy_end(&mut g);
-        }
+        panic!("lazy restore: page {i} not written by its piece");
     }
 
     // ---- Deferred save (ADR 0046) ---------------------------------------
@@ -952,6 +1044,11 @@ impl Ram {
     pub fn host_ptr(&self) -> *mut u8 {
         self.bytes.ptr
     }
+}
+
+#[cfg(test)]
+pub(crate) fn sha256_for_test(b: &[u8]) -> [u8; 32] {
+    vetro_snapshot::sha256::sha256(b)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1558,6 +1655,12 @@ impl BoardCell {
     #[allow(dead_code)] // machine::parallel
     pub(crate) fn ram_arc(&self) -> &Arc<Ram> {
         &self.ram
+    }
+
+    /// The RAM, for a host thread that gives a lazy restore's pieces
+    /// ([`Ram::lazy_give`], ADR 0078) while the machine runs elsewhere.
+    pub fn ram_shared(&self) -> Arc<Ram> {
+        self.ram.clone()
     }
 }
 

@@ -883,18 +883,64 @@ export class Machine {
     }
   }
 
-  /** Gives piece `piece`'s bytes (checked in the module); the pages written. Throws if refused. */
-  lazyGive(piece, bytes) {
+  /**
+   * Gives piece `piece`'s bytes; the pages written. Throws if refused. The
+   * module checks their SHA-256 unless `checked` (the host compared them with
+   * `lazySums()`).
+   */
+  lazyGive(piece, bytes, checked = false) {
     const x = this.#x;
     const [p, n] = copyIn(x, bytes);
     let r;
     try {
-      r = x.vetro_lazy_give(this.#vm, piece, p, n);
+      r = x.vetro_lazy_give(this.#vm, piece, p, n, checked ? 1 : 0);
     } finally {
       if (n) x.vetro_free(p, n);
     }
     if (r < 0n) throw new Error(`vetro_lazy_give: ${this.#message()}`);
     return Number(r);
+  }
+
+  /** The SHA-256 of every piece of the lazy restore, 32 bytes each in piece order (empty without one). */
+  lazySums() {
+    const x = this.#x;
+    const n = x.vetro_lazy_sums(this.#vm, 0, 0) >>> 0;
+    if (!n) return new Uint8Array(0);
+    const p = x.vetro_alloc(32 * n) >>> 0;
+    try {
+      x.vetro_lazy_sums(this.#vm, p, n);
+      return new Uint8Array(x.memory.buffer, p, 32 * n).slice();
+    } finally {
+      x.vetro_free(p, 32 * n);
+    }
+  }
+
+  /**
+   * What another Worker needs to give a lazy restore's pieces itself
+   * (threads build only, else null): the module, the shared memory, the RAM
+   * (`vetro_lazy_ram`) and a stack and thread-local storage for its thread.
+   * `lazyGiverFree(g)` once that Worker has finished.
+   */
+  lazyGiver() {
+    const x = this.#x;
+    if (!x.module || typeof SharedArrayBuffer === 'undefined' || !(x.memory.buffer instanceof SharedArrayBuffer) || !x.vetro_lazy_ram) return null;
+    const tlsSize = Math.max(x.__tls_size.value, 16);
+    const stack = x.vetro_alloc(GIVER_STACK) >>> 0;
+    const tls = x.vetro_alloc(tlsSize) >>> 0;
+    if (!stack || !tls) {
+      if (stack) x.vetro_free(stack, GIVER_STACK);
+      if (tls) x.vetro_free(tls, tlsSize);
+      return null;
+    }
+    const ram = x.vetro_lazy_ram(this.#vm) >>> 0;
+    return { module: x.module, memory: x.memory, ram, stackTop: stack + GIVER_STACK, tls, allocs: [[stack, GIVER_STACK], [tls, tlsSize]] };
+  }
+
+  /** Releases what `lazyGiver()` gave, once its Worker no longer runs. */
+  lazyGiverFree(g) {
+    const x = this.#x;
+    x.vetro_lazy_ram_drop(g.ram);
+    for (const [p, n] of g.allocs) x.vetro_free(p, n);
   }
 
   /** The pieces the guest waited for since the lazy restore, in order (the order of first use). */
@@ -1617,6 +1663,8 @@ const FREED = new Proxy({}, {
 
 /** Stack of a core Worker's thread (bytes). */
 const CORE_STACK = 2 << 20;
+/** The stack of a Worker that gives a lazy restore's pieces (lazyGiver). */
+const GIVER_STACK = 1 << 20;
 
 /**
  * Starts a core Worker: { ready, done, started, ping, kill, terminate },

@@ -951,7 +951,13 @@ async function start(c) {
   // (ADR 0078): one line, and a missing RAM page stops a core, a missing
   // disk block only the request that reads it.
   if (restored && android) {
-    if (lazyDone) lazyDone.then(() => startPrefetch(sources[0]), () => {});
+    // Once the module has the whole RAM, not after the kept file's check.
+    if (lazyDone) {
+      lazyPhone.ramDone.then(() => {
+        lazyPhone.stats.prefetchAtMs = performance.now() - lazyPhone.t0;
+        startPrefetch(sources[0]);
+      }, () => {});
+    }
     else if (!lazyPhone) startPrefetch(sources[0]);
   }
   if (android && c.opfs) forgetRetiredImages().catch((e) => status(`old images' data not deleted: ${e.message ?? e}`));
@@ -1137,6 +1143,7 @@ async function lazyPrebuilt(times, found) {
   const lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
     // The background download in a Worker of its own (needs the isolation's SharedArrayBuffer).
     fetcher: () => new Worker(new URL('./lazy-fetcher.mjs', import.meta.url), { type: 'module' }),
+    hostCheck: cfg.lazyHostCheck !== false, giver: cfg.lazyGiver !== false,
     saveResume: (s) => target.saveResume({ ...s, image: android.manifest.version }) });
   post({ type: 'prebuilt', state: 'downloading', size: lp.headLen, lazy: true, key: snapKey });
   status(`downloading the phone's first ${(lp.headLen / 2 ** 20).toFixed(0)} MiB (of ${(info.size / 2 ** 20).toFixed(0)}); the rest arrives while it runs`);
@@ -1967,7 +1974,7 @@ async function loop() {
         diskTrace: feeder.disks.map((d) => d.trace),
         // ADR 0078: the lazy restore's waits and what is still missing.
         // With `?lazybg=0` (measurements) also the pieces in the order of first use.
-        lazy: lazyPhone ? { ...lazyPhone.stats, done: lazyPhone.done, ...m.lazyStats(), ...(cfg.lazyBackground === false ? { trace: m.lazyTrace() } : {}) } : null,
+        lazy: lazyPhone ? { ...lazyPhone.stats, done: lazyPhone.done, resumed: lazyPhone.resumed ?? 0, ...m.lazyStats(), ...(cfg.lazyBackground === false ? { trace: m.lazyTrace() } : {}) } : null,
         jit: m.jitStats(),
         jitHost: jitHost?.stats ?? null,
         jitHint,

@@ -154,10 +154,22 @@ export function groupPieces(pieces, max = 4 << 20) {
  * download target's file (FileSystemSyncAccessHandle interface); `fetch`.
  */
 export class LazyPhone {
-  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {}, resume = null, saveResume = async () => {}, fetcher = null }) {
+  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {}, resume = null, saveResume = async () => {}, fetcher = null, hostCheck = true, giver = true }) {
     // `fetcher`: () => a Worker running lazy-fetcher.mjs (with SharedArrayBuffer):
     // the background download runs there, else on this thread.
-    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait, resume, saveResume, fetcher });
+    // `hostCheck`: the fetcher checks each piece's SHA-256 (WebCrypto, off
+    // the guest's threads) and the module does not again; `giver`: with the
+    // threads build the fetcher also gives the pieces to the module itself,
+    // so the machine's Worker only keeps them in the cache (ADR 0078, the
+    // cost on a fast line). Both off: the module checks, this thread gives.
+    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait, resume, saveResume, fetcher, hostCheck, giver });
+    let ramDone;
+    /** Resolves once the module has every piece (before the kept file's final check). */
+    this.ramDone = new Promise((ok) => (ramDone = ok));
+    this.markRamDone = () => {
+      if (!this.stats.ramDoneMs) this.stats.ramDoneMs = performance.now() - this.t0;
+      ramDone();
+    };
     this.store = null;
     this.lastSave = 0;
     const h = lazyIndexHead(index);
@@ -165,7 +177,12 @@ export class LazyPhone {
     this.headLen = h.headLen;
     this.have = new Ranges();
     this.done = false;
-    this.stats = { waits: 0, waitMs: 0, maxWaitMs: 0, waitBytes: 0, background: 0, backgroundBytes: 0, headMs: 0, completeMs: 0 };
+    // drainMs: this thread's time taking arrived pieces in (giveMs of it in
+    // the module, keepMs writing them to the cache), longest turn maxDrainMs;
+    // fetcherGiven: pieces the fetcher gave itself (its giveMs, hashMs);
+    // ramDoneMs: the module had every piece; verifyMs: the kept file's check.
+    this.stats = { waits: 0, waitMs: 0, maxWaitMs: 0, waitBytes: 0, background: 0, backgroundBytes: 0, headMs: 0, completeMs: 0,
+      drainMs: 0, maxDrainMs: 0, giveMs: 0, keepMs: 0, fetcherGiven: 0, fetcherGiveMs: 0, fetcherHashMs: 0, hashRefused: 0, ramDoneMs: 0, verifyMs: 0, mode: null };
     this.t0 = performance.now();
   }
 
@@ -180,7 +197,9 @@ export class LazyPhone {
 
   /** Writes received bytes into the target (and notes them). */
   keep(at, bytes) {
+    const t = performance.now();
     if (this.file.write(bytes, { at }) !== bytes.length) throw new Error('short write');
+    this.stats.keepMs += performance.now() - t;
     this.have.add(at, at + bytes.length);
     // What is kept, for a reload (at most every 2 s).
     if (performance.now() - this.lastSave > 2000) this.#save();
@@ -331,6 +350,7 @@ export class LazyPhone {
       };
       await Promise.all(Array.from({ length: this.inFlight }, worker));
     }
+    this.markRamDone();
     // The rest of the file (the RAM section's first bytes, pieces a core
     // Worker fetched), then every chunk checked.
     for (const [a, b] of this.have.gaps(0, this.info.size)) {
@@ -339,6 +359,7 @@ export class LazyPhone {
         this.keep(at, await this.#retry(() => this.#range(at, e)));
       }
     }
+    const tv = performance.now();
     const buf = new Uint8Array(PREBUILT_CHUNK);
     for (let c = 0; c < this.info.chunks.length; c++) {
       const a = c * PREBUILT_CHUNK;
@@ -348,66 +369,102 @@ export class LazyPhone {
       const sum = await this.digest(view);
       if (sum !== this.info.chunks[c]) throw new Error(`chunk ${c} of the kept file: sha256 ${sum}, expected ${this.info.chunks[c]}`);
     }
+    this.stats.verifyMs = performance.now() - tv;
     this.file.flush();
     this.done = true;
     this.stats.completeMs = performance.now() - this.t0;
   }
 
-  /** The fetcher Worker downloads; this thread gives what arrives. */
+  /**
+   * The fetcher Worker downloads (and, see the constructor, checks and gives);
+   * this thread gives what it did not and keeps everything in the cache.
+   */
   async #runFetcher() {
     const w = this.fetcher();
     const byPiece = new Map(this.order.map((p) => [p.piece, p]));
-    // Arrived pieces are given in turns of at most DRAIN_MS, so that the guest
+    const all = this.hostCheck && this.m.lazySums ? this.m.lazySums() : null;
+    const sums = all?.length ? all : null;
+    const giver = this.giver && sums ? this.m.lazyGiver?.() ?? null : null;
+    this.stats.mode = giver ? 'fetcher gives' : sums ? 'host checks' : 'module checks';
+    // Arrived pieces are taken in turns of at most DRAIN_MS, so that the guest
     // runs between them: on a fast line (the build VM, unshaped) giving them
     // all at once kept the machine's Worker busy for 15 s with the guest at
     // 0 MIPS. The pool holds the rest meanwhile (the fetcher waits if full).
     const queue = [];
     let draining = false;
     const pump = () => {
-      const end = performance.now() + DRAIN_MS;
-      while (queue.length && performance.now() < end) drainOne(queue.shift());
+      const t = performance.now();
+      const end = t + DRAIN_MS;
+      while (queue.length && performance.now() < end) drainOne(...queue.shift());
+      const ms = performance.now() - t;
+      this.stats.drainMs += ms;
+      this.stats.maxDrainMs = Math.max(this.stats.maxDrainMs, ms);
       if (queue.length) setTimeout(pump, 0);
       else {
         draining = false;
         if (this.fetcherDone) this.fetcherDone();
       }
     };
-    const drain = (pieces) => {
-      queue.push(...pieces);
+    const drain = (pieces, how) => {
+      for (const p of pieces) queue.push([p, how]);
       if (!draining) {
         draining = true;
         setTimeout(pump, 0);
       }
     };
-    const drainOne = (p) => {
+    // `how`: 'given' (the module has it), 'checked' (its SHA-256 matched), or null.
+    const drainOne = (p, how) => {
       const bytes = this.store.take(p);
       if (!bytes) return;
-      this.m.lazyGive(p, bytes);
+      if (how !== 'given') {
+        const t = performance.now();
+        try {
+          this.m.lazyGive(p, bytes, how === 'checked');
+        } catch {
+          // Refused (damaged on the way): not kept; fetched again later
+          // (run's last loop) or by the access that needs it.
+          this.stats.refused = (this.stats.refused ?? 0) + 1;
+          return;
+        } finally {
+          this.stats.giveMs += performance.now() - t;
+        }
+      }
       const at = byPiece.get(p)?.at;
       if (at !== undefined) this.keep(at, bytes);
       this.stats.background++;
       this.stats.backgroundBytes += bytes.length;
     };
-    await new Promise((ok, ko) => {
-      w.onmessage = ({ data: msg }) => {
-        try {
-          if (msg.type === 'arrived') drain(msg.pieces);
-          else if (msg.type === 'done') {
-            // Done once the queue is given too.
-            if (!draining) ok();
-            else this.fetcherDone = ok;
+    try {
+      await new Promise((ok, ko) => {
+        w.onmessage = ({ data: msg }) => {
+          try {
+            if (msg.type === 'arrived') {
+              drain(msg.pieces, msg.how ?? null);
+              if (msg.stats) Object.assign(this.stats, msg.stats);
+            } else if (msg.type === 'done') {
+              if (msg.stats) Object.assign(this.stats, msg.stats);
+              // Done once the queue is taken too.
+              if (!draining) ok();
+              else this.fetcherDone = ok;
+            }
+            else if (msg.type === 'error') ko(new Error(msg.error));
+          } catch (e) {
+            ko(e);
           }
-          else if (msg.type === 'error') ko(new Error(msg.error));
-        } catch (e) {
-          ko(e);
-        }
-      };
-      w.onerror = (e) => ko(new Error(e.message || 'the lazy fetcher Worker failed'));
-      w.postMessage({ url: this.url, shared: this.store.shared, lens: this.store.lens, order: this.order, inFlight: 3 });
-    });
-    w.terminate?.();
+        };
+        w.onerror = (e) => ko(new Error(e.message || 'the lazy fetcher Worker failed'));
+        const { stackTop, tls, ram, module, memory } = giver ?? {};
+        w.postMessage({ url: this.url, shared: this.store.shared, lens: this.store.lens, order: this.order, inFlight: 3, sums,
+          giver: giver ? { stackTop, tls, ram, module, memory } : null });
+      });
+    } finally {
+      w.terminate?.();
+      // The Worker no longer runs: its stack, its thread's storage and its
+      // reference to the RAM can go.
+      if (giver) this.m.lazyGiverFree(giver);
+    }
     // Pieces still in the pool (taken out of order by a fault meanwhile).
-    for (const p of this.order) drainOne(p.piece);
+    for (const p of this.order) drainOne(p.piece, null);
   }
 
   async #retry(f) {
@@ -576,7 +633,9 @@ export class PieceStore {
  * after each request. Resolves when every piece is fetched or taken by
  * someone else.
  */
-export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 512 << 10, fetch: f = (...a) => globalThis.fetch(...a), onArrived = () => {} }) {
+export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 512 << 10, fetch: f = (...a) => globalThis.fetch(...a), onArrived = () => {}, sums = null, give = null, digest = sha256Bytes, stats = { fetcherHashMs: 0, hashRefused: 0 } }) {
+  stats.fetcherHashMs ??= 0;
+  stats.hashRefused ??= 0;
   let i = 0;
   const next = () => {
     // The next run of contiguous pieces this fetcher could claim.
@@ -626,11 +685,104 @@ export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 
         store.release(g.length);
         continue;
       }
-      for (const p of g) store.put(p.piece, bytes.subarray(p.at - a, p.at - a + p.len));
-      onArrived(g.map((p) => p.piece));
+      // `sums`: each piece checked here (WebCrypto, off the guest's
+      // threads); one that differs is dropped: a fault then fetches it
+      // itself and the module checks it.
+      let ok = g;
+      if (sums) {
+        const t = performance.now();
+        const good = await Promise.all(g.map(async (p) => sameSum(await digest(bytes.subarray(p.at - a, p.at - a + p.len)), sums, p.piece)));
+        stats.fetcherHashMs += performance.now() - t;
+        ok = g.filter((_, k) => good[k]);
+        for (const p of g.filter((_, k) => !good[k])) {
+          stats.hashRefused++;
+          store.drop(p.piece);
+          store.release(1);
+        }
+      }
+      // In the pool first: a fault waiting for one of them goes on at once.
+      for (const p of ok) store.put(p.piece, bytes.subarray(p.at - a, p.at - a + p.len));
+      // Then given to the module here, if this Worker can (`give`); one it
+      // refuses is left to the machine's Worker (the module checks it there).
+      const given = [];
+      const rest = [];
+      for (const p of ok) {
+        try {
+          if (!give) throw null;
+          give(p.piece, bytes.subarray(p.at - a, p.at - a + p.len));
+          given.push(p.piece);
+        } catch (e) {
+          if (e) stats.giveRefused = (stats.giveRefused ?? 0) + 1;
+          rest.push(p.piece);
+        }
+      }
+      if (given.length) onArrived(given, 'given');
+      if (rest.length) onArrived(rest, give ? null : sums ? 'checked' : null);
     }
   };
   await Promise.all(Array.from({ length: inFlight }, worker));
+}
+
+/**
+ * `(piece, bytes) => void`: gives checked pieces to the RAM from the thread
+ * that calls it, not the machine's (threads build, ADR 0078): a second
+ * instance of the module on the shared memory, with the stack and
+ * thread-local storage the machine's Worker allocated for this thread
+ * (`Machine.lazyGiver`). `stats.fetcherGiven`/`fetcherGiveMs` counted.
+ */
+export function makeGiver({ module, memory, ram, stackTop, tls }, { url, store }, stats = {}) {
+  // A copy whose source is in another piece may fetch that one (rarely):
+  // from the pool, or blocking, as a core Worker does.
+  const sync = syncRangeFetcher({ url });
+  const lazyFetch = (piece, at, view) => {
+    if (store?.read(piece, view)) return true;
+    const ok = sync ? sync(at, view) : false;
+    if (ok) store?.fetched(piece);
+    return ok;
+  };
+  const host = {
+    panic: (ptr, len) => console.error(`vetro-wasm (lazy giver): panic: ${new TextDecoder().decode(new Uint8Array(memory.buffer, ptr >>> 0, len).slice())}`),
+    lazy_fetch: (piece, at, len, ptr) => (lazyFetch(piece >>> 0, Number(at), new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0)) ? 1 : 0),
+  };
+  // Only the RAM's fill runs on this thread: every other import is a stub
+  // that says so.
+  const imports = { env: { memory } };
+  for (const d of WebAssembly.Module.imports(module)) {
+    if (d.kind !== 'function') continue;
+    imports[d.module] ??= {};
+    imports[d.module][d.name] = d.module === 'vetro_host' && host[d.name] ? host[d.name] : () => {
+      throw new Error(`${d.module}.${d.name} on the lazy giver's thread`);
+    };
+  }
+  const x = new WebAssembly.Instance(module, imports).exports;
+  x.__stack_pointer.value = stackTop;
+  x.__wasm_init_tls(tls);
+  stats.fetcherGiven ??= 0;
+  stats.fetcherGiveMs ??= 0;
+  return (piece, bytes) => {
+    const t = performance.now();
+    const p = x.vetro_alloc(bytes.length) >>> 0;
+    if (!p) throw new Error('vetro_alloc failed on the lazy giver');
+    try {
+      new Uint8Array(memory.buffer, p, bytes.length).set(bytes);
+      if (x.vetro_lazy_ram_give(ram, piece, p, bytes.length, 1) < 0n) throw new Error(`piece ${piece} refused by the module`);
+    } finally {
+      x.vetro_free(p, bytes.length);
+    }
+    stats.fetcherGiven++;
+    stats.fetcherGiveMs += performance.now() - t;
+  };
+}
+
+/** SHA-256 of `bytes` (WebCrypto): its 32 bytes. */
+async function sha256Bytes(bytes) {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+}
+
+/** True if `sum` is piece `p`'s in `sums` (32 bytes each). */
+function sameSum(sum, sums, p) {
+  for (let i = 0; i < 32; i++) if (sum[i] !== sums[32 * p + i]) return false;
+  return true;
 }
 
 /** A store's view in another Worker, with the pieces' lengths. */

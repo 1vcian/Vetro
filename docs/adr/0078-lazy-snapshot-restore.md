@@ -177,6 +177,60 @@ every `Store` accessor (`get`, `get_mut_shared`, `load`, `store`, `cmpxchg`,
   keyframe reads the whole RAM, so a recording started during a lazy
   restore first completes it.
 
+### Taking the pieces in off the guest's threads (2026-12-05)
+
+Measured natively on the published light phone: filling every piece takes
+4.4 s, of which 2.7 s is the module's own SHA-256; in the browser all of it
+ran on the machine's Worker, which also runs core 0, the devices and the GPU
+(and cores 1..n wait at core 0's quantum, ADR 0042). Three changes:
+
+- **A fault fetches without the lock.** `Ram::fault` and `lazy_complete`
+  bring a piece in with `bring`: under the lock the piece is marked as being
+  fetched (`LazyState::fetching`), the lock is released for the fetch, then
+  taken again for the fill. A thread that needs a piece another is fetching
+  waits on `Ram::lazy_cv`, which every fill (fault or `lazy_give`) and every
+  failed fetch signals; so a piece is still fetched once, and a give or
+  another core's fill no longer waits for a core's network round trip.
+  `LazyFetch` became `Arc<dyn Fn + Send + Sync>`.
+- **The fetcher Worker checks the pieces.** The module hands out the sums
+  (`vetro_lazy_sums`, read from the side file it has verified); the fetcher
+  hashes each piece with WebCrypto (native, on its own thread) and compares.
+  A piece that differs is dropped from the pool and never given: its state
+  goes back to "nobody has it", so the access that needs it fetches it
+  itself, through the module's own check, or the background download's last
+  loop fetches it again, also checked in the module. Only pieces whose sum
+  matched are given with `checked` (`vetro_lazy_give(..., 1)`,
+  `Loader::trust`): the module then skips only the SHA-256; the length, the
+  pages its entries name, their routing and count are still checked.
+- **The fetcher Worker gives them** (threads build): it instantiates the
+  module a second time on the shared memory with a stack and thread-local
+  storage the machine's Worker allocates (`Machine.lazyGiver`), and calls
+  `vetro_lazy_ram_give` on the RAM `vetro_lazy_ram` handed out (an `Arc`
+  kept until `vetro_lazy_ram_drop`). The machine's Worker only writes the
+  arrived bytes to the cache. Without shared memory the machine's Worker
+  gives them, as checked. `?lazygive=main&lazycheck=module` restores the old
+  way (measurements).
+
+**What makes "present" atomic.** One bit per page in `Store::absent`
+(`AtomicU64` words) and the count `Store::left`. Only `Store::fill` clears a
+bit: it copies the page's bytes first, then clears the bit with a `Release`
+`fetch_and` and decrements `left` with `Release`. Every reader (`Ram::ensure`
+on every access path, the debug check in each `Store` accessor) loads `left`
+and the bit with `Acquire`: a thread that sees the bit clear sees the bytes.
+Fills happen under the lazy lock only, one at a time, and a piece's pages are
+written only after its bytes passed the check (in the module, or by the
+fetcher for `checked`). Bits are never set again until the next restore. The
+JIT's direct entries follow from a checked access (above). Tests:
+`no_byte_of_a_piece_before_it_is_given_and_checked` (readers hammer the
+pages of the piece being given that look present; damaged pieces given
+unchecked are refused with nothing written; red when the bit is cleared
+before the copy), `a_waiting_core_wakes_when_its_piece_is_in` (a second
+thread waiting behind a blocked fetch returns only after, and right after,
+the piece is given), `a_fetch_does_not_hold_the_lock`,
+`a_piece_checked_by_the_host`, and in V8 `tests/web/lazy.mjs` (a
+worker_threads giver against this thread's faults, a damaged piece refused
+by the Worker's check).
+
 ### The order of the background download
 
 `Ram::lazy_trace` (ABI 24 `vetro_lazy_trace`) lists the pieces the guest

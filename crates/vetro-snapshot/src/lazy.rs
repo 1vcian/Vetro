@@ -476,6 +476,9 @@ pub struct Loader {
     /// Pieces fetched (also again, for a source) and their bytes.
     pub fetched: u64,
     pub fetched_bytes: u64,
+    /// A piece whose bytes the caller has checked against its SHA-256
+    /// already ([`Loader::trust`]).
+    trusted: Option<u32>,
 }
 
 impl Loader {
@@ -493,7 +496,18 @@ impl Loader {
             redirect: HashMap::new(),
             fetched: 0,
             fetched_bytes: 0,
+            trusted: None,
         }
+    }
+
+    /// The next bytes fetched for piece `p` were checked by the caller
+    /// against `index.pieces[p].sha256` (a host that hashes what it
+    /// downloads off the guest's threads, ADR 0078): their SHA-256 is not
+    /// computed again. Their length, and everything the entries say (the
+    /// pages they write, their count), still is. `None`: every piece checked
+    /// here.
+    pub fn trust(&mut self, p: Option<u32>) {
+        self.trusted = p;
     }
 
     /// The piece whose fill writes page `page` now: its own, or for a copy
@@ -524,7 +538,7 @@ impl Loader {
         let b = fetch(p, piece).map_err(|e| Error::invalid(format!("piece {p}: {e}")))?;
         self.fetched += 1;
         self.fetched_bytes += b.len() as u64;
-        if b.len() != piece.len as usize || sha256(&b) != piece.sha256 {
+        if b.len() != piece.len as usize || (self.trusted != Some(p) && sha256(&b) != piece.sha256) {
             return Err(Error::invalid(format!("piece {p}: SHA-256 differs")));
         }
         Ok(b)
