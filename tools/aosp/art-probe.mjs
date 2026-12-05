@@ -33,6 +33,8 @@
 //                       COMMS: comma-separated process names, e.g. com.android.settings, for
 //                       per-library and per-symbol views of those)
 //   install ID          a catalog app installed from the page's catalog
+//   makedm SRC DST [garbage]  a dex metadata file DST with the guest's vdex SRC
+//                       as primary.vdex (random bytes with `garbage`)
 //   compact             the in-guest compaction of the prebuilt phones (ANDROID_COMPACT)
 //   save                the page's Save: the phone saved in the profile's OPFS
 // Results: OUT/art-<tag>.json and a summary on stdout.
@@ -43,6 +45,7 @@ import { join } from 'node:path';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 import { ANDROID_COMPACT } from '../../web/node/android.mjs';
 import { Settle } from './art/settle.mjs';
+import { storedZip } from './art/zip.mjs';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -253,6 +256,22 @@ try {
       rec.phase = st.phase;
       log(`  ${argv}: ${st.phase}${st.error ? ` (${st.error})` : ''} in ${rec.ms} ms`);
       if (st.phase !== 'installed') throw new Error(`${argv} not installed`);
+    } else if (kind === 'makedm') {
+      // makedm SRC DST [garbage]: the guest file SRC (a vdex) as `primary.vdex`
+      // in a dex metadata file DST (a stored zip, ADR 0083); `garbage`: random
+      // bytes of the same length instead (a damaged dm).
+      const [src, dst, garbage] = rest;
+      const b64 = (await root(`base64 -w 0 ${src}`)).trim();
+      let data = Buffer.from(b64, 'base64');
+      if (!data.length) throw new Error(`makedm: ${src} is empty or missing`);
+      if (garbage === 'garbage') data = Buffer.from(data.map(() => Math.floor(Math.random() * 256)));
+      const dm = storedZip([{ name: 'primary.vdex', data }]);
+      await shell(`rm -f ${dst}`);
+      for (let at = 0; at < dm.length; at += 48 << 10) await shell(`echo ${dm.subarray(at, at + (48 << 10)).toString('base64')} | base64 -d >> ${dst}`);
+      rec.vdexBytes = data.length;
+      rec.dmBytes = dm.length;
+      rec.out = (await shell(`ls -l ${dst}`)).trim();
+      log(`  ${dst}: vdex ${data.length} bytes, dm ${dm.length} bytes${garbage ? ' (garbage)' : ''}: ${rec.out}`);
     } else if (kind === 'compact') {
       const ts = Date.now();
       rec.out = (await shell(ANDROID_COMPACT)).trim();
