@@ -1,7 +1,8 @@
 # ADR 0085 — The first release: the emulator on three targets, analysis second
 
-- Status: accepted (M4, 2026-12-05): the owner's decision; the exit
-  criteria's targets are proposals for the owner, to be agreed one by one.
+- Status: the scope is accepted (M4, 2026-12-05: the owner's decision);
+  every target in the exit criteria's tables in docs/PLAN.md is a proposal
+  until the owner agrees to it.
 
 ## Context
 
