@@ -79,10 +79,11 @@ const save = () => writeFileSync(join(OUT, `measurements-${VISIT}.json`), JSON.s
 
 const chrome = findChrome();
 if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
+// --host-port N: the host page's port (a vm-run.sh job's own ports); taken
+// before Chrome starts, so that a port in use fails with no Chrome left behind.
+const embedHost = EMBED ? await serveHost({ port: Number(arg('host-port', 0)) }) : null;
 const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
 // `page`: where the app runs (eval); `input`: where mouse events go.
-// --host-port N: the host page's port (a vm-run.sh job's own ports).
-const embedHost = EMBED ? await serveHost({ port: Number(arg('host-port', 0)) }) : null;
 const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
 const page = opened.frame ?? opened.page;
 const input = opened.host ?? page;

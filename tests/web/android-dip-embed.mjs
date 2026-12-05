@@ -40,6 +40,7 @@ const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
   return i > 0 ? process.argv[i + 1] : def;
 };
+const STATS = `(() => { const s = window.vetroState?.stats ?? {}; return { guestSecs: s.guestSecs ?? 0, steps: Number(s.steps ?? 0), speed: s.speed ?? null, aheadMs: s.aheadMs ?? null, visibility: document.visibilityState }; })()`;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const OUT = arg('out', 'out/dip-embed');
 mkdirSync(OUT, { recursive: true });
@@ -76,6 +77,24 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
       r.front = await frame.waitFor(`${front} in front`, async () => { const f = await focus(); return f.includes(front) ? f : null; }, 4 * 60_000)
         .catch(async (e) => `not in front: ${await focus()} (${e.message.split('\n')[0]})`);
     }
+    // The guest's own time 60 s later (uptime: not moved by the page's
+    // clock setting, which `date` is), the machine still answering adb, and
+    // the host's load (the queue runs up to three jobs side by side: a
+    // loaded VM slows guest time, a frozen phone stops it).
+    const up = async () => Number((await sh('cat /proc/uptime')).trim().split(/\s+/)[0]);
+    const s0 = await ev(STATS);
+    const c0 = await up();
+    const w0 = Date.now();
+    await sleep(60_000);
+    const c1 = await up();
+    const { loadavg } = await import('node:os');
+    const s1 = await ev(STATS);
+    r.clock = { guestS: Math.round((c1 - c0) * 10) / 10, wallS: (Date.now() - w0) / 1000, hostLoad: loadavg()[0].toFixed(1),
+      // The page's own view of the same 60 s: guest seconds it ran, its
+      // instructions per second, the guest CPU speed (ADR 0051), the
+      // frame's visibility (a hidden or throttled frame would show here).
+      pageGuestS: Math.round((s1.guestSecs - s0.guestSecs) * 10) / 10, mips: Math.round((s1.steps - s0.steps) / 1e6 / ((Date.now() - w0) / 1000)),
+      speed: s1.speed, aheadMs: s1.aheadMs, visibility: s1.visibility };
     if (install) {
       const apps = await frame.waitFor('the catalog', async () => (await ev('window.vetroCatalog?.state().apps ?? null').catch(() => null))?.length ? await ev('window.vetroCatalog.state().apps') : null, 120_000);
       const want = apps.find((a) => a.id === install);
@@ -90,17 +109,6 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
       r.install.s = (Date.now() - ti) / 1000;
       r.install.installed = (await sh(`pm path ${want.package}`)).includes('package:');
     }
-    // The guest's own time 60 s later (uptime: not moved by the page's
-    // clock setting, which `date` is), the machine still answering adb, and
-    // the host's load (the queue runs up to three jobs side by side: a
-    // loaded VM slows guest time, a frozen phone stops it).
-    const up = async () => Number((await sh('cat /proc/uptime')).trim().split(/\s+/)[0]);
-    const c0 = await up();
-    const w0 = Date.now();
-    await sleep(60_000);
-    const c1 = await up();
-    const { loadavg } = await import('node:os');
-    r.clock = { guestS: Math.round((c1 - c0) * 10) / 10, wallS: (Date.now() - w0) / 1000, hostLoad: loadavg()[0].toFixed(1) };
     r.ok = true;
   } catch (e) {
     r.error = e.message.split('\n').slice(0, 3).join(' | ');
@@ -124,7 +132,9 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
 run(async () => {
   const chrome = findChrome();
   if (!chrome) throw new Fail('Chrome not found (VETRO_CHROME)');
-  const port = Number(process.env.VETRO_RUN_PORT ?? 0);
+  // The job's own ports (tools/remote/README.md): the app on the first, the
+  // host page on the next, live-path's host page on the one after.
+  const port = Number((process.env.VETRO_RUN_PORTS ?? process.env.VETRO_RUN_PORT ?? '0').split('-')[0]);
   const bucket = process.argv.includes('--bucket');
   const query = bucket ? '' : `&${process.env.VETRO_MIRROR_QUERY ?? ''}`;
   check(bucket || process.env.VETRO_MIRROR_QUERY, 'no VETRO_MIRROR_QUERY (not in a vm-run.sh job?): --bucket for the bucket');
@@ -144,20 +154,30 @@ run(async () => {
       if (r.status !== 0) throw new Fail(`live-path exited ${r.status}`);
       return;
     }
-    const cases = [
+    // --compare: the same four-core demo phone embedded (isolated by DIP)
+    // and on the ordinary page (isolated by COOP/COEP from the worker),
+    // interleaved, with 4, 2 and 1 cores online, then 4 again: the guest's
+    // time over 60 s at Home and one identical action (Flowit in front).
+    const topBase = `http://localhost:${appPort}/app/?${query.slice(1)}`;
+    const pair = (n) => [
+      { label: `embedded, ${n}`, url: `${base}&demo=1${n === 1 ? '&dip=0' : `&cpus=${n}`}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1 },
+      { label: `page, ${n}`, url: `${topBase}&demo=1&cpus=${n}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1, top: true },
+    ];
+    const cases = process.argv.includes('--compare') ? [...pair(4), ...pair(2), ...pair(1), ...pair(4)] : [
       { label: 'demo', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true },
       { label: 'app', extra: '&app=minesweeper', front: 'minesweeper', install: 'chromium', isolatedExpected: true },
       { label: 'dip=0', extra: '&demo=1&dip=0', front: 'launcher', install: null, isolatedExpected: false },
       // For comparison (--only top): the standalone page with the demo phone.
       ...(arg('only', null) === 'top' ? [{ label: 'top', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true, top: true }] : []),
     ].filter((c) => !arg('only', null) || arg('only') === c.label);
+    check(cases.length, `no case ${arg('only', '')}`);
     const results = [];
     for (const c of cases) {
-      const profile = join(tmp, `chrome-${c.label.replace(/\W/g, '')}`);
+      const profile = join(tmp, `chrome-${results.length}-${c.label.replace(/\W/g, '')}`);
       const { proc, cdp } = await launch(chrome, profile, { webgl: true });
       try {
         const { product } = await cdp.send('Browser.getVersion');
-        const r = await phoneCase(cdp, host.url, `${base}${c.extra}`, c);
+        const r = await phoneCase(cdp, host.url, c.url ?? `${base}${c.extra}`, c);
         r.chrome = product;
         results.push(r);
         console.log(JSON.stringify(r));
@@ -166,10 +186,12 @@ run(async () => {
       }
       writeFileSync(join(OUT, 'check.json'), JSON.stringify(results, null, 1));
     }
-    console.log('\n| case | isolated | navigation | vetro:ready | cores online (guest) | in front | opened or installed at the host\'s request | guest clock over 60 s | verdict |');
-    console.log('|---|---|---|---|---|---|---|---|---|');
+    const short = (f) => /u0 ([\w.]+)\//.exec(String(f ?? ''))?.[1] ?? String(f ?? '').slice(0, 40);
+    console.log('\n| case | isolated | navigation | vetro:ready | cores online (guest) | in front | guest uptime over 60 s at Home | page: guest s, MIPS, speed, visibility | Flowit (or the app asked for) in front after | host load | verdict |');
+    console.log('|---|---|---|---|---|---|---|---|---|---|---|');
     for (const r of results) {
-      console.log(`| ${r.label} | ${r.coi} | ${r.nav} | ${r.readyMessages} | ${r.guestOnline ?? '?'} (wanted ${r.coresOnline?.wanted ?? '?'}) | ${String(r.front ?? '').replace(/\|/g, '/').slice(0, 80)} | ${r.install ? `${r.install.app}: ${r.install.installed ? `${r.install.hadIt ? 'opened' : 'installed and opened'}, in front after ${r.install.s.toFixed(1)} s` : 'no'}` : '—'} | ${r.clock ? `${r.clock.guestS} s (host load ${r.clock.hostLoad})` : '?'} | ${r.verdict}${r.error ? ` (${r.error})` : ''} |`);
+      const c = r.clock;
+      console.log(`| ${r.label} | ${r.coi} | ${r.nav} | ${r.readyMessages ?? '—'} | ${r.guestOnline ?? '?'} (wanted ${r.coresOnline?.wanted ?? '?'}) | ${short(r.front)} | ${c ? `${c.guestS} s` : '?'} | ${c ? `${c.pageGuestS} s, ${c.mips}, ${c.speed}, ${c.visibility}` : '?'} | ${r.install ? `${r.install.installed ? `${r.install.hadIt ? '' : 'installed, '}${r.install.s.toFixed(1)} s` : 'not installed'}${String(r.install.front).startsWith('not') ? ' (not in front)' : ''}` : '—'} | ${c?.hostLoad ?? '?'} | ${r.verdict}${r.error ? ` (${r.error})` : ''} |`);
     }
     check(results.every((r) => r.verdict === 'ok'), 'a case failed (table above)');
   } finally {
