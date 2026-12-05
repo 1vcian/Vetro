@@ -983,7 +983,10 @@ function onPrebuilt(msg) {
     case 'done':
       keepStorage();
       bar.value = 1;
-      text.textContent = `Downloaded and verified: ${mibText(msg.size)} in ${(msg.ms / 1000).toFixed(0)} s${msg.retries ? ` (${msg.retries} retries)` : ''}. Restoring…`;
+      // A lazy restore (ADR 0078) has only the part before the RAM so far.
+      text.textContent = msg.lazy
+        ? `Downloaded and verified the first ${mibText(msg.bytes)} of ${mibText(msg.size)} in ${(msg.ms / 1000).toFixed(0)} s; the rest arrives while the phone runs. Restoring…`
+        : `Downloaded and verified: ${mibText(msg.size)} in ${(msg.ms / 1000).toFixed(0)} s${msg.retries ? ` (${msg.retries} retries)` : ''}. Restoring…`;
       setStatus(text.textContent);
       progress('Downloaded. Starting the phone…', null);
       break;

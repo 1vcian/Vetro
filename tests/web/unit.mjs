@@ -3241,6 +3241,7 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   }
   check(syncRangeFetcher({ url: 'x', xhr: TimedXhr, attemptMs: 1234 })(0, new Uint8Array(8)) && timeout === 1234, 'a timeout per attempt');
   const mainJs = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/msg\.lazy\s*\?\s*`Downloaded and verified the first \$\{mibText\(msg\.bytes\)\}/.test(mainJs), 'a lazy restore does not say the whole phone was downloaded');
   check(/performance\.now\(\) - lastStatsAt < LAZY_STALL_MS/.test(mainJs) && /progressNote\('lazy', 'Waiting for the network/.test(mainJs), 'the page says it waits for the network');
 });
 
