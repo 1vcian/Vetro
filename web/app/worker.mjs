@@ -120,6 +120,7 @@ import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, TIMELINE_EFFE
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
+import { GesturePace } from './gesture.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
@@ -222,6 +223,21 @@ let running = false;
 const inbox = [];
 let wake = null;
 const inputLog = [];
+/**
+ * A gesture's intervals kept in guest time (web/app/gesture.mjs, ?gesture=guest):
+ * the event held back and the guest time (ns) it waits for, and since when
+ * (real ms; never longer than GESTURE_HOLD_MAX_MS).
+ */
+const gesture = new GesturePace();
+let heldUntilNs = null;
+let heldSince = 0;
+const GESTURE_HOLD_MAX_MS = 5000;
+/**
+ * The last pointer inputs as applied (diagnostics, the `inputs` read): page
+ * time, instruction, guest time, kind. Not part of the replay log.
+ */
+const inputTrace = [];
+const INPUT_TRACE_MAX = 256;
 /** Persistent overlay of each disk (or null). */
 let overlays = [];
 let store = null;
@@ -1354,12 +1370,44 @@ async function adbOpen(pkg, launcher, msg) {
   return { component, start: `${r.stdout}${r.stderr}`.trim() };
 }
 
+/**
+ * Applies the page's inputs in order. With ?gesture=guest an event of a
+ * gesture that comes early in guest time waits (and the inputs behind it),
+ * up to GESTURE_HOLD_MAX_MS of real time; `force` applies everything now.
+ */
+function drainInbox(force = false) {
+  heldUntilNs = null;
+  while (inbox.length) {
+    const msg = inbox[0];
+    const g = Number(m.guestNs) / 1e6;
+    if (!force && cfg?.gesturePace && mode === 'live') {
+      const w = gesture.wait(msg, g);
+      if (w > 0) {
+        const now = performance.now();
+        if (!heldSince) heldSince = now;
+        if (now - heldSince < GESTURE_HOLD_MAX_MS) {
+          heldUntilNs = m.guestNs + BigInt(Math.ceil(w * 1e6));
+          return;
+        }
+      }
+    }
+    heldSince = 0;
+    inbox.shift();
+    gesture.applied(msg, g);
+    apply(msg);
+  }
+}
+
 function apply(msg) {
   if (mode !== 'live') {
     // During the replay the inputs come from the log.
     if (!ignoredNotice) status('replay in progress: the page\'s inputs do not reach the guest');
     ignoredNotice = true;
     return;
+  }
+  if (msg.type === 'touch' || msg.type === 'abs' || msg.type === 'button') {
+    inputTrace.push({ t: msg.t ?? null, steps: Number(m.steps), guestMs: Number(m.guestNs) / 1e6, type: msg.type, down: msg.down ?? null, slot: msg.slot ?? null });
+    if (inputTrace.length > INPUT_TRACE_MAX) inputTrace.shift();
   }
   if (msg.t !== undefined) {
     // The page's timestamp is a measurement, not part of the guest input.
@@ -1537,6 +1585,7 @@ function flush() {
 
 /** Resets the real-time reference (at the start and when guest time jumps). */
 function resetClock() {
+  gesture.reset();
   clock.t0 = performance.now();
   clock.g0 = m.guestNs;
   clock.paused = 0;
@@ -1752,14 +1801,14 @@ async function loop() {
       await resumeCores();
     }
     if (mode === 'paused') {
-      while (inbox.length) apply(inbox.shift());
+      drainInbox(true);
       if (!control.length) await new Promise((ok) => (wake = ok));
       wake = null;
       continue;
     }
     const input = inbox.length > 0;
     if (input) activity();
-    while (inbox.length) apply(inbox.shift());
+    drainInbox();
     pumpFiles();
     const relayed = pumpRelay();
     if (relayed) activity();
@@ -1787,6 +1836,8 @@ async function loop() {
       let budget = target === null ? size : Math.min(size, Number(target - m.steps));
       // Real time: no further than AHEAD_MS past the clock.
       if (realtime) budget = Math.min(budget, Math.max(MIN_QUANTUM * speed, Math.floor((AHEAD_MS - aheadMs()) * STEPS_PER_MS * speed)));
+      // A gesture's event held back: no further than the guest time it waits for.
+      if (heldUntilNs !== null) budget = Math.min(budget, Math.max(MIN_QUANTUM * speed, Math.ceil((Number(heldUntilNs - m.guestNs) / 1e6) * STEPS_PER_MS * speed)));
       const q0 = performance.now();
       const s0 = m.steps;
       stop = budget > 0 ? m.run(budget) : 'Budget';
@@ -1817,6 +1868,7 @@ async function loop() {
       }
       if (stop !== 'Budget' || performance.now() - slice > SLICE_MS) break;
       if (realtime && aheadMs() > AHEAD_MS) break;
+      if (heldUntilNs !== null && m.guestNs >= heldUntilNs) break;
     }
     if (mode === 'paused') continue;
     adjustSpeed(performance.now());
@@ -1905,6 +1957,11 @@ async function loop() {
     }
     postAnalysis();
     if (stop === 'Idle' && mode === 'live') {
+      // Guest time does not move in this state: a held gesture event goes now.
+      if (heldUntilNs !== null) {
+        drainInbox(true);
+        continue;
+      }
       status('the guest is waiting for input');
       // A deferred snapshot is saved once the inputs pause (SAVE_QUIET_MS); a
       // save in progress goes on when the saver answers (it wakes the loop).
@@ -1950,6 +2007,8 @@ async function inspect(msg) {
     }
     case 'events':
       return { result: m.logEvents() };
+    case 'inputs':
+      return { result: inputTrace.slice() };
     case 'registers':
       return { result: { steps: Number(m.steps), text: m.registersText() } };
     case 'memory': {

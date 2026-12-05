@@ -1196,6 +1196,9 @@ async function start() {
     // against the real clock (the install freeze of 2026-12-04 reproduced on
     // the build VM with it, ADR 0042).
     pace: Number(q.get('pace')) > 0 ? Number(q.get('pace')) : 1,
+    // ?gesture=guest: a gesture's intervals kept in guest time (web/app/gesture.mjs);
+    // off by default until measured (docs/progress/M4.md, 2026-12-05).
+    gesturePace: q.get('gesture') === 'guest',
     jitThreshold: Number(q.get('jitthreshold')) || null,
     jitBatch: Number(q.get('jitbatch')) || null,
     jitBudget: Number(q.get('jitbudget')) ? Number(q.get('jitbudget')) << 20 : null,

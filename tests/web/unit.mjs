@@ -51,6 +51,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
+import { GESTURE_TOLERANCE_MS, GesturePace } from '../../web/app/gesture.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
@@ -2229,6 +2230,38 @@ test('wheel scrolling on a touchscreen guest: a drag, never a tap (web/app/wheel
     }
     check(x === to && n <= Math.ceil(Math.abs(to - from) / WHEEL_STEP) + 1, `from ${from} to ${to}: ${n} steps, at ${x}`);
   }
+});
+
+test('gesture pace: a gesture keeps its real intervals in guest time (web/app/gesture.mjs)', () => {
+  const touch = (t, down, slot = 0) => ({ type: 'touch', slot, x: 1, y: 1, down, t });
+  // A guest that keeps up: the release, 80 ms after the press, finds 80 ms of guest time run.
+  let p = new GesturePace();
+  check(p.wait(touch(1000, true), 5000) === 0, 'the first press never waits');
+  p.applied(touch(1000, true), 5000);
+  check(p.wait(touch(1080, false), 5080) === 0, 'kept up: the release goes at once');
+  check(p.wait(touch(1080, false), 5080 - GESTURE_TOLERANCE_MS) === 0, 'within the tolerance: at once');
+  // A guest behind (job 00078: an 80 ms tap seen as 5 ms): the release waits for the rest.
+  check(p.wait(touch(1080, false), 5005) === 75, 'behind: the release waits 75 ms of guest time');
+  p.applied(touch(1080, false), 5080);
+  // Between gestures nothing waits, however long the gap in real time.
+  check(p.wait(touch(9000, true), 5081) === 0, 'the next gesture\'s press does not wait for the gap');
+  // A swipe applied at one instruction (the Worker busy): each move waits its interval.
+  p = new GesturePace();
+  p.applied(touch(0, true), 100);
+  check(p.wait(touch(30, true), 100) === 30, 'a move 30 ms later, at the same guest time: waits 30 ms');
+  p.applied(touch(30, true), 130);
+  check(p.wait(touch(60, true), 131) === 29, 'the next move: its own interval');
+  // A second finger joins the gesture; inputs without the page's time and moves with nothing down do not wait.
+  check(p.wait(touch(90, true, 1), 130) === 60, 'a second contact inside the gesture waits');
+  check(p.wait({ type: 'touch', slot: 0, down: false }, 130) === 0, 'no page time: at once');
+  check(p.wait({ type: 'key', code: 30, down: true, t: 500 }, 130) === 0, 'a key never waits');
+  const q = new GesturePace();
+  q.applied({ type: 'abs', x: 1, y: 1, t: 0 }, 0);
+  check(q.wait({ type: 'abs', x: 2, y: 2, t: 50 }, 0) === 0, 'tablet moves with no button down are no gesture');
+  q.applied({ type: 'button', code: 272, down: true, t: 50 }, 0);
+  check(q.wait({ type: 'button', code: 272, down: false, t: 150 }, 10) === 90, 'tablet: the button\'s release keeps the click\'s length');
+  q.reset();
+  check(q.wait({ type: 'button', code: 272, down: false, t: 150 }, 10) === 0, 'reset forgets the gesture');
 });
 
 test('wheel scrolling: the contact\'s life (wheelDrag, shared with Vetro Connect\'s local Android)', () => {

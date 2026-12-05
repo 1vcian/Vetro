@@ -550,6 +550,8 @@ export class AnalysisPanels {
       state: () => this.state,
       detail: () => this.net.detail,
       select: (i) => this.net.select(i),
+      // A read in the Worker (e.g. 'inputs': the last pointer inputs as applied).
+      call: (op, args) => this.call(op, args),
     };
   }
 
