@@ -1,0 +1,2 @@
+# Research (docs/research/no-emulated-kernel.md): the restored phone's kernel text symbols, compressed.
+su 0 sh -c 'grep " [tT] " /proc/kallsyms | gzip -1 | base64'

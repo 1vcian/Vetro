@@ -44,6 +44,8 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
   const imports = {
     env: { memory },
     vetro_host: {
+      // Research counters only (vetro_kstats_enable): never machine state.
+      now_ms: () => performance.now(),
       panic: (ptr, len) => {
         const msg = new TextDecoder().decode(new Uint8Array(memory.buffer, ptr >>> 0, len).slice());
         console.error(`vetro-wasm (core Worker): panic: ${msg}`);
