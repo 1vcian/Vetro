@@ -263,6 +263,33 @@ shape) through the JIT, against the host doing the same work.
 
 BENCH_RESULTS
 
+## Ideas from similar projects (read 2026-12-05; nothing copied)
+
+Read through GitHub's API and the web only, as data: copy/v86 (an x86 to
+WebAssembly JIT in the browser; its LICENSE is BSD-2-Clause, checked; no code
+taken), the QEMU WebAssembly TCG backend series (Kohei Tokunaga, v4,
+"wasm: Add Wasm TCG backend based on wasm64"; GPL-2.0, ideas only), and the
+WebAssembly compilation hints proposal. The bounds below come from this
+ADR's runs: the second user path run (`--jit-count`) executed 7.05 G
+instructions in the regions through 392 M region calls (41 M from the
+dispatcher, 351 M chained), **18 instructions per region call**; exits by
+kind: RET 32.8%, BL out of the page 23.4%, **in the page 21.8%**, other
+page 9.0%, BR 8.1%, BLR 5.0%. Host loads and stores (software TLB misses):
+10.1 M and 3.7 M, of which unaligned 0.8 M. All savings are **upper
+bounds**.
+
+| idea | v86 / qemu-wasm | Vetro now | upper bound of the saving | cost | cheapest experiment (counted, no timing job) |
+|---|---|---|---|---|---|
+| inline TLB check per access | v86 (`gen_safe_read`): one i32 entry per 4 KiB page of the whole 32-bit space (no tag), `entry & mask == TLB_VALID` folds valid, user and write permission and "has code"; a second test `addr & 0xfff <= 0x1000 - size` allows any unaligned access inside the page; address `(entry & !0xfff) ^ addr`. About 22 WebAssembly instructions for a 2–8 byte load, 18 for a byte | `tlb_hit`: a 64-bit tag compare that also checks alignment, then the addend: about 21 instructions; the table index is `state + ...` (two instructions v86 does not need: its table is at a constant address) | the check is already as short; the two instructions of `state` are ≈10% of the check, and memory accesses are 34% of the regions' instructions: under 1–2% of the busy Worker. Unaligned accesses in a page (v86's extra test) reach the host 0.8 M times out of ~2.4 G accesses: nothing | small (a constant table address: `state_addr` is fixed per JIT) | count the WebAssembly instructions per access in a unit test (`translate` of 100 LDRs) before and after; then V8's code size for the same module (`--print-wasm-code` instruction count), in Node on the Mac |
+| compiled unit = a whole page | v86 compiles all known entry points of a page (up to 3 pages, 250 extra blocks) into one function, a `br_table` on the entry, loops inside; one function per module, at most 900 modules; no chaining: every exit goes back to the main loop | regions of at most 64 instructions in one page, 16 regions per module, chained with `return_call_indirect` | at most the 21.8% of region calls that exit to another place in the same page (they would become branches inside one function: no register write-back and reload, no jump cache check); the value of a transition is not measured yet | large (a new unit shape, bigger functions for V8's lazy compilation, the hint and precompiled formats change) | from the counted run, the WebAssembly instructions of the prologue and the shared tail (register loads, write-back, chain checks) against those of the bodies, weighted by the base blocks' runs: the share of executed WebAssembly that is transition. If it is under ~20%, a page unit saves under ~4% |
+| much higher hotness threshold | v86: a page is compiled after 200,000 interpreted instructions in it; qemu-wasm: a translation block becomes a module after 1,500 runs (`INSTANTIATE_NUM`) and its instances are capped (browsers run out of memory), interpreting (TCI) until then | 64 entries of a region (ADR 0063/0064 hint compiles known-hot code early) | compilation costs ~23% of the Worker (Liftoff code 8.6%, lazy Liftoff compile 7.2%, our translation 4.8%, module creation 2.2%; ADR 0077); the interpreter costs ~8% for 4.2% of the instructions, so each point of instructions moved to it costs ~2% of the time: a higher threshold pays only if it removes compilation of code that runs few times | one number to change | `android-perf.mjs --threshold=64/256/1024/4096` in Node (deterministic, a functional job): interpreter steps, regions and WebAssembly bytes compiled per phase; the counted base block runs of this ADR also give, offline, which regions would never reach a threshold T and what they execute |
+| asynchronous compilation | v86 compiles with `WebAssembly.instantiate(bytes)` (a promise), keeps interpreting, installs the function in its table when ready, one compilation at a time | `new WebAssembly.Module` on the machine's Worker (ADR 0038, 0077) | module creation 2.2% of the Worker; the lazy Liftoff compile (7.2%) also moves off the Worker only if V8 compiles an asynchronously compiled module eagerly, which its trace must show | medium (the regions arrive later: more interpreter meanwhile) | V8's `--trace-wasm-compilation-times` in Node: functions compiled lazily on the Worker with `new WebAssembly.Module` against `WebAssembly.compile` for the same modules (a count of functions, not a time) |
+| WebAssembly compilation hints | – | – | none today: the proposal is at **phase 2** (WebAssembly/proposals README), and Chrome's `--wasm-compilation-hints` is off by default (ADR 0077: Chrome 154 and 158) | – | – |
+
+qemu-wasm's other choices (one module per translation block, a global cap
+on instances with eviction of the older half) are what Vetro already does
+better: 16 regions per module and eviction by use (ADR 0041).
+
 ## Consequences
 
 - Speed work goes to the transitions, compilation and cold code (above),
