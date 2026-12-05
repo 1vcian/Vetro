@@ -341,6 +341,36 @@ the same instruction as in the interpreter); a larger jump cache
 code in these profiles: page units and return caches stay unbuilt until it
 can.
 
+### Follow-up measurements (2026-12-05)
+
+All on the build VM, image fc198d7, the `light` phone, one core, Chrome with
+`live-path.mjs --jit-count` (functional jobs: counts and profile shares, no
+timings).
+
+- **Threshold.** Cold boot in Node, 60 guest seconds: round trips 11.6 /
+  21.0 / 42.4 / 89.2 M and modules 9,834 / 7,370 / 5,333 / 3,168 at
+  thresholds 64 / 256 / 1024 / 4096; user path: 14.25 / 12.79 / 20.83 M
+  trips at 64 / 256 / 1024. Raising the threshold multiplies the trips faster
+  than it saves compilation: it stays 64.
+- **Jump cache.** Evictions 8.22 / 4.51 / 3.80 M and host lookups 12.94 /
+  9.84 / 9.82 M at 8192 / 32768 / 65536 entries: 32768 taken
+  (`jit/jump-cache`).
+- **The JIT hint.** A hint saved after a full session (40,029 starts against
+  the published 25,857) removes about 20% of the cold trips, 40–45% in the
+  first taps and the drawer, but about 1.7 M stay when Settings first opens:
+  code that runs too few times to become hot.
+- **Cold code inside the run** (`jit/cold-trips`, prototype). Plain steps
+  inside `SysJit::run` up to the next branch instead of a round trip: round
+  trips 14.9 M → 2.3 M (cold 13.1 M → 0.5 M), parity and CI green, but the
+  time outside the regions did not fall (55.0% → 54.3% of the busy Worker,
+  first version 51.4% → 55.6%). The machine loop's own share went
+  (`run_cpu` 4–5% → 0.7%), and the excursions' own work stayed: the lookup
+  that finds the code cold, the state copies to re-enter the dispatcher,
+  decoding and executing each instruction. So most of the measured ~2.2 µs
+  per round trip is the excursion's work, not the boundary: not taken.
+  What remains for cold code is making it cheaper to run (the interpreter's
+  decode and execute, ~9% of the busy Worker) or to compile.
+
 ## Consequences
 
 - Speed work goes to the transitions, compilation and cold code (above),
