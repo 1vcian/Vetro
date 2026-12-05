@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, landscapeNavKeys, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, landscapeNavKeys, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, olderImageNote, olderImages, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -55,7 +55,7 @@ import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelM
 import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  downloadPrebuilt, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
@@ -589,6 +589,45 @@ test('one phone for every core count: cores online, phones saved before (ADR 007
   eq(app, null, 'an app start does not take the plain one-core phone');
   await store.save(k4, { why: 'home' }, new Uint8Array(4));
   eq(await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest }), null, 'a phone under the new key wins');
+});
+
+test('a phone saved on an older published image is kept after the default moves on (ADR 0087)', async () => {
+  // The rule: only for the default image, nobody's choice.
+  eq(olderImages(DEFAULT_MANIFEST), ANDROID_VERSIONS.slice(1).map((v) => ({ version: v.version, manifest: v.manifest })), 'the default: every other published image, newest first');
+  eq(olderImages(DEFAULT_MANIFEST, { chosen: true }), [], 'an image the visitor chose: no other');
+  eq(olderImages('https://example.org/x/manifest.json'), [], 'another manifest: no other');
+  const older = [{ version: 'v-new1', manifest: 'https://r2.example/aosp/v-new1/manifest.json' }, { version: 'v-old', manifest: 'https://r2.example/aosp/v-old/manifest.json' }];
+  const [kOld4, kOld1, kNew] = ['d', 'e', 'f'].map((c) => c.repeat(32));
+  let opened = [];
+  const keysOf = async (image) => {
+    opened.push(image.version);
+    if (image.version === 'v-new1') return null; // its server did not answer
+    return { keys: [{ cpus: 4, key: kOld4 }, { cpus: 1, key: kOld1 }], source: null };
+  };
+  const store = SnapshotStore.memory();
+  eq(await findOlderPhone({ store, older, keysOf }), null, 'a new visitor: nothing');
+  eq(opened, [], 'and no image opened (no fetch)');
+  await store.save(kNew, { why: 'home', progress: [], image: 'v-other' }, new Uint8Array(4));
+  eq(await findOlderPhone({ store, older, keysOf }), null, 'a phone of an image not offered is not taken');
+  eq(opened, [], 'nor any image opened for it');
+  await store.save(kOld1, { why: 'home', progress: [], image: 'v-old' }, new Uint8Array(4));
+  const got = await findOlderPhone({ store, older, keysOf });
+  eq([got?.image.version, got?.cpus, got?.machineKey, got?.phone.key, !!got?.phone.meta], ['v-old', 1, kOld1, kOld1, true], 'the visitor\'s phone on the old image, with its core count');
+  opened = [];
+  await store.save(kOld4, { why: 'home', progress: [], image: 'v-old' }, new Uint8Array(4));
+  eq((await findOlderPhone({ store, older, keysOf }))?.machineKey, kOld4, 'the start\'s own core count first');
+  eq(opened, ['v-old'], 'only the image the browser has a phone of is opened');
+  eq(await findOlderPhone({ store, older, keysOf: async () => ({ keys: [{ cpus: 4, key: kOld4 }], source: 'demo' }), app: 'flowit' }), null, 'a demo start does not take the plain phone');
+  eq(await findOlderPhone({ store, older: [], keysOf }), null, 'nothing to look at');
+  check(olderImageNote('android-15.0.0_r36-BP1A.250505.005.D1-fc198d7').includes('image fc198d7') && olderImageNote('x-fc198d7').includes('Delete saved data'), 'the note names the image and the way to move');
+  // Wiring: the page passes the older images only for an unchosen default, the Worker looks
+  // only when no phone is saved for the default image, and the page says it once.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  const mm = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/if \(!legacy && c\.android\.older\?\.length\s*&& !await findSavedPhone\(store, snapKey/.test(w), 'the Worker looks only without a phone for the default image');
+  check(w.includes('const phone = legacy ?? older?.phone ?? await findPhone({'), 'an older phone wins over the download');
+  check(mm.includes(": q.has('prebuilt') ? [] : olderImages(") && mm.includes('{ chosen: manifestChosen }'), 'the page passes them for an unchosen default only');
+  check(/case 'older-image':[\s\S]{0,400}localStorage\.getItem\(seen\)/.test(mm), 'the note once');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {

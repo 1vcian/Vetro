@@ -150,6 +150,27 @@ export async function forgetRetired({ store, keep, images, blockSize }) {
 export const DEFAULT_MANIFEST = ANDROID_VERSIONS[0].manifest;
 
 /**
+ * ADR 0087: the older published images a start may resume a saved phone of,
+ * newest first, when no phone is saved for the default image. Only for a
+ * start on the default image that nobody chose (no `manifest=`, no choice in
+ * the System selector, no `prebuilt=`): a visitor who saved a phone on an
+ * image keeps getting it after the default moves on, with their apps; a new
+ * visitor gets the new image. Each entry is { version, manifest }.
+ */
+export function olderImages(manifest, { chosen = false } = {}) {
+  if (chosen || manifest !== DEFAULT_MANIFEST) return [];
+  return ANDROID_VERSIONS.slice(1).map((v) => ({ version: v.version, manifest: v.manifest }));
+}
+
+/**
+ * The note shown once when a start resumed a phone of an older image
+ * (olderImages): it does not block, and says how to move to the newer one.
+ */
+export const olderImageNote = (version) => `Your saved phone runs an older system (${version.replace(/^.*-/, 'image ')}); a newer one is available. ` +
+  'To move to it, delete the saved phone (Tools → Delete saved data: your apps and files on it go too), ' +
+  'or choose the newer system in the System selector (?advanced=1). Until then you keep your phone as it is.';
+
+/**
  * Bootloader parameters for Vetro's AOSP image (ADR 0028): `nokaslr` like
  * tools/aosp/vetro.sh.
  */

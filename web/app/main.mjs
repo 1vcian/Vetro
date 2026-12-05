@@ -70,7 +70,7 @@ import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -742,7 +742,10 @@ const syncVersion = () => {
   const url = form.elements.manifestUrl.value.trim();
   form.elements.androidVersion.value = ANDROID_VERSIONS.some((v) => v.manifest === url) ? url : '';
 };
+/** ADR 0087: whether the image was named in the address or chosen by the visitor. */
+let manifestChosen = false;
 form.elements.androidVersion.addEventListener('change', () => {
+  manifestChosen = true;
   const v = form.elements.androidVersion.value;
   if (!v) return;
   form.elements.manifestUrl.value = v;
@@ -1294,7 +1297,14 @@ async function start() {
         new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href),
       // The catalog app asked for: its phone saved in this browser is looked
       // for first (ADR 0052, amendment of 2026-12-03).
-      app: plan.app ?? null } : null,
+      app: plan.app ?? null,
+      // ADR 0087: a phone saved on an older published image is resumed when
+      // none is saved for the default one (not with `prebuilt=`, a chosen image).
+      // `?olderimage=URL` (tests, tests/web/browser-older-image.mjs): that
+      // image's manifest (bucket layout, <version>/manifest.json) instead.
+      older: (q.has('olderimage') ? [{ version: new URL('.', new URL(q.get('olderimage'), location.href)).pathname.split('/').at(-2), manifest: new URL(q.get('olderimage'), location.href).href }]
+        : q.has('prebuilt') ? [] : olderImages(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, { chosen: manifestChosen }))
+        .map((o) => ({ ...o, prebuiltBase: prebuiltRequest(plan, null, o.manifest).prebuiltBase })) } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
     // choice; `?net=offline` keeps the sinkhole (analysis), `?gateway=URL`
@@ -1390,6 +1400,20 @@ async function start() {
         break;
       case 'snapshot-key':
         vetroState.snapshotKey = { key: msg.key, parts: msg.parts ?? vetroState.snapshotKey?.parts, legacy: msg.legacy ?? null };
+        break;
+      case 'older-image':
+        // ADR 0087: this start resumed the visitor's phone on an older image;
+        // said once per newer image, never blocking.
+        vetroState.olderImage = msg.version;
+        try {
+          const seen = `vetro-older-image-note:${DEFAULT_MANIFEST}`;
+          if (!localStorage.getItem(seen)) {
+            progressNote('image', olderImageNote(msg.version));
+            localStorage.setItem(seen, new Date().toISOString());
+          }
+        } catch {
+          progressNote('image', olderImageNote(msg.version));
+        }
         break;
       case 'saved-phone':
         // Where this phone is kept in OPFS (the machine key, or the machine
@@ -1632,8 +1656,12 @@ if (q.has('manifest')) {
   form.elements.manifestUrl.value = q.get('manifest');
   syncVersion();
 }
+// ADR 0087: an image named in the address or picked by the visitor is the
+// one they get; only the default leaves room for a phone saved on an older one.
+manifestChosen = q.has('manifest');
 if (osValue() === 'android') showPrebuiltHint();
 form.elements.manifestUrl.addEventListener('change', () => {
+  manifestChosen = true;
   syncVersion();
   showPrebuiltHint();
 });

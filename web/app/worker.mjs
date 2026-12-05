@@ -130,7 +130,7 @@ import { ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, coresOnlineCommand, co
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -788,7 +788,42 @@ async function start(c) {
           snapKey = legacy.key;
           post({ type: 'snapshot-key', key: snapKey, legacy: legacy.cpus });
         }
-        const phone = legacy ?? await findPhone({
+        // ADR 0087: no phone saved for this (default) image, but one saved on
+        // an older published image: that phone is resumed, on its image.
+        let older = null;
+        if (!legacy && c.android.older?.length
+          && !await findSavedPhone(store, snapKey, { source: await prebuiltSource(android.manifestUrl, c.android.prebuiltBase ?? null), app: c.android.app ?? null })) {
+          older = await findOlderPhone({
+            store, older: c.android.older, app: c.android.app ?? null,
+            keysOf: async (image) => {
+              const req = { ...c.android, manifest: image.manifest, prebuiltBase: image.prebuiltBase ?? null };
+              const cc = { ...c, android: req };
+              const src = [];
+              const a = await prepareAndroid(cc, src);
+              const args = { machine: c, devices: devicesOf(c), manifest: a.manifest, images: a.images, params: a.params, layout: src[0] };
+              const keys = [{ cpus: c.cpus, key: (await androidSnapshotKey(m, args)).key }];
+              if (c.hotplug) for (const n of LEGACY_CORES) if (n !== c.cpus) keys.push({ cpus: n, key: (await androidSnapshotKey(m, { ...args, cpus: n })).key });
+              return { keys, source: await prebuiltSource(a.manifestUrl, req.prebuiltBase), android: a, disk: src[0], disks: cc.disks, req };
+            },
+          });
+          if (older) {
+            status(`your phone, saved on ${older.image.version}`);
+            android = older.opened.android;
+            sources[0] = older.opened.disk;
+            c.disks = older.opened.disks;
+            c.android = older.opened.req;
+            const cpusBefore = c.cpus;
+            if (older.cpus !== c.cpus) Object.assign(c, { cpus: older.cpus, hotplug: false, cpuTurns: false });
+            await build(c, sources);
+            snapKey = older.machineKey;
+            post({ type: 'snapshot-key', key: snapKey, ...(older.cpus !== cpusBefore ? { legacy: older.cpus } : {}) });
+            post({ type: 'older-image', version: older.image.version });
+          } else {
+            // The default image's own (findOlderPhone opened none, or none had the phone).
+            status(`Android image: ${android.manifestUrl}`);
+          }
+        }
+        const phone = legacy ?? older?.phone ?? await findPhone({
           store, key: snapKey, manifestUrl: android.manifestUrl, base: c.android.prebuiltBase ?? null,
           // Without WebGL2 there is no ready-made phone to look for (ADR
           // 0047, amendment of 2026-12-03: published for WebGL2 only, and
