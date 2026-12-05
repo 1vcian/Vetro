@@ -10,8 +10,8 @@
 # OUT: a directory outside the synced worktree (a submit's sync wipes out/);
 # ROUNDS: default 1; ACTIONS: default "settings drawer app"; the page is
 # $VETRO_APP_URL (tools/remote/with-app.sh) with $FIRST_QUERY (default
-# "&profile=light&cpus=4") and $FIRST_DELAYS (default "0 60": the action at
-# once and the warm comparison; `cores` = 1 s after the guest's cores are
+# "&profile=light&cpus=4") and $FIRST_DELAYS (default "1 60": the action at
+# +1 s (the standard first-action instant: 0.0 s is not a human) and the warm comparison; `cores` = 1 s after the guest's cores are
 # reported online). Each visit's log and measurements are in
 # OUT/r<round>-<action>-<at>/.
 set -u
@@ -20,7 +20,7 @@ rounds=${2:-1}
 actions=${3:-settings drawer app}
 [ $# -ge 3 ] && shift 3 || shift $#
 query=${FIRST_QUERY:-&profile=light&cpus=4}
-delays=${FIRST_DELAYS:-0 60}
+delays=${FIRST_DELAYS:-1 60}
 rdelays=$(for d in $delays; do echo "$d"; done | awk '{ a[NR] = $0 } END { for (i = NR; i > 0; i--) printf "%s ", a[i] }')
 url="${VETRO_APP_URL:?not inside tools/remote/with-app.sh}$query"
 tmp=${VETRO_RUN_TMP:-${TMPDIR:-/tmp}}
