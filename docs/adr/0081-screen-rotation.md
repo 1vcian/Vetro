@@ -53,16 +53,22 @@ opened from the catalog panel (`tests/web/rotation-probe.mjs`,
    (Home turns it back). Screenshots of the canvas (`toDataURL`, the
    graphics capture) stay the physical frame; a screenshot of the page shows
    the screen upright.
-2. **How the page learns the rotation: a watcher in the guest, called back
-   by WindowManager.** A 2 KiB dex (`web/node/rotation-watch/`, built by its
-   `build.sh` on the AOSP machine against the image's framework classes) run
-   with `app_process` on one long-lived adb stream (`AdbClient.lines`)
-   registers with `IWindowManager.watchRotation` (the call scrcpy uses) and
-   prints `rotation <n>` at start and on every change. Between changes
-   nothing runs. The Worker pushes the dex and starts it once adb is ready
-   (`watchRotation` in `worker.mjs`), stops by name a watcher a restored
-   phone left behind, starts it again if it ends, and posts each change to
-   the page. See the measured candidates below.
+2. **How the page learns the rotation: WindowManager's own log, on one
+   adb stream** (`ROTATION_LOG` in `web/node/rotation-watch.mjs`, the
+   source of `?rotate=1` since 2026-12-05). Once adb is ready the Worker
+   runs one long-lived shell command (`AdbClient.lines`): it stops a
+   logcat of this kind a restored phone left behind, turns WindowManager's
+   orientation log to text (`cmd window logging enable-text
+   WM_DEBUG_ORIENTATION`, a debug switch the system keeps until it
+   restarts), reads the current rotation once (`dumpsys window displays`),
+   then follows only the lines logged from that moment that say `Display
+   id=0 rotation changed to <n>` (`logcat -T <now> -e ...`). Each change is
+   posted to the page. The first design, a 2 KiB `app_process` watcher
+   registered with `IWindowManager.watchRotation` (the call scrcpy uses,
+   `web/node/rotation-watch/`), stays as `?rotate=watch`: it is the exact
+   interface, but costs four times the start and ten times the memory
+   (table below). Both passed the same browser test on light (job
+   00053-rotate: Flowit 3, Home 0, forced 0 and 1, back to 0).
 3. **Saved with the phone.** The rotation goes into the snapshot's
    metadata (`meta.rotation`, only when not 0, so the ready-made phones and
    every phone saved at Home are unchanged): a phone saved turned is shown
@@ -96,8 +102,8 @@ idle baseline: 98 jiffies in 30 s of guest time (3 %).
 | Polling `dumpsys window displays` | no | 84–86 jiffies (0.85 s) per call, 460 ms of guest time | every second = most of a core: refused |
 | Polling `dumpsys input` / `dumpsys display` / `wm size` / `settings get` | no | 86 / 91 / 103 / 103 jiffies per call | same |
 | Event log (`logcat -b events`) | partly | — | no tag for the display's rotation; `wm_set_requested_orientation` only for `setRequestedOrientation`, not for an activity's manifest orientation (Flowit) |
-| ProtoLog text (`cmd window logging enable-text WM_DEBUG_ORIENTATION`, then `logcat -s WindowManager -e 'rotation changed to'`) | yes | enabling: 60 jiffies; logcat: 0 jiffies in 120 s idle, 4.6 MB RSS | cheaper to start than the watcher, but not yet seen working on a real rotation (the run that would check it was withdrawn to free the VM); the group logs every orientation evaluation, formatted in system_server; the setting is a debug switch lost when the system restarts; the line's text is not an interface |
-| **Watcher (`watchRotation`, app_process)** | **yes** | **start: 643 jiffies in the watcher (6.4 s; 12.7 s of the whole guest in the window), then 0 over 10 minutes and two rotations; RSS 128 MB, PSS 49 MB (40 MB anonymous)** | **chosen** |
+| **WindowManager's text log** (`cmd window logging enable-text WM_DEBUG_ORIENTATION`, then `logcat -s WindowManager -e 'Display id=0 rotation changed to'`) | **yes** | **start: 60 jiffies to turn the log on, about 85 for the one `dumpsys` of the current rotation; logcat 0 jiffies in 120 s idle, 4.6 MB RSS** | **chosen** (`?rotate=1`): every change of three browser-test runs reported (light: Flowit 3, Home 0, forced 0, 1, 0). Its limits: a debug switch, the line's text is not an interface (a new image is checked by the same test), the group's other lines are formatted in system_server while it is on (not measured; the owner chose not to run the timing job) |
+| Watcher (`watchRotation`, app_process; `?rotate=watch`) | yes | start: 643 jiffies in the watcher (6.4 s; 12.7 s of the whole guest in the window), then 0 over 10 minutes and two rotations; RSS 128 MB, PSS 49 MB (40 MB anonymous) | kept as the alternative: the exact interface, but a JVM outside the zygote |
 
 Two runs gave the same start: 1267 and 1275 jiffies of the whole guest
 from launch to the first line, 643 and 644 in the watcher itself. The
@@ -183,12 +189,21 @@ system's own keys).
 - With `?rotate=1` a portrait app on the landscape profile is shown
   upright in a portrait box, and turns back at Home; taps land where the
   visitor sees them (`tests/web/browser-rotation.mjs`).
-- Each session pays the watcher's start once (above).
+- Each session pays the source's start once: about 1.5 s of guest CPU for
+  the log (above), 6.4 s with `rotate=watch`.
+- A visitor sees the phone turn with the app; on the light profile the
+  turned screen keeps an empty 54-pixel column on its left (the system's
+  bar, empty on this image: "Navigation keys"), and the page keeps its own
+  keys. An embedding site's frame gets `vetro:screen` and can follow it;
+  one that does not shows the turned screen whole, smaller, with margins.
 - Record and replay: the rotation is read from the guest through adb,
   which does not run during a replay; a replay keeps the rotation the page
   had when it started. The recording does not carry it yet.
 
 ## Not done yet
+- A quick tap (100-200 ms) that reached Android's dispatcher at the right
+  point did not open a Settings entry, in rotation 0 too: not a rotation
+  matter, recorded as its own bug (docs/progress/M10.md, 2026-12-05).
 - Vetro Connect's local phone viewer (`relay/py/vetro_connect/viewer`,
   noVNC) has its own layout code; it would need the same turn and mapping
   (it can reuse rotation.mjs and the watcher through its adb).
