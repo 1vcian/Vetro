@@ -38,4 +38,20 @@ bash "$work/remote/build.sh" || { echo "build failed: $(cat "$work/build.status"
 grep -E '^=== ' "$work/build.log" | tail -n 6
 VETRO_PACK_OUT="$HOME/$outdir/out" bash "$work/remote/pack.sh"
 cat "$HOME/$outdir/out/SHA256SUMS"
+# The files daemon in the packed image is the one compiled from this
+# checkout's source: the tree's source equals the checkout's, and the binary
+# inside super.img's vendor partition equals the build's fresh compile.
+p="$tree/out/target/product/${VETRO_AOSP_PRODUCT:-vetro_arm64}"
+cmp "$src/guest/kernel/initramfs/vetro-files.c" "$tree/device/vetro/vetro_arm64/vetro-files/vetro-files.c"
+x="$(mktemp -d "${TMPDIR:-/tmp}/vetro-files-check.XXXXXX")"
+PATH="$tree/out/host/linux-x86/bin:$PATH"
+simg2img "$HOME/$outdir/out/super.img" "$x/super.raw"
+lpunpack -p vendor_a "$x/super.raw" "$x" >/dev/null
+rm -f "$x/super.raw"
+fsck.erofs --extract="$x/vendor" "$x/vendor_a.img" >/dev/null
+built="$(sha256sum "$p/vendor/bin/vetro-files" | cut -d' ' -f1)"
+packed="$(sha256sum "$x/vendor/bin/vetro-files" | cut -d' ' -f1)"
+rm -rf "$x"
+echo "vetro-files: source $(sha256sum "$src/guest/kernel/initramfs/vetro-files.c" | cut -d' ' -f1), built $built, in super.img $packed"
+[ "$built" = "$packed" ] || { echo "the packed vetro-files is not the fresh compile" >&2; exit 1; }
 echo "image built: $(cat "$work/build.status"), Vetro $rev"
