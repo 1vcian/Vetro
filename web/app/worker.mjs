@@ -126,7 +126,7 @@ import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_WATCH, rotationDex } from '..
 import { parseRotationLine, RotationGate } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -258,6 +258,8 @@ const jitHint = { seeded: null, from: null, saved: null };
 let coresOnline = null;
 /** ADR 0084: the clock, time zone and tuning shell after adb connects: when sent, wall ms, guest seconds per command. */
 let restoreShell = null;
+/** ADR 0084: the cores asked of vetro-files right after a restore (a promise of coresThroughFiles), or null. */
+let coresFiles = null;
 /** ADR 0084: the clock's shell waiting for the guest to catch up ({ send, deadline }), or null. */
 let deferredRest = null;
 /**
@@ -927,6 +929,20 @@ async function start(c) {
   if (c.net) startGateway(c);
   await resumeCores();
   if (c.files) openFiles();
+  // ADR 0084: the guest cores online right after the restore through the
+  // file manager's daemon (already running in the restored guest), not adb;
+  // adb does it if the daemon cannot (an older image).
+  coresFiles = null;
+  if (restored && android && c.hotplug && files && c.coresFirst !== false && c.coresVia !== 'adb') {
+    const t = performance.now();
+    coresFiles = coresThroughFiles({ files, wanted: c.onlineCores ?? 1 }).then((r) => {
+      if (r.via === 'files') {
+        coresOnline = { wanted: c.onlineCores ?? 1, online: r.online, ms: r.ms, afterStartMs: Math.round(performance.now() - startT0), via: 'files' };
+        showCores(c.cpus ?? 1, !!m?.parallel);
+      } else status(`cores through adb (vetro-files: ${r.why})`);
+      return { ...r, sentAfterStartMs: Math.round(t - startT0) };
+    });
+  }
   try {
     recording = new Recording(m, c.opfs ? await SnapshotStore.opfs('vetro-recordings') : SnapshotStore.memory());
     const info = await recording.restore();
@@ -1212,14 +1228,17 @@ function androidTick() {
       // cores at the start of the clock's shell after the setup check.
       const coresCmd = cfg.hotplug ? coresOnlineCommand(cfg.onlineCores ?? 1) : null;
       const { cores } = afterRestoreShells({ cores: cfg.coresFirst === false ? null : coresCmd });
-      if (cores) {
+      // ADR 0084: done by vetro-files already (or it is still trying: adb
+      // waits for its answer, at most CORES_FILES_WAIT_MS).
+      const viaFiles = coresFiles ? await coresFiles : null;
+      if (cores && viaFiles?.via !== 'files') {
         await step('cores', async () => {
           const tc = performance.now();
           // A failure leaves the cores as they were; adb goes on.
           const r = await adb.shell(cores).catch(() => null);
           const online = /online=(\S*)/.exec(r?.stdout ?? '')?.[1];
           if (online === undefined) return;
-          coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tc), afterStartMs: Math.round(performance.now() - startT0) };
+          coresOnline = { wanted: cfg.onlineCores ?? 1, online, ms: Math.round(performance.now() - tc), afterStartMs: Math.round(performance.now() - startT0), via: 'adb' };
           showCores(cfg.cpus ?? 1, !!m?.parallel);
         });
       }

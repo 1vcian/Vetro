@@ -377,6 +377,7 @@ function profileTop(profile, n) {
     const k = `${f.functionName || '(anonymous)'} ${f.url.split('/').pop()}`;
     self.set(k, (self.get(k) ?? 0) + dt);
   }
+  // --first-profile-top N: more of them (a digest by function).
   return [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, n).map(([fn, ms]) => ({ fn, ms: Math.round(ms) }));
 }
 
@@ -443,7 +444,7 @@ async function workerProfiler() {
         const out = [];
         for (const w of ws0) {
           const r = await send('Profiler.stop', {}, w.session);
-          if (r.result?.profile) out.push({ worker: w.url.split('/').pop(), categories: profileCategories(r.result.profile), top: profileTop(r.result.profile, 25) });
+          if (r.result?.profile) out.push({ worker: w.url.split('/').pop(), categories: profileCategories(r.result.profile), top: profileTop(r.result.profile, Number(arg('first-profile-top', 25))) });
         }
         return { secs, workers: out };
       } finally {
@@ -685,9 +686,11 @@ async function firstAction() {
     // No action: the restored phone left alone (what the guest does by
     // itself after a restore). The guest's CPU per process once adb is
     // ready and again at --first-none S seconds after the phone showed.
-    await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
+    // --first-quiet: no guest reads until the end (a profile of the untouched window).
+    const quiet = process.argv.includes('--first-quiet');
+    if (!quiet) await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
     first.adbReadAtS = (Date.now() - shownAt) / 1000;
-    await guestCpu('adb ready');
+    if (!quiet) await guestCpu('adb ready');
     await sleep(Math.max(0, shownAt + Number(arg('first-none', 70)) * 1000 - Date.now()));
     first.endReadAtS = (Date.now() - shownAt) / 1000;
     await guestCpu('end');
@@ -726,6 +729,8 @@ async function firstAction() {
   first.adbTimes = await ev('window.vetroAndroid.state().adb.times ?? null');
   // ADR 0084: the clock, zone and tuning shell (guest seconds per command) and a held first input.
   first.restoreShell = await ev('window.vetroState.stats?.restoreShell ?? null');
+  // ADR 0084: how the cores came up ('files': vetro-files right after the restore, 'adb').
+  first.coresVia = await ev('window.vetroState.stats?.coresOnline?.via ?? null');
   first.inputHold = await ev('window.vetroState.stats?.inputHold ?? null');
   first.guestUptimeS = Number((await sh('cat /proc/uptime')).split(' ')[0]);
   first.guestNowS = (await stats())?.guest ?? null;

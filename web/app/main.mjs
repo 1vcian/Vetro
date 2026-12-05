@@ -1292,6 +1292,9 @@ async function start() {
     // ?coresfirst=0 (a measurement knob, ADR 0084): the guest cores online
     // after the setup check, in the clock's shell, as before.
     coresFirst: q.get('coresfirst') !== '0',
+    // ?coresvia=adb (a measurement knob, ADR 0084): the guest cores online
+    // through adb only, not vetro-files.
+    coresVia: q.get('coresvia') === 'adb' ? 'adb' : 'files',
     // ?clockwhen=idle (a measurement knob, ADR 0084): the guest clock and
     // time zone set once the restored guest has caught up with the real
     // clock (45 s at most) instead of as soon as adb connects. Measured: the

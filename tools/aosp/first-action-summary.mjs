@@ -86,6 +86,7 @@ export function visit(m) {
     minAheadMs: inside.length ? Math.min(...inside.map((e) => e.ahead)) : null,
     tapAfterShownS: f.tap?.afterShownS ?? null,
     tapCores: f.tap?.coresOnline ?? '0',
+    coresVia: f.coresVia ?? null,
     tapAheadMs: f.tap?.aheadMs ?? null,
     tapAdb: f.tap?.adb ?? null,
     hostLoad: f.tap?.hostLoad?.[0] ?? null,
@@ -188,6 +189,7 @@ export function table(by) {
     }
     const tapCores = delays.map((a) => `${a}: ${ats[a].map((v) => v.tapCores).join(' / ')}`).join('; ');
     lines.push(`cores online at the tap: ${tapCores}`);
+    lines.push(`cores came up via: ${delays.map((a) => `${a}: ${ats[a].map((v) => v.coresVia ?? '-').join(' / ')}`).join('; ')}`);
     for (const a of delays) for (const v of ats[a]) if (v.error) lines.push(`round ${v.round} ${a}: ${v.error.split('\n')[0]}`);
     lines.push('');
   }

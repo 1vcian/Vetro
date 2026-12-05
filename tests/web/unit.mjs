@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, landscapeNavKeys, afterRestoreShells, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -2725,6 +2725,67 @@ test('first-action summary: when the restored phone stopped being busy, Worker s
   eq(median([3, null, 1, 2]), 2, 'median without nulls');
   const p = profileShares({ workers: [{ categories: { idle: 100, 'JIT modules (regions, dispatcher, runtime)': 450, 'vetro-wasm: vetro_cpu': 300, 'vetro-wasm: vetro_jit': 150, other: 0 } }] });
   eq([p.idle, p.translated, p.interpreter, p.compile], [0.1, 0.5, 0.333, 0.167], 'shares of the busy time');
+});
+
+test("vetro-files' CPU operation: cores 1-3 online or parked in place, nothing else (guest/kernel/initramfs/vetro-files.c, ADR 0084)", () => {
+  const src = readFileSync(join(root, 'guest/kernel/initramfs/vetro-files.c'), 'utf8');
+  const op = /\/\* cpu-op begin[^\n]*\n([\s\S]*?)\/\* cpu-op end \*\//.exec(src)?.[1];
+  check(op && src.includes('case T_CPU:') && /T_CPU = 15,/.test(src), 'the operation, type 15');
+  const dir = join(root, 'target', 'tmp', `cpu-op-${process.pid}`);
+  mkdirSync(dir, { recursive: true });
+  const sys = join(dir, 'sys');
+  for (const c of [1, 2, 3]) {
+    mkdirSync(join(sys, `cpu${c}`), { recursive: true });
+    writeFileSync(join(sys, `cpu${c}`, 'online'), 'x');
+  }
+  writeFileSync(join(sys, 'online'), '0-2\n');
+  writeFileSync(join(dir, 't.c'), `#include <errno.h>\n#include <fcntl.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n${op}
+int main(int argc, char **argv) { char m[64]; int e = cpu_set((unsigned)atoi(argv[1]), (unsigned)atoi(argv[2]), m, sizeof m); printf("%d %s", e, e ? "" : m); return 0; }\n`);
+  execFileSync('cc', ['-Wall', '-Werror', `-DCPU_SYSFS="${sys}"`, '-o', join(dir, 't'), join(dir, 't.c')]);
+  const run = (core, on) => execFileSync(join(dir, 't'), [String(core), String(on)], { encoding: 'utf8' });
+  eq(run(3, 1), '0 0-2', 'core 3 online: written, the mask read back');
+  eq(readFileSync(join(sys, 'cpu3', 'online'), 'utf8'), '1', 'in place: the file holds "1"');
+  eq(run(1, 0), '0 0-2', 'core 1 parked');
+  eq(readFileSync(join(sys, 'cpu1', 'online'), 'utf8'), '0', 'in place: "0"');
+  for (const [core, on] of [[0, 1], [0, 0], [4, 1], [9, 1], [2, 2], [2, 255]]) eq(run(core, on), '22 ', `core ${core} value ${on}: EINVAL`);
+  eq(readFileSync(join(sys, 'cpu2', 'online'), 'utf8'), 'x', 'refused: nothing written');
+  const spec = readFileSync(join(root, 'docs/specs/files.md'), 'utf8');
+  check(spec.includes('| 15 CPU |') && /without a version change/.test(spec) && /#define VERSION 2\n/.test(src), 'in the spec, the protocol version unchanged');
+});
+
+test('after a restore the cores come online through vetro-files, adb when the daemon cannot (web/node/android.mjs, ADR 0084)', async () => {
+  // A fake daemon: the online mask after each request, or an older one (ENOSYS).
+  const fake = (mode) => {
+    const on = [true, false, false, false];
+    const asked = [];
+    return {
+      asked,
+      cpu(core, value) {
+        asked.push([core, value]);
+        if (mode === 'enosys') return Promise.reject(Object.assign(new Error('ENOSYS (38)'), { code: 'ENOSYS', errno: 38 }));
+        if (mode === 'silent') return new Promise(() => {});
+        on[core] = value;
+        return Promise.resolve(on.map((v, i) => (v ? i : null)).filter((v) => v !== null).join(','));
+      },
+    };
+  };
+  const four = fake('ok');
+  const r = await coresThroughFiles({ files: four, wanted: 4 });
+  eq([r.via, r.online], ['files', '0,1,2,3'], 'four online through the daemon');
+  eq(four.asked, [[1, true], [2, true], [3, true]], 'cores 1-3 asked at once');
+  const two = fake('ok');
+  eq((await coresThroughFiles({ files: two, wanted: 2 })).online, '0,1', 'two: cores 2-3 parked');
+  eq(two.asked, [[1, true], [2, false], [3, false]], 'the others parked');
+  const old = await coresThroughFiles({ files: fake('enosys'), wanted: 4 });
+  eq([old.via, old.why], [null, 'ENOSYS'], 'an older daemon: adb does it');
+  eq((await coresThroughFiles({ files: null, wanted: 4 })).why, 'no files channel', 'no files channel: adb');
+  const silent = await coresThroughFiles({ files: fake('silent'), wanted: 4, waitMs: 30 });
+  check(silent.via === null && /no answer/.test(silent.why), 'no answer in time: adb too');
+  check(CORES_FILES_WAIT_MS >= 5000, 'a restored guest has seconds to answer');
+  // The page: asked right after the restore; the adb shell only if the daemon did not.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(w.indexOf('coresThroughFiles({ files, wanted: c.onlineCores ?? 1 })') > w.indexOf('if (c.files) openFiles();'), 'after the files channel opens at the restore');
+  check(w.includes("if (cores && viaFiles?.via !== 'files')"), 'adb only as the fallback');
 });
 
 test('?clockwhen=idle: the guest clock waits for the guest to catch up, unless the phone is online (ADR 0084)', () => {
