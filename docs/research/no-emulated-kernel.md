@@ -564,6 +564,18 @@ kernel boundary, and remove its cheapest part.
 short of a rewrite helps, and that is no-go) or its boundary (then the
 JIT can recover it, keeping the real kernel).
 
+**Decision (2026-12-05): not scheduled.** The numbers already bound it.
+The guest enters the kernel once every 19,000 instructions; at about
+20 ns per instruction inside a region that is about 380 µs between
+entries, and one crossing costs about two round trips out of translated
+code (2.2 µs each) plus a few interpreted instructions, about 5–6 µs. So
+the boundary is at most about 1.5% of the time, and the separate profile
+of the busy Worker measured exception entry and ERET together below 1%
+(ADR 0082, on branch `jit/where-time-goes` until it is merged). The
+kernel's cost is its own code. Variants 1 and 2 stay no-go and variant 3
+is closed with them; the counters (`?kstats=1`) stay for later
+measurements.
+
 ## Prior art at the far end of the road: WineDroid (read 2026-12-05)
 
 `sohzm/winedroid` (GitHub, created 2026-11-20, GPL-3.0-only, about 420 Rust
