@@ -12,6 +12,9 @@ invisible to apps. First target: Chrome/Edge desktop.
 
 ### 1.0 success criteria
 
+The first release ([below](#first-release)) is a 0.x release and comes
+before 1.0; these criteria are for 1.0 itself.
+
 - Home screen in under 15 s from a cached snapshot, on Chrome or Edge desktop.
 - Dropped APK: it installs and is usable with mouse and keyboard.
 - Reference set of 30 apps (20 F-Droid, 10 well-known ones without Play Integrity):
@@ -25,6 +28,120 @@ invisible to apps. First target: Chrome/Edge desktop.
 
 Play Store / original GMS / Play Integrity; heavy 3D games; iPhone and
 mobile Safari; any mandatory cloud component.
+
+## First release
+
+Decided by the owner on 2026-12-05 ([ADR 0085](adr/0085-first-release-scope.md)).
+
+**What it is.** The first release is the phone itself, running well in
+three places:
+
+1. **In the browser**: the phone runs inside a desktop Chrome or Edge tab,
+   on the visitor's own computer, with nothing installed.
+2. **On a Raspberry Pi**: Vetro Connect runs the same phone with QEMU and
+   the Pi's hardware virtualisation (KVM); the page, in a browser on another
+   computer, is its screen.
+3. **On a computer, with Vetro Connect**: the same on macOS, Windows or
+   Linux, with the computer's hardware virtualisation where it has one
+   (Apple silicon, ARM64 Windows or Linux) and QEMU's slower software
+   emulation otherwise (Intel and AMD computers).
+
+**What it is not.** The analysis work (milestones M7 to M10: the network
+inspector, Binder and privacy, code tracing, record and replay) is the
+second step. It stays in this plan and in the product exactly as it is
+today: nothing that exists is removed, no feature, panel or document. It
+does not decide when the first release ships, and its milestones keep the
+state shown in [Status](#status).
+
+**Its number.** The first release is a 0.x release. Every release stays at
+0.x until there are no known bugs, nothing is left to improve, and the
+owner says so; only then does 1.0 come (its criteria are
+[above](#10-success-criteria)). The work goes gradually: one criterion
+after another, each closed by a measurement or a test.
+
+**How to read the tables.** "Today" is the latest value written down in
+the repository, with its source and date; "not measured yet" means nothing
+in the repository measures it. "How" is the existing command or test, or
+"to build" when there is none. **Every target is a proposal**: the owner
+read them on 2026-12-05 and found the plan fine; a target can still be
+adjusted once its first measurement on the reference computer exists. "Build VM" is the project's Linux build
+machine (8 threads, no graphics card: Chrome draws with its software
+renderer); "hosted runners" are GitHub's 4-thread Linux machines. Neither
+is an ordinary desktop computer.
+
+**The reference computer.** The browser targets are measured on the
+owner's M2 Pro Mac (the owner's choice, 2026-12-05; he agreed to
+measurement runs on it). Until its numbers exist, the build VM and the
+hosted runners stand in for it, and their numbers say so.
+
+### In the browser
+
+| # | Criterion | What is measured | How | Today (source, date) | Target (proposal) |
+|---|---|---|---|---|---|
+| B1 | A usable phone after Start, first visit | Seconds from pressing Start to the phone on screen, and to the phone accepting commands (adb ready), with the ready-made phone downloaded | `tools/aosp/live-path.mjs --visit first` (on the build VM through `tools/remote/vm-run.sh`; on hosted runners by pushing an `android-run/<name>` branch) | Phone on screen 22-25 s after Start, download included; 4 cores running at 38 s (build VM, Chrome; docs/user/speed-and-cores.md and ADR 0074, 2026-12-03). Ready in 18.9 and 19.8 s from the VM's local copy of the files (docs/progress/M4.md, 2026-12-04). On a limited line: ready after 131 s at 50 Mbit/s and 304 s at 20 Mbit/s; 22 s and 47 s with lazy restore, which is not on main yet (branch `snapshot/lazy-restore`, ADR 0078, 2026-12-04). Ordinary computer: not measured yet | On screen within 30 s at 50 Mbit/s, on the reference computer |
+| B2 | A usable phone after Start, later visit | Seconds from Start to the phone on screen and to adb ready, from the phone saved in the browser | `tools/aosp/live-path.mjs --visit second` | Restore 7.1-7.3 s, adb ready 24.3-27.0 s (build VM, one core, 3 runs; ADR 0066, 2026-12-02) | On screen within 10 s, adb ready within 20 s |
+| B3 | The first action right after the phone appears | Seconds from the press to Settings showing its content, the first time | `tools/aosp/live-path.mjs` (its Settings step) | About 10 s on the live site, about 4 s on a phone already warm (the owner's observation, 2026-12-05; not written down elsewhere). Build VM: 7.8-8.5 s with 4 cores, 11.0-11.9 s with 2, 15.5-59.1 s with 1 (Chrome; ADR 0042, 2026-12-03, before the install-freeze fix of 2026-12-04). M2 Pro Mac, 1 core, an older image: 19.63 s, against 1.91 s in Android's own SDK emulator (docs/research/m4-android-host-comparison.csv, 2026-11-27) | Within 5 s on the reference computer (what a warm phone does today) |
+| B4 | Install and open a catalog app | Seconds from the press in the Apps panel to the app installed, and from its icon to its first screen | `tools/aosp/live-path.mjs` (its Minesweeper step); `tests/web/browser-catalog.mjs` | Installed in 9.7-11.9 s, opened in 6.3-8.5 s (hosted runners, one core, 5 runs; ADR 0067, 2026-12-03). Installed in 28.7 and 29.8 s with two phones sharing the build VM (docs/progress/M4.md, 2026-12-04) | Installed within 15 s, opened within 5 s, on the reference computer |
+| B5 | Several installs in a row with 4 cores, no stall | Every catalog app installed and opened, one after another, for several rounds; the phone's clock keeps moving and each app opens | To build (a variant of `live-path.mjs`; today's check installs one app per run) | One install per run: 12 of 12 without a freeze after the fix (build VM with the host slowed down on purpose; docs/progress/M4.md, 2026-12-04), and with the same rule at 4 cores 5 of 5 and 3 of 3 on 2026-12-05 (ADR 0042 amendment of 2026-12-05, branch `smp/horizon-slack`); before the fix, 4 of 4 installs froze on the live site with several cores. Installs in a row: not measured yet | 9 installs in a row (3 apps, 3 rounds) with 4 cores; 5 of 5 runs without a stall |
+| B6 | The user's whole path stays fast with several cores | Seconds for five actions from a ready-made phone (app drawer, Settings, Home, a catalog app opened, Home) | `tools/aosp/live-path.mjs` | 36-42 s with 4 cores, 46-49 s with 2, 76-118 s with 1 (build VM; ADR 0042, 2026-12-03). The freeze fix makes 2 cores 13 % slower: 73.2 s to 82.7 s in another set of runs (docs/progress/M4.md, 2026-12-04). Two remedies tried and rejected on 2026-12-05: a fixed slack stalled installs, a bounded one made installs about 7 % slower (ADR 0042 amendment of 2026-12-05, branch `smp/horizon-slack`) | No freeze is the requirement; the cost is published with the other numbers (X4); winning it back is not a condition of the release |
+| B7 | A 30-minute session without a freeze | Every tap answered and the phone's clock moving over 30 minutes of use | `tools/aosp/live-path.mjs --minutes 30` taps the home screen every 30 s; checking each tap's answer and the clock over the whole session is to build | Not measured yet | 30 minutes, 3 of 3 runs, with 1 and with 4 cores |
+| B8 | Short taps register | Share of short taps (a quick click) that the phone sees, on a slow computer | `tests/web/taps.mjs` measures the time from a press to the screen changing on a test app; short taps on a slow host: to build | Not measured yet. Seen failing on 2026-12-05 in a control run of the rotation work on the build VM: a 100 ms tap reached Android's input dispatcher at the right point, with the screen not rotated, and Settings still did not open the entry; cause not known yet (docs/progress on branch `web/screen-rotation`) | 20 of 20 short taps registered with one core on the build VM |
+| B9 | Screen rotation | An app that wants landscape turns the screen, and the page follows | A browser test on branch `web/screen-rotation` (ADR 0081, not on main yet) | Not on main: the image has automatic rotation turned off (ADR 0040) | The rotation test green in CI on main |
+| B10 | A clear message for visitors without desktop Chrome or Edge | The page says what is missing instead of failing silently | `tests/web/browser-live.mjs` | Done: "This browser cannot run Vetro" or "This browser may not run Vetro well" (docs/user/troubleshooting.md); iPad, Mac and iPhone cases checked (docs/progress/M10.md, 2026-12-04) | Every row of the browser table in docs/user/troubleshooting.md covered by the test (Firefox and Android phones included) |
+| B11 | Phones embedded on other sites | Cores that run in an embedded phone, and its speed against the ordinary page | `tests/web/android-dip-embed.mjs --compare` on branch `web/document-isolation-policy` | Always one core (docs/user/where-it-runs.md, docs/user/embedding.md); several cores where Chrome allows it: being measured on that branch | Several cores where the browser allows it, one otherwise, both checked by a test |
+
+### On a Raspberry Pi
+
+| # | Criterion | What is measured | How | Today (source, date) | Target (proposal) |
+|---|---|---|---|---|---|
+| R1 | The phone starts and is usable on a Raspberry Pi 4 | Minutes from Connect's start to the home screen; seconds to open Settings; an app installed from the catalog | To build (a timed run through Connect, with the browser path's steps where they apply) | Works, "slow but it works" (the owner's Pi 4 with 2 GB, KVM, 2 cores, 1280 MiB for the phone, Connect 0.1.1-rc.3; docs/progress/M7.md, 2026-12-03). Numbers: not measured yet | It starts and is usable (home screen, Settings, an app installed and opened), with the measured numbers published as they are. The Pi must work; speed is not the bar (the owner, 2026-12-05) |
+| R2 | An install guide a newcomer can follow | Someone who has not seen the project goes from a blank microSD card to the phone on another computer's screen, without help | A walk-through by a newcomer, written down in docs/progress | The steps exist in docs/user/internet.md ("A computer without a screen", one SSH tunnel); never followed by a newcomer | One newcomer succeeds, and the guide is fixed wherever they got stuck |
+| R3 | Which Pi models are supported | The boards the release promises | A run on each board named | Pi 4 with 2 GB only (above); a Pi 5 not tried | The guide names the boards tried, with their numbers |
+
+A public demo phone hosted on a Pi is not part of the first release.
+
+### On a computer, with Vetro Connect
+
+| # | Criterion | What is measured | How | Today (source, date) | Target (proposal) |
+|---|---|---|---|---|---|
+| C1 | Speed through Connect | Start to home, Settings, an app installed and opened; on macOS, Windows and Linux, with hardware virtualisation (Apple silicon, ARM64 Windows and Linux) and without it (Intel and AMD) | To build (the same timed run as R1) | Not measured through Connect yet (README; docs/user/where-it-runs.md). Two reference points: plain QEMU in software emulation, one core, on the build VM, 1016 s to the launcher (ADR 0066, 2026-12-02); the whole flow checked by hand on an M2 Pro Mac with HVF, without timings (docs/progress/M7.md, 2026-11-29) | Every row measured and published. With hardware virtualisation: home within 60 s, Settings within 2 s (Android's own emulator did 1.91 s on the M2 Pro). Without it: measured and published, no bar |
+| C2 | The packages for every platform checked | Each of the six packages (Windows, macOS, Linux; x64 and arm64) starts, and runs the phone to its home screen | Starting and answering: the `connect` workflow (`.github/workflows/connect.yml`) on each platform's runner. Running the phone: to build, or by hand with a written record | Each package starts and answers on its own platform (connect.yml). The phone was run only on macOS arm64 (HVF, by hand) and on the Pi 4 (KVM, by the owner) (docs/progress/M7.md, 2026-11-29 and 2026-12-03) | All six run the phone to the home screen, recorded for the version that ships |
+| C3 | A stable release, not a release candidate | The Connect version the docs and the Downloads page name | `gh release list` | 0.1.0 is the only stable release (2026-11-16) and predates running the phone locally; the latest is the prerelease 0.1.1-rc.5 (2026-12-03); the user docs ask for "0.1.1-rc.4 or later", the Downloads page names rc.5 | A stable 0.1.x, marked Latest, named everywhere |
+| C4 | Rotation in Connect's viewer | The viewer follows the phone into landscape and back | The Chrome test `relay/test/connect-viewer.mjs` (its layout part) | The viewer lays itself out for portrait or landscape from the screen's size (docs/progress/M7.md, 2026-12-03); the phone itself does not rotate (see B9) | The same rotation as in the browser, with a test |
+
+### Release mechanics
+
+| # | Criterion | How | Today (source, date) | Target (proposal) |
+|---|---|---|---|---|
+| X1 | 0.x version numbers | Release notes and tags | The web app has no version of its own (the Rust workspace says 0.0.0); Connect is at 0.1.x; phone images are named after their build (`image-fc198d7-r2`) | One 0.x number for the release, shown on the page and on the Downloads page: 0.2.0 unless the owner changes it (Connect is already at 0.1) |
+| X2 | The Downloads page | `tests/web/pages.mjs` and the unit tests over `web/site/downloads/data.json` | Live, built from data.json: Connect 0.1.1-rc.5, image fc198d7 revision 2 with its ready-made phones and sources (ADR 0073; docs/progress/M10.md, 2026-12-04) | It names the release's stable Connect and image, with checksums |
+| X3 | The image bucket behind the project's own domain | A ready-made phone downloaded through that domain on the live site | The files come from a `pub-….r2.dev` address (docs/user/faq.md). The product track below names `assets.vetro.lol` (phase B2); the site itself is at 1vcian.me | Served from a domain of the project's (which one is the owner's call), the old address kept working for a while |
+| X4 | Published numbers up to date | The numbers in README "Speed and cores" and docs/user/speed-and-cores.md, each dated | Measured on 2026-12-02 and 2026-12-03, before the freeze fix (2 cores 13 % slower) and before the revision-2 phones | Every number measured again on the release's build, with its date |
+| X5 | User docs that match the release | A read-through against the release; the unit tests that tie the guide's table of ready-made phones to the image release | The docs ask for Connect 0.1.1-rc.4 or later; the rest was brought up to date on 2026-12-04 (docs/progress/M10.md) | Every version, number and step in docs/user matches the release |
+
+### Known open items
+
+In the browser:
+
+- The fix for the install freeze costs about 13 % on the 2-core user path; two remedies were tried and rejected on 2026-12-05. No freeze is the requirement; the cost is published, and winning it back is not a condition of the release (B6).
+- The first action after start is slow; being worked on (branch `web/first-action`) (B3).
+- Several cores in embedded phones; being measured (branch `web/document-isolation-policy`) (B11).
+- Screen rotation; closing (branch `web/screen-rotation`) (B9).
+- Short taps do not always register (seen on the build VM, 2026-12-05; cause not known yet) (B8).
+- Lazy restore (the phone starts before all of its memory has arrived) is not the default yet (branch `snapshot/lazy-restore`) (B1).
+- Catalog apps shipped with their code already checked (dex metadata), for a quicker first start: proposed (ADR 0083, branch `android/compiled-apps`) (B4).
+
+On a Raspberry Pi and on a computer with Connect:
+
+- No measured numbers through Connect on any computer (R1, C1).
+- No stable Connect release that runs the phone locally (C3).
+
+### Not in the first release (step two)
+
+M7 (network and timeline), M8 (Binder and privacy), M9 (code tracing and
+scripting) and M10 (record and replay, and 1.0). They stay in the product
+and in this plan unchanged, with their current state in
+[Status](#status); their work is scheduled after the first release.
 
 ## Status
 
@@ -282,6 +399,9 @@ one-off audits.
    provider, Pro module delivery, cloud sessions.
 5. **B5 — Launch:** landing page, pricing page, docs, launch after M8 (Pro
    features working on real apps).
+   The first release ([First release](#first-release), ADR 0085) is a
+   separate, earlier 0.x release of the emulator alone and does not wait
+   for this launch.
 
 ### Before making this repository private
 
