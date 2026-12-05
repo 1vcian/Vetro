@@ -261,7 +261,21 @@ parity check against the interpreter, bionic's copy loop shape (two LDP Q
 and two STP Q per 64 bytes) over 4 KiB and a byte-at-a-time scan (strlen's
 shape) through the JIT, against the host doing the same work.
 
-BENCH_RESULTS
+Build VM, a timing job (alone), release build, wasmtime (Cranelift, not
+V8), three runs:
+
+| loop | JIT | host | host faster by |
+|---|---|---|---|
+| copy 4 KiB (20.8 M guest instructions) | 0.39–0.40 ns/byte, 318–323 MIPS | 0.016 ns/byte | 24–25× |
+| byte scan of a 999-byte string (40.1 M) | 5.10–5.15 ns/byte, 390–393 MIPS | 0.564–0.576 ns/byte | 9× |
+
+So a host implementation of `memcpy` would make the copy itself ~25×
+faster, and of a byte scan ~9×. But these loops already run at 320–390 MIPS
+through the JIT, 12–30 times the 12–27 MIPS Android averages on the user
+path: their instructions are the cheapest the JIT runs, which is why 4.1% of
+the instructions (the memory routines) were 1.4% of the time. Running them
+at host speed would save at most ~1.3% of the busy Worker (1.4% × (1 −
+1/25)); zlib, crypto and scudo added, at most ~2.6%.
 
 ## Ideas from similar projects (read 2026-12-05; nothing copied)
 
