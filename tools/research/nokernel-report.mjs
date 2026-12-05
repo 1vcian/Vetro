@@ -43,13 +43,14 @@ const CAUSES = SYSCALLS + 64 + 2;
 const ENT = 137;
 const RT = ENT + CAUSES;
 const WALK = RT + CAUSES;
+const TIME = WALK + 2;
 
 /** The named parts of a flat counter list (Machine::kstats_flat). */
 function parse(k) {
   if (!k) return null;
   return {
     el0: k[0], el1: k[1], interp0: k[2], interp1: k[3], irqFrom: [k[4], k[5]], otherFrom: [k[6], k[7]], toEl0: k[8],
-    sync0: k.slice(9, 73), sync1: k.slice(73, 137), entries: k.slice(ENT, ENT + CAUSES), roundTrip: k.slice(RT, RT + CAUSES), walks: k.slice(WALK, WALK + 2),
+    sync0: k.slice(9, 73), sync1: k.slice(73, 137), entries: k.slice(ENT, ENT + CAUSES), roundTrip: k.slice(RT, RT + CAUSES), walks: k.slice(WALK, WALK + 2), timeMs: k.length >= TIME + 2 ? [k[TIME] / 1000, k[TIME + 1] / 1000] : null,
   };
 }
 const causeName = (i) => (i < SYSCALLS ? `sys ${NAMES.get(i) ?? i}` : i < SYSCALLS + 64 ? `exc ${EC[i - SYSCALLS] ?? `EC ${(i - SYSCALLS).toString(16)}`}` : i === SYSCALLS + 64 ? 'IRQ' : 'other');
@@ -67,7 +68,8 @@ function summary(label, k, wallS, detail = false, perf = null) {
   let s = `${label}: ${M(tot)} M executed (wall ${wallS?.toFixed?.(1) ?? '-'} s${perf ? `, WFI-skipped ${M(perf.wfiSteps)} M` : ''}), EL1 ${pct(p.el1, tot)}%` +
     ` (interp: EL0 ${pct(p.interp0, p.el0)}%, EL1 ${pct(p.interp1, p.el1)}% of their EL), ` +
     `syscalls ${sys}, EL0 faults ${pf0}, EL1 faults ${p.sync1[0x25] + p.sync1[0x21]}, IRQ from EL0/EL1 ${p.irqFrom.join('/')}, ` +
-    `walks EL0/EL1 ${p.walks.join('/')}; EL1 from EL0 round trips ${pct(attributed, p.el1)}% of EL1` +
+    `walks EL0/EL1 ${p.walks.join('/')}` +
+    (p.timeMs ? `; host time in the machine EL0/EL1 ${(p.timeMs[0] / 1000).toFixed(1)}/${(p.timeMs[1] / 1000).toFixed(1)} s = EL1 ${pct(p.timeMs[1], p.timeMs[0] + p.timeMs[1])}% of time` : '') + `; EL1 from EL0 round trips ${pct(attributed, p.el1)}% of EL1` +
     (sys ? `, mean round trip per syscall ${(p.roundTrip.slice(0, SYSCALLS).reduce((a, b) => a + b, 0) / sys).toFixed(0)} instr` : '') +
     (pf0 ? `, per EL0 fault ${((p.roundTrip[SYSCALLS + 0x24] + p.roundTrip[SYSCALLS + 0x20]) / pf0).toFixed(0)}` : '');
   if (detail) {
@@ -187,6 +189,14 @@ function profile(file) {
     return out;
   };
   const t = { el0: 0, el1: 0, idle: 0, other: 0 };
+  const ksym = new Map();
+  const regionPc = (id) => {
+    for (let cur = id; cur !== undefined; cur = parent.get(cur)) {
+      const m = /^r1_([0-9a-f]+)$/.exec(byId.get(cur).callFrame.functionName);
+      if (m) return BigInt(`0x${m[1]}`);
+    }
+    return null;
+  };
   const other = new Map();
   for (const [id, us] of self) {
     const n = byId.get(id).callFrame;
@@ -196,7 +206,13 @@ function profile(file) {
     }
     const el = elOf(id);
     if (el === 0) t.el0 += us;
-    else if (el !== null) t.el1 += us;
+    else if (el !== null) {
+      t.el1 += us;
+      if (SYMS.length) {
+        const f = kernelSym(regionPc(id));
+        ksym.set(f, (ksym.get(f) ?? 0) + us);
+      }
+    }
     else {
       t.other += us;
       const k = n.functionName || '(anon)';
@@ -208,10 +224,40 @@ function profile(file) {
     `outside regions (interpreter, dispatcher, exceptions, compilation, devices) ${pct(t.other, busy)}%`);
   const top = [...other].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([k, v]) => `${k.slice(0, 50)} ${pct(v, busy)}%`);
   console.log(`    outside: ${top.join('; ')}`);
+  if (ksym.size) {
+    console.log('    kernel functions (region start symbol, time under the region incl. host calls):');
+    for (const [k, v] of [...ksym].sort((a, b) => b[1] - a[1]).slice(0, 30)) console.log(`      ${pct(v, busy).padStart(5)}% busy  ${pct(v, t.el1).padStart(5)}% EL1  ${k}`);
+  }
   return t;
 }
 
-const args = process.argv.slice(2);
+// --ks FILE: the restored phone's kernel text symbols (live-path --probe
+// tools/research/kallsyms.txt: base64 of gzip of `grep " [tT] " /proc/kallsyms`).
+const SYMS = [];
+let args = process.argv.slice(2);
+const ksAt = args.indexOf('--ks');
+if (ksAt >= 0) {
+  const { gunzipSync } = await import('node:zlib');
+  const raw = readFileSync(args[ksAt + 1], 'utf8');
+  const b64 = raw.split('\n').filter((l) => /^[A-Za-z0-9+/=]+$/.test(l.trim())).join('');
+  for (const l of gunzipSync(Buffer.from(b64, 'base64')).toString('utf8').split('\n')) {
+    const m = /^([0-9a-f]+) [tT] (\S+)/.exec(l);
+    if (m && !/^0+$/.test(m[1])) SYMS.push([BigInt(`0x${m[1]}`), m[2]]);
+  }
+  SYMS.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  args = args.filter((_, i) => i !== ksAt && i !== ksAt + 1);
+}
+function kernelSym(pc) {
+  if (pc === null || !SYMS.length || pc < SYMS[0][0]) return '[kernel ?]';
+  let lo = 0;
+  let hi = SYMS.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (SYMS[mid][0] <= pc) lo = mid;
+    else hi = mid - 1;
+  }
+  return SYMS[lo][1];
+}
 if (args[0] === '--cold') args.slice(1).forEach(cold);
 else if (args[0] === '--profile') args.slice(1).forEach(profile);
 else args.forEach(liveDir);

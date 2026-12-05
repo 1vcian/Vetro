@@ -224,6 +224,8 @@ export async function instantiate(wasmBytes, { jitBudget } = {}) {
   let exports = null;
   const imports = {
     vetro_host: {
+      // Research counters only (vetro_kstats_enable): never machine state.
+      now_ms: () => performance.now(),
       panic: (ptr, len) => {
         const msg = utf8.decode(unshared(new Uint8Array(exports.memory.buffer, ptr >>> 0, len)));
         console.error(`vetro-wasm: panic: ${msg}`);

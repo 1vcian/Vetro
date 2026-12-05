@@ -41,6 +41,17 @@ pub struct KStats {
     /// the core before it went back to user mode).
     pub entries: Vec<u64>,
     pub round_trip: Vec<u64>,
+    /// Host time (ms) by the EL the machine was at, when a clock is given
+    /// (`clock`, the host's; measurements only): from each point where the
+    /// EL may change (a JIT run's end, an interpreter step that changes it,
+    /// the start of a core's turn) to the next, so it covers the JIT's
+    /// regions, its dispatcher and lookups, the interpreter, exception
+    /// entry, table walks and compilation at that EL; time outside the
+    /// machine's quanta is not counted.
+    pub time_ms: [f64; 2],
+    pub clock: Option<fn() -> f64>,
+    last: f64,
+    last_el: usize,
     /// Per core: the open entry's cause and the core's EL1 count at it.
     cause: [u16; CORES],
     mark: [u64; CORES],
@@ -58,6 +69,10 @@ impl Default for KStats {
             to_el0: 0,
             entries: vec![0; CAUSES],
             round_trip: vec![0; CAUSES],
+            time_ms: [0.0; 2],
+            clock: None,
+            last: f64::NAN,
+            last_el: 0,
             cause: [NONE; CORES],
             mark: [0; CORES],
             el1: [0; CORES],
@@ -79,11 +94,34 @@ impl KStats {
         }
     }
 
+    /// A point where the EL may change: the host time since the last one
+    /// goes to the EL then, and `el` is the EL from now on.
+    #[inline]
+    pub fn tick(&mut self, el: u8) {
+        if let Some(clock) = self.clock {
+            let t = clock();
+            if self.last.is_finite() {
+                self.time_ms[self.last_el] += t - self.last;
+            }
+            self.last = t;
+            self.last_el = (el != 0) as usize;
+        }
+    }
+
+    /// The end of a quantum: the time until the next tick is not counted.
+    pub fn pause(&mut self, el: u8) {
+        self.tick(el);
+        self.last = f64::NAN;
+    }
+
     /// One interpreter step at `old_el` with outcome `ev`; `el` is the EL
     /// after it and `x8` the core's x8 (the system call number at SVC).
     pub fn step(&mut self, core: usize, old_el: u8, el: u8, ev: &SysEvent, x8: u64) {
         let c = core % CORES;
         self.ran(core, old_el, 1, true);
+        if old_el != el {
+            self.tick(el);
+        }
         if let SysEvent::Exception { kind, esr, from_el } = *ev {
             let f = (from_el != 0) as usize;
             let ec = ((esr >> 26) & 0x3f) as usize;
@@ -115,7 +153,8 @@ impl KStats {
 
     /// The counters as one flat list (for `vetro_kstats`): steps[2],
     /// interp[2], irq_from[2], other_from[2], to_el0, sync_from[2][64],
-    /// entries[CAUSES], round_trip[CAUSES].
+    /// entries[CAUSES], round_trip[CAUSES] (the machine appends the MMU's
+    /// walks and `time_ms` in microseconds).
     pub fn flat(&self) -> Vec<u64> {
         let mut v = Vec::with_capacity(9 + 128 + 2 * CAUSES);
         v.extend_from_slice(&self.steps);

@@ -603,9 +603,19 @@ impl Machine {
     /// The kernel and user counters as one list ([`kstats::KStats::flat`])
     /// followed by the MMU's table walks (EL0, EL1), if enabled.
     pub fn kstats_flat(&self) -> Option<Vec<u64>> {
-        let mut v = self.kstats.as_deref()?.flat();
+        let k = self.kstats.as_deref()?;
+        let mut v = k.flat();
         v.extend_from_slice(&self.mmu.walks);
+        v.extend(k.time_ms.iter().map(|ms| (ms * 1000.0) as u64));
         Some(v)
+    }
+
+    /// The host clock (ms) for the kernel and user host time
+    /// ([`kstats::KStats::time_ms`]; measurements only, never machine state).
+    pub fn kstats_set_clock(&mut self, clock: fn() -> f64) {
+        if let Some(k) = self.kstats.as_deref_mut() {
+            k.clock = Some(clock);
+        }
     }
 
     /// JIT counters, if active.
@@ -1006,6 +1016,9 @@ impl Machine {
             return self.run_replay(budget);
         }
         let stop = self.run_quantum(budget);
+        if let Some(k) = self.kstats.as_deref_mut() {
+            k.pause(self.cpu.sys.el);
+        }
         if self.rr.recording() {
             self.after_quantum();
         }
@@ -1138,6 +1151,9 @@ impl Machine {
         }
         let smp = self.smp.is_some();
         let core = self.current_cpu();
+        if let Some(k) = self.kstats.as_deref_mut() {
+            k.tick(self.cpu.sys.el);
+        }
         // The cold run goes on with plain steps (`step_plain`) up to this
         // instruction count (exclusive; 0: whole steps).
         let mut plain_until = 0;
@@ -1196,6 +1212,7 @@ impl Machine {
                 if let Some(k) = self.kstats.as_deref_mut() {
                     // One EL per run: exceptions and ERET end it.
                     k.ran(core, el, r.steps, false);
+                    k.tick(self.cpu.sys.el);
                 }
                 self.interp = if r.next == Next::Jit && r.steps == 0 { Next::One } else { r.next };
                 if r.steps > 0 {
