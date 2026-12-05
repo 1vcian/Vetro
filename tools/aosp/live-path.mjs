@@ -497,11 +497,24 @@ try {
   const LIGHT = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 > 180; })()`;
   const DARK = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 < 130 && d[1] > d[0] + 20 && Math.abs(d[1] - d[2]) < 40; })()`;
   const LONG = 240_000;
-  await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: LIGHT, limitMs: LONG });
+  // --ready-ends: the end conditions of branch web/first-action (c24eaeb):
+  // the drawer done when Settings' icon is opaque at its place (the drawer
+  // fades in with pale icons), Settings done when its window replaced its
+  // splash screen (the teal icon in the middle), not at the splash.
+  const READY_ENDS = process.argv.includes('--ready-ends');
+  const darkest = (fx, fy) => `(() => { const c = document.getElementById('screen'); const x = Math.round(c.width * ${fx}) - 4, y = Math.round(c.height * ${fy}) - 4;
+    const d = c.getContext('2d').getImageData(x, y, 9, 9).data; let m = 255; for (let i = 0; i < d.length; i += 4) m = Math.min(m, (d[i] + d[i + 1] + d[i + 2]) / 3); return m; })()`;
+  const DRAWER_READY = `(${LIGHT} && ${darkest(0.1, 0.473)} < 130)`;
+  const SPLASH = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(Math.round(c.width * 0.42), Math.round(c.height * 0.37), 1, 1).data;
+    return d[1] > d[0] + 30 && d[2] > d[0] + 40 && (d[0] + d[1] + d[2]) / 3 < 140; })()`;
+  const SETTINGS_SHOWN = `(() => { const s = ${SPLASH}; if (s) window.__vetroSplash = true; return !!window.__vetroSplash && !s; })()`;
+  result.endConditions = READY_ENDS ? 'ready (web/first-action c24eaeb)' : 'first change (main)';
+  await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: READY_ENDS ? DRAWER_READY : LIGHT, limitMs: LONG });
   // 3. Settings from the drawer: its icon's place in Launcher3's grid
   // (--settings X,Y in guest pixels; the light profile's 960x600 by default).
   const [sx, sy] = (arg('settings', '') || `${W * 0.1},${H * 0.473}`).split(',').map(Number);
-  await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 30_000, check: focus });
+  if (READY_ENDS) await ev('window.__vetroSplash = false');
+  await timed('open Settings', () => tap(sx, sy), READY_ENDS ? { minChange: 0.3, limitMs: 120_000, check: focus, until: SETTINGS_SHOWN } : { minChange: 0.3, limitMs: 30_000, check: focus });
   // The icon is not always there (on the hosted runners' runs of 2026-11-15
   // the tap changed nothing): then Settings is started with an intent, so
   // its opening is still measured (the time includes `am` itself).
