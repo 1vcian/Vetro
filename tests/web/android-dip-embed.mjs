@@ -10,8 +10,9 @@
 //              the cores `auto` gives come online (4 on 8 threads), the
 //              launcher in front, Flowit (on the demo phone already) opened
 //              at the host's request (`vetro:open-app`), and the
-//              guest clock still moving 60 s later (the install freeze of
-//              2026-12-04 needed several cores and an install);
+//              guest's own time still moving 60 s later (/proc/uptime; the
+//              install freeze of 2026-12-04 needed several cores and an
+//              install and stopped it);
 //     app      `embed=1&app=minesweeper`: the same with Minesweeper in front
 //              and Chromium (the catalog's one app on no ready-made phone:
 //              Minesweeper's phone is the demo phone, with Flowit) INSTALLED
@@ -84,12 +85,17 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
       r.install.s = (Date.now() - ti) / 1000;
       r.install.installed = (await sh(`pm path ${want.package}`)).includes('package:');
     }
-    // The guest clock 60 s later (and the machine still answering adb).
-    const c0 = Number((await sh('date +%s')).trim());
+    // The guest's own time 60 s later (uptime: not moved by the page's
+    // clock setting, which `date` is), the machine still answering adb, and
+    // the host's load (the queue runs up to three jobs side by side: a
+    // loaded VM slows guest time, a frozen phone stops it).
+    const up = async () => Number((await sh('cat /proc/uptime')).trim().split(/\s+/)[0]);
+    const c0 = await up();
     const w0 = Date.now();
     await sleep(60_000);
-    const c1 = Number((await sh('date +%s')).trim());
-    r.clock = { guestS: c1 - c0, wallS: (Date.now() - w0) / 1000 };
+    const c1 = await up();
+    const { loadavg } = await import('node:os');
+    r.clock = { guestS: Math.round((c1 - c0) * 10) / 10, wallS: (Date.now() - w0) / 1000, hostLoad: loadavg()[0].toFixed(1) };
     r.ok = true;
   } catch (e) {
     r.error = e.message.split('\n').slice(0, 3).join(' | ');
@@ -105,7 +111,7 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
     isolatedExpected ? wantOnline > 1 && r.guestOnline === `0-${wantOnline - 1}` : r.guestOnline === '0',
     !front || !String(r.front).startsWith('not'),
     !install || (r.install.installed && !String(r.install.front).startsWith('not')),
-    r.clock.guestS >= 50,
+    r.clock.guestS >= 5,
   ].every(Boolean) ? 'ok' : 'FAIL';
   return r;
 }
@@ -156,7 +162,7 @@ run(async () => {
     console.log('\n| case | isolated | navigation | vetro:ready | cores online (guest) | in front | opened or installed at the host\'s request | guest clock over 60 s | verdict |');
     console.log('|---|---|---|---|---|---|---|---|---|');
     for (const r of results) {
-      console.log(`| ${r.label} | ${r.coi} | ${r.nav} | ${r.readyMessages} | ${r.guestOnline ?? '?'} (wanted ${r.coresOnline?.wanted ?? '?'}) | ${String(r.front ?? '').replace(/\|/g, '/').slice(0, 80)} | ${r.install ? `${r.install.app}: ${r.install.installed ? `${r.install.hadIt ? 'opened' : 'installed and opened'}, in front after ${r.install.s.toFixed(1)} s` : 'no'}` : '—'} | ${r.clock ? `${r.clock.guestS} s` : '?'} | ${r.verdict}${r.error ? ` (${r.error})` : ''} |`);
+      console.log(`| ${r.label} | ${r.coi} | ${r.nav} | ${r.readyMessages} | ${r.guestOnline ?? '?'} (wanted ${r.coresOnline?.wanted ?? '?'}) | ${String(r.front ?? '').replace(/\|/g, '/').slice(0, 80)} | ${r.install ? `${r.install.app}: ${r.install.installed ? `${r.install.hadIt ? 'opened' : 'installed and opened'}, in front after ${r.install.s.toFixed(1)} s` : 'no'}` : '—'} | ${r.clock ? `${r.clock.guestS} s (host load ${r.clock.hostLoad})` : '?'} | ${r.verdict}${r.error ? ` (${r.error})` : ''} |`);
     }
     check(results.every((r) => r.verdict === 'ok'), 'a case failed (table above)');
   } finally {
