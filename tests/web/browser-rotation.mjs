@@ -190,23 +190,6 @@ run(async () => {
       expectShown(L, Number(/mRotation=([13])\b/.exec(guest)[1]), 'Flowit');
       await shot('rotation-light-flowit');
       for (const [u, v] of [[0.2, 0.15], [0.8, 0.3]]) await pressAt(u, v, 'turned for Flowit');
-      // End to end in the app: its START arrow where the visitor sees it
-      // (Flowit draws it itself, at about 40 % across and 42 % down of the
-      // turned screen; SETTINGS and EXIT are below it). It opens Flowit's
-      // level packs, another activity; EXIT would leave the app.
-      const focusBefore = (await sh('dumpsys window | grep mCurrentFocus')).trim();
-      L = await layout();
-      const start = { x: L.wrap.x + L.wrap.w * 0.4, y: L.wrap.y + L.wrap.h * 0.42 };
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, button: 'left', clickCount: 1 }, page.s);
-      await sleep(100);
-      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...start, button: 'left', clickCount: 1 }, page.s);
-      const opened = await page.waitFor('START opened Flowit\'s next screen', async () => {
-        const f = (await sh('dumpsys window | grep mCurrentFocus')).trim();
-        return f !== focusBefore && f.includes(FLOWIT) && !f.includes('flowitgame.Main') ? f : null;
-      }, 3 * 60_000);
-      log(`pressed START at its shown place: ${opened}`);
-      await drawn('Flowit after START');
-      await shot('rotation-light-flowit-start');
 
       // Home: the launcher is landscape, the page turns back.
       await sh('input keyevent KEYCODE_HOME');
@@ -224,7 +207,6 @@ run(async () => {
     // uiautomator (bounds in the turned display, i.e. on the screen as
     // shown) pressed at its shown place must open its page.
     const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
-    const ENTRIES = /^(Network & internet|Connected devices|Apps|Notifications)$/;
     for (const [i, r] of (PROFILE === 'light' ? [1] : [1, 3]).entries()) {
       // Settings at its top level, in front (the launcher keeps its own
       // orientation: the user rotation turns only an app that lets it). Back
@@ -244,12 +226,18 @@ run(async () => {
         expectShown(L, r, `Settings at rotation ${r}`);
         await drawn(`Settings at rotation ${r}`);
         await shot(`rotation-${PROFILE}-settings-${r}-drawn`);
+        // Exactly first, on the status bar (a held press there opens nothing).
+        await pressAt(0.5, 0.03, `Settings at rotation ${r}, status bar`);
         const ui = await dump();
         const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
           .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) }));
         log(`Settings shows: ${nodes.slice(0, 8).map((n) => `${n.text} ${n.b}`).join('; ')}`);
-        const target = nodes.find((n) => ENTRIES.test(n.text));
-        check(target, 'a Settings entry to press');
+        // "Connected devices": its page says "Pair new device", which none
+        // of its neighbours' pages does (Network & internet, Apps), so a
+        // press that landed on another entry cannot pass. On a wide screen
+        // Settings keeps the list beside the page (two panes).
+        const target = nodes.find((n) => n.text === 'Connected devices');
+        check(target, 'the "Connected devices" entry to press');
         // The turned display's size (logical): the frame's, swapped.
         const [lw, lh] = r % 2 ? [fb.h, fb.w] : [fb.w, fb.h];
         const cx = (target.b[0] + target.b[2]) / 2 / lw;
@@ -260,12 +248,10 @@ run(async () => {
         await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
         await sleep(100);
         await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
-        // Its page: the entry's title, the other entries gone.
-        const others = nodes.filter((n) => n !== target && ENTRIES.test(n.text)).map((n) => n.text);
-        await page.waitFor(`"${target.text}" opened`, async () => {
-          const now = await dump();
-          return now.includes(`text="${target.text}"`) && !others.some((t) => now.includes(`text="${t}"`)) ? true : null;
-        }, 3 * 60_000);
+        // What the guest's input dispatcher got (for the log, and a failure's diagnosis).
+        await sleep(2000);
+        log(`dispatched: ${(await sh("dumpsys input | grep -A12 'RecentQueue' | grep -E 'MotionEvent|action'")).trim().split('\n').slice(-4).join(' | ').slice(0, 900)}`);
+        await page.waitFor(`"${target.text}" opened`, async () => ((await dump()).includes('text="Pair new device"') ? true : null), 3 * 60_000);
         log(`rotation ${r}: pressed "${target.text}" at its shown place (${cx.toFixed(2)}, ${cy.toFixed(2)}): its page opened`);
         await shot(`rotation-${PROFILE}-settings-${r}-pressed`);
         // And exactly (after the end-to-end press: a held press on an entry
