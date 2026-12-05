@@ -45,7 +45,8 @@ p="$tree/out/target/product/${VETRO_AOSP_PRODUCT:-vetro_arm64}"
 cmp "$src/guest/kernel/initramfs/vetro-files.c" "$tree/device/vetro/vetro_arm64/vetro-files/vetro-files.c"
 x="$(mktemp -d "${TMPDIR:-/tmp}/vetro-files-check.XXXXXX")"
 PATH="$tree/out/host/linux-x86/bin:$PATH"
-simg2img "$HOME/$outdir/out/super.img" "$x/super.raw"
+if [ "$(od -An -tx4 -N4 "$HOME/$outdir/out/super.img" | tr -d ' ')" = ed26ff3a ]; then simg2img "$HOME/$outdir/out/super.img" "$x/super.raw"
+else cp --sparse=always "$HOME/$outdir/out/super.img" "$x/super.raw"; fi
 lpunpack -p vendor_a "$x/super.raw" "$x" >/dev/null
 rm -f "$x/super.raw"
 fsck.erofs --extract="$x/vendor" "$x/vendor_a.img" >/dev/null
