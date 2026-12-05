@@ -961,9 +961,12 @@ async function forgetRetiredImages() {
  */
 async function startPrefetch(layout) {
   const key = phoneKey;
-  if (!prefetchDue(await store?.loadNoPrefetch(key).catch(() => null))) return;
+  // ?prefetchlist=URL (a measurement knob, ADR 0084): this list instead of
+  // the published one, even where the info file says there is none.
+  const given = cfg.android?.prefetchList ?? null;
+  if (!given && !prefetchDue(await store?.loadNoPrefetch(key).catch(() => null))) return;
   const base = prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl;
-  const url = prebuiltBlocksUrl(base, snapKey);
+  const url = given ?? prebuiltBlocksUrl(base, snapKey);
   try {
     // Not awaited by the start; still bounded, like every small file.
     const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {

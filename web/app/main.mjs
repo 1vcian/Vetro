@@ -1217,6 +1217,9 @@ async function start() {
     persist: el.persist.checked,
     android: android ? { manifest: new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, prebuilt: !el.coldBoot.checked,
       graphics: el.fullGraphics.checked ? 'full' : 'light',
+      // ?prefetchlist=URL (a measurement knob, ADR 0084): a disk prefetch list
+      // to use instead of the one published next to the ready-made phone.
+      prefetchList: q.get('prefetchlist') ? new URL(q.get('prefetchlist'), location.href).href : null,
       // Where to look for prebuilt snapshots (`?prebuilt=URL`, a directory
       // with snapshots/<key>.json): next to the image by default; the URL's
       // app (ADR 0052) or `demo=1` has its own folder (prebuiltRequest).
