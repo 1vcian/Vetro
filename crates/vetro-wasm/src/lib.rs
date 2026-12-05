@@ -893,8 +893,10 @@ pub unsafe extern "C" fn vetro_machine_set_jit_with(vm: *mut Vm, hot_threshold: 
 }
 
 /// Report of the `n` most frequent instruction classes executed by the
-/// interpreter with the JIT active, then those executed by `env.simd`, as text
-/// in the result buffer; 0 without profile.
+/// interpreter with the JIT active, then those executed by `env.simd`, then
+/// the regions' instructions by path and class and their `25 n` hottest base
+/// blocks (`vetro_jit::counts`), as text in the result buffer; 0 without
+/// profile.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_jit_profile(vm: *mut Vm, n: u32) -> usize {
     // SAFETY: `vm` comes from `vetro_machine_new`.
@@ -904,6 +906,11 @@ pub unsafe extern "C" fn vetro_jit_profile(vm: *mut Vm, n: u32) -> usize {
     if let Some(h) = vetro_jit::helper::profile_report(n as usize) {
         s.push_str("env.simd: ");
         s.push_str(&h);
+    }
+    // The regions' instructions by path and class, and the hottest base
+    // blocks (`bb ...` lines: 25 per class line asked).
+    if let Some(r) = vm.m.jit_path_report(n as usize, 25 * n as usize) {
+        s.push_str(&r);
     }
     vm.set_result(s.into_bytes())
 }

@@ -301,7 +301,19 @@ grant more steps than those up to the next platform event. After
 `YIELD`, `run` returns with `Next::Jit`: the caller rechecks interrupts.
 `SysJitDyn` is the same as a trait object (for `Machine::set_jit`), with
 `set_time`, the per-class profile (`profiling`, `profile_step`,
-`profile`) and `hot_starts`/`seed_hot`.
+`profile`, `path_report`) and `hot_starts`/`seed_hot`.
+
+**Base block counters** (measurements, ADR 0082): with
+`SysJitConfig::profile` every base block of a compiled region first adds 1
+to its own u64 (`translate::module_counted`; one counter per distinct
+address, region parameters and words, `vetro_jit::counts`, at most 2²⁰), in
+a host buffer the regions reach (`Engine::host_address`) or else in the
+engine's memory after what it held. `SysJit::path_report(n, hot)` gives the
+regions' instructions by how their code runs (`translate::path`: inline,
+memory with the inline TLB, `rt.nzcv`, `rt.fp`, `rt.cr`, `env.simd`), by
+class and path, and the `hot` hottest base blocks as `bb <runs> <steps>
+<el> <pc> <words>`; `vetro_jit_profile` appends it. Counted code is never
+shared (ADR 0068). The guest's execution does not change.
 
 Several cores (ADR 0042), settings of the whole JIT (a change forgets every
 block): `set_yields(true)` (cores in turns) leaves WFE and YIELD to the

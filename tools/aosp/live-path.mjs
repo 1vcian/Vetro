@@ -144,6 +144,11 @@ async function jitProf() {
   let sec = 'interp';
   for (const line of p.text.split('\n')) {
     if (line.startsWith('env.simd:')) sec = 'simd';
+    // The regions' instructions by path and class (vetro_jit::counts).
+    const j = line.match(/^(path|class)\s+(\d+)\s+[\d.]+%\s+(.*)$/);
+    if (j) out[`jit-${j[1]} | ${j[3]}`] = Number(j[2]);
+    const jt = line.match(/^translated by path: (\d+) instructions counted/);
+    if (jt) out['jit-path | total'] = Number(jt[1]);
     else if (line.startsWith('FP by state')) sec = sec.startsWith('simd') ? 'simd-fp' : 'interp-fp';
     const m = line.match(/^\s*(\d+)\s+[\d.]+%\s+(.*)$/);
     if (m) out[`${sec} | ${m[2]}`] = Number(m[1]);
