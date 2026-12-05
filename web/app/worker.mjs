@@ -565,6 +565,13 @@ async function saveSnapshot(why) {
     status('the save waits for the phone to finish arriving');
     await lazyDone?.catch(() => {});
   }
+  // Still not whole (no background download, or it failed): the save writes
+  // the file the download was kept in, so the download stops being kept, and
+  // the module brings the missing pieces in itself.
+  if (lazyPhone && !lazyPhone.done && !lazyPhone.abandoned) {
+    status('the phone is saved before all of it arrived: the rest is fetched now');
+    lazyPhone.abandon();
+  }
   await pauseCores();
   try {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
@@ -1170,7 +1177,7 @@ function finishLazy() {
   const lp = lazyPhone;
   lazyDone = lp.run().then(async () => {
     setLazySource(null);
-    await lp.target.finish(lp.meta);
+    if (!lp.abandoned) await lp.target.finish(lp.meta);
     status(`the phone has fully arrived (${(lp.stats.completeMs / 1000).toFixed(1)} s, ${lp.stats.waits} waits for ${(lp.stats.waitMs / 1000).toFixed(1)} s)`);
     post({ type: 'lazy', state: 'done', stats: { ...lp.stats } });
   }, (e) => {

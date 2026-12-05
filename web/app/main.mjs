@@ -146,6 +146,10 @@ window.vetroFiles = {
 const setStatus = (t) => {
   statusEl.textContent = t;
   statusEl.title = t;
+  // The last status lines, for the tests and measurements (vetroState).
+  const log = (vetroState.statusLog ??= []);
+  log.push(`${(performance.now() / 1000).toFixed(1)} ${t}`);
+  if (log.length > 100) log.shift();
 };
 
 /**

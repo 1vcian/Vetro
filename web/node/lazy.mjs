@@ -197,6 +197,7 @@ export class LazyPhone {
 
   /** Writes received bytes into the target (and notes them). */
   keep(at, bytes) {
+    if (this.abandoned) return;
     const t = performance.now();
     if (this.file.write(bytes, { at }) !== bytes.length) throw new Error('short write');
     this.stats.keepMs += performance.now() - t;
@@ -205,8 +206,25 @@ export class LazyPhone {
     if (performance.now() - this.lastSave > 2000) this.#save();
   }
 
+  /**
+   * Gives up keeping the download in the cache (its file closed, nothing
+   * more written or read there): a save of the phone is about to write the
+   * same file while pieces are still missing (no background download, or it
+   * failed). The module still gets every missing piece, through its blocking
+   * fetch.
+   */
+  abandon() {
+    if (this.abandoned) return;
+    this.abandoned = true;
+    this.have = new Ranges();
+    try {
+      this.file.close();
+    } catch {}
+  }
+
   /** Saves what is kept (the file flushed first), for a reload. */
   #save() {
+    if (this.abandoned) return Promise.resolve();
     this.lastSave = performance.now();
     this.file.flush();
     return this.saveResume({ lazy: true, sha256: this.info.sha256, ranges: this.have.list }).catch(() => {});

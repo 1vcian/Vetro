@@ -3199,6 +3199,27 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
     if (mode === 'fetcher gives') check(!checkedGives.length, 'the machine\'s thread gave none as checked: the fetcher gave them');
     check(lp2.stats.ramDoneMs > 0 && lp2.stats.ramDoneMs <= lp2.stats.completeMs, `${mode}: the RAM complete before the file's check`);
   }
+  // A save while pieces are still missing (no background download): the
+  // download stops being kept (its file closed: the save writes that file),
+  // and a fault still gets its piece through the blocking fetch.
+  {
+    given.clear();
+    const file3 = new MemFile();
+    let closed = 0;
+    const f3 = { getSize: () => file3.getSize(), read: (d, o) => file3.read(d, o), write: (b, o) => file3.write(b, o), truncate: (n) => file3.truncate(n), flush: () => {}, close: () => closed++ };
+    const lp3 = new LazyPhone({ m, info, url: 'x', index: side, file: f3, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex') });
+    await lp3.restore();
+    lp3.abandon();
+    lp3.abandon();
+    eq(closed, 1, 'the kept file closed once');
+    const size = file3.getSize();
+    const p3 = pieces.find((p) => p.at >= 2 * PREBUILT_CHUNK);
+    const v3 = new Uint8Array(p3.len);
+    check(lp3.source(FakeXhr)(p3.piece, p3.at, v3) && Buffer.compare(Buffer.from(v3), Buffer.from(snap.subarray(p3.at, p3.at + p3.len))) === 0, 'a fault after the abandon gets its piece');
+    eq(file3.getSize(), size, 'nothing written after the abandon');
+    const workerJs = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/lazyPhone\.abandon\(\)/.test(workerJs) && /if \(!lp\.abandoned\) await lp\.target\.finish/.test(workerJs), 'a save before the whole phone arrived gives up keeping the download');
+  }
   // A broken connection for a blocking fetch: retried, then given up.
   let calls = 0;
   class DeadXhr extends FakeXhr {

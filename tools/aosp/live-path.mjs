@@ -617,6 +617,7 @@ try {
     if (result.stats) delete result.stats.diskTrace;
   }
   result.console = (await ev("document.getElementById('console')?.textContent ?? ''")).slice(-20000);
+  result.statusLog = await ev('window.vetroState.statusLog ?? []');
 } catch (e) {
   if (!e.done) {
     result.error = String(e.stack ?? e);
