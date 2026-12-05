@@ -1,0 +1,104 @@
+#!/usr/bin/env node
+// Every top-level entry of Settings opened in turn on a restored ready-made
+// phone (a report: which entries crash Settings, and the exception). For
+// each entry: Settings started afresh (`am start -W`), the crash buffer
+// cleared, the entry found by uiautomator and tapped from inside the guest
+// (`input tap`, its centre), then the focused window and `logcat -b crash`
+// from `FATAL EXCEPTION` down. Found on image fc198d7: "Connected devices"
+// crashes Settings (SettingsActivity.switchToFragment).
+//
+// Heavy (a phone in Chrome): on the build VM through its queue, inside
+// tools/remote/with-app.sh (VETRO_APP_URL names the image).
+//   VETRO_SETTINGS_PROFILE=phone-light node tests/web/browser-settings-entries.mjs --out FILE.json
+// Exit 0 when the report was made (even with crashes); 1 if Settings could
+// not be read. SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
+
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { check, Fail, run } from './lib.mjs';
+import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+
+const args = process.argv.slice(2);
+const outFile = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
+const PROFILE = process.env.VETRO_SETTINGS_PROFILE ?? 'phone-light';
+const t00 = Date.now();
+const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** The top-level entries in a uiautomator dump of Settings' home: [{ title, x, y }]. */
+export function settingsEntries(xml) {
+  const out = [];
+  for (const m of xml.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?resource-id="android:id\/title"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)) {
+    const [x1, y1, x2, y2] = m.slice(2, 6).map(Number);
+    if (x2 > x1 && y2 > y1) out.push({ title: m[1], x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2) });
+  }
+  return out;
+}
+
+run(async () => {
+  const chrome = findChrome();
+  if (!chrome) {
+    if (process.env.VETRO_REQUIRE_BROWSER === '1') throw new Fail('Chrome not found (VETRO_CHROME)');
+    console.log('SKIP: Chrome not found (VETRO_CHROME)');
+    return;
+  }
+  if (!process.env.VETRO_APP_URL) throw new Fail('VETRO_APP_URL (tools/remote/with-app.sh) is needed');
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-settings-'));
+  const { proc, cdp } = await launch(chrome, profile, { webgl: true });
+  const report = { url: process.env.VETRO_APP_URL, profile: PROFILE, entries: [] };
+  try {
+    const { page } = await openPage(cdp, `${process.env.VETRO_APP_URL}&cpus=1&profile=${PROFILE}`);
+    const ev = (e) => page.eval(e);
+    const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
+    const until = (what, expr, ms) => page.waitFor(what, () => ev(expr).catch(() => null), ms);
+    await until('the restore', 'window.vetroState?.boot ?? null', 20 * 60_000);
+    await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'", 10 * 60_000);
+    const home = async () => {
+      await sh('am force-stop com.android.settings; am start -W -n com.android.settings/.Settings | tail -n 2');
+      await sleep(8000);
+      return settingsEntries(await sh('uiautomator dump /data/local/tmp/settings-ui.xml >/dev/null 2>&1; cat /data/local/tmp/settings-ui.xml'));
+    };
+    const { width, height } = await ev('({ width: document.getElementById("screen").width, height: document.getElementById("screen").height })');
+    const dump = async () => settingsEntries(await sh('uiautomator dump /data/local/tmp/settings-ui.xml >/dev/null 2>&1; cat /data/local/tmp/settings-ui.xml'));
+    const scroll = async () => { await sh(`input swipe ${width >> 1} ${Math.round(height * 0.8)} ${width >> 1} ${Math.round(height * 0.3)} 400`); await sleep(3000); };
+    // Every entry, with the swipes it takes to reach it (the list is longer than the screen).
+    const all = [];
+    let shown = await home();
+    for (let swipes = 0; swipes < 6; swipes++) {
+      const fresh = shown.filter((e) => !all.some((a) => a.title === e.title));
+      if (swipes > 0 && !fresh.length) break;
+      for (const e of fresh) all.push({ title: e.title, swipes });
+      await scroll();
+      shown = await dump();
+    }
+    log(`entries: ${all.map((e) => e.title).join(' | ')}`);
+    check(all.length > 3, `Settings' entries read (${all.length})`);
+    for (const { title, swipes } of all) {
+      await home();
+      for (let i = 0; i < swipes; i++) await scroll();
+      const e = (await dump()).find((x) => x.title === title);
+      if (!e) {
+        report.entries.push({ title, result: 'not on screen' });
+        continue;
+      }
+      await sh('logcat -b crash -c');
+      await sh(`input tap ${e.x} ${e.y}`);
+      await sleep(15_000);
+      const focus = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
+      const crash = (await sh('logcat -b crash -d')).split('\n');
+      const at = crash.findIndex((l) => l.includes('FATAL EXCEPTION'));
+      const lines = at < 0 ? [] : crash.slice(at, at + 40);
+      const exception = lines.find((l, i) => i > 0 && /Exception|Error/.test(l)) ?? null;
+      const result = at >= 0 ? 'crash' : (/com\.android\.settings/.test(focus) ? 'opened' : 'left Settings');
+      report.entries.push({ title, x: e.x, y: e.y, result, focus, exception, crash: lines });
+      log(`${title}: ${result}; ${focus}${exception ? `; ${exception.trim()}` : ''}`);
+      await sh('input keyevent KEYCODE_BACK');
+    }
+  } finally {
+    if (outFile) writeFileSync(outFile, `${JSON.stringify(report, null, 1)}\n`);
+    await closeChrome(proc, cdp);
+  }
+  const crashed = report.entries.filter((e) => e.result === 'crash').map((e) => e.title);
+  console.log(`Settings entries: ${report.entries.length}, crashed: ${crashed.length ? crashed.join(', ') : 'none'}`);
+});

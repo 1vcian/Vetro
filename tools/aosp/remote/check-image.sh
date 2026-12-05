@@ -13,6 +13,7 @@
 #    light phone, where they are expected to be missing (the test fails);
 # 3. tests/web/browser-older-image.mjs: a phone saved on the published image
 #    is kept when the new one is the default (ADR 0087).
+# 4. tests/web/browser-settings-entries.mjs, a report (REPORT lines).
 # Verdict lines: "CHECK <name>: PASS|FAIL (exit N)".
 set -u
 new=${1:?NEW_VERSION}
@@ -58,6 +59,16 @@ tail -n 6 "$out/navkeys-old-light.log"
 VETRO_OLD_MANIFEST="$oldM" VETRO_NEW_MANIFEST="$newM" node tests/web/browser-older-image.mjs > "$out/older-image.log" 2>&1
 verdict older-image $?
 tail -n 12 "$out/older-image.log"
+
+# 4. A report, not a gate: each top-level Settings entry tapped in turn, on
+#    the new and the published phone-light (fc198d7: "Connected devices"
+#    crashes Settings).
+for which in new old; do
+  app=$newApp
+  [ $which = old ] && app=$oldApp
+  VETRO_APP_URL="$app" VETRO_SETTINGS_PROFILE=phone-light node tests/web/browser-settings-entries.mjs --out "$out/settings-$which.json" > "$out/settings-$which.log" 2>&1
+  echo "REPORT settings entries $which (exit $?): $(tail -n 1 "$out/settings-$which.log")"
+done
 
 echo "checks failed: $fails"
 exit $(( fails > 0 ))
