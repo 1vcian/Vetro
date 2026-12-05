@@ -45,7 +45,7 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const OUT = arg('out', 'out/dip-embed');
 mkdirSync(OUT, { recursive: true });
 
-async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolatedExpected, top = false, viaAdb = false }) {
+async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolatedExpected, top = false, viaAdb = false, settings = false }) {
   const t0 = Date.now();
   const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
   // `top`: the same page at the top level (the standalone page, isolated by
@@ -95,6 +95,16 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
       // frame's visibility (a hidden or throttled frame would show here).
       pageGuestS: Math.round((s1.guestSecs - s0.guestSecs) * 10) / 10, mips: Math.round((s1.steps - s0.steps) / 1e6 / ((Date.now() - w0) / 1000)),
       speed: s1.speed, aheadMs: s1.aheadMs, visibility: s1.visibility };
+    if (settings) {
+      // --compare: one action both phones have (the ordinary page's
+      // demo=1 is not the demo phone: it has no Flowit): Settings, started
+      // with adb, until it has the focus.
+      const ti = Date.now();
+      await sh('am start -a android.settings.SETTINGS >/dev/null 2>&1');
+      r.settings = { front: await frame.waitFor('Settings in front', async () => { const f = await focus(); return f.includes('com.android.settings') ? f : null; }, 3 * 60_000)
+        .catch(async () => `not in front: ${await focus()}`) };
+      r.settings.s = (Date.now() - ti) / 1000;
+    }
     if (install) {
       const apps = await frame.waitFor('the catalog', async () => (await ev('window.vetroCatalog?.state().apps ?? null').catch(() => null))?.length ? await ev('window.vetroCatalog.state().apps') : null, 120_000);
       const want = apps.find((a) => a.id === install);
@@ -126,6 +136,7 @@ async function phoneCase(cdp, hostUrl, frameUrl, { label, front, install, isolat
     top || r.readyMessages === 1,
     isolatedExpected ? wantOnline > 1 && r.guestOnline === `0-${wantOnline - 1}` : r.guestOnline === '0',
     !front || !String(r.front).startsWith('not'),
+    !settings || !String(r.settings.front).startsWith('not'),
     !install || (r.install.installed && !String(r.install.front).startsWith('not')),
     r.clock.guestS >= 5,
   ].every(Boolean) ? 'ok' : 'FAIL';
@@ -163,8 +174,8 @@ run(async () => {
     // time over 60 s at Home and one identical action (Flowit in front).
     const topBase = `http://localhost:${appPort}/app/?${query.slice(1)}`;
     const pair = (n) => [
-      { label: `embedded, ${n}`, url: `${base}&demo=1${n === 1 ? '&dip=0' : `&cpus=${n}`}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1, viaAdb: true },
-      { label: `page, ${n}`, url: `${topBase}&demo=1&cpus=${n}`, front: 'launcher', install: 'flowit', isolatedExpected: n > 1, top: true, viaAdb: true },
+      { label: `embedded, ${n}`, url: `${base}&demo=1${n === 1 ? '&dip=0' : `&cpus=${n}`}`, front: 'launcher', install: null, settings: true, isolatedExpected: n > 1 },
+      { label: `page, ${n}`, url: `${topBase}&demo=1&cpus=${n}`, front: 'launcher', install: null, settings: true, isolatedExpected: n > 1, top: true },
     ];
     const cases = process.argv.includes('--compare') ? [...pair(4), ...pair(2), ...pair(1), ...pair(4)] : [
       { label: 'demo', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true },
@@ -194,7 +205,7 @@ run(async () => {
     console.log('|---|---|---|---|---|---|---|---|---|---|---|');
     for (const r of results) {
       const c = r.clock;
-      console.log(`| ${r.label} | ${r.coi} | ${r.nav} | ${r.readyMessages ?? '—'} | ${r.guestOnline ?? '?'} (wanted ${r.coresOnline?.wanted ?? '?'}) | ${short(r.front)} | ${c ? `${c.guestS} s` : '?'} | ${c ? `${c.pageGuestS} s, ${c.mips}, ${c.speed}, ${c.visibility}` : '?'} | ${r.install ? `${r.install.installed ? `${r.install.hadIt ? '' : 'installed, '}${r.install.s.toFixed(1)} s` : 'not installed'}${String(r.install.front).startsWith('not') ? ' (not in front)' : ''}` : '—'} | ${c?.hostLoad ?? '?'} | ${r.verdict}${r.error ? ` (${r.error})` : ''} |`);
+      console.log(`| ${r.label} | ${r.coi} | ${r.nav} | ${r.readyMessages ?? '—'} | ${r.guestOnline ?? '?'} (wanted ${r.coresOnline?.wanted ?? '?'}) | ${short(r.front)} | ${c ? `${c.guestS} s` : '?'} | ${c ? `${c.pageGuestS} s, ${c.mips}, ${c.speed}, ${c.visibility}` : '?'} | ${r.settings ? `Settings ${String(r.settings.front).startsWith('not') ? 'not in front' : `${r.settings.s.toFixed(1)} s`}` : r.install ? `${r.install.installed ? `${r.install.hadIt ? '' : 'installed, '}${r.install.s.toFixed(1)} s` : 'not installed'}${String(r.install.front).startsWith('not') ? ' (not in front)' : ''}` : '—'} | ${c?.hostLoad ?? '?'} | ${r.verdict}${r.error ? ` (${r.error})` : ''} |`);
     }
     check(results.every((r) => r.verdict === 'ok'), 'a case failed (table above)');
   } finally {
