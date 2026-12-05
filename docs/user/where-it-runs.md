@@ -41,7 +41,7 @@ image (about 1.7 GB, once) and runs it in QEMU on your computer:
   instructions run on the processor itself instead of being emulated one
   by one. Windows on ARM64 is **not verified**: QEMU supports its hardware
   virtualization (WHPX) for ARM guests only from QEMU 11.0, on Windows 11
-  24H2 with its May 2025 updates and the Windows Hypervisor Platform
+  24H2 with the April 2025 optional or May 2025 security updates and the Windows Hypervisor Platform
   feature turned on, and the project has not run the phone there yet.
 - On an x64 computer (Intel or AMD) QEMU emulates the ARM64 processor with
   its TCG translator. It works, more slowly. The same happens on an ARM64
