@@ -13,7 +13,9 @@
 # "&profile=light&cpus=4") and $FIRST_DELAYS (default "1 60": the action at
 # +1 s (the standard first-action instant: 0.0 s is not a human) and the warm comparison; `cores` = 1 s after the guest's cores are
 # reported online). Each visit's log and measurements are in
-# OUT/r<round>-<action>-<at>/.
+# OUT/r<round>-<action>-<at>/, with trace.json (the disk blocks fetched over
+# the whole visit) and trace-action.json (only until the action ended: the
+# input of a small prefetch list, ADR 0084).
 set -u
 out=${1:?usage: first-action.sh OUT [ROUNDS] [ACTIONS] [args...]}
 rounds=${2:-1}

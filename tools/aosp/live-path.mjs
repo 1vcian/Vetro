@@ -713,6 +713,13 @@ async function firstAction() {
   // From the tap to the last step settled (the drawer and Settings, or the install and the opening).
   const end = done.at(-1);
   first.totalS = !end || end.settledMs === null || first.lost.length ? null : (end.startedAt + end.settledMs - tapAt) / 1000;
+  // --trace: also the blocks fetched until the action's end (before any adb
+  // read of the tools), <trace>-action.json: the input of a small prefetch
+  // list (ADR 0084).
+  if (TRACE) {
+    const trace = await ev('window.vetroState.stats?.diskTrace ?? null');
+    if (trace) writeFileSync(TRACE.replace(/(\.json)?$/, '-action.json'), JSON.stringify(trace));
+  }
   if (prof) first.profile = await prof;
   // After the window: what the guest did in it (adb costs guest work).
   await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);

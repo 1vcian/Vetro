@@ -133,8 +133,12 @@ fading in: they understated both.
   jobs cut where Settings' window showed) took Settings' disk wait from
   0.93 s to 0.06 s with the same 42.8 MiB fetched in the first minute; on
   the owner's Mac the Settings step waited 2.8 s for the disk. Its upload
-  and the info file's `prefetch: true` are a bucket change; a new image's
-  phones need their own list (`first-action.sh` writes `trace.json`).
+  and the info file's `prefetch: true` are a bucket change: not done for
+  the fc198d7 phone (a published info file would differ from its release
+  and the phone is about to be replaced); the lists go out with the next
+  image's phones, each made from that phone's own traces
+  (`trace-action.json` of `first-action.sh` visits, `prefetch-list.mjs`,
+  `check-prefetch.mjs`) and its info file stamped before packaging.
 - **A fuller JIT hint** (saved after a session through the drawer,
   Settings and an install): no gain in this window (the idle phone busy
   until 48.8 s against 50.8 s, one run).
@@ -144,7 +148,28 @@ fading in: they understated both.
   bookkeeping 6.2 / 8.8%, MMU and memory 12 / 18%, compilation 5.8 / 5.0%,
   JIT dispatch and lookup 13.6 / 14.0%, translated code 20 / 14%,
   `ParCore::run` itself 9.8 / 14.7%. The interpreter proper is 15-22% of
-  it, not most of it.
+  it, not most of it, so a decoded-instruction cache for the interpreter
+  (bounded at about 45% of the interpreter's time) would win about 5-10%
+  of this window: not scheduled (2026-12-05). Cores 1-3 were offline for
+  the first ~10 s of it (today's image, cores through adb); the study of
+  their waits waits for the next image's numbers. The two profiles (every
+  Worker, the 400 functions with the most self time each) are in the
+  visits' `measurements-first.json`, `first.profile`, on the build VM in
+  `~/first-out/f5/window-1/` and `window-2/` (not a job folder: not
+  cleaned).
+
+| 40 s after showing, untouched; share of busy time | core 0 | cores 1-3 |
+|---|---|---|
+| waiting (share of all time) | 32% | 60% |
+| decode | 3.5% | 5.4% |
+| execute | 5.2% | 7.9% |
+| step bookkeeping (step_system, irq_line, GIC) | 6.2% | 8.8% |
+| MMU and memory (translate, Ram read, SysMem access, walk) | 12.0% | 18.1% |
+| compilation (translate, discover, install, Module, Instance) | 5.8% | 5.0% |
+| JIT dispatch and lookup | 13.6% | 14.0% |
+| translated code | 20.4% | 14.3% |
+| `ParCore::run` self time | 9.8% | 14.7% |
+| other, and beyond the 400 functions | 23.5% | 11.7% |
 - **The fallback with today's image**: its daemon answers the CPU request
   with ENOSYS within about a second of the phone showing, and adb brings
   the cores online as before.
