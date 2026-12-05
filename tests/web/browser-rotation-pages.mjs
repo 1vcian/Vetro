@@ -29,6 +29,33 @@ const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
 const TURN = 'am start -W -n com.android.settings/.Settings >/dev/null; wm fixed-to-user-rotation enabled; wm user-rotation lock 1';
 const UNTURN = 'wm user-rotation lock 0; wm fixed-to-user-rotation default; input keyevent KEYCODE_HOME';
+/** The canvas's colours on a 16 x 16 grid, as one string (in the window that runs the phone). */
+const FRAME_KEY = `(() => { const c = document.getElementById('screen'); if (!c.width) return null;
+  const o = new OffscreenCanvas(c.width, c.height); const g = o.getContext('2d'); g.drawImage(c, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height).data; const k = [];
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const i = (Math.floor((y + 0.5) * c.height / 16) * c.width + Math.floor((x + 0.5) * c.width / 16)) * 4; k.push(d[i], d[i + 1], d[i + 2]); }
+  return k.join(','); })()`;
+/**
+ * When the guest's frame changes away from `from` and then holds still for
+ * 3 s (ms from `t0`), polling `key()` every second for at most `ms`; null if
+ * it does not. The page turns as soon as the guest reports the rotation; the
+ * guest's turned frame can come later (it shows the old frame turned).
+ */
+async function frameSettles(key, from, t0, ms) {
+  let changedAt = null;
+  let last = null;
+  let stillSince = null;
+  while (Date.now() - t0 < ms) {
+    const k = await key().catch(() => null);
+    const now = Date.now();
+    if (changedAt === null) {
+      if (k !== null && k !== from) [changedAt, last, stillSince] = [now - t0, k, now];
+    } else if (k !== last) [last, stillSince] = [k, now];
+    else if (now - stillSince >= 3000) return { changedMs: changedAt, settledMs: stillSince - t0 };
+    await sleep(1000);
+  }
+  return changedAt === null ? null : { changedMs: changedAt, settledMs: null };
+}
 
 run(async () => {
   const chrome = findChrome();
@@ -84,9 +111,14 @@ run(async () => {
       const before = await box();
       await shot(cdp, page, 'host-upright');
       try {
+        const k0 = await fw(FRAME_KEY);
         await sh(TURN);
         await until('the frame turned', 'window.vetroState.rotation === 1', 3 * 60_000);
+        const tTurn = Date.now();
         await sleep(8000);
+        await shot(cdp, page, 'host-turned-8s');
+        const settle = await frameSettles(() => fw(FRAME_KEY), k0, tTurn, 120_000);
+        log(`embedded: the page turned; the guest's frame changed ${settle?.changedMs ?? '-'} ms and settled ${settle?.settledMs ?? '-'} ms after it (from the frame before the turn)`);
         const after = await box();
         log(`embedded: upright ${JSON.stringify(before)}; turned ${JSON.stringify(after)}`);
         await shot(cdp, page, 'host-turned');
@@ -134,6 +166,12 @@ run(async () => {
       const early = await until('the first frame', `window.vetroState.firstFrame ? { turn: document.documentElement.dataset.turn ?? '', rotation: window.vetroState.rotation, adb: window.vetroAndroid.state().adb.state } : null`, 120_000);
       log(`later visit: ${boot.mode}, at the first frame ${JSON.stringify(early)}`);
       await shot(chromeRun.cdp, page, 'later-visit-first-frame');
+      // The restored frame is the one saved; whether the guest draws a new one soon.
+      const tFirst = Date.now();
+      const kFirst = await ev(FRAME_KEY);
+      const redraw = await frameSettles(() => ev(FRAME_KEY), kFirst, tFirst, 120_000);
+      log(`later visit: the frame changed ${redraw?.changedMs ?? '-'} ms and settled ${redraw?.settledMs ?? '-'} ms after the first frame`);
+      await shot(chromeRun.cdp, page, 'later-visit-redrawn');
       check(boot.mode === 'snapshot' && early.turn === '270' && early.rotation === 1 && early.adb !== 'ready', `a phone saved turned is shown turned at once, before adb: ${JSON.stringify(early)}`);
       await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'", 10 * 60_000);
       await until('the rotation source', 'window.vetroState.rotationWatch === true', 5 * 60_000);
