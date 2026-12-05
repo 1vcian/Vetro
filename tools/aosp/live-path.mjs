@@ -714,6 +714,8 @@ async function firstAction() {
   first.adbTimes = await ev('window.vetroAndroid.state().adb.times ?? null');
   // ADR 0084: the clock, zone and tuning shell (guest seconds per command) and a held first input.
   first.restoreShell = await ev('window.vetroState.stats?.restoreShell ?? null');
+  // ADR 0084: how the cores came up ('files': vetro-files right after the restore, 'adb').
+  first.coresVia = await ev('window.vetroState.stats?.coresOnline?.via ?? null');
   first.inputHold = await ev('window.vetroState.stats?.inputHold ?? null');
   first.guestUptimeS = Number((await sh('cat /proc/uptime')).split(' ')[0]);
   first.guestNowS = (await stats())?.guest ?? null;

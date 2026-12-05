@@ -49,6 +49,9 @@ pub mod op {
     /// format of `proto::encode_sql_args`, `x` = expected changed rows
     /// (`u64::MAX` = any), `y` bit 0 = read-only.
     pub const SQL: u32 = 11;
+    /// Guest core `x` (1..=3) online (`y` = 1) or parked (0) (ADR 0084); `a`
+    /// is ignored. The reply is `{ type: 'cpu', online }` (the mask).
+    pub const CPU: u32 = 12;
 }
 
 /// States of [`vetro_files_status`].
@@ -221,6 +224,10 @@ pub fn reply_message(c: &Completion) -> Vec<u8> {
                     data = d;
                 }
                 Outcome::Watch(wd) => j.push_str(&format!("\"type\":\"watch\",\"wd\":{wd}")),
+                Outcome::Cpu(mask) => {
+                    j.push_str("\"type\":\"cpu\",\"online\":");
+                    json_str(&mut j, mask);
+                }
                 Outcome::Sql(r) => json_sql(&mut j, r),
                 Outcome::Done => j.push_str("\"type\":\"done\""),
             }
@@ -311,6 +318,12 @@ pub unsafe extern "C" fn vetro_files_request(
     // their lengths.
     let vm = unsafe { &mut *vm };
     let Some(c) = vm.files.as_mut() else { return 0 };
+    if op == op::CPU {
+        return match u8::try_from(x) {
+            Ok(core) => c.cpu(core, y != 0),
+            Err(_) => 0,
+        };
+    }
     let path = unsafe { crate::bytes(a, a_len) }.to_vec();
     let b = unsafe { crate::bytes(b, b_len) };
     if path.is_empty() {

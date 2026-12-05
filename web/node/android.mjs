@@ -624,6 +624,37 @@ export function clockDue({ online = false, aheadMs = 0, now = 0, deadline = 0 } 
   return !!online || aheadMs >= -CLOCK_CAUGHT_UP_MS || now >= deadline;
 }
 
+/** How long the page waits for vetro-files to bring the cores online before adb does it too (ms, ADR 0084). */
+export const CORES_FILES_WAIT_MS = 15_000;
+
+/**
+ * ADR 0084: the guest cores 1..cores-1 brought online (those below `wanted`)
+ * or parked through vetro-files' CPU request (`files.cpu(core, on)`, a
+ * GuestFiles), without adb, all three asked at once right after a restore.
+ * Resolves with { via: 'files', online, ms } when the daemon did it, or
+ * { via: null, why, ms }: no files channel, a daemon without the request
+ * (ENOSYS: an older image), another error, or no answer within `waitMs`;
+ * then the page brings them online through adb as before.
+ */
+export async function coresThroughFiles({ files, wanted, cores = ANDROID_CORES, waitMs = CORES_FILES_WAIT_MS, now = () => performance.now() }) {
+  const t0 = now();
+  if (!files?.cpu) return { via: null, why: 'no files channel', ms: 0 };
+  const n = Math.max(1, Math.min(cores, wanted | 0));
+  const asks = [];
+  for (let i = 1; i < cores; i++) asks.push(files.cpu(i, i < n));
+  let timer = null;
+  const late = new Promise((ok) => { timer = setTimeout(() => ok('timeout'), waitMs); });
+  try {
+    const r = await Promise.race([Promise.all(asks).then((masks) => ({ masks })), late]);
+    if (r === 'timeout') return { via: null, why: `no answer in ${waitMs} ms`, ms: Math.round(now() - t0) };
+    return { via: 'files', online: r.masks.at(-1), ms: Math.round(now() - t0) };
+  } catch (e) {
+    return { via: null, why: e?.code ?? String(e?.message ?? e), ms: Math.round(now() - t0) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * The guest commands a page runs after adb connects to a restored phone
  * (ADR 0084), as two adb shells in this order:

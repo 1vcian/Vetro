@@ -23,7 +23,7 @@ export const RESTORE = [null, 'BadMagic', 'Version', 'Config', 'Corrupt'];
 export const OVERLAY = ['Loaded', 'New', 'Mismatch', 'Corrupt', 'NoDisk'];
 export const NET_REASON = [null, 'Normal', 'GuestReset', 'RemoteReset', 'Refused', 'Timeout'];
 /** Operations of vetro_files_request (file manager, ABI 7; SQL with ABI 9). */
-export const FILES_OP = { STAT: 1, LIST: 2, READ: 3, WRITE: 4, MKDIR: 5, CREATE: 6, DELETE: 7, RENAME: 8, WATCH: 9, UNWATCH: 10, SQL: 11 };
+export const FILES_OP = { STAT: 1, LIST: 2, READ: 3, WRITE: 4, MKDIR: 5, CREATE: 6, DELETE: 7, RENAME: 8, WATCH: 9, UNWATCH: 10, SQL: 11, CPU: 12 };
 /** Timeline input kinds (vetro_timeline_input, InputKind of vetro-analysis). */
 export const TIMELINE_INPUT = { KEY: 0, POINTER: 1, TOUCH: 2, CONSOLE: 3, FILES: 4, POWER: 5, DISPLAY: 6, OTHER: 7 };
 /** Timeline effect kinds (vetro_timeline_effect, EffectKind). */
@@ -1797,6 +1797,16 @@ export class GuestFiles {
       columns: r.columns,
       rows: r.rows.map((row) => row.map(sqlValue)),
     }));
+  }
+
+  /**
+   * Guest core `core` (1..3) online (`on`) or parked through Linux CPU
+   * hotplug, by the daemon itself (ADR 0084: no adb after a restore).
+   * Resolves with the kernel's online mask (e.g. '0-3'); a daemon without
+   * the request fails with code 'ENOSYS'.
+   */
+  cpu(core, on) {
+    return this.#request(FILES_OP.CPU, '/', null, core, on ? 1 : 0).then((r) => r.online);
   }
 
   /** Advances the client and delivers responses and events; returns how many messages. */
