@@ -147,7 +147,53 @@ cross-origin isolated after one reload in a page that is not, and a request
 the page sends while the frame loads is kept and delivered after the one
 `vetro:ready`.
 
-Android with the default on ADR 0074's parked 4-core `phone-light` phone: not measured yet (the phones were not on the bucket on 2026-12-04); the script is `~/dip-test/run2.sh` on the build VM (three rounds, `dip=0` vs `auto`, live-path `--embed`).
+### 5. Android with the default, on the build VM (`tests/web/android-dip-embed.mjs`)
+
+The four-core phone of ADR 0074 (with the install-freeze fix, main
+4d0a1a5), read from the VM's mirror of the bucket, the app served without
+isolation headers on `localhost`, the host page on `127.0.0.1` with none
+either; Chrome 154, 8 threads, 2026-12-05.
+
+`--compare` (queue job 00059-dip, timing: alone on the VM), the demo phone
+embedded and the ordinary page (its `demo=1` starts the plain phone: the
+same machine, without the demo apps) interleaved, each case in a fresh
+profile; the guest's own time (`/proc/uptime`) over 60 s at Home, then
+Settings started with adb until it has the focus:
+
+| Case | isolated | navigation | cores online | guest time over 60 s | MIPS | Settings in front after |
+|---|---|---|---|---|---|---|
+| embedded, 4 | yes | one reload | 0-3 | 95.6 s | 612 | 22.0 s |
+| page, 4 | yes | one reload | 0-3 | 101.7 s | 650 | 25.7 s |
+| embedded, 2 | yes | one reload | 0-1 | 103.3 s | 666 | 28.6 s |
+| page, 2 | yes | one reload | 0-1 | 105.9 s | 678 | 33.3 s |
+| embedded, 1 (`dip=0`) | no | none | 0 | 101.2 s | 165 | 32.1 s |
+| page, 1 (`cpus=1`) | no | none | 0 | 101.0 s | 164 | 40.5 s |
+| embedded, 4 | yes | one reload | 0-3 | 99.6 s | 642 | 20.9 s |
+| page, 4 | yes | one reload | 0-3 | 102.1 s | 654 | 25.3 s |
+
+The embedded phone runs its cores as the ordinary page does: guest time and
+MIPS within 6 % of the page's at Home (the frame visible, guest speed 1),
+and Settings came to the front sooner in every pair (the phones differ:
+the demo phone embedded, the plain phone on the page). More than 60 s of
+guest time in 60 s is by design: `aheadMs` (web/app/worker.mjs) compares
+guest time with real time since `clock.t0`, so a guest that fell behind
+during the start catches up while idle; it is the same on every case. The
+criterion is relative to the ordinary page in the same job, not a fixed
+number of guest seconds (an earlier check that read the clock after an
+install, on a VM shared with other jobs, mistook a busy guest for a slow
+one).
+
+The functional check (job 00065-dip, beside other jobs on the VM), each
+case in a fresh profile:
+
+| Case | isolated | navigation | `vetro:ready` | cores online | in front | the host's `vetro:open-app` | guest time over 60 s at Home |
+|---|---|---|---|---|---|---|---|
+| `embed=1&demo=1` | yes | one reload | 1 | 0-3 | launcher | Flowit opened, in front after 21.0 s | 105.2 s |
+| `embed=1&app=minesweeper` | yes | one reload | 1 | 0-3 | Minesweeper | Chromium installed and opened, in front after 326.5 s | 114.3 s |
+| `embed=1&demo=1&dip=0` | no | none | 1 | 0 | launcher | — | 107.0 s |
+
+An install with four cores online in an isolated frame finished and the
+app came to the front: the install freeze of 2026-12-04 did not come back.
 
 ## Decision
 
