@@ -35,7 +35,7 @@ export function rotationDex() {
 }
 
 /**
- * The page's source (`rotate=1`, ADR 0081; `rotate=watch` keeps the
+ * The page's default source (ADR 0081; `rotate=watch` keeps the
  * watcher above): WindowManager's
  * own text log of rotation changes (ProtoLog group WM_DEBUG_ORIENTATION
  * turned to logcat, a debug switch kept until the system restarts), the

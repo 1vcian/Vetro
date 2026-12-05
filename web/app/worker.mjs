@@ -123,7 +123,7 @@ import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_WATCH, rotationDex } from '../node/rotation-watch.mjs';
-import { parseRotationLine } from './rotation.mjs';
+import { parseRotationLine, RotationGate } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
@@ -260,6 +260,11 @@ let coresOnline = null;
 let restoreShell = null;
 /** ADR 0084: the clock's shell waiting for the guest to catch up ({ send, deadline }), or null. */
 let deferredRest = null;
+/**
+ * ADR 0081, "The default": when and why the rotation source started
+ * ({ source, why, startedMs, firstLineMs }, ms from the start), or null.
+ */
+let rotationStarted = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
 let prebuiltHint = null;
 /** Metadata of the last snapshot saved or restored in this session. */
@@ -1052,6 +1057,9 @@ async function prepareAndroid(c, sources) {
     rotation: 0,
     rotationWatch: null,
     rotationRetryNs: 0n,
+    // When the source may start (RotationGate, ADR 0081 "The default"); at
+    // once with `?app=` (the page opens that app).
+    rotationGate: new RotationGate({ asked: !!c.rotateAtOnce }),
   };
 }
 
@@ -1274,7 +1282,7 @@ function androidTick() {
     });
   }
   a.adb?.pump();
-  if (cfg.rotate && a.adbReady && !a.rotationWatch && m.guestNs >= a.rotationRetryNs) a.rotationWatch = watchRotation(a);
+  if (cfg.rotate && a.adbReady && a.rotationGate.why && !a.rotationWatch && m.guestNs >= a.rotationRetryNs) a.rotationWatch = watchRotation(a);
   if (a.adb?.lost && a.adbReady) {
     const why = a.adb.lost;
     a.adbReady = false;
@@ -1326,7 +1334,7 @@ function androidTick() {
 }
 
 /**
- * The guest display's rotation as it changes (ADR 0081, `?rotate=1`): the
+ * The guest display's rotation as it changes (ADR 0081, on unless `?rotate=0`): the
  * watcher's dex pushed, then run on its own adb stream for as long as the
  * connection lasts (web/node/rotation-watch.mjs). Each change is posted to
  * the page (`rotation`) and kept for the snapshot's metadata. If the
@@ -1335,6 +1343,7 @@ function androidTick() {
 function watchRotation(a) {
   const adb = a.adb;
   const w = { adb };
+  if (!rotationStarted) rotationStarted = { source: cfg.rotate, why: a.rotationGate.why, startedMs: Math.round(performance.now() - startT0), firstLineMs: null };
   const log = cfg.rotate === 'log';
   (log ? Promise.resolve() : adb.push(ROTATION_DEX_PATH, rotationDex()))
     .then(() => adb.lines(log ? ROTATION_LOG : ROTATION_WATCH, (line) => {
@@ -1343,6 +1352,7 @@ function watchRotation(a) {
       // The first line always goes to the page (the watcher runs); then changes.
       if (w.seen && r === a.rotation) return;
       w.seen = true;
+      if (rotationStarted.firstLineMs === null) rotationStarted.firstLineMs = Math.round(performance.now() - startT0);
       a.rotation = r;
       post({ type: 'rotation', rotation: r, watching: true });
     }))
@@ -1363,6 +1373,9 @@ function runAdbOp(msg) {
   inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package }]);
   const reply = (r) => post({ type: 'adb-reply', id: msg.id, ...r });
   const t0 = performance.now();
+  // ADR 0081: an app the page opens or installs may turn the screen, so the
+  // rotation source starts now rather than when the guest is idle.
+  if (msg.op === 'install' || msg.op === 'open') a.rotationGate.ask();
   let p;
   switch (msg.op) {
     case 'shell':
@@ -1932,6 +1945,13 @@ async function loop() {
     if (pumpRelay()) activity();
     pumpFiles();
     if (android) androidTick();
+    // ADR 0081: the rotation source waits for the guest's first idle after
+    // the phone is ready (ADR 0084's rule, clockDue, in a live real-time run
+    // only), at most ROTATE_CAP_MS, or for an app the page opens.
+    if (android && cfg.rotate && !android.rotationGate.why) {
+      const now = performance.now();
+      android.rotationGate.tick({ now, adb: android.adbReady, home: android.homeNs !== null, caughtUp: realtime && clockDue({ aheadMs: aheadMs(), now, deadline: Infinity }) });
+    }
     if (deferredRest && clockDue({ online: !!gateway, aheadMs: aheadMs(), now: performance.now(), deadline: deferredRest.deadline })) {
       const { send } = deferredRest;
       deferredRest = null;
@@ -2006,6 +2026,7 @@ async function loop() {
         coresOnline,
         restoreShell,
         inputHold,
+        rotationStarted,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

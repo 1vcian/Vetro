@@ -65,7 +65,7 @@
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
-import { normRotation, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
+import { normRotation, rotateSource, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
@@ -91,12 +91,13 @@ let fb = { width: 0, height: 0 };
 let cursor = null;
 let pointerKind = 'tablet';
 /**
- * The page follows the guest display's rotation (`?rotate=1`, ADR 0081):
+ * The page follows the guest display's rotation (ADR 0081; on by default,
+ * `?rotate=0` turns it off, `?rotate=watch` picks the other source):
  * `rotation` is the display's Surface.ROTATION_* as the guest reports it
  * (worker.mjs, `rotation` messages); the frame stays physical, the canvas
  * is turned (web/app/rotation.mjs). Off: always 0, the page as before.
  */
-const ROTATE_SOURCE = { 1: 'log', log: 'log', watch: 'watch' }[new URLSearchParams(location.search).get('rotate')] ?? null;
+const ROTATE_SOURCE = rotateSource(new URLSearchParams(location.search).get('rotate'));
 const ROTATE = !!ROTATE_SOURCE;
 let rotation = 0;
 /** The dpi the system uses (the profile's), for systemNavBar; null: not Android. */
@@ -1243,9 +1244,13 @@ async function start() {
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
-    // `log` (rotate=1): WindowManager's own text log; `watch` (rotate=watch):
+    // `log` (the default, rotate=1): WindowManager's own text log; `watch` (rotate=watch):
     // the app_process watcher (ADR 0081, "Candidates").
     rotate: ROTATE_SOURCE,
+    // The source starts when the guest is first idle after the phone is
+    // ready, or at once for an app the page opens (worker.mjs, rotationGate):
+    // `?app=` opens one (or restored it in front, already open).
+    rotateAtOnce: !!plan.app,
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file

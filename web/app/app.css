@@ -1518,7 +1518,7 @@ html.embed-ready #embed-note > img,
 html.embed-ready #embed-note #progress-bar { display: none; }
 html.embed-ready #embed-note #progress-line { gap: 0; width: auto; }
 
-/* ---- The guest display turned (?rotate=1, ADR 0081) ------------------------
+/* ---- The guest display turned (ADR 0081; ?rotate=0 turns it off) ---------
    The frame stays the physical screen; when Android turns its display the
    canvas is turned so the content is upright (data-turn: the CSS angle,
    web/app/rotation.mjs). The box takes the shown aspect ratio
@@ -1549,7 +1549,7 @@ html[data-turn='180'] { --screen-turn: 180deg; }
 html[data-turn='270'] { --screen-turn: 270deg; }
 
 /* The page's keys follow whether the system draws its own (ADR 0081,
-   systemNavBar in web/app/rotation.mjs), with ?rotate=1 or an image that
+   systemNavBar in web/app/rotation.mjs), with rotation on (the default) or an image that
    draws its keys in landscape too:
    data-keys is 'page' when the page must show them, 'system' otherwise. */
 html.keys-rule[data-keys='system'] #nav { display: none !important; }

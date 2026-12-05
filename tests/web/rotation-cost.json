@@ -1,0 +1,67 @@
+{
+  "comment": "ADR 0081, the running cost of the rotation source: tests/web/rotation-probe.mjs on the light phone, 150 s for the source to start by itself, then guest CPU (clock ticks of 10 ms) of the whole guest, system_server, logcat and the watcher before and after 5 minutes with five rotations. The query is set per variant by the job (rotate=0, the default, rotate=watch).",
+  "query": "profile=light",
+  "minutes": 25,
+  "steps": [
+    {
+      "wait": 150000
+    },
+    {
+      "eval": "JSON.stringify({ started: window.vetroState.stats?.rotationStarted ?? null, rotation: window.vetroState.rotation, watching: !!window.vetroState.rotationWatch })"
+    },
+    {
+      "sh": "echo CPU-A; cat /proc/uptime; head -n 1 /proc/stat; for p in $(pidof system_server logcat vetro-rotation surfaceflinger); do echo \"pid $p $(tr '\\0' ' ' < /proc/$p/cmdline | cut -c1-60) | $(cut -d' ' -f14,15 /proc/$p/stat)\"; done"
+    },
+    {
+      "sh": "am start -W -n com.android.settings/.Settings >/dev/null; wm fixed-to-user-rotation enabled; wm user-rotation lock 1"
+    },
+    {
+      "wait": 60000
+    },
+    {
+      "eval": "window.vetroState.rotation"
+    },
+    {
+      "sh": "wm user-rotation lock 0"
+    },
+    {
+      "wait": 60000
+    },
+    {
+      "eval": "window.vetroState.rotation"
+    },
+    {
+      "sh": "wm user-rotation lock 1"
+    },
+    {
+      "wait": 60000
+    },
+    {
+      "eval": "window.vetroState.rotation"
+    },
+    {
+      "sh": "wm user-rotation lock 0"
+    },
+    {
+      "wait": 60000
+    },
+    {
+      "eval": "window.vetroState.rotation"
+    },
+    {
+      "sh": "wm fixed-to-user-rotation default; input keyevent KEYCODE_HOME"
+    },
+    {
+      "wait": 60000
+    },
+    {
+      "eval": "window.vetroState.rotation"
+    },
+    {
+      "sh": "echo CPU-B; cat /proc/uptime; head -n 1 /proc/stat; for p in $(pidof system_server logcat vetro-rotation surfaceflinger); do echo \"pid $p $(tr '\\0' ' ' < /proc/$p/cmdline | cut -c1-60) | $(cut -d' ' -f14,15 /proc/$p/stat)\"; done"
+    },
+    {
+      "eval": "JSON.stringify({ started: window.vetroState.stats?.rotationStarted ?? null, rotation: window.vetroState.rotation })"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
-// The guest display's rotation on the page (?rotate=1, ADR 0081). No DOM:
-// unit-tested in tests/web/unit.mjs.
+// The guest display's rotation on the page (ADR 0081: on by default,
+// `?rotate=0` turns it off). No DOM: unit-tested in tests/web/unit.mjs.
 //
 // The scanout never changes size: when Android turns its display (a
 // portrait-only app on the landscape screen, or the reverse), the system
@@ -119,4 +119,78 @@ export function systemNavBar(width, height, density, rotation, { landscapeKeys =
 export function parseRotationLine(line) {
   const m = /^rotation ([0-3])\s*$/.exec(line) ?? /\bDisplay id=0 rotation changed to ([0-3]) from [0-3]\b/.exec(line);
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * The rotation source the page's `?rotate=` asks for (ADR 0081): `log`
+ * (WindowManager's own text log) by default and for `1` or `log`; `watch`
+ * (the app_process watcher); null (off: the page as before rotation existed)
+ * for `0`. Any other value is the default.
+ */
+export function rotateSource(value) {
+  if (value === '0') return null;
+  return value === 'watch' ? 'watch' : 'log';
+}
+
+/**
+ * How long the guest must stay caught up with the real clock before the
+ * rotation source starts by itself (ms): the restored phone's own work is
+ * done (a moment of slack between two bursts is not enough).
+ */
+export const ROTATE_IDLE_MS = 3000;
+/**
+ * At the latest this long after the phone is ready (ms) the source starts
+ * even if the guest never idles (a visitor who keeps it busy); ADR 0081,
+ * "The default", from the measured time the restored phone stays busy.
+ */
+export const ROTATE_CAP_MS = 90_000;
+
+/**
+ * Whether the rotation source starts now, and why (ADR 0081, "The default"):
+ * never before adb is ready (`adb`); at once if the page itself opened or
+ * installed an app (`asked`: the app may turn the screen); otherwise not
+ * before the phone is ready (`readyMs`: ms since it showed its home screen
+ * with adb ready, null before), then once the guest has stayed caught up with the
+ * real clock for ROTATE_IDLE_MS (`caughtUpMs`: how long it has been, 0 if
+ * behind), or at ROTATE_CAP_MS at the latest. Returns 'app', 'idle', 'cap'
+ * or null (not yet).
+ */
+export function rotationStart({ adb = false, readyMs = null, asked = false, caughtUpMs = 0 } = {}) {
+  if (!adb) return null;
+  if (asked) return 'app';
+  if (readyMs === null) return null;
+  if (caughtUpMs >= ROTATE_IDLE_MS) return 'idle';
+  if (readyMs >= ROTATE_CAP_MS) return 'cap';
+  return null;
+}
+
+/**
+ * The start rule over time (worker.mjs, once per run of the loop until it
+ * says go): `tick` with the time (ms), whether adb and the home screen are
+ * ready, and whether the guest is caught up with the real clock now (ADR
+ * 0084's rule, clockDue; false outside a live real-time run). `ask()`: the
+ * page opened or installed an app. `why`: rotationStart's answer once given,
+ * kept (the source restarts on a new adb connection without waiting again).
+ */
+export class RotationGate {
+  constructor({ asked = false } = {}) {
+    this.asked = asked;
+    this.readyAt = null;
+    this.caughtUpSince = null;
+    this.why = null;
+  }
+
+  ask() {
+    this.asked = true;
+  }
+
+  tick({ now, adb = false, home = false, caughtUp = false }) {
+    if (this.why) return this.why;
+    if (this.readyAt === null && adb && home) this.readyAt = now;
+    this.caughtUpSince = caughtUp ? (this.caughtUpSince ?? now) : null;
+    // Idle before the phone was ready does not count.
+    const caughtUpMs = this.readyAt === null || this.caughtUpSince === null ? 0 : now - Math.max(this.caughtUpSince, this.readyAt);
+    this.why = rotationStart({ adb, readyMs: this.readyAt === null ? null : now - this.readyAt, asked: this.asked, caughtUpMs });
+    return this.why;
+  }
 }

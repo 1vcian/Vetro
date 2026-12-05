@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The page follows the guest display's rotation (?rotate=1, ADR 0081), in
+// The page follows the guest display's rotation (ADR 0081), in
 // Chrome with the real phone: the light (landscape) ready-made phone opens
 // Flowit, a portrait-only catalog app; Android turns its display, and the
 // page must turn the canvas (the box portrait, the content upright) and map
@@ -17,7 +17,9 @@
 // through its queue (tools/remote/README.md), the phone from the VM's mirror:
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 30 -- tools/remote/with-app.sh --build \
 //     sh -c 'VETRO_ROTATE_PROFILE=light node tests/web/browser-rotation.mjs --shots $HOME/rotate-out/light'
-// (VETRO_ROTATE_PROFILE=phone-light for the portrait phone). Outside a job
+// (VETRO_ROTATE_PROFILE=phone-light for the portrait phone; the source:
+// VETRO_ROTATE_SOURCE=log, watch or 1, or `default`, the default: no rotate=
+// in the address, the source started by the page's own rule). Outside a job
 // it serves the app itself on port 8080 with the published image.
 // Needs the release wasm builds and Chrome (VETRO_CHROME); SKIP without
 // Chrome unless VETRO_REQUIRE_BROWSER=1.
@@ -73,7 +75,8 @@ run(async () => {
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-rotation-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
   try {
-    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}&rotate=${process.env.VETRO_ROTATE_SOURCE ?? '1'}`);
+    const source = process.env.VETRO_ROTATE_SOURCE ?? 'default';
+    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}${source === 'default' ? '' : `&rotate=${source}`}`);
     const ev = (e) => page.eval(e);
     const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
     /** The page as the visitor sees it, and the canvas's own frame (physical, not turned). */
@@ -113,7 +116,10 @@ run(async () => {
     const fb = await ev("(() => { const c = document.getElementById('screen'); return { w: c.width, h: c.height }; })()");
     log(`adb ready; the frame is ${fb.w}x${fb.h}`);
     await until('the rotation watcher', 'window.vetroState.rotationWatch === true', 5 * 60_000);
-    log(`watcher running, rotation ${await ev('window.vetroState.rotation')}`);
+    // ADR 0081, "The default": when and why the source started (idle, cap, an app opened).
+    const started = await until('the source in the stats', "window.vetroState.stats?.rotationStarted?.firstLineMs != null ? window.vetroState.stats.rotationStarted : null", 30_000);
+    log(`watcher running (${source}), rotation ${await ev('window.vetroState.rotation')}; started ${JSON.stringify(started)}`);
+    check(started && started.source === (source === 'watch' ? 'watch' : 'log') && ['idle', 'cap'].includes(started.why), `the source started by itself, without an app opened: ${JSON.stringify(started)}`);
 
     /** The shown screen: the wrap's box, the canvas's box, the turn. */
     const layout = () => ev(`(() => {
