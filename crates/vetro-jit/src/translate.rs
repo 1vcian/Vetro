@@ -4144,6 +4144,55 @@ mod tests {
         wasmparser::Validator::new().validate_all(bytes).expect("invalid WASM module");
     }
 
+    /// With counting off (no counters, no recording) the translator emits the
+    /// same code as without the counting mode (ADR 0082): `module_chained` is
+    /// `module_counted` without counters, a counter address of 0 adds nothing,
+    /// and recording the paths (`insn_paths`) does not change a function.
+    /// Counters at real addresses do change the code (the test sees them).
+    #[test]
+    fn counting_off_emits_the_same_code() {
+        let mut seed = 0x0bad_cafe_f00d_1234u64;
+        let mut blocks = Vec::new();
+        while blocks.len() < 512 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let w = seed as u32;
+            let sys = SysTarget {
+                el: (seed >> 40) as u8 & 1,
+                tbi0: false,
+                tbi1: false,
+                spsel: true,
+                fp: true,
+                cntk: 3,
+                yields: false,
+                parallel: false,
+            };
+            if kind_in(&decode(w), Some(sys)) == Kind::Unsupported {
+                continue;
+            }
+            let pc = 0x40_0000 + 4 * blocks.len() as u64;
+            blocks.push(Region::linear(pc, vec![w, 0x91000421, 0xd65f03c0], Some(sys)));
+        }
+        let mem = MemoryImport { min: 1, shared_max: None };
+        for chunk in blocks.chunks(16) {
+            for c in [Chaining::Shared, Chaining::Own(32)] {
+                let plain = module_chained(chunk, mem, true, Some(c));
+                assert_eq!(plain, module_counted(chunk, mem, true, Some(c), None));
+                let zeros: Vec<Vec<u32>> = chunk.iter().map(|r| vec![0; r.bbs.len()]).collect();
+                assert_eq!(plain, module_counted(chunk, mem, true, Some(c), Some(&zeros)));
+                let real: Vec<Vec<u32>> = chunk.iter().map(|r| vec![0x10_0000; r.bbs.len()]).collect();
+                assert_ne!(plain, module_counted(chunk, mem, true, Some(c), Some(&real)));
+            }
+            for r in chunk {
+                let mut rec = Vec::new();
+                let a = function_in(r, &mut Vec::new(), None, None, Some(&mut rec));
+                assert_eq!(a.code, function(r).code, "recording changed the code");
+                assert_eq!(rec.len() as u64, r.bbs.iter().map(|b| b.max_steps()).sum::<u64>());
+            }
+        }
+    }
+
     /// Every translatable instruction produces a valid module. The encodings
     /// cover all decoder variants for the translated classes.
     #[test]
