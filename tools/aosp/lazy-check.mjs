@@ -82,8 +82,9 @@ let verdict = 'FAIL: did not finish';
 try {
   const boot = await ready();
   note('ready', { prebuilt: boot.prebuilt, mode: boot.mode });
-  const first = await lazy();
-  if (!first || first.done) throw new Error(`not a lazy restore in progress: ${JSON.stringify(first)}`);
+  // The page's stats come every 500 ms: the first with the lazy restore's.
+  const first = await lazyUntil('the lazy restore\'s stats', () => true, 60_000);
+  if (first.done) throw new Error(`not a lazy restore in progress: ${JSON.stringify(first)}`);
   note('lazy restore in progress', { pagesLeft: first.pagesLeft });
   if (SCENARIO === 'reload') {
     // Some of the memory here, not all.
@@ -92,7 +93,7 @@ try {
     note('reloading', { pagesLeft: l.pagesLeft, background: l.background });
     await cdp.send('Page.reload', { ignoreCache: false }, page.s);
     const boot2 = await ready();
-    const l2 = await lazy();
+    const l2 = await lazyUntil('the lazy restore\'s stats after the reload', () => true, 60_000);
     note('ready again', { prebuilt: boot2.prebuilt, resumed: l2?.resumed, pagesLeft: l2?.pagesLeft });
     if (!(l2?.resumed > 0)) throw new Error(`the reload did not use what was kept: ${JSON.stringify(l2)}`);
     await adbReady();
