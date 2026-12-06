@@ -5,7 +5,9 @@
 // frame must show three keys (Back, Home, Recents: three light glyphs spread
 // along the bar, tests/web/navkeys.mjs) in the system's navigation bar: along
 // the bottom in rotation 0, and in rotation 1 (the user rotation, `cmd
-// window user-rotation lock 1`: the side column of the turned screen) along
+// window user-rotation lock 1` with `wm fixed-to-user-rotation enabled` and
+// Settings in front, since the launcher keeps its own orientation: the side
+// column of the turned screen) along
 // an edge of the physical frame, which the page turns. uiautomator is not
 // used: its dump covers only the active window, not the bar's. On image
 // fc198d7 the light profile's bar is empty: this test fails there.
@@ -74,8 +76,14 @@ run(async () => {
     /** The four edges of the physical frame, `t` pixels thick. */
     const edges = (t) => ({ bottom: [0, fb.h - t, fb.w, fb.h], top: [0, 0, fb.w, t], left: [0, 0, t, fb.h], right: [fb.w - t, 0, fb.w, fb.h] });
     const look = async (rot) => {
-      await sh(`cmd window user-rotation lock ${rot}; input keyevent KEYCODE_HOME`);
+      // The launcher keeps its own orientation, so the turned case is
+      // Settings with the display fixed to the user rotation (ADR 0081's way).
+      if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; input keyevent KEYCODE_HOME');
+      else await sh(`wm fixed-to-user-rotation enabled; cmd window user-rotation lock ${rot}; am start -W -n com.android.settings/.Settings | tail -n 1`);
       await sleep(15_000);
+      const shown = (await sh('dumpsys window displays | grep -m1 -o "mRotation=[0-9]"')).trim();
+      log(`rotation ${rot}: the display says ${shown}`);
+      check(shown === `mRotation=${rot}`, `rotation ${rot}: the display turned (${shown})`);
       const bar = /InsetsSource[^\n]*navigationBars[^\n]*frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]/.exec(await sh('dumpsys window | grep -m1 "type=navigationBars"'));
       const b = bar ? bar.slice(1, 5).map(Number) : null;
       const thick = b ? Math.min(b[2] - b[0], b[3] - b[1]) : 0;
@@ -102,7 +110,7 @@ run(async () => {
         check(found.top.drawn || found.bottom.drawn, `rotation 1: three keys along the side column (a top or bottom row of the physical frame)`);
       }
     }
-    await sh('cmd window user-rotation free; input keyevent KEYCODE_HOME');
+    await sh('wm fixed-to-user-rotation default; cmd window user-rotation free; input keyevent KEYCODE_HOME');
   } finally {
     await closeChrome(proc, cdp);
     srv?.close();

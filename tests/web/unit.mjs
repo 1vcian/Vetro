@@ -673,6 +673,14 @@ test('navigation keys found in the guest\'s frame (tests/web/navkeys.mjs, ADR 00
   eq(navKeysDrawn(navGlyphs(frame([]), W, bar), bar), false, 'an empty bar (fc198d7 on light): not drawn');
   eq(navKeysDrawn(navGlyphs(frame([190, 230, 270]), W, bar), bar), false, 'three glyphs bunched together: not the keys');
   eq(navGlyphs(frame([240, 700], 553), W, bar).length, 0, 'hotseat labels at the bar\'s edge are not on its middle line');
+  // Dark keys on a light bar (an app's light theme, the screen turned).
+  const lightBar = (xs) => {
+    const d = new Uint8Array(W * H * 4).fill(245);
+    for (const x0 of xs) for (let y1 = 565; y1 < 581; y1++) for (let x = x0; x < x0 + 16; x++) d.set([40, 40, 40], (y1 * W + x) * 4);
+    return d;
+  };
+  eq(navKeysDrawn(navGlyphs(lightBar([190, 470, 752]), W, bar), bar), true, 'dark keys on a light bar');
+  eq(navKeysDrawn(navGlyphs(lightBar([]), W, bar), bar), false, 'a plain light bar: none');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {

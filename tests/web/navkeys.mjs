@@ -3,29 +3,35 @@
 // frame (uiautomator's dump covers only the active window, not the bar's).
 
 /**
- * Light glyphs along the middle line of the bar `bar` ([x1, y1, x2, y2],
- * physical pixels) in an RGBA frame `data` of width `width`: the bar's long
- * side is scanned in a band of +-`band` pixels around its middle line (labels
- * of the launcher's hotseat can reach into the bar's edge, not its middle);
- * a position is lit when a pixel of the band is light (mean of RGB above
- * `light`). Returns the lit runs [{ from, to }] along the long side, runs
- * closer than `gap` merged, runs shorter than `min` dropped. Self-contained
- * (it is also run inside the page).
+ * Glyphs along the middle line of the bar `bar` ([x1, y1, x2, y2], physical
+ * pixels) in an RGBA frame `data` of width `width`: the bar's long side is
+ * scanned in a band of +-`band` pixels around its middle line (labels of the
+ * launcher's hotseat can reach into the bar's edge, not its middle). A pixel
+ * is part of a glyph when its brightness (mean of RGB) differs from the
+ * band's median by more than `contrast`: light keys on a dark bar (the home
+ * screen) and dark keys on a light one (an app's light theme) alike. Returns
+ * the runs [{ from, to }] along the long side, runs closer than `gap`
+ * merged, runs shorter than `min` dropped. Self-contained.
  */
-export function navGlyphs(data, width, bar, { band = 8, light = 200, gap = 6, min = 8 } = {}) {
+export function navGlyphs(data, width, bar, { band = 8, contrast = 70, gap = 6, min = 8 } = {}) {
   const [x1, y1, x2, y2] = bar;
   const across = x2 - x1 >= y2 - y1;
   const mid = across ? Math.round((y1 + y2) / 2) : Math.round((x1 + x2) / 2);
   const [from, to] = across ? [x1, x2] : [y1, y2];
+  const at = (p, q) => {
+    const [x, y] = across ? [p, q] : [q, p];
+    const i = (y * width + x) * 4;
+    return (data[i] + data[i + 1] + data[i + 2]) / 3;
+  };
+  const all = [];
+  for (let p = from; p < to; p++) for (let q = mid - band; q <= mid + band; q++) all.push(at(p, q));
+  all.sort((a, b) => a - b);
+  const bg = all[all.length >> 1];
   const runs = [];
   let cur = null;
   for (let p = from; p < to; p++) {
     let lit = false;
-    for (let q = mid - band; q <= mid + band && !lit; q++) {
-      const [x, y] = across ? [p, q] : [q, p];
-      const i = (y * width + x) * 4;
-      if ((data[i] + data[i + 1] + data[i + 2]) / 3 > light) lit = true;
-    }
+    for (let q = mid - band; q <= mid + band && !lit; q++) if (Math.abs(at(p, q) - bg) > contrast) lit = true;
     if (lit) {
       if (cur && p - cur.to <= gap) cur.to = p;
       else runs.push((cur = { from: p, to: p }));
