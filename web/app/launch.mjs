@@ -131,6 +131,11 @@ export function probeBrowser(g = globalThis) {
       return false;
     }
   };
+  const ua = nav.userAgent ?? '';
+  // An iPad's Safari says "Macintosh" by default (desktop-class browsing): a
+  // Mac has no touch screen, an iPad has. Android tablets report
+  // `userAgentData.mobile === false` while still carrying "Android" in the UA.
+  const ipad = /Macintosh/.test(ua) && (nav.maxTouchPoints ?? 0) > 1;
   return {
     wasm: typeof g.WebAssembly?.instantiate === 'function',
     simd: valid(SIMD_PROBE),
@@ -141,8 +146,8 @@ export function probeBrowser(g = globalThis) {
     // Chromium only, rounded down to a power of two; undefined elsewhere.
     memoryGB: typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null,
     // `userAgentData` exists only in secure contexts: elsewhere the UA string says Chromium or not.
-    brands: nav.userAgentData?.brands?.map((b) => b.brand) ?? (/\b(HeadlessChrome|Chrome|Chromium|Edg)\/\d/.test(nav.userAgent ?? '') ? ['Chromium'] : null),
-    mobile: nav.userAgentData?.mobile ?? /Android|iPhone|iPad|Mobile/.test(nav.userAgent ?? ''),
+    brands: nav.userAgentData?.brands?.map((b) => b.brand) ?? (/\b(HeadlessChrome|Chrome|Chromium|Edg)\/\d/.test(ua) ? ['Chromium'] : null),
+    mobile: nav.userAgentData?.mobile === true || /Android|iPhone|iPad|Mobile/.test(ua) || ipad,
   };
 }
 
