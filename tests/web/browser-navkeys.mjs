@@ -12,6 +12,14 @@
 // used: its dump covers only the active window, not the bar's. On image
 // fc198d7 the light profile's bar is empty: this test fails there.
 //
+// What the visitor must have, in both rotations: exactly one set of keys.
+// Image c60d1ad draws its own on a naturally landscape phone (light) only
+// while it is not turned; turned a quarter its side bar is still empty, and
+// the page must then show its own keys (systemNavBar, web/app/rotation.mjs).
+// So rotation 1 passes when either the system's keys are in the bar and the
+// page shows none, or the bar is empty and the page shows its own; both or
+// neither fails.
+//
 // Heavy (a phone in Chrome): on the build VM, through its queue, the phone
 // from a mirror (tools/remote/README.md), e.g.
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 30 -- tools/remote/with-app.sh --build \
@@ -64,6 +72,11 @@ run(async () => {
     const fb = await ev("(() => { const c = document.getElementById('screen'); return { w: c.width, h: c.height }; })()");
     log(`adb ready; the frame is ${fb.w}x${fb.h}`);
     log(`navigation mode ${(await sh('settings get secure navigation_mode')).trim()}`);
+    // The page trusts the image's keys once its rotation source has spoken (the default, ADR 0081).
+    await until('the rotation source', 'window.vetroState?.rotationWatch === true', 6 * 60_000);
+    log('the rotation source runs');
+    /** What the page shows: its own keys ('page') or none ('system'), and the rotation it has. */
+    const pageSide = () => ev('({ keys: document.documentElement.dataset.keys ?? null, rotation: window.vetroState.rotation ?? 0 })');
 
     /** The frame's RGBA pixels (physical), read in the page. */
     const frame = () => ev(`(() => {
@@ -80,6 +93,7 @@ run(async () => {
       // Settings with the display fixed to the user rotation (ADR 0081's way).
       if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; input keyevent KEYCODE_HOME');
       else await sh(`wm fixed-to-user-rotation enabled; cmd window user-rotation lock ${rot}; am start -W -n com.android.settings/.Settings | tail -n 1`);
+      await until(`the page at rotation ${rot}`, `(window.vetroState.rotation ?? 0) === ${rot}`, 4 * 60_000);
       await sleep(15_000);
       const shown = (await sh('dumpsys window displays | grep -m1 -o "mRotation=[0-9]"')).trim();
       log(`rotation ${rot}: the display says ${shown}`);
@@ -93,21 +107,26 @@ run(async () => {
         const runs = navGlyphs(data, fb.w, rect);
         found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect) };
       }
-      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(found)}`);
+      const side = await pageSide();
+      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(found)}; the page: ${JSON.stringify(side)}`);
       await shot(`rotation-${rot}`);
-      return { bar: b, found };
+      return { bar: b, found, side };
     };
 
     for (const rot of [0, 1]) {
-      const { bar, found } = await look(rot);
+      const { bar, found, side } = await look(rot);
       check(bar !== null, `rotation ${rot}: the system has a navigation bar`);
-      if (rot === 0) check(found.bottom.drawn, `rotation 0: three keys along the bottom of the screen`);
-      else {
+      if (rot === 0) {
+        check(found.bottom.drawn, `rotation 0: three keys along the bottom of the screen`);
+        check(side.keys === 'system', `rotation 0: the page shows no keys of its own (${side.keys})`);
+      } else {
         // Turned a quarter, the screen's side column is a row of the physical
         // frame (top or bottom); its left and right columns hold the status
         // bar, never looked at.
         check(bar[3] - bar[1] > bar[2] - bar[0], `rotation 1: the bar is a side column of the turned screen (${bar.join(',')})`);
-        check(found.top.drawn || found.bottom.drawn, `rotation 1: three keys along the side column (a top or bottom row of the physical frame)`);
+        const system = found.top.drawn || found.bottom.drawn;
+        log(`rotation 1: the system's keys along the side column: ${system ? 'drawn' : 'none (an empty bar)'}; the page's own: ${side.keys === 'page' ? 'shown' : 'hidden'}`);
+        check(system !== (side.keys === 'page'), `rotation 1: exactly one set of keys (the system's ${system ? 'drawn' : 'not drawn'}, the page's ${side.keys === 'page' ? 'shown' : 'hidden'})`);
       }
     }
     await sh('wm fixed-to-user-rotation default; cmd window user-rotation free; input keyevent KEYCODE_HOME');

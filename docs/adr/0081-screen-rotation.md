@@ -82,7 +82,14 @@ opened from the catalog panel (`tests/web/rotation-probe.mjs`,
    system's keys in every rotation; a naturally landscape one (light,
    default) never has them, turned or not (see "Navigation keys"); a tablet
    (600 dp) has the taskbar's. Without `rotate=1` the rule of ADR 0052 is
-   unchanged.
+   unchanged. On image c60d1ad (Launcher3 patched, measured 2026-12-06,
+   VM job 00177): a naturally landscape screen has the system's keys while
+   it is not turned (rotation 0) and still an empty bar along its side when
+   an app turns it a quarter, so the rule answers by rotation there, and
+   the page trusts the image's keys only once its rotation source has
+   spoken (until then, and with `rotate=0`, it keeps its own keys on such a
+   screen). The visitor has exactly one set of keys in every case
+   (`tests/web/browser-navkeys.mjs`).
 5. **Embedded frames.** The frame's box is fixed by the host page. The
    phone keeps the turned screen whole inside it (smaller, centred, black
    margins, never cropped) and posts `{ type: 'vetro:screen', width,
@@ -179,6 +186,14 @@ remade for it, as for any image. Not built or tested: an untested patch.
 The page is ready for it: the image's entry in ANDROID_VERSIONS gets
 `landscapeNavKeys: true`, and the page hides its keys on every profile
 (`systemNavBar`), tested in `tests/web/unit.mjs`.
+
+Built as image c60d1ad and measured (2026-12-06): light draws the three
+keys along the bottom at rotation 0; turned a quarter (Settings in front,
+the user rotation locked at 1) its side bar is still empty, so the patch
+covers the unturned screen only. `systemNavBar` says so (`landscapeKeys`
+counts at rotation 0 only), and the page shows its own keys on the turned
+screen as it did before. Drawing them there too is a further Launcher3
+change, for the next image.
 
 Rejected: a different density at run time (`wm density 160` makes light a
 600 dp tablet with the tablet taskbar's keys, but changes every app's

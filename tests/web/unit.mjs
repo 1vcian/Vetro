@@ -3412,8 +3412,13 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
   eq(screenLayout(540, 960, 1, { systemBar: bar('phone-light', 1) }).pageKeys, false, 'phone-light turned: the system\'s side bar, no page keys');
   eq(screenLayout(960, 600, 0, { systemBar: bar('light', 0) }).pageKeys, true, 'light: page keys');
   eq(screenLayout(960, 600, 3, { systemBar: bar('light', 3) }).pageKeys, true, 'light turned for Flowit: still the page keys (the system\'s bar is empty)');
-  // An image that draws its keys in landscape (Launcher3 patched): the page never shows its own on a phone.
-  eq([0, 1].map((r) => systemNavBar(...P.light, r, { landscapeKeys: true })), [true, true], 'light, patched image');
+  // An image that draws its keys in landscape (Launcher3 patched; measured on c60d1ad): on a naturally
+  // landscape phone they are there while it is not turned, and the bar along its side is empty when it is.
+  eq([0, 1, 2, 3].map((r) => systemNavBar(...P.light, r, { landscapeKeys: true })), [true, false, false, false], 'light, patched image: the system\'s keys only unturned');
+  eq([0, 1, 3].map((r) => systemNavBar(...P.default, r, { landscapeKeys: true })), [true, false, false], 'default, patched image');
+  eq([0, 1, 3].map((r) => systemNavBar(...P['phone-light'], r, { landscapeKeys: true })), [true, true, true], 'phone-light, patched image: as before');
+  eq(screenLayout(960, 600, 0, { systemBar: systemNavBar(...P.light, 0, { landscapeKeys: true }) }).pageKeys, false, 'light, patched image: no page keys on the home screen');
+  eq(screenLayout(960, 600, 1, { systemBar: systemNavBar(...P.light, 1, { landscapeKeys: true }) }).pageKeys, true, 'light, patched image, turned by an app: the page keys');
   eq(landscapeNavKeys(DEFAULT_MANIFEST), true, 'the current image (c60d1ad) draws its keys in landscape');
   eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-fc198d7')).manifest), false, 'the previous image (fc198d7) does not: the page keeps its keys for a phone saved on it');
   eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');

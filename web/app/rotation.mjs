@@ -98,15 +98,18 @@ export const TABLET_MIN_DP = 600;
  *   rotation: Launcher3 lays the buttons out by the shown orientation and
  *   the bar's window by the rotation, which disagree on such a screen. An
  *   image with Launcher3 patched (`landscapeKeys`,
- *   docs/adr/0081-launcher3-landscape-keys.patch) draws them.
+ *   docs/adr/0081-launcher3-landscape-keys.patch) draws them while the
+ *   screen is not turned (rotation 0) and only then: measured on image
+ *   c60d1ad, light turned a quarter still has the empty bar along its side
+ *   (tests/web/browser-navkeys.mjs). The other rotations of such a screen
+ *   were not seen drawn, so they count as empty.
  * `width` x `height` is the physical screen, `density` the dpi the system
- * uses (the profile's). The rotation does not change the answer today; it
- * is part of the rule so a later image can.
+ * uses (the profile's), `rotation` the guest display's.
  */
-// eslint-disable-next-line no-unused-vars
 export function systemNavBar(width, height, density, rotation, { landscapeKeys = false } = {}) {
   const smallestDp = (Math.min(width, height) * 160) / density;
-  return smallestDp >= TABLET_MIN_DP || height > width || landscapeKeys;
+  if (smallestDp >= TABLET_MIN_DP || height > width) return true;
+  return landscapeKeys && normRotation(rotation) === 0;
 }
 
 /**

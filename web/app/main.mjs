@@ -108,6 +108,13 @@ let screenDensity = null;
  * ANDROID_VERSIONS). Images so far do not: the page keeps its keys there.
  */
 let imageNavKeys = false;
+/**
+ * The rotation source has spoken (ADR 0081): from then on `rotation` is the
+ * guest's own, not the page's assumption. An image's keys on a naturally
+ * landscape phone are there only while it is not turned, so until the page
+ * knows which way the screen is it keeps its own keys.
+ */
+let rotationWatched = false;
 /** The shown size last posted to an embedding page (`vetro:screen`). */
 let shownSaid = '';
 /** State visible to tests: how the machine started, saved snapshots, disks. */
@@ -260,7 +267,7 @@ function screenDrawn(width, height) {
   // (systemNavBar, the same rule for every profile and rotation); otherwise
   // the rule of ADR 0052 (the shown screen landscape).
   const rule = (ROTATE || imageNavKeys) && !!screenDensity;
-  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys }) : null });
+  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys && rotationWatched }) : null });
   root.classList.toggle('keys-rule', rule);
   root.dataset.keys = shown.pageKeys ? 'page' : 'system';
   root.style.setProperty('--screen-ratio', String(shown.ratio));
@@ -324,8 +331,14 @@ function fitScreen() {
 function setRotation(r, watching = false) {
   r = normRotation(r);
   vetroState.rotation = r;
-  if (watching) vetroState.rotationWatch = true;
-  if (!ROTATE || r === rotation) return;
+  const first = watching && !rotationWatched;
+  if (watching) vetroState.rotationWatch = rotationWatched = true;
+  if (!ROTATE) return;
+  if (r === rotation) {
+    // The source's first word, the screen as assumed: the keys' rule may now trust the image's.
+    if (first && fb.width) screenDrawn(fb.width, fb.height);
+    return;
+  }
   rotation = r;
   wheelTouch.end();
   fitScreen();
