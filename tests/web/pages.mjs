@@ -235,13 +235,13 @@ run(async () => {
     // Another app: asked of the running phone, not a reload (a reload restored
     // the saved phone with the previous app and started over).
     await page.waitFor('the embedded phone started', () => inPhone('window.vetroState?.progress ?? null').catch(() => null), 60_000);
-    // Chrome 137+ (DIP), auto picking more than one core (4+ threads): the
+    // Chrome 137+ (DIP), auto picking more than one core (6+ threads): the
     // phone's frame is cross-origin isolated, in a page that is not.
     const { product } = await cdp.send('Browser.getVersion');
     const chromeMajor = Number(/Chrome\/(\d+)/.exec(product)?.[1] ?? 0);
     const iso = await page.waitFor('the phone frame isolated', async () => {
       const r = await inPhone('({ coi: crossOriginIsolated, threads: navigator.hardwareConcurrency })').catch(() => null);
-      return r && (r.coi || chromeMajor < 137 || r.threads < 4) ? r : null;
+      return r && (r.coi || chromeMajor < 137 || r.threads < 6) ? r : null;
     }, 60_000);
     check(!(await page.eval('crossOriginIsolated')), 'the live demo page itself is isolated');
     console.log(`live demo: the phone's frame ${iso.coi ? 'is cross-origin isolated (Document-Isolation-Policy)' : `is not isolated (${product}, ${iso.threads} threads)`}`);
