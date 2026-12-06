@@ -9,8 +9,8 @@ it.
 |---|---|---|---|
 | Who computes | The visitor's own processor, inside the tab: Vetro's ARM64 emulator compiled to WebAssembly, with a JIT | Your computer: QEMU, started by [Vetro Connect](internet.md#run-android-on-this-computer) | The visitor's own processor, exactly as in the tab |
 | What you need | Desktop Chrome or Edge, 8 GB of memory | Vetro Connect 0.1.1-rc.6 (0.1.1-rc.4 or later runs the phone), QEMU 8.1 or later, about 1.7 GB to download once | A site that adds one `<iframe>`; visitors need desktop Chrome or Edge |
-| Cores | The same four-core phone for everyone: half the computer's threads run (at most 4) where the page is isolated, 1 otherwise ([Speed and cores](speed-and-cores.md#one-core-or-more)) | Half the computer's cores, at least 2, at most 4 | 1 |
-| Speed | Slower than a real phone (measured in [Speed and cores](speed-and-cores.md#measured)) | ARM64 computers run the guest's code on the processor itself (KVM, HVF or WHPX); x64 computers emulate it with QEMU's TCG, slower. Not measured yet in the project | As in the tab, with one core |
+| Cores | The same four-core phone for everyone: half the computer's threads run (at most 4) where the page is isolated, 1 otherwise ([Speed and cores](speed-and-cores.md#one-core-or-more)) | Half the computer's cores, at least 2, at most 4 | As in the tab, in Chrome or Edge 137 and later (the frame isolates itself); 1 in older browsers |
+| Speed | Slower than a real phone (measured in [Speed and cores](speed-and-cores.md#measured)) | ARM64 computers run the guest's code on the processor itself (KVM, HVF or WHPX); x64 computers emulate it with QEMU's TCG, slower. Not measured yet in the project | As in the tab |
 | Choose it to | Try the phone or an app with nothing installed | Run the phone with the hardware virtualization of an ARM64 machine (a Mac with Apple silicon, an ARM64 Linux computer, a Raspberry Pi 4) | Show an app to the visitors of your site ([Put a live phone on your site](embedding.md)) |
 
 ## In the browser tab
