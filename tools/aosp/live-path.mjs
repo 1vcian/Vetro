@@ -844,11 +844,14 @@ try {
   // the drawer's light background or the home screen's dark teal wallpaper
   // below the middle (Launcher3, the image's wallpaper), Settings covering most of
   // the drawer.
-  await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: LIGHT, limitMs: LONG });
+  const READY_ENDS = process.argv.includes('--ready-ends');
+  result.endConditions = READY_ENDS ? 'ready (web/first-action c24eaeb)' : 'first change (main)';
+  await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: READY_ENDS ? DRAWER_READY : LIGHT, limitMs: LONG });
   // 3. Settings from the drawer: its icon's place in Launcher3's grid
   // (--settings X,Y in guest pixels; the light profile's 960x600 by default).
   const [sx, sy] = (arg('settings', '') || `${W * 0.1},${H * 0.473}`).split(',').map(Number);
-  await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 30_000, check: focus });
+  if (READY_ENDS) await ev('window.__vetroSplash = false');
+  await timed('open Settings', () => tap(sx, sy), READY_ENDS ? { minChange: 0.3, limitMs: 120_000, check: focus, until: SETTINGS_SHOWN } : { minChange: 0.3, limitMs: 30_000, check: focus });
   // The icon is not always there (on the hosted runners' runs of 2026-11-15
   // the tap changed nothing): then Settings is started with an intent, so
   // its opening is still measured (the time includes `am` itself).

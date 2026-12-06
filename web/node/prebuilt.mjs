@@ -450,6 +450,33 @@ export async function findLegacyPhone({ store, key, legacy, manifestUrl, base = 
 }
 
 /**
+ * ADR 0087: a phone this browser saved on an older published image, for a
+ * start whose default image has none. `older` is olderImages(): the images
+ * in order, newest first; only those with an Android snapshot kept here
+ * tagged with their version (`meta.image`, saved with every phone since
+ * 2026-12-03) are looked at, so a new visitor costs one OPFS listing and no
+ * fetch. `keysOf(image)` opens that image (its manifest and disk map) and
+ * returns { keys: [{ cpus, key }] (the machine keys, the start's core count
+ * first), source (the prebuilt source of the start, prebuiltSource), ... }
+ * or null if it cannot be opened. Returns { image, opened, cpus, machineKey,
+ * phone } (`phone` as findSavedPhone gives it) or null.
+ */
+export async function findOlderPhone({ store, older, app = null, keysOf }) {
+  if (!older?.length) return null;
+  const tagged = new Set((await store.entries()).filter((e) => e.meta && e.meta.progress !== undefined && typeof e.meta.image === 'string').map((e) => e.meta.image));
+  for (const image of older) {
+    if (!tagged.has(image.version)) continue;
+    const opened = await keysOf(image).catch(() => null);
+    if (!opened) continue;
+    for (const k of opened.keys) {
+      const phone = await findSavedPhone(store, k.key, { source: opened.source, app });
+      if (phone) return { image, opened, cpus: k.cpus, machineKey: k.key, phone };
+    }
+  }
+  return null;
+}
+
+/**
  * Downloads the prebuilt snapshot described by `info` from `url` into `file`
  * (FileSystemSyncAccessHandle interface), resuming after the chunks `resume`
  * says are already verified ({ sha256, verified }, or null). Each chunk is
