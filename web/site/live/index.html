@@ -59,7 +59,7 @@
     main { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 56px; align-items: center; padding-top: 40px; padding-bottom: 56px; }
 
     /* The phone: the embed frame at its natural size (360 x 680) in a bezel.
-       When the phone turns its screen (rotate=1, ADR 0081) it says so
+       When the phone turns its screen (ADR 0081, on by default) it says so
        (vetro:screen) and the frame takes the turned shape: --sw x --sh, the
        screen's long side 640 pixels, plus the 40-pixel strip. */
     .phone {
@@ -176,9 +176,10 @@
     // and Flowit running, at the home screen when no app is chosen, ADR 0052);
     // the snippet is what other sites use (a plain phone without an app).
     const site = new URL('../', location.href);
-    // `?rotate=1` on this page is passed to the phone (ADR 0081, a preview).
-    const rotate = new URLSearchParams(location.search).get('rotate') === '1';
-    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : '&demo=1') + (rotate ? '&rotate=1' : ''), site).href;
+    // `?rotate=` on this page is passed to the phone (ADR 0081: the phone
+    // follows its screen's rotation by default; `?rotate=0` turns it off).
+    const rotate = new URLSearchParams(location.search).get('rotate');
+    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : '&demo=1') + (rotate && /^\w+$/.test(rotate) ? '&rotate=' + rotate : ''), site).href;
     const publicUrl = (app) => 'https://1vcian.me/Vetro/app/?embed=1' + (app ? '&app=' + app : '');
     const frame = document.getElementById('live');
     let app = '';

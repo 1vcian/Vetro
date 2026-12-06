@@ -107,8 +107,8 @@ modified version over a network, you must offer them its source under the
 same licence. For a closed product, ask the author for a commercial licence. The system image contains open-source
 components under their own licences (the Linux kernel's sources, and those
 of the other GPL and LGPL parts, are published with every image: for the
-current one, fc198d7, see its
-[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/sources/README)).
+current one, c60d1ad, see its
+[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad/sources/README)).
 
 ## How do I report a bug?
 

@@ -19,7 +19,7 @@
 // next to aosp/<version>/super.img). The browser reads the bytes with HTTP
 // Range (LayoutSource in web/node/disk.mjs).
 //
-// Usage: node tools/aosp/web-disk.mjs [--no-verify]
+// Usage: node tools/aosp/web-disk.mjs [--no-verify] [--aosp=DIR]
 // Inputs: target/aosp/disk.img (tools/aosp/mkdisk.sh), target/aosp/out/.
 // With verification (the default) the disk rebuilt from the map is compared
 // byte for byte with disk.img.
@@ -31,7 +31,10 @@ import { fileURLToPath } from 'node:url';
 import { composeRead, parseLayout } from '../../web/node/disk.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const aosp = join(root, 'target/aosp');
+// --aosp DIR: the folder with disk.img and out/ (default target/aosp), e.g.
+// an image built and packed on the build VM outside a checkout.
+const aospArg = process.argv.find((a) => a.startsWith('--aosp='));
+const aosp = aospArg ? resolve(aospArg.slice(7)) : join(root, 'target/aosp');
 const out = join(aosp, 'out');
 const webDir = join(out, 'web');
 const BLOCK = 4096;

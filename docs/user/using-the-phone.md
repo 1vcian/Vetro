@@ -27,18 +27,26 @@ Notes:
 - A touchscreen or a pen on your computer works too: each finger becomes a
   touch on the phone (up to ten).
 
-## When an app turns the screen (preview)
+## When an app turns the screen
 
 Many phone apps only work upright. On the landscape screen (the default
-profile) Android turns its display for them, and the page normally shows
-them sideways. Add `rotate=1` to the app's address (`app/?rotate=1`) to try
-the page that turns with the phone: the screen becomes a portrait box with
-the app upright, and turns back when you go Home. Taps and drags land where
-you see them. The same works the other way on the portrait profiles, for an
-app that only works in landscape.
+profile) Android turns its display for them, and the page turns with it:
+the screen becomes a portrait box with the app upright, and turns back when
+you go Home. Taps and drags land where you see them. The same works the
+other way on the portrait profiles, for an app that only works in
+landscape. On the landscape profile a turned screen keeps an empty strip
+along its left side (where Android would put its keys) and the page keeps
+its own Back, Home and Recents.
 
-It is a preview: the phone runs a small helper to learn when it turns,
-which costs it a few seconds of work after it starts.
+To learn when the display turns, the page follows a log the phone keeps.
+It starts that once the phone has settled after it appears (about a
+minute after it shows), or at once when you open or install an app from the Apps
+panel, so the phone's first seconds are not slowed. An app you open by
+hand on the phone's own screen in those first seconds may stay sideways
+until then; it turns as soon as the page starts following.
+
+`rotate=0` in the address (`app/?rotate=0`) turns this off: the page then
+always shows the phone's physical screen, as before.
 
 ## Keyboard
 

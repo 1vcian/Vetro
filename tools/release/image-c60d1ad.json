@@ -1,0 +1,16 @@
+{
+  "version": "android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad",
+  "revision": 1,
+  "knownIssues": [
+    "Three Settings screens close Settings on this phone: Connected devices, Accessibility, Safety & emergency. They need Bluetooth or the emergency app, which this phone does not have. Fixed in the next image."
+  ],
+  "phones": [
+    { "key": "d2f9ad081a915cdd992c72d783565056", "folder": "snapshots", "jit": true },
+    { "key": "f6c7ab1a1ea03bf554a498bf5010ce5d", "folder": "snapshots", "jit": true },
+    { "key": "c17c2dfa9e36bd9632d681d8a3c21e6b", "folder": "snapshots", "jit": true },
+    {
+      "key": "f6c7ab1a1ea03bf554a498bf5010ce5d", "folder": "apps/demo/snapshots", "jit": true, "variant": "demo",
+      "aliases": ["apps/minesweeper/snapshots", "apps/flowit/snapshots"]
+    }
+  ]
+}

@@ -24,6 +24,7 @@ the address, joined with `&`, for example
 | `persist=0` | The phone's writes are not kept for the next visit. |
 | `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 4 to 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; an embedded phone too, in Chrome and Edge 137 and later). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
+| `rotate=0` | The page does not turn with the phone's screen: it always shows the physical screen (an upright-only app on the landscape profile is shown sideways). By default the page follows the screen's rotation ([When an app turns the screen](using-the-phone.md#when-an-app-turns-the-screen)). |
 
 ## For developers
 
@@ -39,6 +40,7 @@ the address, joined with `&`, for example
 | `dip=0` | In an embedded phone: no Document-Isolation-Policy, so no reload on the first visit and one core, as before Vetro used it ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)). |
 | `webgpu=1` | Draws the screen with WebGPU instead of a 2D canvas, if the browser has it. |
 | `pace=<x>` | For testing: guest time against the real clock, in guest seconds per real second (default 1). Below 1 a slow computer is paced like a fast one: `pace=0.1` reproduced on the build VM the install freeze of 2026-12-04 that the live site showed on a fast Mac (ADR 0042, amendment of 2026-12-04). The phone runs that much slower. |
+| `rotate=watch` | Learns the screen's rotation from a small helper program in the phone instead of the system's own log (`rotate=1` and `rotate=log` name the default); it costs the phone more when it starts (ADR 0081). |
 | `gldiag=0`, `gldiag=ops` | Graphics diagnostics (ADR 0071, on by default with `gpu=webgl`): `0` turns off the GL error checks, the ring of recent drawing commands and the capture after the first error; `ops` checks after every command instead of once per batch (slow: names every failing command at once). |
 
 ## For measurements only

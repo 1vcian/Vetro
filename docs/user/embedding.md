@@ -74,10 +74,9 @@ function ask(msg) {
 }
 ```
 
-## When the app turns the screen (preview)
+## When the app turns the screen
 
-With `&rotate=1` in the frame's address, the phone follows an app that
-turns the screen (a landscape-only app on the portrait light phone): the
+The phone follows an app that turns the screen (a landscape-only app on the portrait light phone): the
 screen is shown upright, whole, inside your frame, so in a frame made for
 the portrait phone it is smaller, with black margins. The phone then posts
 `{ type: 'vetro:screen', width, height, rotation }` to your page whenever
@@ -97,9 +96,13 @@ addEventListener('message', (e) => {
 });
 ```
 
-The [live demo](https://1vcian.me/Vetro/live/?rotate=1) does this: with
-`?rotate=1` in its own address it passes the option to the phone, and its
-frame turns with the screen.
+If your page ignores these messages nothing breaks: the frame keeps its
+size and the turned screen is shown whole inside it. `&rotate=0` in the
+frame's address turns this off: the phone then always shows its physical
+screen and posts no `vetro:screen`.
+
+The [live demo](https://1vcian.me/Vetro/live/) does this: its frame turns
+with the screen (`?rotate=0` in its own address is passed on to the phone).
 
 ## What visitors get
 
