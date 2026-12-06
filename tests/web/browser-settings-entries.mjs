@@ -81,7 +81,13 @@ run(async () => {
     for (const { title, swipes } of chosen) {
       await home();
       for (let i = 0; i < swipes; i++) await scroll();
-      const e = (await dump()).find((x) => x.title === title);
+      let e = (await dump()).find((x) => x.title === title);
+      // A swipe does not always scroll the same distance (a fling on the
+      // landscape screen): a few more until the entry shows.
+      for (let more = 0; !e && more < 3; more++) {
+        await scroll();
+        e = (await dump()).find((x) => x.title === title);
+      }
       if (!e) {
         report.entries.push({ title, result: 'not on screen' });
         continue;
