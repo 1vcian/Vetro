@@ -76,6 +76,8 @@ pub enum Outcome {
     Watch(u32),
     /// SQL executed and committed in the guest (ADR 0021).
     Sql(SqlResult),
+    /// A guest core brought online or parked (ADR 0084): the kernel's online mask.
+    Cpu(String),
     Done,
 }
 
@@ -331,6 +333,14 @@ impl FilesClient {
         }))
     }
 
+    /// Guest core `core` (1..=3) online (`on`) or parked through Linux CPU
+    /// hotplug (ADR 0084): no adb needed after a restore. The outcome is
+    /// [`Outcome::Cpu`] (the online mask); a daemon without the request
+    /// answers [`FilesError::Errno`] 38 (`ENOSYS`).
+    pub fn cpu(&mut self, core: u8, on: bool) -> u32 {
+        self.push(Work::Simple(Request::Cpu { core, on }))
+    }
+
     /// The next finished operation.
     pub fn take_completion(&mut self) -> Option<Completion> {
         self.done.pop_front()
@@ -466,6 +476,7 @@ impl FilesClient {
                     Request::Stat { .. } => Ok(Outcome::Stat(proto::parse_stat(body).map_err(|e| e.0)?)),
                     Request::List { .. } => Ok(Outcome::List(proto::parse_list(body).map_err(|e| e.0)?)),
                     Request::Watch { .. } => Ok(Outcome::Watch(proto::parse_watch(body).map_err(|e| e.0)?)),
+                    Request::Cpu { .. } => Ok(Outcome::Cpu(proto::parse_cpu(body).map_err(|e| e.0)?)),
                     Request::Sql { .. } => match proto::parse_sql(body).map_err(|e| e.0)? {
                         Ok(r) => Ok(Outcome::Sql(r)),
                         Err((code, message)) => Err(FilesError::Sql { code, message }),
@@ -607,11 +618,13 @@ mod tests {
         handles: BTreeMap<u32, (Vec<u8>, Vec<u8>)>,
         max_chunk: u32,
         reads: usize,
+        /// The guest's online cores (`None`: a daemon without the CPU request).
+        cpus: Option<[bool; 4]>,
     }
 
     impl Fake {
         fn new(max_chunk: u32) -> Self {
-            Fake { files: BTreeMap::new(), handles: BTreeMap::new(), max_chunk, reads: 0 }
+            Fake { files: BTreeMap::new(), handles: BTreeMap::new(), max_chunk, reads: 0, cpus: None }
         }
 
         fn stat(size: usize) -> Stat {
@@ -704,6 +717,19 @@ mod tests {
                                     ..SqlResult::default()
                                 }),
                             )
+                        }
+                    },
+                    Request::Cpu { core, on } => match self.cpus.as_mut() {
+                        None => (38, vec![]),
+                        Some(_) if !(1..=3).contains(&core) => (22, vec![]),
+                        Some(cpus) => {
+                            cpus[core as usize] = on;
+                            let mask = (0..4)
+                                .filter(|&i| cpus[i])
+                                .map(|i| i.to_string())
+                                .collect::<Vec<_>>()
+                                .join(",");
+                            (0, proto::encode_cpu(&mask))
                         }
                     },
                     _ => (38, vec![]),
@@ -887,6 +913,37 @@ mod tests {
         assert_eq!(get(missing), Err(FilesError::Errno(2)));
         assert_eq!(d.files[b"/db".as_slice()], [2], "only the successful UPDATE");
         assert_eq!(get(wrong).unwrap_err().to_string(), "SQLite 19: 1 righe cambiate, attese 2: annullato");
+    }
+
+    /// ADR 0084: guest cores online through the daemon; a daemon without the
+    /// request answers ENOSYS (the page then uses adb); a core outside 1-3 EINVAL.
+    #[test]
+    fn cpu() {
+        let mut d = Fake::new(1 << 20);
+        d.cpus = Some([true, false, false, false]);
+        let mut c = connecting();
+        c.on_bytes(&hello(1 << 20)).unwrap();
+        let ops: Vec<u32> = (1..=3).map(|k| c.cpu(k, true)).collect();
+        let zero = c.cpu(0, false);
+        exchange(&mut c, &mut d);
+        let done = all(&mut c);
+        let get = |op| done.iter().find(|x| x.op == op).unwrap().result.clone();
+        assert_eq!(get(ops[0]), Ok(Outcome::Cpu("0,1".into())));
+        assert_eq!(get(ops[2]), Ok(Outcome::Cpu("0,1,2,3".into())));
+        assert_eq!(get(zero), Err(FilesError::Errno(22)), "core 0 cannot be parked");
+        let mut old = Fake::new(1 << 20);
+        let op = c.cpu(1, true);
+        exchange(&mut c, &mut old);
+        assert_eq!(
+            all(&mut c).iter().find(|x| x.op == op).unwrap().result,
+            Err(FilesError::Errno(38)),
+            "older daemon: ENOSYS"
+        );
+        // The bytes: type 15, core, value.
+        let f = Request::Cpu { core: 2, on: true }.encode(7);
+        assert_eq!(f, [7, 0, 0, 0, 15, 7, 0, 0, 0, 2, 1]);
+        assert_eq!(Request::decode(&f[4..]), Ok((7, Request::Cpu { core: 2, on: true })));
+        assert_eq!(proto::parse_cpu(&proto::encode_cpu("0-3")), Ok("0-3".into()));
     }
 
     /// Non-UTF-8 names: the bytes arrive and go back unchanged.

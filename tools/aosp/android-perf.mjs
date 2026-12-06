@@ -332,7 +332,7 @@ async function main() {
     end(`app idle ${idleSecs} s`);
     if (profile) {
       // Before the dump below (it changes the guest's work).
-      res.profileReport = m.jitProfile(80);
+      res.profileReport = m.jitProfile(400);
       writeFileSync(outPath.replace(/\.json$/, '.profile.txt'), res.profileReport);
     }
     if (samples) {
@@ -369,6 +369,10 @@ async function main() {
       }
     }
     end(`cold boot ${cold} s`);
+    if (profile) {
+      res.profileReport = m.jitProfile(400);
+      writeFileSync(outPath.replace(/\.json$/, '.profile.txt'), res.profileReport);
+    }
   } else {
     flow = script().then(() => (flowDone = true), (e) => (flowError = e));
     let beat = performance.now();
@@ -406,7 +410,7 @@ async function main() {
   res.engine = engine.stats;
   log(`JS engine: ${JSON.stringify(engine.stats)}`);
   res.steps = String(m.steps);
-  if (profile) console.log(res.profileReport);
+  if (profile) console.log(res.profileReport.split("\nbb ")[0]);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, `${JSON.stringify(res, null, 1)}\n`);
   log(`measurements: ${outPath}`);

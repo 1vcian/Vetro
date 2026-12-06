@@ -607,6 +607,20 @@ pub fn module_chained(
     names: bool,
     chaining: Option<Chaining>,
 ) -> Vec<u8> {
+    module_counted(blocks, memory, names, chaining, None)
+}
+
+/// Like [`module_chained`]; with `counts`, every base block of region `i`
+/// first adds 1 to the u64 at address `counts[i][j]` of `env.mem` (its `j`th
+/// base block; 0 = not counted). Measurements only ([`SysJitConfig::profile`](crate::SysJitConfig::profile)):
+/// the guest's execution does not change.
+pub fn module_counted(
+    blocks: &[Region],
+    memory: MemoryImport,
+    names: bool,
+    chaining: Option<Chaining>,
+    counts: Option<&[Vec<u32>]>,
+) -> Vec<u8> {
     use ValType::*;
     let base = match chaining {
         Some(Chaining::Own(b)) => b,
@@ -626,7 +640,11 @@ pub fn module_chained(
         m.import_table("env", "tbl", TABLE_SIZE);
     }
     let chain = chaining.map(|_| Chain { base, n: blocks.len() as u32, ty: t_blk, count: names, shared });
-    let funcs: Vec<Func> = blocks.iter().map(|b| function_in(b, &mut used, chain)).collect();
+    let funcs: Vec<Func> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| function_in(b, &mut used, chain, counts.map(|c| c[i].as_slice()), None))
+        .collect();
     for id in used.iter().copied() {
         let (name, p, r) = rt_sig(id);
         let t = m.ty(&p, &r);
@@ -1347,14 +1365,79 @@ pub fn dispatcher_with(memory: MemoryImport, count: bool) -> Vec<u8> {
 /// steps fit within the limit (`limit`), otherwise it exits with `NEXT` at
 /// its start: the instruction count stays exact even in loops.
 pub fn function(r: &Region) -> Func {
-    function_in(r, &mut Vec::new(), None)
+    function_in(r, &mut Vec::new(), None, None, None)
+}
+
+/// How the code of a translated instruction runs (bits; measurements,
+/// [`insn_paths`]): 0 = inline WebAssembly only.
+pub mod path {
+    /// Flags materialized through `rt.nzcv`.
+    pub const NZCV: u8 = 1;
+    /// A memory access: the software TLB inline, `rt.ld*`/`rt.st*` (and the
+    /// host) only on a miss or for a Q/pair/unaligned form.
+    pub const MEM: u8 = 2;
+    /// An FP fast path `rt.fp<k>` (`env.simd` when it misses).
+    pub const FP: u8 = 4;
+    /// A cryptographic operation `rt.cr<k>`.
+    pub const CRYPTO: u8 = 8;
+    /// `env.simd`: the interpreter's SIMD/FP code, through the host, always.
+    pub const SIMD: u8 = 16;
+    /// Saves `pc`/`steps` (`rt.save`) before an exit to the interpreter.
+    pub const SAVE: u8 = 32;
+
+    /// Name of the most expensive path in `bits`.
+    pub fn name(bits: u8) -> &'static str {
+        if bits & SIMD != 0 {
+            "env.simd (interpreter via host)"
+        } else if bits & FP != 0 {
+            "rt.fp fast path"
+        } else if bits & CRYPTO != 0 {
+            "rt.cr crypto"
+        } else if bits & MEM != 0 {
+            "memory (inline TLB)"
+        } else if bits & SAVE != 0 {
+            "may exit to the interpreter"
+        } else if bits & NZCV != 0 {
+            "inline + rt.nzcv"
+        } else {
+            "inline"
+        }
+    }
+}
+
+/// The [`path`] bits of every instruction of `r`'s base blocks, in order
+/// (measurements): which runtime functions its code calls.
+pub fn insn_paths(r: &Region) -> Vec<u8> {
+    let mut rec = Vec::new();
+    function_in(r, &mut Vec::new(), None, None, Some(&mut rec));
+    rec
+}
+
+fn path_bit(id: u32) -> u8 {
+    match id {
+        F_NZCV => path::NZCV,
+        F_SAVE => path::SAVE,
+        F_SIMD => path::SIMD,
+        id if (F_LD_SLOW..=F_ST_SLOW).contains(&id) || (F_LD_TLB..F_FINISH).contains(&id) => path::MEM,
+        id if (F_LDQ_TLB..F_SIMD).contains(&id) => path::MEM,
+        id if id >= F_FP0 && id < f_cr0() => path::FP,
+        id if id >= f_unpriv0() => path::MEM,
+        id if id >= f_cr0() => path::CRYPTO,
+        _ => 0,
+    }
 }
 
 /// Like [`function`]; `used` are the `rt.fp<k>` functions (runtime
 /// indices) that the module imports after the fixed ones, in order: the
 /// region calls them with index `F_FP0 + position` and adds those
 /// that are missing.
-fn function_in(r: &Region, used: &mut Vec<u32>, chain: Option<Chain>) -> Func {
+fn function_in(
+    r: &Region,
+    used: &mut Vec<u32>,
+    chain: Option<Chain>,
+    counts: Option<&[u32]>,
+    rec: Option<&mut Vec<u8>>,
+) -> Func {
     assert!(!r.bbs.is_empty() && r.len() <= MAX_REGION.max(MAX_BLOCK));
     // The `loop` is needed with several base blocks or with a block that jumps to itself.
     let multi = r.bbs.len() > 1
@@ -1384,6 +1467,9 @@ fn function_in(r: &Region, used: &mut Vec<u32>, chain: Option<Chain>) -> Func {
         fp_used: std::mem::take(used),
         count: chain.is_some_and(|c| c.count),
         why: None,
+        bb_counts: counts.map(|c| c.to_vec()),
+        rec: rec.is_some().then(Vec::new),
+        insn_bits: None,
     };
     let n = r.bbs.len();
     if multi {
@@ -1413,6 +1499,9 @@ fn function_in(r: &Region, used: &mut Vec<u32>, chain: Option<Chain>) -> Func {
     // value), then `pc`, `steps` and the code.
     // For FAULT `pc` and `steps` have already been saved by the slow path (or
     // `exit_fault`).
+    if let (Some(out), Some(r)) = (rec, t.rec.take()) {
+        *out = r;
+    }
     let all = t.written;
     t.flush();
     let finish = t.rt_opt(F_FINISH);
@@ -1569,6 +1658,13 @@ struct Tx {
     count: bool,
     /// Kind of the next `NEXT` exit, for `count`.
     why: Option<Exit>,
+    /// Address of each base block's execution counter (0: none;
+    /// measurements, [`module_counted`]).
+    bb_counts: Option<Vec<u32>>,
+    /// The [`path`] bits of every instruction translated ([`insn_paths`]).
+    rec: Option<Vec<u8>>,
+    /// While an instruction is translated: the [`path`] bits of its calls.
+    insn_bits: Option<u8>,
 }
 
 /// Why a region exits with `NEXT` (ADR 0049, counted in `area::EXITS` with
@@ -1597,6 +1693,9 @@ impl Tx {
     /// Index in the module of runtime function `id` (imported in order of
     /// first use).
     fn rt_opt(&mut self, id: u32) -> u32 {
+        if let Some(b) = &mut self.insn_bits {
+            *b |= path_bit(id);
+        }
         let k = match self.fp_used.iter().position(|&u| u == id) {
             Some(k) => k,
             None => {
@@ -1647,6 +1746,10 @@ impl Tx {
             self.exit_const(NEXT, bb.pc, 0);
             self.f.end();
         }
+        if let Some(a) = self.bb_counts.as_ref().and_then(|c| c.get(self.cur)).copied().filter(|&a| a != 0) {
+            // Measurements: one more run of this base block.
+            self.f.i32_const(0).i32_const(0).i64_load(a).i64_const(1).op(op::I64_ADD).i64_store(a);
+        }
         for (i, insn) in bb.insns.iter().enumerate() {
             self.index = i as u64;
             self.pc = bb.pc.wrapping_add(4 * i as u64);
@@ -1658,7 +1761,14 @@ impl Tx {
                 self.exit_const(SVC, self.pc, self.index);
                 return;
             }
-            self.insn(insn);
+            if self.rec.is_some() {
+                self.insn_bits = Some(0);
+                self.insn(insn);
+                let b = self.insn_bits.take().unwrap_or(0);
+                self.rec.as_mut().expect("recording").push(b);
+            } else {
+                self.insn(insn);
+            }
             if k == Kind::Branch || is_cond_branch(insn) {
                 assert_eq!(i + 1, bb.insns.len(), "branch not at the end of the block");
                 return;
@@ -4032,6 +4142,55 @@ mod tests {
 
     fn validate(bytes: &[u8]) {
         wasmparser::Validator::new().validate_all(bytes).expect("invalid WASM module");
+    }
+
+    /// With counting off (no counters, no recording) the translator emits the
+    /// same code as without the counting mode (ADR 0082): `module_chained` is
+    /// `module_counted` without counters, a counter address of 0 adds nothing,
+    /// and recording the paths (`insn_paths`) does not change a function.
+    /// Counters at real addresses do change the code (the test sees them).
+    #[test]
+    fn counting_off_emits_the_same_code() {
+        let mut seed = 0x0bad_cafe_f00d_1234u64;
+        let mut blocks = Vec::new();
+        while blocks.len() < 512 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let w = seed as u32;
+            let sys = SysTarget {
+                el: (seed >> 40) as u8 & 1,
+                tbi0: false,
+                tbi1: false,
+                spsel: true,
+                fp: true,
+                cntk: 3,
+                yields: false,
+                parallel: false,
+            };
+            if kind_in(&decode(w), Some(sys)) == Kind::Unsupported {
+                continue;
+            }
+            let pc = 0x40_0000 + 4 * blocks.len() as u64;
+            blocks.push(Region::linear(pc, vec![w, 0x91000421, 0xd65f03c0], Some(sys)));
+        }
+        let mem = MemoryImport { min: 1, shared_max: None };
+        for chunk in blocks.chunks(16) {
+            for c in [Chaining::Shared, Chaining::Own(32)] {
+                let plain = module_chained(chunk, mem, true, Some(c));
+                assert_eq!(plain, module_counted(chunk, mem, true, Some(c), None));
+                let zeros: Vec<Vec<u32>> = chunk.iter().map(|r| vec![0; r.bbs.len()]).collect();
+                assert_eq!(plain, module_counted(chunk, mem, true, Some(c), Some(&zeros)));
+                let real: Vec<Vec<u32>> = chunk.iter().map(|r| vec![0x10_0000; r.bbs.len()]).collect();
+                assert_ne!(plain, module_counted(chunk, mem, true, Some(c), Some(&real)));
+            }
+            for r in chunk {
+                let mut rec = Vec::new();
+                let a = function_in(r, &mut Vec::new(), None, None, Some(&mut rec));
+                assert_eq!(a.code, function(r).code, "recording changed the code");
+                assert_eq!(rec.len() as u64, r.bbs.iter().map(|b| b.max_steps()).sum::<u64>());
+            }
+        }
     }
 
     /// Every translatable instruction produces a valid module. The encodings

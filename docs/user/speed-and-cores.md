@@ -79,8 +79,8 @@ depends on your computer and on the page:
 | `?cpus=1`, `?cpus=2`, `?cpus=4` | that many |
 
 More than one core runs only where the page is cross-origin isolated
-([below](#why-more-cores-need-a-reload)); otherwise, and always in an
-embedded phone, one core runs and the other three stay parked.
+([below](#why-more-cores-need-a-reload)), an embedded phone included;
+otherwise one core runs and the other three stay parked.
 
 The phone appears with the cores it was saved with (a ready-made phone:
 one), and the page switches the others on, or off, a few seconds later,
@@ -121,13 +121,26 @@ open the page on a computer with at least 4 threads (where `auto` runs more
 than one core), or with `cpus=` above 1; later visits are isolated from the
 start.
 
+An **embedded phone** (`embed=1` in a frame on another site, or the live
+demo) cannot use those two headers: a frame is isolated by them only when
+the page around it is isolated too, which ordinary sites are not. There the
+service worker sends another header instead, Document-Isolation-Policy,
+which isolates the phone's frame by itself, whatever the page around it
+does. Desktop Chrome and Edge have it from version 137. The frame reloads
+once on its first visit, before the phone starts; `&dip=0` in its address
+turns this off.
+
 If the page cannot become isolated, the phone runs one core and parks the
 others. That happens:
 
-- in an embedded phone (`embed=1`): a frame can only be isolated when the
-  page around it is isolated too and allows it, which ordinary sites are
-  not;
+- in an embedded phone in a browser without Document-Isolation-Policy
+  (Chrome or Edge before 137, other browsers), or with `dip=0`: no reload
+  there;
 - in a browser or window without service workers (some private windows).
+
+Measured in Chrome (2026-12-04): a phone frame on a page with no isolation
+headers was isolated, with third-party cookies blocked and in an Incognito
+window too. Edge was not run.
 
 The phone that Vetro Connect runs on your computer never uses the service
 worker: its cores are QEMU's.

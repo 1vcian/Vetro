@@ -22,7 +22,7 @@ the address, joined with `&`, for example
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two; [Speed and cores](speed-and-cores.md#a-ready-made-phone-not-a-boot)). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
-| `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 4 to 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; never in an embedded phone). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). |
+| `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 4 to 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; an embedded phone too, in Chrome and Edge 137 and later). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
 
 ## For developers
@@ -36,6 +36,7 @@ the address, joined with `&`, for example
 | `catalog=<url>` | Another app catalog. |
 | `files=<a,b>` | The folders the file manager shows first; `nofiles=1` turns the file manager off. |
 | `threads=1` | The shared-memory engine even with one core (needs a cross-origin isolated page). |
+| `dip=0` | In an embedded phone: no Document-Isolation-Policy, so no reload on the first visit and one core, as before Vetro used it ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)). |
 | `webgpu=1` | Draws the screen with WebGPU instead of a 2D canvas, if the browser has it. |
 | `pace=<x>` | For testing: guest time against the real clock, in guest seconds per real second (default 1). Below 1 a slow computer is paced like a fast one: `pace=0.1` reproduced on the build VM the install freeze of 2026-12-04 that the live site showed on a fast Mac (ADR 0042, amendment of 2026-12-04). The phone runs that much slower. |
 | `gldiag=0`, `gldiag=ops` | Graphics diagnostics (ADR 0071, on by default with `gpu=webgl`): `0` turns off the GL error checks, the ring of recent drawing commands and the capture after the first error; `ops` checks after every command instead of once per batch (slow: names every failing command at once). |
