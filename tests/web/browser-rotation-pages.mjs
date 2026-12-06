@@ -43,6 +43,14 @@ const BACK = 'wm user-rotation lock 0';
  * the old frame shown sideways 0.06-0.29.
  */
 const UPRIGHT_MIN = 0.7;
+/**
+ * The longest a new frame may be on the screen in the old box before the page turns (guest ms):
+ * the rule turns SHOWN_GRACE_GUEST_MS (250) after the guest's `shown` line when no frame follows
+ * it, and the line itself travels through adb after the frame was presented; 1000 leaves 750 for
+ * that trip. At the guest's real-time speed that is under a second; on the build VM's slowed
+ * guest (0.2 x real time in these runs) about five seconds of real time.
+ */
+const NEW_AHEAD_MAX_GUEST_MS = 1000;
 
 /** Pearson correlation of two equal-length arrays. */
 function corr(a, b) {
@@ -206,12 +214,14 @@ run(async () => {
         // a short name for the frame's key), to tell an old frame shown turned from a new one shown
         // before the page turned.
         const samples = [];
+        const raw = [];
         const names = new Map();
         while (Date.now() - t0 < 3 * 60_000) {
           const q = await fw(`({ turn: document.documentElement.dataset.turn ?? '', key: ${FRAME_KEY}, frames: window.vetroState.gpu?.frames ?? null, guestMs: Math.round((window.vetroState.stats?.guestSecs ?? 0) * 1000) })`).catch(() => null);
           if (q) {
             if (!names.has(q.key)) names.set(q.key, String.fromCharCode(65 + (names.size % 26)));
             samples.push(`${Date.now() - t0}:${q.turn || '0'}:${q.frames}:${names.get(q.key)}:${q.guestMs}`);
+            raw.push({ turn: q.turn, key: q.key, guestMs: q.guestMs });
             if (turnedAt === null && q.turn === want) {
               turnedAt = Date.now();
               seen['at the turn'] = await shownGrey(cdp, page, await screenRect());
@@ -254,7 +264,25 @@ run(async () => {
         const turns = await fw('JSON.stringify((window.vetroState.turns ?? []).slice(-2))');
         log(`embedded, ${name}: the page turned ${turnedAt === null ? 'never' : `${turnedAt - t0} ms after the command`}; the old frame shown turned in ${worstStale} sample(s) in a row; the Worker's turns ${turns}`);
         check(turnedAt !== null, `${name}: the page turned to '${want}'`);
-        check(worstStale < 2, `${name}: the frame from before the turn was shown turned for ${worstStale * 250} ms or more`);
+        // The same frame before and after the page turned (two samples or more) is one of two cases:
+        // - the old frame shown turned (the defect of job 00112): the picture at the turn is not
+        //   upright, and the checks above fail;
+        // - the new frame already on the screen before the page turned (job 00180: at the turn
+        //   0.985 against the guest's own picture, 7 samples alike): the turned frame reached the page
+        //   before the guest's `shown` line did, and the page waited SHOWN_GRACE_GUEST_MS more for a
+        //   frame that a still screen does not send. Then the visitor saw the new frame in the old
+        //   box for the time measured here (guest ms, from the page's guest clock), which the rule
+        //   bounds by the line's trip through adb plus the grace.
+        const ti = raw.findIndex((r) => r.turn === want);
+        let aheadGuestMs = 0;
+        if (worstStale >= 2 && ti > 0) {
+          let i = ti;
+          while (i > 0 && raw[i - 1].key === raw[ti].key && raw[i - 1].turn !== want) i--;
+          aheadGuestMs = raw[ti].guestMs - raw[i].guestMs;
+        }
+        if (worstStale >= 2) log(`embedded, ${name}: the frame at the turn was on the screen ${aheadGuestMs} guest ms before the page turned (the new frame in the old box)`);
+        check(worstStale < 2 || (scores['at the turn'] >= UPRIGHT_MIN && aheadGuestMs <= NEW_AHEAD_MAX_GUEST_MS),
+          `${name}: the same frame before and after the turn (${worstStale} samples): ${scores['at the turn'] >= UPRIGHT_MIN ? `the new frame shown in the old box for ${aheadGuestMs} guest ms (at most ${NEW_AHEAD_MAX_GUEST_MS})` : 'the old frame shown turned'}`);
       };
       try {
         await watchTurn(TURN, '270', 'host-turn');

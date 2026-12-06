@@ -332,6 +332,49 @@ first frame after the guest logs the end of the rotation's transition
 (WindowManager's WM_DEBUG_WINDOW_TRANSITIONS group), to be probed on the
 VM first.
 
+**The end of the turn: the `turn` source (the default since 2026-12-06).**
+Probed on the build VM (`tests/web/rotation-transition-probe.mjs`):
+- Asking the guest from a fresh shell is slow on this image: every new
+  process costs guest time (`dumpsys window <x>` 440 ms, `cmd window ...`
+  830 ms, the WMShell transitions dump 1.1-1.4 s; job 00125), and the
+  transitions log group left on costs about +14 % of system_server and
+  doubles logcat while apps open and close (job 00119). Neither is used.
+- SurfaceFlinger's window infos (`android.window.WindowInfosListener`,
+  allowed to the shell by ACCESS_SURFACE_FLINGER) report display 0's
+  transform when the composition takes the new rotation: 1.66-1.89 guest s
+  after the rotation (jobs 00142, 00159, 00167: 13 turns, light and
+  phone-light, both ways), and the first frame after it is upright.
+- `RotationTurn` (web/node/rotation-watch/RotationTurn.java, ROTATION_TURN):
+  one app_process as the first watcher, `watchRotation` for `rotation <n>`;
+  the listener registered in-process only while a turn is in flight, until
+  `shown <n>` or 10 s. Against an always-on listener in the same turns:
+  never missed, within 15 ms, 6-9 callbacks per turn (job 00167). Running
+  cost (light, 4 min idle, 4 min with Settings opened and closed 5-6
+  times, clock ticks): the watcher 0 and 0; WindowManager's log source 0
+  and 138 (its logcat); system_server and surfaceflinger within noise for
+  all three. PSS 48.2-48.4 MB, as the first watcher. Its start costs
+  3.7-3.8 s of guest CPU (the log source 1.5 s), paid once at the first
+  idle ("The default").
+- The rule (`TurnOnFrame` with `waitShown`): a reported rotation waits for
+  `shown`, then turns with the first frame after it, or SHOWN_GRACE_GUEST_MS
+  = 250 guest ms later if none comes (the turned frame may reach the page
+  before the line: both travel separately, the line through adb), or at
+  TURN_CAP_GUEST_MS = 6 s of guest time from the report (three times the
+  measured end). `rotate=log` and `rotate=watch` keep the early turn;
+  ROTATION_LOG is unchanged (Vetro Connect uses it).
+- The cost of the grace: the turned frame can be on the screen in the old
+  box until the page turns, at most the line's trip plus 250 guest ms.
+  Seen once (job 00180, the embedded frame turning back: the picture at the
+  turn upright, 0.985 against the guest's own, and the same frame for 7
+  samples on both sides of the turn; its length was not logged); job 00183,
+  which logs it, turned with the frame both ways (0 ms). The embedded test
+  accepts at most 1000 guest ms of it (the 250 ms grace and 750 ms for the
+  line's trip): under a second at the guest's real-time speed, about five
+  seconds of real time on the build VM's guest, slowed to 0.2 x real time
+  in these runs. An old frame shown turned still fails, by the pictures'
+  scores against the guest's own screenshot (UPRIGHT_MIN 0.7: 0.98-1.0
+  upright, 0.008-0.29 turned, jobs 00112 and 00180).
+
 ## Consequences
 - By default (and with `?rotate=1`) a portrait app on the landscape profile is shown
   upright in a portrait box, and turns back at Home; taps land where the
