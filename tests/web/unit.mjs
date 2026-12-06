@@ -49,6 +49,7 @@ import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mj
 import { check, makeZip, root, run } from './lib.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
 import { followFrames } from '../../tools/aosp/follow-frames.mjs';
+import { watchdog } from '../../tools/aosp/watchdog.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
@@ -2841,6 +2842,29 @@ test('live-path follows frames: the canvas is read only after a new frame, a cha
   p = page([1100], [A, [1, 0, 0, 0]]);
   r = await followFrames({ ...p, before: A, minChange: 0.3, limitMs: 2000 });
   eq(r.changed, null, 'below minChange');
+});
+
+test('live-path never hangs: a deadline that names what it waited for, a limit per wait (tools/aosp/watchdog.mjs)', async () => {
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  let hung = [];
+  const w = watchdog({ deadlineMs: 120, onHang: (m) => hung.push(m) });
+  w.waitingFor('adb shell: top -b');
+  await sleep(200);
+  eq(hung.length, 1, 'the deadline fired once');
+  check(/^HUNG: not done after [\d.]+ min, waiting for adb shell: top -b since \d+ s$/.test(hung[0]), hung[0]);
+  // A wait that never answers is cut at its limit, naming it; one that answers is not.
+  const never = new Promise(() => {});
+  const err = await w.limit(never, 50, 'page eval x').then(() => null, (e) => e.message);
+  eq(err, 'no answer in 0.05 s: page eval x', 'limited');
+  eq(await w.limit(Promise.resolve(7), 50, 'y'), 7, 'an answer in time passes');
+  // stop() disarms it.
+  hung = [];
+  const w2 = watchdog({ deadlineMs: 50, onHang: (m) => hung.push(m) });
+  w2.stop();
+  await sleep(100);
+  eq(hung.length, 0, 'stopped');
+  const src = readFileSync(join(root, 'tools/aosp/live-path.mjs'), 'utf8');
+  check(src.includes("const ev = (e) => dog.limit(page.eval(e), EVAL_MS") && !/await page\.waitFor\(/.test(src), 'live-path: every eval limited, every wait named');
 });
 
 test('first-action summary: when the restored phone stopped being busy, Worker shares (tools/aosp/first-action-summary.mjs, ADR 0084)', () => {

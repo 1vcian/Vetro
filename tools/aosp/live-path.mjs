@@ -59,6 +59,7 @@ import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { findChrome, launch, openFramed, openPage, serveHost } from '../../tests/web/chrome.mjs';
 import { FRAME, followFrames } from './follow-frames.mjs';
+import { watchdog } from './watchdog.mjs';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -103,20 +104,21 @@ const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
 const log = (s) => console.log(`[${secs()} s] ${s}`);
 const result = { url: URL_, visit: VISIT, start: new Date().toISOString(), actions: [], timeline: [], guest: [] };
 const save = () => writeFileSync(join(OUT, `measurements-${VISIT}.json`), JSON.stringify(result, null, 2));
-const DEADLINE_MIN = Number(arg('deadline', 75));
-setTimeout(() => {
-  const msg = `HUNG: not done after ${DEADLINE_MIN} min, waiting for ${waiting.what} since ${((Date.now() - waiting.since) / 1000).toFixed(0)} s`;
-  log(msg);
-  result.error = msg;
-  result.end = new Date().toISOString();
-  try {
-    save();
-  } catch {}
-  try {
-    process.kill(-proc.pid, 'SIGKILL');
-  } catch {}
-  process.exit(3);
-}, DEADLINE_MIN * 60_000).unref();
+const dog = watchdog({
+  deadlineMs: Number(arg('deadline', 75)) * 60_000,
+  onHang: (msg) => {
+    log(msg);
+    result.error = msg;
+    result.end = new Date().toISOString();
+    try {
+      save();
+    } catch {}
+    try {
+      process.kill(-proc.pid, 'SIGKILL');
+    } catch {}
+    process.exit(3);
+  },
+});
 
 const chrome = findChrome();
 if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
@@ -128,23 +130,13 @@ const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
 const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
 const page = opened.frame ?? opened.page;
 const input = opened.host ?? page;
-// Nothing waits for ever (a hung tool is a failed measurement): every eval
-// in the page has a limit (EVAL_MS), the waits say what they wait for, and
-// the whole run has a deadline (--deadline MIN, default 75) after which it
-// saves what it has, with the error naming what it was waiting for, and
-// exits 3.
+// Nothing waits for ever (tools/aosp/watchdog.mjs): every eval in the page
+// has a limit (EVAL_MS), the waits say what they wait for, and the whole run
+// has a deadline (--deadline MIN, default 75) after which it saves what it
+// has, with the error naming what it was waiting for, and exits 3.
 const EVAL_MS = 180_000;
-let waiting = { what: 'the start', since: Date.now() };
-const waitingFor = (what) => {
-  waiting = { what, since: Date.now() };
-};
-const ev = (e) => {
-  let t;
-  const limit = new Promise((_, no) => {
-    t = setTimeout(() => no(new Error(`the page did not answer in ${EVAL_MS / 1000} s: ${e.slice(0, 80)}`)), EVAL_MS);
-  });
-  return Promise.race([page.eval(e), limit]).finally(() => clearTimeout(t));
-};
+const waitingFor = (what) => dog.waitingFor(what);
+const ev = (e) => dog.limit(page.eval(e), EVAL_MS, `page eval ${e.slice(0, 80)}`);
 const waitFor = (what, pred, ms) => {
   waitingFor(what);
   return page.waitFor(what, pred, ms);
