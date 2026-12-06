@@ -55,7 +55,20 @@ export const ANDROID_VERSIONS = [
  * keeps its own keys there.
  */
 export function landscapeNavKeys(manifest) {
-  return !!ANDROID_VERSIONS.find((v) => v.manifest === manifest)?.landscapeNavKeys;
+  return !!imageOf(manifest)?.landscapeNavKeys;
+}
+
+/**
+ * The entry of ANDROID_VERSIONS a manifest URL is of: the published one, or
+ * a copy of it served elsewhere under the version's own directory name (a
+ * mirror of the bucket, as the build VM's tests use: the same image, so the
+ * page must treat it the same). undefined for any other address.
+ */
+export function imageOf(manifest) {
+  const exact = ANDROID_VERSIONS.find((v) => v.manifest === manifest);
+  if (exact) return exact;
+  const path = String(manifest ?? '').split(/[?#]/)[0];
+  return ANDROID_VERSIONS.find((v) => path.endsWith(`/${v.version}/manifest.json`));
 }
 
 /**

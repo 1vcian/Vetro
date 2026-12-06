@@ -3422,6 +3422,9 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
   eq(landscapeNavKeys(DEFAULT_MANIFEST), true, 'the current image (c60d1ad) draws its keys in landscape');
   eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-fc198d7')).manifest), false, 'the previous image (fc198d7) does not: the page keeps its keys for a phone saved on it');
   eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
+  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}/manifest.json`), true, 'the same image from a mirror (the version\'s directory): the same answer');
+  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[1].version}/manifest.json`), false, 'the previous image from a mirror');
+  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}-x/manifest.json`), false, 'another directory is another image');
 });
 
 test('screen rotation: the watcher\'s lines', () => {
