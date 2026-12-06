@@ -202,9 +202,16 @@ run(async () => {
         let worstStale = 0;
         // The pictures the visitor saw: at the turn, 250 ms and 2 s after it.
         const seen = {};
+        // Every sample around the turn (ms after the command, the page's turn, its frame count and
+        // a short name for the frame's key), to tell an old frame shown turned from a new one shown
+        // before the page turned.
+        const samples = [];
+        const names = new Map();
         while (Date.now() - t0 < 3 * 60_000) {
-          const q = await fw(`({ turn: document.documentElement.dataset.turn ?? '', key: ${FRAME_KEY} })`).catch(() => null);
+          const q = await fw(`({ turn: document.documentElement.dataset.turn ?? '', key: ${FRAME_KEY}, frames: window.vetroState.gpu?.frames ?? null, guestMs: Math.round((window.vetroState.stats?.guestSecs ?? 0) * 1000) })`).catch(() => null);
           if (q) {
+            if (!names.has(q.key)) names.set(q.key, String.fromCharCode(65 + (names.size % 26)));
+            samples.push(`${Date.now() - t0}:${q.turn || '0'}:${q.frames}:${names.get(q.key)}:${q.guestMs}`);
             if (turnedAt === null && q.turn === want) {
               turnedAt = Date.now();
               seen['at the turn'] = await shownGrey(cdp, page, await screenRect());
@@ -224,6 +231,7 @@ run(async () => {
         }
         seen['2 s after'] = await shownGrey(cdp, page, await screenRect());
         await shot(cdp, page, `${name}-2s`);
+        log(`embedded, ${name}: samples (ms after the command:turn:frames:frame:guest ms) ${samples.slice(-40).join(' ')}`);
         // The guest's own picture once settled, the reference for upright.
         await sleep(8000);
         const ref = await guestGrey(page, sh);
