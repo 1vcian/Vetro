@@ -65,12 +65,12 @@
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
-import { normRotation, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
+import { normRotation, rotateSource, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -91,12 +91,13 @@ let fb = { width: 0, height: 0 };
 let cursor = null;
 let pointerKind = 'tablet';
 /**
- * The page follows the guest display's rotation (`?rotate=1`, ADR 0081):
+ * The page follows the guest display's rotation (ADR 0081; on by default,
+ * `?rotate=0` turns it off, `?rotate=watch` picks the other source):
  * `rotation` is the display's Surface.ROTATION_* as the guest reports it
  * (worker.mjs, `rotation` messages); the frame stays physical, the canvas
  * is turned (web/app/rotation.mjs). Off: always 0, the page as before.
  */
-const ROTATE_SOURCE = { 1: 'log', log: 'log', watch: 'watch' }[new URLSearchParams(location.search).get('rotate')] ?? null;
+const ROTATE_SOURCE = rotateSource(new URLSearchParams(location.search).get('rotate'));
 const ROTATE = !!ROTATE_SOURCE;
 let rotation = 0;
 /** The dpi the system uses (the profile's), for systemNavBar; null: not Android. */
@@ -107,6 +108,13 @@ let screenDensity = null;
  * ANDROID_VERSIONS). Images so far do not: the page keeps its keys there.
  */
 let imageNavKeys = false;
+/**
+ * The rotation source has spoken (ADR 0081): from then on `rotation` is the
+ * guest's own, not the page's assumption. An image's keys on a naturally
+ * landscape phone are there only while it is not turned, so until the page
+ * knows which way the screen is it keeps its own keys.
+ */
+let rotationWatched = false;
 /** The shown size last posted to an embedding page (`vetro:screen`). */
 let shownSaid = '';
 /** State visible to tests: how the machine started, saved snapshots, disks. */
@@ -271,7 +279,7 @@ function screenDrawn(width, height) {
   // (systemNavBar, the same rule for every profile and rotation); otherwise
   // the rule of ADR 0052 (the shown screen landscape).
   const rule = (ROTATE || imageNavKeys) && !!screenDensity;
-  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys }) : null });
+  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys && rotationWatched }) : null });
   root.classList.toggle('keys-rule', rule);
   root.dataset.keys = shown.pageKeys ? 'page' : 'system';
   root.style.setProperty('--screen-ratio', String(shown.ratio));
@@ -335,8 +343,14 @@ function fitScreen() {
 function setRotation(r, watching = false) {
   r = normRotation(r);
   vetroState.rotation = r;
-  if (watching) vetroState.rotationWatch = true;
-  if (!ROTATE || r === rotation) return;
+  const first = watching && !rotationWatched;
+  if (watching) vetroState.rotationWatch = rotationWatched = true;
+  if (!ROTATE) return;
+  if (r === rotation) {
+    // The source's first word, the screen as assumed: the keys' rule may now trust the image's.
+    if (first && fb.width) screenDrawn(fb.width, fb.height);
+    return;
+  }
   rotation = r;
   wheelTouch.end();
   fitScreen();
@@ -754,7 +768,10 @@ const syncVersion = () => {
   const url = form.elements.manifestUrl.value.trim();
   form.elements.androidVersion.value = ANDROID_VERSIONS.some((v) => v.manifest === url) ? url : '';
 };
+/** ADR 0087: whether the image was named in the address or chosen by the visitor. */
+let manifestChosen = false;
 form.elements.androidVersion.addEventListener('change', () => {
+  manifestChosen = true;
   const v = form.elements.androidVersion.value;
   if (!v) return;
   form.elements.manifestUrl.value = v;
@@ -1267,9 +1284,13 @@ async function start() {
     // (tests/web/android-save.mjs --full).
     cowLimit: Number(q.get('cowlimit') ?? 0),
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
-    // `log` (rotate=1): WindowManager's own text log; `watch` (rotate=watch):
+    // `log` (the default, rotate=1): WindowManager's own text log; `watch` (rotate=watch):
     // the app_process watcher (ADR 0081, "Candidates").
     rotate: ROTATE_SOURCE,
+    // The source starts when the guest is first idle after the phone is
+    // ready, or at once for an app the page opens (worker.mjs, rotationGate):
+    // `?app=` opens one (or restored it in front, already open).
+    rotateAtOnce: !!plan.app,
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file
@@ -1338,7 +1359,14 @@ async function start() {
         new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href),
       // The catalog app asked for: its phone saved in this browser is looked
       // for first (ADR 0052, amendment of 2026-12-03).
-      app: plan.app ?? null } : null,
+      app: plan.app ?? null,
+      // ADR 0087: a phone saved on an older published image is resumed when
+      // none is saved for the default one (not with `prebuilt=`, a chosen image).
+      // `?olderimage=URL` (tests, tests/web/browser-older-image.mjs): that
+      // image's manifest (bucket layout, <version>/manifest.json) instead.
+      older: (q.has('olderimage') ? [{ version: new URL('.', new URL(q.get('olderimage'), location.href)).pathname.split('/').at(-2), manifest: new URL(q.get('olderimage'), location.href).href }]
+        : q.has('prebuilt') ? [] : olderImages(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, { chosen: manifestChosen }))
+        .map((o) => ({ ...o, prebuiltBase: prebuiltRequest(plan, null, o.manifest).prebuiltBase })) } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
     // choice; `?net=offline` keeps the sinkhole (analysis), `?gateway=URL`
@@ -1435,6 +1463,20 @@ async function start() {
       case 'snapshot-key':
         vetroState.snapshotKey = { key: msg.key, parts: msg.parts ?? vetroState.snapshotKey?.parts, legacy: msg.legacy ?? null };
         break;
+      case 'older-image':
+        // ADR 0087: this start resumed the visitor's phone on an older image;
+        // said once per newer image, never blocking.
+        vetroState.olderImage = msg.version;
+        try {
+          const seen = `vetro-older-image-note:${DEFAULT_MANIFEST}`;
+          if (!localStorage.getItem(seen)) {
+            progressNote('image', olderImageNote(msg.version));
+            localStorage.setItem(seen, new Date().toISOString());
+          }
+        } catch {
+          progressNote('image', olderImageNote(msg.version));
+        }
+        break;
       case 'saved-phone':
         // Where this phone is kept in OPFS (the machine key, or the machine
         // key and its prebuilt source: ADR 0052, amendment of 2026-12-03).
@@ -1458,6 +1500,8 @@ async function start() {
         onCursor(msg);
         break;
       case 'rotation':
+        // ADR 0081: a turn posted with the guest's frame (or at the cap): how long it waited.
+        if (msg.turn) (vetroState.turns ??= []).push({ rotation: msg.rotation, ...msg.turn, at: Math.round(performance.now() - startedAt) });
         setRotation(msg.rotation, msg.watching);
         break;
       case 'stats':
@@ -1696,8 +1740,12 @@ if (q.has('manifest')) {
   form.elements.manifestUrl.value = q.get('manifest');
   syncVersion();
 }
+// ADR 0087: an image named in the address or picked by the visitor is the
+// one they get; only the default leaves room for a phone saved on an older one.
+manifestChosen = q.has('manifest');
 if (osValue() === 'android') showPrebuiltHint();
 form.elements.manifestUrl.addEventListener('change', () => {
+  manifestChosen = true;
   syncVersion();
   showPrebuiltHint();
 });
