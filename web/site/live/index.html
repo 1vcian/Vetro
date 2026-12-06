@@ -233,7 +233,7 @@
     // An iPad's Safari says "Macintosh" by default (desktop-class browsing):
     // a Mac has no touch screen, an iPad has.
     const ipad = /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
-    const mobile = (navigator.userAgentData?.mobile ?? /Mobi|Android|iPhone|iPad/.test(navigator.userAgent)) || ipad;
+    const mobile = navigator.userAgentData?.mobile === true || /Mobi|Android|iPhone|iPad/.test(navigator.userAgent) || ipad;
     if (mobile || fewGB) {
       const warn = document.getElementById('warn');
       warn.textContent = mobile

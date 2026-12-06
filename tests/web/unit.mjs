@@ -1702,6 +1702,17 @@ test('browser check: notice instead of a silent failure (web/app/launch.mjs)', (
   eq(ua('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0'), ['Chromium'], 'Edge by its UA');
   eq(ua('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), null, 'Firefox by its UA');
   eq(ua('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'), null, 'Safari by its UA');
+  // Every mobile/tablet row of docs/user/troubleshooting.md (B10): iPad
+  // desktop-class Safari (touch points on Macintosh) and Android tablets
+  // (`userAgentData.mobile === false`, still Android in UA).
+  const full = { WebAssembly: { instantiate() {}, validate: () => true }, Worker() {}, BigInt64Array };
+  const probe = (nav) => probeBrowser({ ...full, navigator: { storage: { getDirectory() {} }, deviceMemory: 8, ...nav } });
+  const SAFARI_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+  eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 5 })), ['mobile'], 'iPad desktop-class Safari: mobile warning');
+  eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 0 })), ['browser'], 'Mac Safari: browser warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', userAgentData: { brands: [{ brand: 'Google Chrome' }], mobile: true } })), ['mobile'], 'Android phone Chrome: mobile warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', userAgentData: { brands: [{ brand: 'Google Chrome' }], mobile: false } })), ['mobile'], 'Android tablet Chrome (userAgentData.mobile=false): mobile warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', maxTouchPoints: 0 })), ['browser'], 'desktop Firefox: browser warning');
 
   // The default page: no setup form, the developer panels behind a closed Tools toggle.
   const html = readFileSync(join(root, 'web/app/index.html'), 'utf8');
