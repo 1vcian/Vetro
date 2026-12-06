@@ -3048,6 +3048,11 @@ test('image release: phones made with cores parked (tools/release, ADR 0074)', (
   eq(siteImageData(index).phones.map((p) => p.parked), [3, 3], 'site data says parked');
   const noted = releaseIndex(plan, { verification: { ...verification, note: 'Checked with parallel cores held at one by default.' } });
   check(noted.verification.note && releaseNotes(noted).includes('Checked with parallel cores held at one by default.'), 'the verification note reaches the notes');
+  check(!notes.includes('## Known issues'), 'no known issues: no section');
+  const withIssues = releaseIndex({ ...plan, knownIssues: ['Three Settings screens close Settings on this phone.'] }, { verification });
+  check(releaseNotes(withIssues).includes('## Known issues\n\n- Three Settings screens close Settings on this phone.'), 'the release definition\'s known issues reach the notes');
+  const c60 = JSON.parse(readFileSync(join(root, "tools/release/image-c60d1ad.json"), "utf8"));
+  check(/Connected devices, Accessibility, Safety & emergency/.test(c60.knownIssues[0]), 'c60d1ad names its three Settings screens');
   // check-phones.mjs's addresses: the embedded run names the phone's profile
   // (an embed without it starts phone-light: the light phone cold booted).
   const at = { app: 'http://127.0.0.1:1/app/', manifest: 'http://127.0.0.1:1/m.json' };
