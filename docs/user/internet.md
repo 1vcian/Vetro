@@ -116,7 +116,9 @@ To keep the phone offline on purpose, do not start Vetro Connect, or add
 ## Run Android on this computer
 
 This needs Vetro Connect 0.1.1-rc.4 or later (see
-[Get Vetro Connect](#get-vetro-connect)). In Vetro Connect select **Run
+[Get Vetro Connect](#get-vetro-connect)); use the current one,
+0.1.1-rc.6, which also turns the screen with the phone, checks QEMU's
+version before the download, and resumes a download that broke. In Vetro Connect select **Run
 Android on this computer**. Connect opens a
 local browser display. Install QEMU 8.1 or later on the host first, including
 `qemu-system-aarch64` with VNC/WebSocket and virtio multitouch support,
@@ -154,7 +156,7 @@ stopped; if it still fails, starting the phone again resumes it. Allow enough sp
 for the full disk on filesystems without sparse allocation and for changes
 made by Android. Later starts reuse the base and the local writable disk.
 With local execution enabled, **Open Vetro** opens the Vetro site, which then drives the Android running on this computer with its hardware accelerator instead of starting the emulator in the browser. Chrome may ask to allow the site to reach this computer: allow it. Its screen, app catalog, APK drop area and ADB shell target the local Android device. The local phone has its own apps and data. Click or drag in the screen to
-interact; the mouse wheel and the trackpad scroll as on the phone in the browser (a short drag of one finger). The screen keeps the phone's shape, with a thin strip under it like the embedded phone: Power at its left, and Back, Home and Recents when the phone is in landscape (in portrait Android shows its own navigation bar). Drop an APK on the screen or choose it in the Apps panel to install and open it. **Tools → Network** shows recent DNS queries and connections. **Timeline** reads the Android event log. The browser emulator remains the mode for instruction
+interact; the mouse wheel and the trackpad scroll as on the phone in the browser (a short drag of one finger). The screen keeps the phone's shape and turns with it (an app that wants portrait is shown upright; 0.1.1-rc.6 or later), with a thin strip under it like the embedded phone: Power at its left, and Back, Home and Recents whenever Android does not draw its own (on this phone's screen, always). Drop an APK on the screen or choose it in the Apps panel to install and open it. **Tools → Network** shows recent DNS queries and connections. **Timeline** reads the Android event log. The browser emulator remains the mode for instruction
 replay, Binder/TLS hooks and the full Inspector.
 
 **External internet** controls the gateway for either mode. Switching it

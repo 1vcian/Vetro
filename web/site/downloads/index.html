@@ -112,6 +112,7 @@
 
     .note { border: 1px solid var(--line); border-left: 3px solid var(--blue); border-radius: 12px; padding: 12px 16px; background: rgba(106, 168, 255, .05); color: var(--muted); font-size: .92rem; margin: 18px 0 0; }
     .note.warn { border-left-color: var(--warn); }
+    .note ul { margin: 6px 0 0; padding-left: 20px; }
 
     footer { border-top: 1px solid var(--line-soft); padding: 32px 0 44px; color: var(--dim); font-size: .85rem; }
     footer nav { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 0 0 12px; }
@@ -162,6 +163,16 @@
         <p class="meta" id="connect-meta"></p>
         <div class="grid" id="connect-files"></div>
         <p class="note" id="connect-notes">Windows: an EXE. macOS: unzip the app. Linux (glibc, Ubuntu 22.04 or newer): a tar.gz with the <code>vetro-connect</code> executable. <code>arm64</code> is for Apple silicon and other 64-bit ARM machines, <code>x64</code> for 64-bit Intel and AMD. The programs are not signed: Windows and macOS warn before the first start (<a href="../docs/internet.html">what to click</a>). Anywhere else: <code>python3 relay/py/connect.py</code> from the source.</p>
+        <div class="note warn" id="connect-limits">
+          <strong>Known limits</strong> of <b>Run Android on this computer</b> (the phone run by QEMU on your computer):
+          <ul>
+            <li>QEMU is not included: install QEMU 8.1 or later (Vetro Connect says so if it is older, before downloading anything).</li>
+            <li>On Intel and AMD computers QEMU emulates the phone's processor in software: it works, slowly. Apple silicon and Linux on ARM with KVM (a Raspberry Pi included) use the computer's hardware virtualization.</li>
+            <li>Windows on ARM64: the phone runs under software emulation; hardware virtualization there is not verified.</li>
+            <li>Touch input is one request per event: through an SSH tunnel to a Raspberry Pi, fast drags are coarse.</li>
+            <li>The phone on your computer is separate from the one in the browser: its own apps and data.</li>
+          </ul>
+        </div>
       </div>
     </section>
 
