@@ -106,3 +106,4 @@ interface in `docs/specs/`.
 | [0082](0082-what-the-jit-runs-and-which-routines-are-hot.md) | What the JIT runs inline, and which guest routines are hot: neither is the lever | proposed | M4, 2026-12-05 |
 | [0084](0084-first-action-after-a-restore.md) | The visitor's first action right after the phone shows | accepted | M4, 2026-12-05 |
 | [0085](0085-first-release-scope.md) | The first release: the emulator on three targets, analysis second | accepted | M4, 2026-12-05 |
+| [0088](0088-a-save-without-room-is-refused.md) | A save the heap cannot hold is refused, and a trap stops the phone visibly | accepted | M4, 2026-12-06 |

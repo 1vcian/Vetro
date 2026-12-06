@@ -583,6 +583,10 @@ async function saveSnapshot(why) {
     lazyPhone.abandon();
   }
   await pauseCores();
+  // A trap inside vetro-wasm (out of memory, a panic) may leave the board's
+  // lock held: the cores would then wait for it for good and the phone would
+  // freeze (VM job 00120, ADR 0088). Such a machine is not run again.
+  let trapped = false;
   try {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
     // the next restore (`?jithot=0` turns it off).
@@ -594,8 +598,11 @@ async function saveSnapshot(why) {
       jitHint.saved = { bytes: saved ? hot.length : 0, ms: performance.now() - t };
     }
     if (!(await saveSnapshotBackground(why))) await saveSnapshotNow(why);
+  } catch (e) {
+    trapped = e instanceof WebAssembly.RuntimeError;
+    throw e;
   } finally {
-    await resumeCores();
+    if (!trapped) await resumeCores();
   }
 }
 
@@ -640,6 +647,10 @@ async function saveSnapshotBackground(why) {
   // With accelerated graphics the save's first part also holds the GPU's
   // contents, uncompressed: vetro-wasm refuses the deferred save when they do
   // not fit in its memory, and the save is then done in the foreground.
+  if (cfg.bgSave === false) {
+    status('snapshot in the foreground: deferred saves off (?bgsave=0)');
+    return false;
+  }
   const w = await getSaver();
   if (!w) return false;
   persistOverlays();
@@ -703,14 +714,29 @@ async function saveSnapshotNow(why) {
   const t0 = performance.now();
   let writeMs = 0;
   const memory = m.memoryBytes;
-  post({ type: 'busy', text: 'saving the machine state: the screen answers again when it is done' });
+  if (cfg.saveLimit) m.setSaveLimit(cfg.saveLimit);
+  const busy = 'saving the phone: the screen answers again when it is done';
+  post({ type: 'busy', text: busy });
   let size;
+  let written = 0;
+  let shown = 0;
   try {
     size = await store.saveStream(phoneKey, meta, (write) => m.snapshotSaveTo((b, at) => {
       const tw = performance.now();
       write(b, at);
       writeMs += performance.now() - tw;
+      // What has been written so far, on the page (ADR 0088): a long save
+      // must not look like a dead phone.
+      written += b.length;
+      if (written - shown >= 32 << 20) {
+        shown = written;
+        post({ type: 'busy', text: `${busy} (${(written / 2 ** 20).toFixed(0)} MiB written)` });
+      }
     }));
+  } catch (e) {
+    // Refused for lack of memory (ADR 0088): nothing written, the phone goes on.
+    if (e.code === 'Memory') post({ type: 'save-refused', reason: e.message });
+    throw e;
   } finally {
     post({ type: 'busy', text: null });
   }
@@ -982,7 +1008,21 @@ async function start(c) {
   running = true;
   loop().catch((e) => {
     running = false;
-    post({ type: 'error', text: lazyStopText(e, lazyPhone) ?? e.stack ?? String(e) });
+    // A lazily restored phone whose memory could not be had (ADR 0078):
+    // said in words, with the way out.
+    const lazyText = lazyStopText(e, lazyPhone);
+    if (lazyText) {
+      post({ type: 'stopped', reason: lazyText, steps: Number(m?.steps ?? 0) });
+      return;
+    }
+    // A trap inside vetro-wasm (ADR 0088): said plainly, with the way out;
+    // the last saved phone is intact (a save writes a new file and replaces
+    // the old one only when it is complete).
+    if (e instanceof WebAssembly.RuntimeError) {
+      post({ type: 'stopped', reason: `the machine failed (${e.message}); reload the page to resume from the last saved phone`, steps: Number(m?.steps ?? 0) });
+      return;
+    }
+    post({ type: 'error', text: e.stack ?? String(e) });
   });
   if (lazyPhone && c.lazyBackground !== false) finishLazy();
   // The disk's prefetch list waits for the RAM of a lazily restored phone
@@ -2110,7 +2150,11 @@ async function loop() {
       saveRequested = false;
       saveWhy = 'requested';
       status(`saving the snapshot (${why})`);
-      await saveSnapshot(why).catch((e) => status(`snapshot not saved: ${e.message ?? e}`));
+      await saveSnapshot(why).catch((e) => {
+        // A trap (ADR 0088): the machine stops, the loop ends (start's catch).
+        if (e instanceof WebAssembly.RuntimeError) throw e;
+        status(`snapshot not saved: ${e.message ?? e}`);
+      });
     }
     // After a replay the counter can go back.
     if (m.steps < steps0) {

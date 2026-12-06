@@ -317,8 +317,16 @@ export class SnapshotStore {
             if (h.write(b, { at }) !== b.length) throw new Error('snapshot: short write to OPFS');
           });
           h.flush();
-        } finally {
+        } catch (e) {
+          // A save refused or failed (ADR 0088): the partial file goes, the
+          // previous snapshot was never touched.
           h.close();
+          await this.#remove(`${key}.new`);
+          throw e;
+        } finally {
+          try {
+            h.close();
+          } catch {}
         }
         await this.#remove(`${key}.json`);
         await this.#remove(`${key}.snap`);

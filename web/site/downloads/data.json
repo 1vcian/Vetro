@@ -1,60 +1,60 @@
 {
  "connect": {
-  "tag": "connect-v0.1.1-rc.5",
-  "version": "0.1.1-rc.5",
-  "title": "Vetro Connect 0.1.1-rc.5",
+  "tag": "connect-v0.1.1-rc.6",
+  "version": "0.1.1-rc.6",
+  "title": "Vetro Connect 0.1.1-rc.6",
   "prerelease": true,
-  "date": "2026-12-03",
-  "release": "https://github.com/1vcian/Vetro/releases/tag/connect-v0.1.1-rc.5",
-  "sums": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.5/SHA256SUMS.txt",
+  "date": "2026-12-06",
+  "release": "https://github.com/1vcian/Vetro/releases/tag/connect-v0.1.1-rc.6",
+  "sums": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/SHA256SUMS.txt",
   "files": [
    {
     "name": "vetro-connect-windows-x64.exe",
     "os": "windows",
     "arch": "x64",
-    "size": 13874274,
-    "sha256": "4e6a46a18e7ed598b91cc9a812840e1d953d526758bae26701804e6a9b21c54f",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.5/vetro-connect-windows-x64.exe"
+    "size": 13915338,
+    "sha256": "7cc816c9d113fd44b22540f13ec9dd8bd9849c77d037117cd07f1a9a4fca9aac",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-windows-x64.exe"
    },
    {
     "name": "vetro-connect-windows-arm64.exe",
     "os": "windows",
     "arch": "arm64",
-    "size": 13412549,
-    "sha256": "b03386e8c51d752dffd111f59911d0e633f1ed77db429e8773937c25fc9947de",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.5/vetro-connect-windows-arm64.exe"
+    "size": 13450762,
+    "sha256": "e680180603f9875f4a3823c69b083011a6eb06148782115d661bd3f53cbe1009",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-windows-arm64.exe"
    },
    {
     "name": "vetro-connect-macos-x64.zip",
     "os": "macos",
     "arch": "x64",
-    "size": 13087001,
-    "sha256": "0611539d3925453ecd1ff1ff5af6fbfe0243ce623866c9576dd35c99d220c09f",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.5/vetro-connect-macos-x64.zip"
+    "size": 13129196,
+    "sha256": "b577e3d296f0b463685a1b6a318d9b3f13f563c2d63ebbdc0d29b3e1c5d24d50",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-macos-x64.zip"
    },
    {
     "name": "vetro-connect-macos-arm64.zip",
     "os": "macos",
     "arch": "arm64",
-    "size": 12308544,
-    "sha256": "86325d8522f0c8b8dfb1c2b57ad81b7692d0ed80185d9c1d6f2353ee2dc86c3d",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.5/vetro-connect-macos-arm64.zip"
+    "size": 12350322,
+    "sha256": "a9daf761eb88794ac7297482ee5f7d9edce1e9a9aaf109271f9a5c428ff973d9",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-macos-arm64.zip"
    },
    {
     "name": "vetro-connect-linux-x64.tar.gz",
     "os": "linux",
     "arch": "x64",
-    "size": 27868597,
-    "sha256": "64756ef9cc6a2cac109f13cd63f1944f167007b4e906612b0765c655f9f71aac",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.5/vetro-connect-linux-x64.tar.gz"
+    "size": 27906853,
+    "sha256": "b2f9a76efd4e4c93757513c51a2eb0b76b7ec8df032384eea45f46e93209d78f",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-linux-x64.tar.gz"
    },
    {
     "name": "vetro-connect-linux-arm64.tar.gz",
     "os": "linux",
     "arch": "arm64",
-    "size": 26858524,
-    "sha256": "16cb2e049bb02b78e47034145b9681f945eff28d84ed833446bf5d1c72cf53c5",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.5/vetro-connect-linux-arm64.tar.gz"
+    "size": 26898100,
+    "sha256": "7ad3912f83f5c86f4cabeb0d44c0e3cb4f64e8f0194aea2066024d95c26f2742",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-linux-arm64.tar.gz"
    }
   ],
   "stable": {

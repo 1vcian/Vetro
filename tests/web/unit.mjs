@@ -3440,11 +3440,11 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   // fetch gave up): the page says why in words, not "unreachable".
   {
     const trap = new WebAssembly.RuntimeError('unreachable');
-    check(/could not be downloaded \(no network for 10 minutes\)\. Reload the page/.test(lazyStopText(trap, { done: false })), 'a trap while arriving: said in words');
+    check(/could not be downloaded \(no network for 10 minutes\); reload the page/.test(lazyStopText(trap, { done: false })), 'a trap while arriving: said in words');
     check(/could not be downloaded/.test(lazyStopText(new Error('core 2 stopped: RuntimeError: unreachable'), { done: false })), 'a core Worker\'s stop too');
     check(lazyStopText(trap, { done: true }) === null && lazyStopText(trap, null) === null && lazyStopText(new Error('other'), { done: false }) === null, 'otherwise the error as it is');
     const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-    check(/text: lazyStopText\(e, lazyPhone\) \?\? e\.stack/.test(w), 'the machine\'s stop uses it');
+    check(/const lazyText = lazyStopText\(e, lazyPhone\);\n\s*if \(lazyText\) \{\n\s*post\(\{ type: 'stopped', reason: lazyText/.test(w), 'the machine\'s stop uses it');
   }
   // A side file the module refuses (another snapshot's) is marked so the
   // page downloads the whole phone instead; one for another length is

@@ -138,7 +138,7 @@ every `Store` accessor (`get`, `get_mut_shared`, `load`, `store`, `cmpxchg`,
 - `vetro-snapshot` `lazy` tests: pieces in any order rebuild the RAM at both
   levels and piece sizes; damaged pieces, damaged side files and side files
   whose routing lies are refused before a page is written;
-- `vetro-wasm` `lazy_restore_from_the_api` (ABI 24);
+- `vetro-wasm` `lazy_restore_from_the_api` (ABI 25);
 - removing the `ensure` from `Ram::read` turns four of these red (checked).
 
 ### Waiting, cores, saves, network, integrity, replay
@@ -233,7 +233,7 @@ by the Worker's check).
 
 ### The order of the background download
 
-`Ram::lazy_trace` (ABI 24 `vetro_lazy_trace`) lists the pieces the guest
+`Ram::lazy_trace` (ABI 25 `vetro_lazy_trace`) lists the pieces the guest
 waited for, in order: a session with `?lazy=1` and no background download
 gives the order of first use, which goes into the side file
 (`lazy-index ... order.txt`). `the_order_of_first_use_saves_waits`: the
@@ -382,7 +382,7 @@ eager, base against this branch).
 
 ## Consequences
 
-- vetro-wasm ABI 24 (`vetro_snapshot_restore_lazy`, `vetro_lazy_next`,
+- vetro-wasm ABI 25 (`vetro_snapshot_restore_lazy`, `vetro_lazy_next`,
   `vetro_lazy_give`, `vetro_lazy_stats`, `vetro_lazy_trace`, import
   `vetro_host.lazy_fetch`); `Machine::load_state_lazy`; `Ram::lazy_*`.
 - **Rule for whoever changes the JIT (`crates/vetro-jit`): a direct memory

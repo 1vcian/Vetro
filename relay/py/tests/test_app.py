@@ -373,6 +373,9 @@ class Program(unittest.TestCase):
     def start(self, *args):
         env = {**os.environ, "PYTHONUNBUFFERED": "1"}
         p = subprocess.Popen([sys.executable, CONNECT, "--no-browser", "--no-ui", *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+        # Cleanups run last first: killed, then waited for (no process left
+        # running after its test, whatever the path).
+        self.addCleanup(p.wait)
         self.addCleanup(p.kill)
         self.addCleanup(p.stdout.close)
         self.addCleanup(p.stderr.close)
@@ -399,6 +402,57 @@ class Program(unittest.TestCase):
         self.assertEqual(p.stderr.read(), "")
         with self.assertRaises(OSError):
             fetch(url + "/health")
+
+    def test_the_ready_file_says_where_for_a_program_without_a_console(self):
+        # A packaged Connect on Windows has no console: --test-ready-file is
+        # how a test finds its address (tools/aosp/connect-path.mjs, the
+        # connect workflow's phone job).
+        import tempfile
+        import time
+        folder = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        ready = os.path.join(folder, "ready.json")
+        p = self.start("--port", "0", "--test-ready-file", ready)
+        # The program's start takes seconds on a busy hosted macOS runner (the
+        # same run's console tests wait for its first line without a limit):
+        # the file is waited for up to two minutes, and the program's own
+        # words are shown if it ends or never writes it.
+        started = time.monotonic()
+        while not os.path.exists(ready):
+            if p.poll() is not None or time.monotonic() - started > 120:
+                p.kill()
+                out, err = p.communicate(timeout=10)
+                self.fail("no ready file after %.1f s (exit %s): %s %s" % (time.monotonic() - started, p.returncode, out, err))
+            time.sleep(0.05)
+        with open(ready) as f:
+            record = json.load(f)
+        self.assertEqual(sorted(record), ["page", "port", "url"])
+        self.assertEqual(record["url"], "http://127.0.0.1:%d" % record["port"])
+        self.assertEqual(fetch(record["url"] + "/health"), {"ok": True, "enabled": True})
+        if sys.platform != "win32":
+            self.assertEqual(os.stat(ready).st_mode & 0o777, 0o600)
+        self.assertFalse(os.path.exists(ready + ".tmp"))
+        p.terminate()
+        p.wait(timeout=10)
+
+    @unittest.skipIf(sys.platform == "win32", "symbolic links")
+    def test_the_ready_file_never_follows_a_planted_link(self):
+        import tempfile
+        folder = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        victim = os.path.join(folder, "victim")
+        with open(victim, "w") as f:
+            f.write("untouched")
+        os.chmod(victim, 0o644)
+        ready = os.path.join(folder, "ready.json")
+        os.symlink(victim, ready + ".tmp")
+        app.write_ready_file(ready, {"page": "secret"})
+        with open(victim) as f:
+            self.assertEqual(f.read(), "untouched")
+        self.assertFalse(os.path.islink(ready))
+        self.assertEqual(os.stat(ready).st_mode & 0o777, 0o600)
+        with open(ready) as f:
+            self.assertEqual(json.load(f), {"page": "secret"})
 
     def test_a_port_asked_for_and_taken_is_an_error(self):
         busy = socket.socket()

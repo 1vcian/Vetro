@@ -24,12 +24,16 @@ const display = mountDisplay(screen, {
   base, key,
   onStatus: text => { $('progress-text').textContent = 'Local phone · ' + text; },
   // Laid out like the embedded phone (app.css, "The local Android"): the
-  // screen at its own aspect ratio, and Back, Home and Recents in the strip
-  // under it only in landscape, as main.mjs's screenDrawn does.
-  onSize(width, height) {
+  // screen at its aspect ratio as shown (turned or not), and Back, Home and
+  // Recents in the strip under it when Android draws none (rotation.mjs's
+  // systemNavBar). app.css shows them only in landscape in this mode, so the
+  // strip's keys are set here, on the element, where the rule differs.
+  onSize(width, height, layout) {
     const root = document.documentElement;
     root.style.setProperty('--screen-ratio', String(width / height));
-    root.dataset.screen = width > height ? 'landscape' : 'portrait';
+    root.dataset.screen = layout.orientation;
+    root.dataset.keys = layout.pageKeys ? 'page' : 'system';
+    $('nav').style.setProperty('display', layout.pageKeys ? 'flex' : 'none', 'important');
   },
 });
 for (const id of ['machine', 'android-box', 'nav', 'android-dev']) $(id).hidden = false;

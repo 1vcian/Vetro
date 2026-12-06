@@ -12,8 +12,21 @@ name: connect
 # with their SHA-256.
 #
 # The executables are not signed: docs/user/internet.md says how to open them.
+#
+# The `phone` job (docs/PLAN.md, First release, C2) runs only on a dispatch
+# with the `phone` input on, never on a push or a tag: each built package
+# starts the phone with QEMU and is timed to the home screen
+# (tools/aosp/connect-path.mjs --home-only); each runner downloads the 1.7 GB
+# image. It first writes down whether the runner offers hardware
+# virtualisation to an ARM guest (/dev/kvm, HVF, the Windows Hypervisor
+# Platform); the time and the backend go to an annotation.
 on:
   workflow_dispatch:
+    inputs:
+      phone:
+        description: "Also run the phone to its home screen with each package (phone job: 1.7 GB download per runner, up to 2.5 h)"
+        type: boolean
+        default: false
   push:
     tags: ["connect-v*"]
     branches: ["connect-build/**"]
@@ -66,10 +79,11 @@ jobs:
           "$helper" network </dev/null
           echo "HELPER=$GITHUB_WORKSPACE/$helper" >> "$GITHUB_ENV"
       # A failure's text goes to an annotation: the only part of a run that
-      # can be read without signing in.
+      # can be read without signing in. The 15 slowest tests are listed (the
+      # macOS runners take about 14 minutes where Linux takes 10 s).
       - name: Unit tests on this system (standard library only)
         run: |
-          python -m unittest discover -s relay/py -t relay/py 2> unit.log && { tail -n 3 unit.log; exit 0; }
+          python -m unittest discover -s relay/py -t relay/py --durations 15 2> unit.log && { tail -n 22 unit.log; exit 0; }
           cat unit.log
           echo "::error title=unit tests::$(grep -vE '^\s*$' unit.log | tail -n 150 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           exit 1
@@ -123,6 +137,8 @@ jobs:
           cmp served-workspace.mjs relay/py/vetro_connect/viewer/workspace.js
           curl --fail --silent http://127.0.0.1:18787/machine/app/wheel.mjs -o served-wheel.mjs
           cmp served-wheel.mjs web/app/wheel.mjs
+          curl --fail --silent http://127.0.0.1:18787/machine/app/rotation.mjs -o served-rotation.mjs
+          cmp served-rotation.mjs web/app/rotation.mjs
           session() { curl --silent -o /dev/null -w '%{http_code}' -X POST -H "Origin: $1" -d '{}' http://127.0.0.1:18787/session; }
           test "$(session https://1vcian.me)" = 200
           test "$(session https://evil.example)" = 403
@@ -172,3 +188,122 @@ jobs:
           case "${GITHUB_REF_NAME#connect-v}" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" vetro-connect-* SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" \
             --title "Vetro Connect ${GITHUB_REF_NAME#connect-v}" --notes-file notes.md $pre
+
+  phone:
+    # Each platform's phone runs whatever happened to the other builds: a leg
+    # whose own package is missing fails at its download, alone.
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.phone }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            file: vetro-connect-windows-x64.exe
+          - os: windows-11-arm
+            file: vetro-connect-windows-arm64.exe
+          - os: ubuntu-24.04
+            file: vetro-connect-linux-x64.tar.gz
+          - os: ubuntu-24.04-arm
+            file: vetro-connect-linux-arm64.tar.gz
+          - os: macos-latest
+            file: vetro-connect-macos-arm64.zip
+          - os: macos-15-intel
+            file: vetro-connect-macos-x64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v7
+        with:
+          name: ${{ matrix.file }}
+      # What the runner offers an ARM guest, written down whatever it is.
+      # Only reported, never fatal: a probe that finds nothing is a result.
+      - name: Hardware virtualisation on this runner
+        run: |
+          set +e
+          arch="${{ runner.arch }}"
+          case "$RUNNER_OS" in
+            Linux)
+              if [ -e /dev/kvm ]; then kvm="$(ls -l /dev/kvm 2>&1)"; else kvm="absent"; fi
+              probe="$arch; /dev/kvm: $kvm"
+              # KVM runs an ARM guest only on an ARM host; the runner user may need access.
+              if [ -e /dev/kvm ] && [ "$arch" = ARM64 ]; then sudo chmod 666 /dev/kvm; fi ;;
+            macOS) probe="$arch; kern.hv_support=$(sysctl -n kern.hv_support 2>&1)" ;;
+            Windows) probe="$arch (PROCESSOR_ARCHITECTURE=$PROCESSOR_ARCHITECTURE); HypervisorPlatform, HypervisorPresent: $(powershell -NoProfile -Command "(Get-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform).State; (Get-CimInstance Win32_ComputerSystem).HypervisorPresent" 2>&1 | tr '\r\n' '  ')" ;;
+          esac
+          echo "$probe"
+          echo "::notice title=virtualisation ${{ matrix.os }}::$probe"
+          exit 0
+      # Windows on Arm: QEMU for ARM64 Windows from MSYS2's CLANGARM64
+      # environment (mingw-w64-clang-aarch64-qemu, with gnutls; the runner
+      # image has no MSYS2 of its own). A failed install only skips the phone.
+      - name: QEMU for Windows on Arm (MSYS2 CLANGARM64)
+        id: msys2
+        if: matrix.os == 'windows-11-arm'
+        continue-on-error: true
+        timeout-minutes: 25
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          install: mingw-w64-clang-aarch64-qemu
+      # Bounded: Chocolatey's QEMU never finished installing on windows-latest
+      # (runs 47571665609 and 47578320692, cancelled after 150 min in this step).
+      - name: QEMU
+        timeout-minutes: 25
+        run: |
+          case "${{ matrix.os }}" in
+            ubuntu-*) sudo apt-get update -q && sudo apt-get install -y -q qemu-system-arm qemu-utils ;;
+            macos-*) brew install qemu ;;
+            # MSYS2's QEMU (current, with gnutls for VNC's password), from the
+            # MSYS2 the runner image already has.
+            windows-latest)
+              /c/msys64/usr/bin/bash -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-qemu"
+              echo 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
+              /c/msys64/ucrt64/bin/qemu-system-aarch64.exe --version | head -n 1 ;;
+            windows-11-arm)
+              # MSYS2's native ARM64 QEMU (the step above); without it the phone
+              # is not run here, and the leg says so instead of failing.
+              loc='${{ steps.msys2.outputs.msys2-location }}'
+              if [ "${{ steps.msys2.outcome }}" = success ] && [ -n "$loc" ] && [ -x "$(cygpath -u "$loc")/clangarm64/bin/qemu-system-aarch64.exe" ]; then
+                echo "$loc\clangarm64\bin" >> "$GITHUB_PATH"
+                "$(cygpath -u "$loc")/clangarm64/bin/qemu-system-aarch64.exe" --version | head -n 1
+                "$(cygpath -u "$loc")/clangarm64/bin/qemu-system-aarch64.exe" -accel help
+              else
+                echo "::notice title=phone ${{ matrix.os }}::not run: MSYS2's QEMU for Windows on Arm did not install (not verified)"
+                echo "SKIP_PHONE=1" >> "$GITHUB_ENV"
+              fi ;;
+          esac
+          if [ -z "${SKIP_PHONE:-}" ] && [ "$RUNNER_OS" != Windows ]; then qemu-system-aarch64 --version | head -n 1; fi
+      - name: The package runs the phone to its home screen
+        if: env.SKIP_PHONE == ''
+        run: |
+          case "${{ matrix.file }}" in
+            *.tar.gz) tar xzf "${{ matrix.file }}" && program=./vetro-connect ;;
+            *.zip) ditto -x -k "${{ matrix.file }}" . && program="./Vetro Connect.app/Contents/MacOS/Vetro Connect" ;;
+            *.exe) program="./${{ matrix.file }}" ;;
+          esac
+          status=0
+          node tools/aosp/connect-path.mjs --home-only --connect "$program" --machine-dir "$RUNNER_TEMP/phone" \
+            --label "${{ matrix.os }}" --out phone-out --boot-limit-min 120 || status=$?
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const m = r.milestones;
+            const s = (k) => (m[k] ? m[k].s.toFixed(0) + " s" : "-");
+            const text = r.error ? "FAILED: " + r.error.split("\n")[0] : `home screen ${s("home screen")} after the start (guest uptime ${m["home screen"].guestUptimeS.toFixed(0)} s), adb ${s("adb answers")}, backend ${r.backend}, Connect ${r.connectVersion}, image download included`;
+            console.log(`::${r.error ? "error" : "notice"} title=phone ${process.argv[2]}::${text}`);
+          ' "phone-out/connect-path-${{ matrix.os }}.json" "${{ matrix.os }}"
+          exit $status
+      - uses: actions/upload-artifact@v6
+        if: always() && env.SKIP_PHONE == ''
+        with:
+          name: phone-${{ matrix.os }}
+          path: phone-out
+          if-no-files-found: warn

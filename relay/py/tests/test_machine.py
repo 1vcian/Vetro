@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from vetro_connect.gateway import Request
-from vetro_connect.machine import LocalMachine, accelerators, guest_cpus, guest_memory_mib, machine_option
+from vetro_connect.machine import LocalMachine, accelerators, guest_cpus, guest_memory_mib, machine_option, qemu_problem, qemu_version
 from vetro_connect import machine_image
 from vetro_connect.machine_image import assemble_disk
 from vetro_connect.server import Gateway
@@ -65,6 +65,59 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(accelerators("tcg hvf whpx kvm"), ["tcg"])
 
 
+def device_help(*names):
+    """`qemu-system-aarch64 -device help` listing `names` (and a few others)."""
+    return "Input devices:\n" + "".join('name "%s", bus virtio-bus\n' % n for n in ("virtio-tablet-device", *names))
+
+
+ALL_DEVICES = ("virtio-multitouch-device", "virtio-gpu-device", "virtio-keyboard-device", "virtio-net-device", "virtio-blk-device")
+
+
+async def qemu_10(qemu, *args):
+    """A QEMU 10 that has every device (machine.output's answer)."""
+    return "QEMU emulator version 10.0.2\n" if args == ("--version",) else device_help(*ALL_DEVICES)
+
+
+class QemuVersion(unittest.TestCase):
+    """Connect says plainly when QEMU is too old for the phone (8.1: the
+    multitouch screen), before the image's 1.7 GB download, instead of
+    "QEMU did not start"."""
+
+    def test_the_version(self):
+        self.assertEqual(qemu_version("QEMU emulator version 7.2.15 (Debian 1:7.2+dfsg-7+deb12u18)\nCopyright"), (7, 2))
+        self.assertEqual(qemu_version("QEMU emulator version 11.1.3\n"), (11, 1))
+        self.assertIsNone(qemu_version("garbage"))
+
+    def test_a_new_qemu_is_fine(self):
+        self.assertIsNone(qemu_problem("QEMU emulator version 8.1.0\n", device_help(*ALL_DEVICES)))
+        # The version alone never refuses: the devices decide.
+        self.assertIsNone(qemu_problem("", device_help(*ALL_DEVICES)))
+
+    def test_qemu_7_2_is_refused_with_what_is_missing(self):
+        problem = qemu_problem("QEMU emulator version 7.2.15 (Debian 1:7.2+dfsg-7+deb12u18)\n", device_help(*ALL_DEVICES[1:]))
+        self.assertIn("QEMU 7.2 is too old", problem)
+        self.assertIn("virtio-multitouch-device", problem)
+        self.assertIn("8.1 or later", problem)
+        self.assertIn("bookworm-backports", problem)
+        self.assertNotIn("virtio-gpu-device", problem)
+
+    def test_the_check_comes_before_the_download(self):
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        prepared = []
+
+        async def qemu_7_2(qemu, *args):
+            return "QEMU emulator version 7.2.15\n" if args == ("--version",) else device_help(*ALL_DEVICES[1:])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            machine.directory = Path(tmp)
+            with patch("vetro_connect.machine.executable", lambda name: name), \
+                 patch("vetro_connect.machine.output", qemu_7_2), \
+                 patch("vetro_connect.machine.prepare", lambda *a: prepared.append(a)):
+                asyncio.run(machine._run())
+        self.assertEqual(prepared, [])
+        self.assertTrue(machine.status.startswith("Failed: QEMU 7.2 is too old for Vetro"), machine.status)
+
+
 class HostFitTests(unittest.TestCase):
     def test_kvm_uses_the_host_interrupt_controller(self):
         # A Raspberry Pi 4 (GICv2): "KVM does not support GICv3 emulation".
@@ -101,6 +154,7 @@ class HostFitTests(unittest.TestCase):
             with patch("vetro_connect.machine.executable", lambda name: name), \
                  patch("vetro_connect.machine.prepare", lambda *a: None), \
                  patch("vetro_connect.machine.command", command), \
+                 patch("vetro_connect.machine.output", qemu_10), \
                  patch("vetro_connect.machine.accelerators", lambda text: ["kvm", "tcg"]), \
                  patch("vetro_connect.machine.MachineNetwork", lambda gateway: Net()), \
                  patch.object(Path, "read_text", lambda self, *a, **k: pi4), \
@@ -562,8 +616,9 @@ class OrphanQemu(unittest.TestCase):
 class FakeAdbd:
     """The network helper's ADB channel with a guest adbd behind it."""
 
-    def __init__(self, network):
+    def __init__(self, network, kinds=(4, 5, 6), reply="reply", output=b""):
         from vetro_connect.machine_net import A_CLSE, A_CNXN, A_OKAY, A_OPEN, A_WRTE, adb_message, adb_messages
+        self.kinds, self.reply, self.output = kinds, reply, output
         self.k = SimpleNamespace(CLSE=A_CLSE, CNXN=A_CNXN, OKAY=A_OKAY, OPEN=A_OPEN, WRTE=A_WRTE)
         self.message, self.messages = adb_message, adb_messages
         self.network = network
@@ -576,7 +631,7 @@ class FakeAdbd:
         import struct
         kind, n = struct.unpack(">BI", frame[:5])
         data = frame[5:]
-        if kind not in (4, 5, 6):
+        if kind not in self.kinds:
             return
         self.ops.append(kind)
         self.received += data
@@ -585,11 +640,11 @@ class FakeAdbd:
                 self.pending += self.message(self.k.CNXN, 0x01000001, 4096, b"device::\0")
             elif cmd == self.k.OPEN:
                 self.services.append(payload)
-                self.pending += self.message(self.k.OKAY, 9, arg0) + self.message(self.k.WRTE, 9, arg0, b"")
+                self.pending += self.message(self.k.OKAY, 9, arg0) + self.message(self.k.WRTE, 9, arg0, self.output)
             elif cmd == self.k.OKAY and arg1 == 9:
                 self.pending += self.message(self.k.CLSE, 9, arg0)
         reply, self.pending = self.pending[:100], self.pending[100:]  # a few bytes at a time
-        self.network.reply.set_result(bytes([2]) + struct.pack(">I", len(data)) + reply)
+        getattr(self.network, self.reply).set_result(bytes([2]) + struct.pack(">I", len(data)) + reply)
 
     def is_closing(self):
         return False
@@ -735,3 +790,317 @@ class StaleData(unittest.TestCase):
             self.assertIn(str(old), lines[0])
             self.assertIn("delete that folder", lines[0])
             self.assertTrue(old.exists())
+
+
+def js_string_constant(source, name):
+    """The value of `export const <name> = '...' + "..." ...;` in a JS module:
+    its string literals joined (the only JS escapes they use: \\' and \\")."""
+    import re
+    m = re.search(r"export const %s =(.*?);\n" % re.escape(name), source, re.S)
+    if not m:
+        raise AssertionError("%s not found" % name)
+    parts = re.findall(r"""'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)\"""", m.group(1))
+    rest = re.sub(r"""'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*\"""", "", m.group(1))
+    if rest.replace("+", "").strip():
+        raise AssertionError("%s is not only string literals: %r" % (name, rest))
+    return "".join((a or b).replace("\\'", "'").replace('\\"', '"') for a, b in parts)
+
+
+class Rotation(unittest.IsolatedAsyncioTestCase):
+    """The display's rotation in Connect (ADR 0081 amendment)."""
+
+    def test_the_command_is_the_page_s(self):
+        from vetro_connect.machine import ROTATION_LOG
+        source = (Path(__file__).resolve().parents[3] / "web/node/rotation-watch.mjs").read_text()
+        self.assertEqual(ROTATION_LOG, js_string_constant(source, "ROTATION_LOG"))
+
+    def test_the_lines(self):
+        from vetro_connect.machine import rotation_line
+        self.assertEqual(rotation_line("rotation 3"), 3)
+        self.assertEqual(rotation_line("rotation 0 "), 0)
+        self.assertEqual(rotation_line("Display id=0 rotation changed to 1 from 0, lastOrientation=-1"), 1)
+        for other in ("Display id=2 rotation changed to 1 from 0", "rotation 4", "something rotation 1", ""):
+            self.assertIsNone(rotation_line(other), other)
+
+    async def test_lines_on_connect_s_own_connection(self):
+        from vetro_connect.machine_net import MachineNetwork
+        gateway = SimpleNamespace(limits=limits_from({}), cfg=SimpleNamespace(enabled=False))
+        network = MachineNetwork(gateway)
+        adbd = FakeAdbd(network, kinds=(9, 10, 11), reply="system_reply",
+                        output=b"rotation 0\nDisplay id=0 rotation changed to 3 from 0, x\npartial")
+        network.proc = SimpleNamespace(stdin=adbd)
+        network.system_adb = True
+        network.lease = "the-page-s-lease"
+        lines = []
+        await asyncio.wait_for(network.guest_lines("echo", lines.append), 5)
+        self.assertEqual(adbd.services, [b"shell:echo\0"])
+        self.assertEqual(lines, ["rotation 0", "Display id=0 rotation changed to 3 from 0, x"])
+        self.assertEqual((adbd.ops[0], adbd.ops[-1]), (9, 11), "Connect's own connection opened and released")
+        self.assertEqual(network.lease, "the-page-s-lease", "the page's adb lease is left alone")
+
+    async def test_the_status_says_the_rotation(self):
+        machine = LocalMachine(SimpleNamespace(port=1234, url="http://127.0.0.1:1234", cfg=SimpleNamespace(enabled=True, origins=[])))
+        machine.token = "k"
+        headers = {"host": "127.0.0.1:1234", "authorization": "Bearer k", "sec-fetch-site": "same-origin"}
+        machine.ws_port, machine.rotation = 5999, 3
+        r = await machine.http(Request("GET", "/machine/status", headers))
+        self.assertEqual(json.loads(r.body)["rotation"], 3)
+        machine.ws_port = 0
+        r = await machine.http(Request("GET", "/machine/status", headers))
+        self.assertEqual(json.loads(r.body)["rotation"], 0)
+
+    async def test_connect_follows_the_rotation_once_booted(self):
+        from vetro_connect import machine as module
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        commands = []
+        boots = iter(["0", "1"])
+
+        class Net:
+            system_adb = True
+
+            async def guest_lines(self, command, on_line):
+                commands.append(command)
+                if command == "getprop sys.boot_completed":
+                    on_line(next(boots))
+                    return
+                on_line("rotation 3")
+                on_line("Display id=0 rotation changed to 0 from 3, x")
+                on_line("Display id=0 rotation changed to 1 from 0, x")
+                machine.stop_flag.set()
+
+        machine.network = Net()
+        with patch.object(module, "ROTATION_RETRY_S", 0):
+            await asyncio.wait_for(machine._follow_rotation(machine.network), 5)
+        self.assertEqual(commands, ["getprop sys.boot_completed", "getprop sys.boot_completed", module.ROTATION_LOG])
+        self.assertEqual(machine.rotation, 1)
+
+
+class ImageServer:
+    """A local HTTP server for the image's files: ranges answered (or not,
+    `ranges=False`), and the first `breaks` answers cut after `cut` bytes."""
+
+    def __init__(self, files, *, ranges=True, breaks=0, cut=0):
+        import http.server
+        import threading
+        self.files, self.ranges, self.breaks, self.cut = files, ranges, breaks, cut
+        self.requests = []
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                body = test.files.get(self.path.lstrip("/"))
+                if body is None:
+                    self.send_error(404)
+                    return
+                rng = self.headers.get("Range")
+                test.requests.append((self.path, rng))
+                start = int(rng[6:-1]) if rng and test.ranges else 0
+                if start >= len(body) and rng and test.ranges:
+                    self.send_response(416)
+                    self.end_headers()
+                    return
+                self.send_response(206 if start else 200)
+                self.send_header("Content-Length", str(len(body) - start))
+                self.end_headers()
+                data = body[start:]
+                if test.breaks:
+                    test.breaks -= 1
+                    self.wfile.write(data[:test.cut])
+                    self.wfile.flush()
+                    self.connection.shutdown(2)
+                    return
+                self.wfile.write(data)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        # A short poll: shutdown() waits for one (0.5 s by default, in every test).
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
+        self.url = "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class ImageDownload(unittest.TestCase):
+    """The image's download resumes instead of starting the 1.7 GB again,
+    and a computer without room for the phone is told so before it starts."""
+
+    def setUp(self):
+        import hashlib
+        self.body = bytes(range(256)) * 4096  # 1 MiB
+        self.digest = hashlib.sha256(self.body).hexdigest()
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+
+    def serve(self, **kw):
+        server = ImageServer({"super.img": self.body}, **kw)
+        self.addCleanup(server.close)
+        p = patch.object(machine_image, "BASE", server.url)
+        p.start()
+        self.addCleanup(p.stop)
+        return server
+
+    def test_a_broken_connection_resumes_where_it_stopped(self):
+        server = self.serve(breaks=2, cut=300_000)
+        seen = []
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), seen.append, sleep=lambda s: None)
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+        self.assertEqual([r for _, r in server.requests], [None, "bytes=300000-", "bytes=600000-"])
+        self.assertEqual(sum(seen), len(self.body))
+        self.assertFalse((self.tmp / "super.img.part").exists())
+
+    def test_a_part_left_by_an_earlier_start_is_resumed(self):
+        (self.tmp / "super.img.part").write_bytes(self.body[:700_000])
+        server = self.serve()
+        seen = []
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), seen.append)
+        self.assertEqual(server.requests, [("/super.img", "bytes=700000-")])
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+        self.assertEqual(seen[0], 700_000, "the bytes already there count in the progress")
+
+    def test_a_server_without_ranges_starts_again(self):
+        (self.tmp / "super.img.part").write_bytes(self.body[:700_000])
+        self.serve(ranges=False)
+        seen = []
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), seen.append)
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+        self.assertEqual(sum(seen), len(self.body))
+
+    def test_a_whole_part_is_kept(self):
+        (self.tmp / "super.img.part").write_bytes(self.body)
+        server = self.serve()
+        machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event())
+        self.assertEqual([r for _, r in server.requests], ["bytes=%d-" % len(self.body)])
+        self.assertEqual((self.tmp / "super.img").read_bytes(), self.body)
+
+    def test_a_wrong_part_is_dropped(self):
+        (self.tmp / "super.img.part").write_bytes(b"x" * 700_000)
+        self.serve()
+        with self.assertRaises(ValueError):
+            machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event())
+        self.assertFalse((self.tmp / "super.img.part").exists(), "the next try starts from zero")
+
+    def test_it_gives_up_after_the_tries_and_keeps_the_part(self):
+        self.serve(breaks=100, cut=1000)
+        with self.assertRaises(RuntimeError) as e:
+            machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, Event(), sleep=lambda s: None)
+        self.assertIn("start the phone again to resume it", str(e.exception))
+        self.assertEqual((self.tmp / "super.img.part").stat().st_size, machine_image.ATTEMPTS * 1000)
+
+    def test_a_stop_is_not_retried(self):
+        stop = Event()
+        stop.set()
+        self.serve()
+        with self.assertRaises(InterruptedError):
+            machine_image.fetch(self.tmp / "super.img", "super.img", self.digest, stop, sleep=lambda s: None)
+
+    def test_not_enough_space_is_said_before_the_download(self):
+        with self.assertRaises(RuntimeError) as e:
+            machine_image.check_space(self.tmp, 5 * 10**9, free=3 * 10**9)
+        self.assertIn("3.0 GB free", str(e.exception))
+        self.assertIn("5.0 GB needed", str(e.exception))
+        machine_image.check_space(self.tmp, 10**9, free=3 * 10**9)
+
+    def test_prepare_checks_the_space_first_and_keeps_the_work(self):
+        layout = {"size": 100, "files": [{"path": "disk-head.bin", "size": 10, "sha256": "h"}],
+                  "extents": [[0, 40, 0, 0], [40, 30, -1, 0], [70, 30, -2, 7], [100, 0, -2, 0]]}
+        manifest = {"files": [{"path": "super.img", "size": 60, "sha256": "s"}]}
+        asked, fetched = [], []
+
+        def fetch(path, remote, digest, stop, advance=None):
+            fetched.append(remote)
+            path.write_text({"manifest.json": json.dumps(manifest), "web/disk.json": json.dumps(layout)}.get(remote, ""))
+
+        def space(folder, need, free=None):
+            asked.append((Path(folder).name, need))
+            raise RuntimeError("Not enough free space")
+
+        with patch.object(machine_image, "fetch", fetch), patch.object(machine_image, "check_space", space):
+            with self.assertRaises(RuntimeError):
+                machine_image.prepare(self.tmp, "helper", Event(), lambda s: None)
+        # 60 + 10 to download, 70 bytes of data in the disk, and the margin.
+        self.assertEqual(asked, [(machine_image.DOWNLOAD, 60 + 10 + 70 + machine_image.SPACE_MARGIN)])
+        self.assertEqual(fetched, ["manifest.json", "web/disk.json"])
+        self.assertTrue((self.tmp / machine_image.DOWNLOAD / "manifest.json").exists(), "kept for the next start")
+
+
+class QemuStartFailure(unittest.IsolatedAsyncioTestCase):
+    """A QEMU that ends at its start: the phone's status says why, in QEMU's
+    words or plain ones, not "QEMU closed its control channel" (seen on the
+    build VM with a QEMU 10 built without a crypto library)."""
+
+    def test_the_words(self):
+        from vetro_connect.machine import qemu_failure
+        self.assertEqual(qemu_failure(""), "QEMU did not start")
+        self.assertEqual(qemu_failure("warning: x\nqemu-system-aarch64: -device foo: no such device\n"), "qemu-system-aarch64: -device foo: no such device")
+        des = qemu_failure("qemu-system-aarch64: -vnc 127.0.0.1:0,to=99,websocket=127.0.0.1:43653,password=on: Cipher backend does not support DES algorithm\n")
+        self.assertIn("built without a crypto library", des)
+        self.assertIn("Cipher backend does not support DES algorithm", des)
+
+    @unittest.skipIf(__import__("os").name == "nt", "a shell script as QEMU")
+    async def test_qemu_ending_after_its_greeting(self):
+        import os
+        import stat as st
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / "base").mkdir()
+            (directory / "base/cmdline").write_text("console=ttyAMA0")
+            qemu = directory / "fake-qemu"
+            qemu.write_text("#!/bin/sh\n"
+                            "echo '{\"QMP\": {\"version\": {}}}'\n"
+                            "echo 'qemu-system-aarch64: -vnc x,password=on: Cipher backend does not support DES algorithm' >&2\n"
+                            "read line\nexit 1\n")
+            qemu.chmod(qemu.stat().st_mode | st.S_IXUSR)
+            machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])), directory)
+            with self.assertRaises(RuntimeError) as e:
+                await machine._launch(str(qemu), "tcg", 1)
+            self.assertIn("built without a crypto library", str(e.exception))
+            await machine.proc.wait()
+
+
+class OlderHelper(unittest.IsolatedAsyncioTestCase):
+    """A helper built from older sources (a checkout updated without
+    rebuilding it) has no second adb connection: Connect learns it at the
+    start and keeps the rotation off instead of failing the phone."""
+
+    async def helper(self, script):
+        import stat as st
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, folder, True)
+        path = folder / "helper"
+        path.write_text("#!/bin/sh\n" + script)
+        path.chmod(path.stat().st_mode | st.S_IXUSR)
+        return str(path)
+
+    @unittest.skipIf(__import__("os").name == "nt", "shell scripts as helpers")
+    async def test_the_helper_says_what_it_can_do(self):
+        from vetro_connect.machine_net import helper_features
+        new = await self.helper('[ "$1" = features ] && echo system-adb\n')
+        old = await self.helper('echo "Error: expected boot DIRECTORY or network" >&2; exit 1\n')
+        self.assertEqual(await helper_features(new), {"system-adb"})
+        self.assertEqual(await helper_features(old), set())
+        self.assertEqual(await helper_features("/nonexistent/vetro-connect-host"), set())
+
+    async def test_no_rotation_with_an_older_helper(self):
+        machine = LocalMachine(SimpleNamespace(port=1, url="http://127.0.0.1:1", cfg=SimpleNamespace(enabled=True, origins=[])))
+        commands = []
+
+        class Net:
+            system_adb = False
+
+            async def guest_lines(self, command, on_line):
+                commands.append(command)
+
+        machine.network = Net()
+        await asyncio.wait_for(machine._follow_rotation(machine.network), 5)
+        self.assertEqual((commands, machine.rotation), ([], 0))
+
+    async def test_the_stream_says_to_rebuild_the_helper(self):
+        from vetro_connect.machine_net import MachineNetwork
+        network = MachineNetwork(SimpleNamespace(limits=limits_from({}), cfg=SimpleNamespace(enabled=False)))
+        with self.assertRaises(RuntimeError) as e:
+            await network.guest_lines("echo", lambda line: None)
+        self.assertIn("cargo build --release -p vetro-connect-host", str(e.exception))

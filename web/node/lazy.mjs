@@ -96,7 +96,7 @@ function pause(ms) {
 export function lazyStopText(e, lp) {
   if (!lp || lp.done) return null;
   if (!(e instanceof WebAssembly.RuntimeError) && !/^core \d+ stopped/.test(e?.message ?? '')) return null;
-  return `the phone stopped: part of its memory could not be downloaded (no network for ${Math.round(LAZY_GIVE_UP_MS / 60_000)} minutes). Reload the page when the connection is back: what has arrived is kept (${e?.message ?? e})`;
+  return `part of the phone's memory could not be downloaded (no network for ${Math.round(LAZY_GIVE_UP_MS / 60_000)} minutes); reload the page when the connection is back: what has arrived is kept (${e?.message ?? e})`;
 }
 
 /** Byte ranges received, merged: [[start, end), ...] in order. */

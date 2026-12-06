@@ -56,6 +56,7 @@ async function checkDownloads(page, cdp, base, site) {
       fetch: document.getElementById('howto-fetch').textContent,
       foreign: [...document.querySelectorAll('script[src], link[href], img[src], iframe[src]')].map((e) => e.src || e.href).filter((u) => !u.startsWith(location.origin)),
       wide: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      limits: [...document.querySelectorAll('#connect-limits li')].map((li) => li.textContent),
     }; })()`), 30_000);
   await cdp.send('Emulation.clearDeviceMetricsOverride', {}, page.s);
   check(!got.error, `the Downloads page could not read its data: ${got.error}`);
@@ -63,6 +64,9 @@ async function checkDownloads(page, cdp, base, site) {
   check(c && c.files.length >= 6, 'data.json: Vetro Connect missing');
   check(JSON.stringify(got.connect) === JSON.stringify(c.files.map((f) => [f.os, f.arch, f.url, f.sha256])), `Vetro Connect on the page: ${JSON.stringify(got.connect)}`);
   for (const f of c.files) check(f.url === `https://github.com/1vcian/Vetro/releases/download/${c.tag}/${f.name}`, `Connect ${f.name}: link ${f.url}`);
+  // The known limits of running the phone with Connect (docs/progress/M7.md, 0.1.1-rc.6).
+  check(got.limits.some((t) => t.includes('QEMU 8.1 or later')) && got.limits.some((t) => /Windows on ARM64.*not verified/.test(t)),
+    `the Downloads page's known limits of Vetro Connect: ${JSON.stringify(got.limits)}`);
   if (data.image) {
     const m = data.image;
     const rel = `https://github.com/1vcian/Vetro/releases/download/${m.tag}/`;

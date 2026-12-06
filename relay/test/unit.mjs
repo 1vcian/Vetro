@@ -15,6 +15,7 @@ import { Ledger, limitsFrom, DEFAULT_LIMITS } from '../src/ledger.mjs';
 import { answerAddrs, buildQuery, failAnswer, fitUdp, MAX_UDP_ANSWER, parseQuery } from '../src/dns.mjs';
 import { checkLane, configFrom, handleHttp } from '../src/gateway.mjs';
 import { GRANT, Lane } from '../src/lane.mjs';
+import { displayedLine } from '../../tools/aosp/path-steps.mjs';
 
 const hex = (b) => Buffer.from(b).toString('hex');
 const SECRET = 'x'.repeat(40);
@@ -462,4 +463,24 @@ test('DNS through the lane', async () => {
   assert.equal(a[2][3] & 0x0f, 2, 'SERVFAIL');
   assert.equal(a[3][2] & 0x02, 2, 'TC');
   assert.equal(a[4][3] & 0x0f, 1, 'FORMERR');
+});
+
+// The timed run through Connect (tools/aosp/connect-path.mjs): Android's own
+// figure for Settings is the line of the activity the step opened, never the
+// boot's FallbackHome (the M2 Pro's later start printed that one, 2026-12-06).
+test('timed run: the Displayed line of the activity opened', () => {
+  const boot = 'Displayed com.android.settings/.FallbackHome for user 0: +184ms';
+  const settings = 'Displayed com.android.settings/.Settings for user 0: +360ms';
+  const focus = 'mCurrentFocus=Window{4f1c u0 com.android.settings/com.android.settings.Settings}';
+  assert.equal(displayedLine(`${boot}\n${settings}\n`, 'com.android.settings', focus), settings);
+  assert.equal(displayedLine(`${settings}\n${boot}\n`, 'com.android.settings', focus), settings);
+  // Without a focus that names it: the package's last line, not FallbackHome.
+  assert.equal(displayedLine(`${settings}\n${boot}\n`, 'com.android.settings', ''), settings);
+  // Only the boot's line: nothing.
+  assert.equal(displayedLine(`${boot}\n`, 'com.android.settings', focus), '');
+  // Another app's line is never Settings'.
+  assert.equal(displayedLine('Displayed com.example.app/.Main for user 0: +1s2ms\n', 'com.android.settings', focus), '');
+  // A focus on another activity of the package (a homepage after a trampoline): the package's line.
+  const home = 'mCurrentFocus=Window{9 u0 com.android.settings/com.android.settings.homepage.SettingsHomepageActivity}';
+  assert.equal(displayedLine(`${boot}\n${settings}\n`, 'com.android.settings', home), settings);
 });

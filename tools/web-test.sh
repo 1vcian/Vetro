@@ -75,6 +75,9 @@
 #  17b. lazy restore in V8 (tests/web/lazy.mjs, ADR 0078): the pieces given
 #      by a second thread (the fetcher Worker's way) while this one faults,
 #      the RAM equal to the eager restore's; the cost of giving a piece;
+#  17c. a save the heap cannot hold (tests/web/save-memory.mjs, ADR 0088):
+#      refused before it takes anything, never a trap, and the cores start
+#      and run after it;
 #  18. two guest cores in parallel in the app in Chrome (tests/web/browser-smp.mjs,
 #      ADR 0042): threads build, core 1 in a Worker, two processors seen, the
 #      snapshot with the cores in turns, restored with the cores parallel again.
@@ -225,6 +228,8 @@ $limit 15 node tests/web/gl.mjs
 echo "==> litmus tests of the parallel cores in V8 (ADR 0042)"
 $limit 40 tools/wasm-threads.sh
 $limit 15 node tests/web/litmus.mjs
+echo "==> a save the heap cannot hold: refused, never a trap, the cores run after it (ADR 0088)"
+$limit 10 node tests/web/save-memory.mjs
 
 echo "==> lazy restore with a giver Worker in V8 (ADR 0078)"
 $limit 15 node tests/web/lazy.mjs
