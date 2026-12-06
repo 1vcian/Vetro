@@ -23,7 +23,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND } from '../../web/node/android.mjs';
+import { adbSetupCommands, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages } from '../../web/node/android.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -48,15 +48,17 @@ import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMB
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
+import { KNOWN_CRASHES, mergeEntries, plainTitle, settingsEntries, settingsVerdict } from './settings-entries.mjs';
+import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
-import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
-import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
+import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateSource, RotationGate, rotationStart, parseTurnLine, SHOWN_GRACE_GUEST_MS, TURN_CAP_GUEST_MS, TurnOnFrame, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
+import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findLegacyPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  downloadPrebuilt, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 
@@ -600,6 +602,96 @@ test('one phone for every core count: cores online, phones saved before (ADR 007
   eq(await findLegacyPhone({ store, key: k4, legacy, manifestUrl: manifest }), null, 'a phone under the new key wins');
 });
 
+test('a phone saved on an older published image is kept after the default moves on (ADR 0087)', async () => {
+  // The rule: only for the default image, nobody's choice.
+  eq(olderImages(DEFAULT_MANIFEST), ANDROID_VERSIONS.slice(1).map((v) => ({ version: v.version, manifest: v.manifest })), 'the default: every other published image, newest first');
+  eq(olderImages(DEFAULT_MANIFEST, { chosen: true }), [], 'an image the visitor chose: no other');
+  eq(olderImages('https://example.org/x/manifest.json'), [], 'another manifest: no other');
+  const older = [{ version: 'v-new1', manifest: 'https://r2.example/aosp/v-new1/manifest.json' }, { version: 'v-old', manifest: 'https://r2.example/aosp/v-old/manifest.json' }];
+  const [kOld4, kOld1, kNew] = ['d', 'e', 'f'].map((c) => c.repeat(32));
+  let opened = [];
+  const keysOf = async (image) => {
+    opened.push(image.version);
+    if (image.version === 'v-new1') return null; // its server did not answer
+    return { keys: [{ cpus: 4, key: kOld4 }, { cpus: 1, key: kOld1 }], source: null };
+  };
+  const store = SnapshotStore.memory();
+  eq(await findOlderPhone({ store, older, keysOf }), null, 'a new visitor: nothing');
+  eq(opened, [], 'and no image opened (no fetch)');
+  await store.save(kNew, { why: 'home', progress: [], image: 'v-other' }, new Uint8Array(4));
+  eq(await findOlderPhone({ store, older, keysOf }), null, 'a phone of an image not offered is not taken');
+  eq(opened, [], 'nor any image opened for it');
+  await store.save(kOld1, { why: 'home', progress: [], image: 'v-old' }, new Uint8Array(4));
+  const got = await findOlderPhone({ store, older, keysOf });
+  eq([got?.image.version, got?.cpus, got?.machineKey, got?.phone.key, !!got?.phone.meta], ['v-old', 1, kOld1, kOld1, true], 'the visitor\'s phone on the old image, with its core count');
+  opened = [];
+  await store.save(kOld4, { why: 'home', progress: [], image: 'v-old' }, new Uint8Array(4));
+  eq((await findOlderPhone({ store, older, keysOf }))?.machineKey, kOld4, 'the start\'s own core count first');
+  eq(opened, ['v-old'], 'only the image the browser has a phone of is opened');
+  eq(await findOlderPhone({ store, older, keysOf: async () => ({ keys: [{ cpus: 4, key: kOld4 }], source: 'demo' }), app: 'flowit' }), null, 'a demo start does not take the plain phone');
+  eq(await findOlderPhone({ store, older: [], keysOf }), null, 'nothing to look at');
+  check(olderImageNote('android-15.0.0_r36-BP1A.250505.005.D1-fc198d7').includes('image fc198d7') && olderImageNote('x-fc198d7').includes('Delete saved data'), 'the note names the image and the way to move');
+  // Wiring: the page passes the older images only for an unchosen default, the Worker looks
+  // only when no phone is saved for the default image, and the page says it once.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  const mm = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/if \(!legacy && c\.android\.older\?\.length\s*&& !await findSavedPhone\(store, snapKey/.test(w), 'the Worker looks only without a phone for the default image');
+  check(w.includes('const phone = legacy ?? older?.phone ?? await findPhone({'), 'an older phone wins over the download');
+  check(mm.includes(": q.has('prebuilt') ? [] : olderImages(") && mm.includes('{ chosen: manifestChosen }'), 'the page passes them for an unchosen default only');
+  check(/case 'older-image':[\s\S]{0,400}localStorage\.getItem\(seen\)/.test(mm), 'the note once');
+});
+
+test('Settings entries: known crashes per image, by fragment (tests/web/browser-settings-entries.mjs)', () => {
+  const CD = 'com.android.settings.connecteddevice.ConnectedDeviceDashboardFragment';
+  const e = (title, fragment, result) => ({ title, fragment, result });
+  const base = [e('Network', 'a.Net', 'opened'), e('Apps', 'a.Apps', 'opened'), e('Display', 'a.Disp', 'opened'), e('Google', null, 'opened')];
+  eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad'], [CD, 'com.android.settings.accessibility.AccessibilitySettings', 'com.android.settings.emergency.EmergencyDashboardFragment'], 'c60d1ad: Connected devices, Accessibility, Safety & emergency');
+  eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-next'], undefined, 'any other image: none');
+  eq(settingsVerdict([...base, e('Security', null, 'anr')], []).ok, false, 'an ANR fails');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash'), e('System', null, 'not on screen')], [CD]).ok, false, 'an entry not reached fails (everything else must open)');
+  // A recorded run judged with a rerun of one entry in its place.
+  const recorded = [...base, e('Connected devices', CD, 'crash'), e('Security &amp; privacy', null, 'left Settings')];
+  eq(settingsVerdict(recorded, [CD]).ok, false, 'recorded: Security & privacy left Settings');
+  const merged = mergeEntries(recorded, [e('Security & privacy', null, 'opened')]);
+  eq([merged.length, merged.at(-1).result, merged.at(-1).rerun], [recorded.length, 'opened', true], 'the rerun replaces the recorded result, by plain title');
+  eq(settingsVerdict(merged, [CD]).ok, true, 'and the verdict passes');
+  eq(plainTitle('Network &amp; internet'), 'Network & internet', 'XML entities');
+  eq(settingsVerdict([e('Security & privacy', null, 'opened')], [CD], { minEntries: 1, only: true }).ok, true, '--only: one entry, the known list not required');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], [CD]).ok, true, 'the listed crash: pass');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], []).ok, false, 'an image with no list: any crash fails (the gate)');
+  const fixed = settingsVerdict([...base, e('Connected devices', CD, 'opened')], [CD]);
+  eq([fixed.ok, fixed.fixed.length], [true, 1], 'a listed entry that opens: reported fixed, not a failure');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash'), e('Battery', 'a.Bat', 'crash')], [CD]).ok, false, 'a crash not listed fails');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash'), e('Sound', 'a.Snd', 'left Settings')], [CD]).ok, false, 'back to the launcher without a crash record fails');
+  eq(settingsVerdict(base, [CD]).ok, false, 'a listed entry not found at all fails');
+  const xml = '<node index="0" text="Apps" resource-id="android:id/title" class="android.widget.TextView" bounds="[100,400][300,440]" /><node text="Hidden" resource-id="android:id/title" bounds="[0,0][0,0]" />';
+  eq(settingsEntries(xml), [{ title: 'Apps', x: 200, y: 420 }], 'entries from a dump, empty bounds skipped');
+});
+
+test('navigation keys found in the guest\'s frame (tests/web/navkeys.mjs, ADR 0081)', () => {
+  // A 960x600 frame, dark; the bar 546..600; glyphs as light squares on its middle line.
+  const W = 960, H = 600, bar = [0, 546, W, H];
+  const frame = (xs, y = 573, size = 16) => {
+    const d = new Uint8Array(W * H * 4).fill(30);
+    for (const x0 of xs) for (let y1 = y - size / 2; y1 < y + size / 2; y1++) for (let x = x0; x < x0 + size; x++) d.set([255, 255, 255], (y1 * W + x) * 4);
+    return d;
+  };
+  const keys = navGlyphs(frame([190, 470, 752]), W, bar);
+  eq(keys.map((r) => r.from), [190, 470, 752], 'three glyphs where Back, Home and Recents are');
+  eq(navKeysDrawn(keys, bar), true, 'drawn');
+  eq(navKeysDrawn(navGlyphs(frame([]), W, bar), bar), false, 'an empty bar (fc198d7 on light): not drawn');
+  eq(navKeysDrawn(navGlyphs(frame([190, 230, 270]), W, bar), bar), false, 'three glyphs bunched together: not the keys');
+  eq(navGlyphs(frame([240, 700], 553), W, bar).length, 0, 'hotseat labels at the bar\'s edge are not on its middle line');
+  // Dark keys on a light bar (an app's light theme, the screen turned).
+  const lightBar = (xs) => {
+    const d = new Uint8Array(W * H * 4).fill(245);
+    for (const x0 of xs) for (let y1 = 565; y1 < 581; y1++) for (let x = x0; x < x0 + 16; x++) d.set([40, 40, 40], (y1 * W + x) * 4);
+    return d;
+  };
+  eq(navKeysDrawn(navGlyphs(lightBar([190, 470, 752]), W, bar), bar), true, 'dark keys on a light bar');
+  eq(navKeysDrawn(navGlyphs(lightBar([]), W, bar), bar), false, 'a plain light bar: none');
+});
+
 test('SQLite: varint and CREATE TABLE', () => {
   eq(varint([0x05], 0).map(String), ['5', '1'], 'un byte');
   eq(varint([0x81, 0x00], 0).map(String), ['128', '2'], 'due byte');
@@ -1029,7 +1121,7 @@ test('the home-screen check reads a 3D scanout only after a new frame', () => {
 
 test('Android image versions and app colours (ADR 0032)', () => {
   eq(DEFAULT_MANIFEST, ANDROID_VERSIONS[0].manifest, 'the first version is the default');
-  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/manifest.json'), `default image fc198d7: ${DEFAULT_MANIFEST}`);
+  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad/manifest.json'), `default image c60d1ad: ${DEFAULT_MANIFEST}`);
   for (const gone of ['8b519e5', '64fcd35', 'bd09e2f', '9d91633']) {
     check(!ANDROID_VERSIONS.some((v) => v.version.endsWith(`-${gone}`)), `${gone} no longer offered (removed from R2)`);
   }
@@ -2915,6 +3007,32 @@ test('after a restore the cores come online first, in an adb shell of their own 
   check(i > 0 && i < worker.indexOf('getprop ${SETUP_PROP}') && worker.indexOf('getprop ${SETUP_PROP}') < worker.indexOf('afterRestoreShells({ clock:'), 'cores, then the setup check, then the clock');
 });
 
+test("vetro-files' CPU operation: cores 1-3 online or parked in place, nothing else (guest/kernel/initramfs/vetro-files.c, ADR 0084)", () => {
+  const src = readFileSync(join(root, 'guest/kernel/initramfs/vetro-files.c'), 'utf8');
+  const op = /\/\* cpu-op begin[^\n]*\n([\s\S]*?)\/\* cpu-op end \*\//.exec(src)?.[1];
+  check(op && src.includes('case T_CPU:') && /T_CPU = 15,/.test(src), 'the operation, type 15');
+  const dir = join(root, 'target', 'tmp', `cpu-op-${process.pid}`);
+  mkdirSync(dir, { recursive: true });
+  const sys = join(dir, 'sys');
+  for (const c of [1, 2, 3]) {
+    mkdirSync(join(sys, `cpu${c}`), { recursive: true });
+    writeFileSync(join(sys, `cpu${c}`, 'online'), 'x');
+  }
+  writeFileSync(join(sys, 'online'), '0-2\n');
+  writeFileSync(join(dir, 't.c'), `#include <errno.h>\n#include <fcntl.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <unistd.h>\n${op}
+int main(int argc, char **argv) { char m[64]; int e = cpu_set((unsigned)atoi(argv[1]), (unsigned)atoi(argv[2]), m, sizeof m); printf("%d %s", e, e ? "" : m); return 0; }\n`);
+  execFileSync('cc', ['-Wall', '-Werror', `-DCPU_SYSFS="${sys}"`, '-o', join(dir, 't'), join(dir, 't.c')]);
+  const run = (core, on) => execFileSync(join(dir, 't'), [String(core), String(on)], { encoding: 'utf8' });
+  eq(run(3, 1), '0 0-2', 'core 3 online: written, the mask read back');
+  eq(readFileSync(join(sys, 'cpu3', 'online'), 'utf8'), '1', 'in place: the file holds "1"');
+  eq(run(1, 0), '0 0-2', 'core 1 parked');
+  eq(readFileSync(join(sys, 'cpu1', 'online'), 'utf8'), '0', 'in place: "0"');
+  for (const [core, on] of [[0, 1], [0, 0], [4, 1], [9, 1], [2, 2], [2, 255]]) eq(run(core, on), '22 ', `core ${core} value ${on}: EINVAL`);
+  eq(readFileSync(join(sys, 'cpu2', 'online'), 'utf8'), 'x', 'refused: nothing written');
+  const spec = readFileSync(join(root, 'docs/specs/files.md'), 'utf8');
+  check(spec.includes('| 15 CPU |') && /without a version change/.test(spec) && /#define VERSION 2\n/.test(src), 'in the spec, the protocol version unchanged');
+});
+
 test('no requests that can only fail: no prebuilt lookup without WebGL2, a missing prefetch list not asked again for a week (web/app/worker.mjs)', async () => {
   const now = Date.parse('2026-12-03T22:00:00Z');
   check(prefetchDue(null, now) && prefetchDue(undefined, now) && prefetchDue('nonsense', now) && prefetchDue(42, now), 'no record: asked');
@@ -3146,6 +3264,11 @@ test('image release: phones made with cores parked (tools/release, ADR 0074)', (
   eq(siteImageData(index).phones.map((p) => p.parked), [3, 3], 'site data says parked');
   const noted = releaseIndex(plan, { verification: { ...verification, note: 'Checked with parallel cores held at one by default.' } });
   check(noted.verification.note && releaseNotes(noted).includes('Checked with parallel cores held at one by default.'), 'the verification note reaches the notes');
+  check(!notes.includes('## Known issues'), 'no known issues: no section');
+  const withIssues = releaseIndex({ ...plan, knownIssues: ['Three Settings screens close Settings on this phone.'] }, { verification });
+  check(releaseNotes(withIssues).includes('## Known issues\n\n- Three Settings screens close Settings on this phone.'), 'the release definition\'s known issues reach the notes');
+  const c60 = JSON.parse(readFileSync(join(root, "tools/release/image-c60d1ad.json"), "utf8"));
+  check(/Connected devices, Accessibility, Safety & emergency/.test(c60.knownIssues[0]), 'c60d1ad names its three Settings screens');
   // check-phones.mjs's addresses: the embedded run names the phone's profile
   // (an embed without it starts phone-light: the light phone cold booted).
   const at = { app: 'http://127.0.0.1:1/app/', manifest: 'http://127.0.0.1:1/m.json' };
@@ -3265,6 +3388,14 @@ test('screen rotation: the guest watcher (dex and command)', () => {
   eq(new TextDecoder().decode(dex.subarray(0, 4)), 'dex\n', 'a dex file');
   eq(createHash('sha256').update(dex).digest('hex'), ROTATION_DEX_SHA256, 'the dex build.sh wrote');
   check(dex.length < 4096, `small: ${dex.length} bytes`);
+  // The default source's watcher (RotationTurn): its dex as build.sh wrote it, its command, its lines.
+  const turnDex = rotationTurnDex();
+  eq(new TextDecoder().decode(turnDex.subarray(0, 4)), 'dex\n', 'the turn watcher: a dex file');
+  eq(createHash('sha256').update(turnDex).digest('hex'), ROTATION_TURN_DEX_SHA256, 'the turn watcher: the dex build.sh wrote');
+  check(turnDex.length < 8192, `the turn watcher: small: ${turnDex.length} bytes`);
+  check(ROTATION_TURN.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_TURN.includes(`CLASSPATH=${ROTATION_TURN_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationTurn`), ROTATION_TURN);
+  const turnSrc = readFileSync(join(root, 'web/node/rotation-watch/RotationTurn.java'), 'utf8');
+  check(/out\("rotation " \+/.test(turnSrc) && /out\("shown " \+/.test(turnSrc) && /WindowInfosListener/.test(turnSrc) && /listener = null;/.test(turnSrc), 'RotationTurn prints rotation and shown, and drops its listener after a turn');
   // An old watcher (a restored phone's) stopped by name, not the shell running this.
   check(ROTATION_WATCH.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_WATCH.includes(`CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`), ROTATION_WATCH);
   // The default source (rotate=1): an old logcat of this kind stopped first, WindowManager's text log
@@ -3292,16 +3423,164 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
   eq(screenLayout(540, 960, 1, { systemBar: bar('phone-light', 1) }).pageKeys, false, 'phone-light turned: the system\'s side bar, no page keys');
   eq(screenLayout(960, 600, 0, { systemBar: bar('light', 0) }).pageKeys, true, 'light: page keys');
   eq(screenLayout(960, 600, 3, { systemBar: bar('light', 3) }).pageKeys, true, 'light turned for Flowit: still the page keys (the system\'s bar is empty)');
-  // An image that draws its keys in landscape (Launcher3 patched): the page never shows its own on a phone.
-  eq([0, 1].map((r) => systemNavBar(...P.light, r, { landscapeKeys: true })), [true, true], 'light, patched image');
-  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, 'the current image draws no keys in landscape');
+  // An image that draws its keys in landscape (Launcher3 patched; measured on c60d1ad): on a naturally
+  // landscape phone they are there while it is not turned, and the bar along its side is empty when it is.
+  eq([0, 1, 2, 3].map((r) => systemNavBar(...P.light, r, { landscapeKeys: true })), [true, false, false, false], 'light, patched image: the system\'s keys only unturned');
+  eq([0, 1, 3].map((r) => systemNavBar(...P.default, r, { landscapeKeys: true })), [true, false, false], 'default, patched image');
+  eq([0, 1, 3].map((r) => systemNavBar(...P['phone-light'], r, { landscapeKeys: true })), [true, true, true], 'phone-light, patched image: as before');
+  eq(screenLayout(960, 600, 0, { systemBar: systemNavBar(...P.light, 0, { landscapeKeys: true }) }).pageKeys, false, 'light, patched image: no page keys on the home screen');
+  eq(screenLayout(960, 600, 1, { systemBar: systemNavBar(...P.light, 1, { landscapeKeys: true }) }).pageKeys, true, 'light, patched image, turned by an app: the page keys');
+  eq(landscapeNavKeys(DEFAULT_MANIFEST), true, 'the current image (c60d1ad) draws its keys in landscape');
+  eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-fc198d7')).manifest), false, 'the previous image (fc198d7) does not: the page keeps its keys for a phone saved on it');
   eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
+  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}/manifest.json`), true, 'the same image from a mirror (the version\'s directory): the same answer');
+  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[1].version}/manifest.json`), false, 'the previous image from a mirror');
+  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}-x/manifest.json`), false, 'another directory is another image');
 });
 
 test('screen rotation: the watcher\'s lines', () => {
   eq(['rotation 0', 'rotation 3', 'rotation 3\r', 'rotation 4', 'x rotation 1', ''].map(parseRotationLine), [0, 3, 3, null, null, null], 'lines');
   eq(['V/WindowManager(  608): Display id=0 rotation changed to 3 from 0, lastOrientation=1', 'Display id=2 rotation changed to 1 from 0, lastOrientation=1',
     'Display id=0 selected orientation SCREEN_ORIENTATION_PORTRAIT (1), got rotation ROTATION_270 (3)'].map(parseRotationLine), [3, null, null], 'WindowManager\'s text log');
+});
+
+test('screen rotation: on by default, ?rotate=0 off, the named sources (ADR 0081)', () => {
+  eq([null, '', '1', 'log', 'watch', 'turn', '0', 'yes'].map(rotateSource), ['turn', 'turn', 'log', 'log', 'watch', 'turn', null, 'turn'], 'rotate= values');
+  // The page reads it through rotateSource, and nothing else turns it on or off.
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/const ROTATE_SOURCE = rotateSource\(new URLSearchParams\(location\.search\)\.get\('rotate'\)\);/.test(main) && /const ROTATE = !!ROTATE_SOURCE;/.test(main), 'main.mjs: ROTATE from rotateSource');
+  // The live page passes its own rotate= to the phone, and only a plain word.
+  const live = readFileSync(join(root, 'web/site/live/index.html'), 'utf8');
+  check(/rotate && \/\^\\w\+\$\/\.test\(rotate\) \? '&rotate=' \+ rotate : ''/.test(live), 'the live page passes rotate= through');
+});
+
+test('screen rotation: when the source starts (idle, cap, an app opened; ADR 0081)', () => {
+  // The bare rule.
+  eq(rotationStart({ adb: false, asked: true }), null, 'never before adb');
+  eq(rotationStart({ adb: true, readyMs: null, asked: true }), 'app', 'an app opened: at once, even before the home screen');
+  eq(rotationStart({ adb: true, readyMs: null, caughtUpMs: 1e6 }), null, 'idle before the phone is ready does not count');
+  eq(rotationStart({ adb: true, readyMs: 1000, caughtUpMs: ROTATE_IDLE_MS - 1 }), null, 'idle, but not long enough');
+  eq(rotationStart({ adb: true, readyMs: 1000, caughtUpMs: ROTATE_IDLE_MS }), 'idle', 'idle long enough');
+  eq(rotationStart({ adb: true, readyMs: ROTATE_CAP_MS - 1 }), null, 'busy, before the cap');
+  eq(rotationStart({ adb: true, readyMs: ROTATE_CAP_MS }), 'cap', 'busy until the cap');
+  check(ROTATE_IDLE_MS >= 1000 && ROTATE_CAP_MS >= 45_000 && ROTATE_CAP_MS <= 180_000, 'idle hold and cap in range');
+
+  // Over time: a restored phone, adb ready at 1 s, home already (restored at home).
+  const run = (ticks, opts) => {
+    const g = new RotationGate(opts);
+    let at = null;
+    for (const t of ticks) {
+      if (t.ask) g.ask();
+      const why = g.tick(t);
+      if (why && at === null) at = { now: t.now, why };
+    }
+    return at;
+  };
+  const every = (from, to, f) => Array.from({ length: Math.floor((to - from) / 250) + 1 }, (_, i) => ({ now: from + i * 250, ...f(from + i * 250) }));
+  // Caught up for a moment right after adb (before the flood), busy until 40 s, then idle.
+  const restored = every(0, 120_000, (t) => ({ adb: t >= 1000, home: true, caughtUp: (t >= 1000 && t < 2000) || t >= 40_000 }));
+  eq(run(restored), { now: 40_000 + ROTATE_IDLE_MS, why: 'idle' }, 'a restore: the first idle that lasts, not the blip after adb');
+  // Never idle (a visitor who keeps the phone busy): the cap, from when the phone was ready.
+  eq(run(every(0, 200_000, (t) => ({ adb: t >= 1000, home: true, caughtUp: false }))), { now: 1000 + ROTATE_CAP_MS, why: 'cap' }, 'never idle: the cap');
+  // An app opened by the page at 10 s: at once.
+  eq(run(every(0, 60_000, (t) => ({ adb: t >= 1000, home: true, caughtUp: false, ask: t === 10_000 }))), { now: 10_000, why: 'app' }, 'an app opened');
+  // `?app=`: at once when adb is ready.
+  eq(run(every(0, 60_000, (t) => ({ adb: t >= 1000, home: false, caughtUp: false })), { asked: true }), { now: 1000, why: 'app' }, '?app=');
+  // A cold boot: idle before the home screen does not count; the cap runs from the home screen.
+  eq(run(every(0, 300_000, (t) => ({ adb: t >= 5000, home: t >= 100_000, caughtUp: t < 100_000 }))), { now: 100_000 + ROTATE_CAP_MS, why: 'cap' }, 'a cold boot');
+  // Once given, kept (a new adb connection restarts the source without waiting again).
+  const g = new RotationGate({ asked: true });
+  g.tick({ now: 0, adb: true });
+  eq(g.tick({ now: 1, adb: false }), 'app', 'kept');
+
+  // The Worker: the source starts only through the gate; the page's install and open ask for it.
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/if \(cfg\.rotate && a\.adbReady && a\.rotationGate\.why && !a\.rotationWatch/.test(worker), 'the Worker starts the source behind the gate');
+  check(/if \(msg\.op === 'install' \|\| msg\.op === 'open'\) a\.rotationGate\.ask\(\);/.test(worker), 'install and open ask for it');
+  check(/caughtUp: realtime && clockDue\(\{ aheadMs: aheadMs\(\), now, deadline: Infinity \}\)/.test(worker), 'idle is ADR 0084\'s rule, in a live real-time run');
+  check(/rotateAtOnce: !!plan\.app,/.test(readFileSync(join(root, 'web/app/main.mjs'), 'utf8')), '?app= starts it at once');
+});
+
+test('screen rotation: the page turns with the guest\'s next frame (ADR 0081)', () => {
+  // Event before frame: nothing until the frame, then the turn with it.
+  let t = new TurnOnFrame(0);
+  t.report(1, 1000);
+  eq([t.shown, t.tick(1500)], [0, null], 'reported, no frame yet: still the old rotation');
+  eq(t.frame(1800), { rotation: 1, why: 'frame', waitedMs: 800 }, 'the next frame turns it');
+  eq([t.shown, t.frame(1900)], [1, null], 'later frames change nothing');
+  // Frame before event: a frame drawn before the report does not turn anything.
+  t = new TurnOnFrame(0);
+  eq(t.frame(500), null, 'a frame with nothing reported');
+  t.report(3, 600);
+  eq(t.shown, 0, 'the report alone does not turn');
+  eq(t.frame(700)?.rotation, 3, 'the frame after it does');
+  // No frame until the cap: turned at the cap (guest time), not before.
+  t = new TurnOnFrame(0);
+  t.report(1, 10_000);
+  eq(t.tick(10_000 + TURN_CAP_GUEST_MS - 1), null, 'before the cap');
+  eq(t.tick(10_000 + TURN_CAP_GUEST_MS), { rotation: 1, why: 'cap', waitedMs: TURN_CAP_GUEST_MS }, 'at the cap');
+  check(TURN_CAP_GUEST_MS >= 4000 && TURN_CAP_GUEST_MS <= 10_000, 'the cap is a few times the measured 1.7-2.0 guest s');
+  // Two turns in a row before a frame: the last one wins, timed from the first.
+  t = new TurnOnFrame(0);
+  t.report(1, 100);
+  t.report(3, 200);
+  eq(t.frame(300), { rotation: 3, why: 'frame', waitedMs: 200 }, 'the newer report replaces the older');
+  // Turned and back before any frame: nothing to show.
+  t = new TurnOnFrame(0);
+  t.report(1, 100);
+  t.report(0, 150);
+  eq([t.frame(200), t.tick(100_000), t.shown], [null, null, 0], 'turned and back before a frame');
+  // The same rotation again keeps its first time (the cap is not pushed back).
+  t = new TurnOnFrame(0);
+  t.report(1, 0);
+  t.report(1, 2000);
+  eq(t.tick(TURN_CAP_GUEST_MS)?.why, 'cap', 'a repeated report does not restart the wait');
+  // Restored turned: shown from the start (the saved rotation matches the saved frame).
+  eq(new TurnOnFrame(3).shown, 3, 'restored turned');
+
+  // The turn source (waitShown): the frames before `shown` are the old
+  // orientation (job 00112), so only a frame after it turns the page.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 1000);
+  eq([t.frame(1100), t.frame(2000), t.tick(2500), t.shown], [null, null, null, 0], 'frames before shown: still the old rotation');
+  t.composed(1, 2700);
+  eq(t.frame(2750), { rotation: 1, why: 'frame', waitedMs: 1750 }, 'the first frame after shown turns it');
+  // shown, and the turned frame already came before the line: turned at the grace.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 0);
+  t.composed(1, 1800);
+  eq(t.tick(1800 + SHOWN_GRACE_GUEST_MS - 1), null, 'shown, waiting for a frame');
+  eq(t.tick(1800 + SHOWN_GRACE_GUEST_MS), { rotation: 1, why: 'shown', waitedMs: 1800 + SHOWN_GRACE_GUEST_MS }, 'shown and no frame: turned after the grace');
+  check(SHOWN_GRACE_GUEST_MS > 0 && SHOWN_GRACE_GUEST_MS < 1000, 'the grace is a fraction of a second');
+  // shown never comes: the cap, in guest time.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(3, 500);
+  eq([t.frame(600), t.tick(500 + TURN_CAP_GUEST_MS - 1)], [null, null], 'no shown: frames do not turn it');
+  eq(t.tick(500 + TURN_CAP_GUEST_MS)?.why, 'cap', 'no shown: turned at the cap');
+  // Retarget: turned to 1, then to 3 before shown; a shown for 1 does not turn the page.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 0);
+  t.report(3, 100);
+  t.composed(1, 900);
+  eq([t.frame(950), t.shown], [null, 0], 'shown for a rotation no longer wanted');
+  t.composed(3, 1500);
+  eq(t.frame(1600)?.rotation, 3, 'shown for the newer one turns it');
+  // Turned and back before shown: nothing; and a shown whose report was lost counts as both.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 0);
+  t.report(0, 100);
+  t.composed(0, 300);
+  eq([t.frame(400), t.shown], [null, 0], 'turned and back before shown');
+  t.composed(2, 500);
+  eq(t.frame(600)?.rotation, 2, 'a shown without its report');
+  // The source's lines.
+  eq(['rotation 1', 'shown 3', 'shown 1 1766085', 'calls 7 1766086', 'rotation 4', 'shown'].map(parseTurnLine),
+    [{ kind: 'rotation', rotation: 1 }, { kind: 'shown', rotation: 3 }, { kind: 'shown', rotation: 1 }, null, null, null], 'turn source lines');
+  // The Worker posts the turn right before a frame and at the cap; the snapshot saves what is shown.
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check((worker.match(/turnWithFrame\('frame'\);\n\s+(post\(\{ type: 'frame3d'|const pixels = m\.displayCopy)/g) ?? []).length === 2, 'turnWithFrame before both frame paths');
+  check(/a\.turn\.report\(r, /.test(worker) && /a\.turn\.composed\(r, /.test(worker) && !/post\(\{ type: 'rotation', rotation: r,/.test(worker), 'a reported rotation is never posted directly');
+  check(/new TurnOnFrame\(0, \{ waitShown: c\.rotate === 'turn' \}\)/.test(worker), 'the turn source waits for shown');
 });
 
 run(async () => {

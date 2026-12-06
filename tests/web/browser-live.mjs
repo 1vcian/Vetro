@@ -82,6 +82,15 @@ run(async () => {
     const upright = await screenBox(540, 960);
     check(upright[0] === 360 && upright[1] === 680, `the frame back to portrait: ${upright}`);
     console.log(`live demo: the frame takes the turned screen's shape (${turned}) and back (${upright})`);
+    // The phone follows its rotation by default (ADR 0081): the frame's
+    // address carries no rotate=; the page's own ?rotate=0 is passed on.
+    check(!(await page.eval("embedUrl('')")).includes('rotate='), 'live demo: no rotate= in the frame by default');
+    {
+      const { page: p, targetId } = await openPage(cdp, `${srv.url}/v/live/?rotate=0`);
+      const u = await p.waitFor('the live demo page with ?rotate=0', () => p.eval("typeof embedUrl === 'function' ? embedUrl('flowit') : null"), 30_000);
+      check(u.endsWith('&app=flowit&rotate=0'), `live demo: ?rotate=0 passed to the phone: ${u}`);
+      await cdp.send('Target.closeTarget', { targetId });
+    }
     // A phone or tablet is told before the download. An iPad's Safari says
     // "Macintosh" (desktop-class browsing, the default) and has no
     // userAgentData: its touch screen tells it apart from a Mac (none).

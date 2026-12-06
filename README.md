@@ -382,8 +382,8 @@ licence. For a closed commercial product, ask for a commercial licence. See
 
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest
-image: for the current Android image, fc198d7, see its
-[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/sources/README).
+image: for the current Android image, c60d1ad, see its
+[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad/sources/README).
 
 ---
 

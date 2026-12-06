@@ -41,7 +41,7 @@ run ([One core or more](#one-core-or-more)).
 
 ## Which ready-made phones exist
 
-For the current image (fc198d7, revision 2), the site has these ready-made
+For the current image (c60d1ad), the site has these ready-made
 phones (the [Downloads page](downloads.md) lists them with their
 checksums). Each is a four-core phone made with three cores parked, so the
 same phone serves every number of cores:
