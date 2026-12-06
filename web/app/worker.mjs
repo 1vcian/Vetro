@@ -130,7 +130,7 @@ import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROI
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { LazyPhone, lazyIndexUrl } from '../node/lazy.mjs';
+import { LazyPhone, lazyIndexUrl, lazyStopText } from '../node/lazy.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
@@ -982,7 +982,7 @@ async function start(c) {
   running = true;
   loop().catch((e) => {
     running = false;
-    post({ type: 'error', text: e.stack ?? String(e) });
+    post({ type: 'error', text: lazyStopText(e, lazyPhone) ?? e.stack ?? String(e) });
   });
   if (lazyPhone && c.lazyBackground !== false) finishLazy();
   // The disk's prefetch list waits for the RAM of a lazily restored phone

@@ -167,6 +167,13 @@ try {
     note('ready again', { mode: boot2.mode, resumed: l2?.resumed, pagesLeft: l2?.pagesLeft });
     if (!(l2?.resumed > 0)) throw new Error(`the reload did not use what was kept: ${JSON.stringify(l2)}`);
     await adbReady();
+    note('adb ready');
+    // While the rest arrives at a slow line the cores wait for pieces most of
+    // the time (00152: 13 s of waits in 20 s, guest 0.2 s): the clock is
+    // judged once the whole phone is here, as in `reload`.
+    const done = await lazyUntil('the whole phone', (x) => x.done || x.failed, 30 * 60_000);
+    if (done.failed) throw new Error(`the rest failed after the reload: ${done.failed}`);
+    note('all arrived', { completeMs: done.completeMs, waits: done.waits });
     const c = await clockMoves();
     note('guest clock', c);
     if (!c.moves) throw new Error('the guest clock stopped');

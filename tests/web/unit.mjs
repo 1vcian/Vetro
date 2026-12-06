@@ -52,7 +52,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
-import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
+import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
@@ -3435,6 +3435,16 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
     let runErr = null;
     await lp5.run().catch((e) => (runErr = e));
     check(runErr instanceof WebAssembly.RuntimeError && trapCalls === 1, `the machine's side stops at the first trap while giving: ${runErr}, ${trapCalls} calls`);
+  }
+  // The machine stopped while the memory was still arriving (a blocking
+  // fetch gave up): the page says why in words, not "unreachable".
+  {
+    const trap = new WebAssembly.RuntimeError('unreachable');
+    check(/could not be downloaded \(no network for 10 minutes\)\. Reload the page/.test(lazyStopText(trap, { done: false })), 'a trap while arriving: said in words');
+    check(/could not be downloaded/.test(lazyStopText(new Error('core 2 stopped: RuntimeError: unreachable'), { done: false })), 'a core Worker\'s stop too');
+    check(lazyStopText(trap, { done: true }) === null && lazyStopText(trap, null) === null && lazyStopText(new Error('other'), { done: false }) === null, 'otherwise the error as it is');
+    const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/text: lazyStopText\(e, lazyPhone\) \?\? e\.stack/.test(w), 'the machine\'s stop uses it');
   }
   // A side file the module refuses (another snapshot's) is marked so the
   // page downloads the whole phone instead; one for another length is

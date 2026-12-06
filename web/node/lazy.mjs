@@ -46,7 +46,10 @@ export function lazyIndexHead(bytes) {
  * `xhr`: the XMLHttpRequest class (tests); `onWait(ms, bytes)` after each
  * successful fetch.
  */
-export function syncRangeFetcher({ url, xhr = globalThis.XMLHttpRequest, giveUpMs = 600_000, attemptMs = 30_000, onWait = () => {} }) {
+/** How long a blocking fetch of a piece retries before it gives up (and the machine stops). */
+export const LAZY_GIVE_UP_MS = 600_000;
+
+export function syncRangeFetcher({ url, xhr = globalThis.XMLHttpRequest, giveUpMs = LAZY_GIVE_UP_MS, attemptMs = 30_000, onWait = () => {} }) {
   if (!xhr) return null;
   return (at, view) => {
     const t0 = performance.now();
@@ -80,6 +83,20 @@ function pause(ms) {
     const end = performance.now() + ms;
     while (performance.now() < end);
   }
+}
+
+/**
+ * What the page says when the machine stopped while a lazily restored
+ * phone's memory was still arriving: a piece the guest needed could not be
+ * had (the blocking fetch gave up after LAZY_GIVE_UP_MS without the network)
+ * and the module stopped rather than run on with other bytes; the trap
+ * itself says only "unreachable" (a core Worker's: "core N stopped: ...").
+ * Null otherwise (`lp`: the LazyPhone, or null).
+ */
+export function lazyStopText(e, lp) {
+  if (!lp || lp.done) return null;
+  if (!(e instanceof WebAssembly.RuntimeError) && !/^core \d+ stopped/.test(e?.message ?? '')) return null;
+  return `the phone stopped: part of its memory could not be downloaded (no network for ${Math.round(LAZY_GIVE_UP_MS / 60_000)} minutes). Reload the page when the connection is back: what has arrived is kept (${e?.message ?? e})`;
 }
 
 /** Byte ranges received, merged: [[start, end), ...] in order. */
