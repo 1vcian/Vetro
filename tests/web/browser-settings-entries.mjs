@@ -25,10 +25,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
-import { KNOWN_CRASHES, settingsEntries, settingsVerdict } from './settings-entries.mjs';
+import { KNOWN_CRASHES, plainTitle, settingsEntries, settingsVerdict } from './settings-entries.mjs';
 
 const args = process.argv.slice(2);
 const outFile = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
+// --only TEXT: only the entries whose title contains TEXT (a rerun of one entry).
+const only = args.includes('--only') ? args[args.indexOf('--only') + 1] : null;
 const PROFILE = process.env.VETRO_SETTINGS_PROFILE ?? 'phone-light';
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
@@ -74,7 +76,9 @@ run(async () => {
     }
     log(`entries: ${all.map((e) => e.title).join(' | ')}`);
     check(all.length > 3, `Settings' entries read (${all.length})`);
-    for (const { title, swipes } of all) {
+    const chosen = only ? all.filter((e) => plainTitle(e.title).includes(only)) : all;
+    check(chosen.length > 0, `entries chosen (${only ?? 'all'}): ${chosen.length}`);
+    for (const { title, swipes } of chosen) {
       await home();
       for (let i = 0; i < swipes; i++) await scroll();
       const e = (await dump()).find((x) => x.title === title);
@@ -122,7 +126,8 @@ run(async () => {
     await closeChrome(proc, cdp);
   }
   const crashed = report.entries.filter((e) => e.result === 'crash').map((e) => e.title);
-  const v = settingsVerdict(report.entries, KNOWN_CRASHES[report.version] ?? []);
+  report.only = only;
+  const v = settingsVerdict(report.entries, KNOWN_CRASHES[report.version] ?? [], only ? { minEntries: 1, only: true } : {});
   report.verdict = v;
   if (outFile) writeFileSync(outFile, `${JSON.stringify(report, null, 1)}\n`);
   console.log(`Settings entries: ${report.entries.length}, crashed: ${crashed.length ? crashed.join(', ') : 'none'}; image ${report.version}, known crashes: ${(KNOWN_CRASHES[report.version] ?? []).join(', ') || 'none'}`);

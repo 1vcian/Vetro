@@ -47,7 +47,7 @@ import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, h
 import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
-import { KNOWN_CRASHES, settingsEntries, settingsVerdict } from './settings-entries.mjs';
+import { KNOWN_CRASHES, mergeEntries, plainTitle, settingsEntries, settingsVerdict } from './settings-entries.mjs';
 import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
@@ -639,6 +639,14 @@ test('Settings entries: known crashes per image, by fragment (tests/web/browser-
   eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad'], [CD, 'com.android.settings.accessibility.AccessibilitySettings', 'com.android.settings.emergency.EmergencyDashboardFragment'], 'c60d1ad: Connected devices, Accessibility, Safety & emergency');
   eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-next'], undefined, 'any other image: none');
   eq(settingsVerdict([...base, e('Security', null, 'anr')], []).ok, false, 'an ANR fails');
+  // A recorded run judged with a rerun of one entry in its place.
+  const recorded = [...base, e('Connected devices', CD, 'crash'), e('Security &amp; privacy', null, 'left Settings')];
+  eq(settingsVerdict(recorded, [CD]).ok, false, 'recorded: Security & privacy left Settings');
+  const merged = mergeEntries(recorded, [e('Security & privacy', null, 'opened')]);
+  eq([merged.length, merged.at(-1).result, merged.at(-1).rerun], [recorded.length, 'opened', true], 'the rerun replaces the recorded result, by plain title');
+  eq(settingsVerdict(merged, [CD]).ok, true, 'and the verdict passes');
+  eq(plainTitle('Network &amp; internet'), 'Network & internet', 'XML entities');
+  eq(settingsVerdict([e('Security & privacy', null, 'opened')], [CD], { minEntries: 1, only: true }).ok, true, '--only: one entry, the known list not required');
   eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], [CD]).ok, true, 'the listed crash: pass');
   eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], []).ok, false, 'an image with no list: any crash fails (the gate)');
   const fixed = settingsVerdict([...base, e('Connected devices', CD, 'opened')], [CD]);

@@ -16,7 +16,7 @@
 # 4. tests/web/browser-settings-entries.mjs: a gate on the new image, a report on the old.
 # CHECKS (default "phones navkeys older settings") picks which run, e.g.
 # CHECKS="navkeys settings" to redo two of them; SETTINGS_RUNS picks the
-# Settings runs (image:profile).
+# Settings runs (image:profile), SETTINGS_ONLY one entry by title (--only).
 # Verdict lines: "CHECK <name>: PASS|FAIL (exit N)".
 set -u
 new=${1:?NEW_VERSION}
@@ -84,7 +84,7 @@ for run in ${SETTINGS_RUNS:-new:phone-light new:light old:phone-light old:light}
   app=$newApp
   [ $which = old ] && app=$oldApp
   {
-    VETRO_APP_URL="$app" VETRO_SETTINGS_PROFILE=$p node tests/web/browser-settings-entries.mjs --out "$out/settings-$which-$p.json" > "$out/settings-$which-$p.log" 2>&1
+    VETRO_APP_URL="$app" VETRO_SETTINGS_PROFILE=$p node tests/web/browser-settings-entries.mjs ${SETTINGS_ONLY:+--only "$SETTINGS_ONLY"} --out "$out/settings-$which-$p.json" > "$out/settings-$which-$p.log" 2>&1
     c=$?
     if [ $which = new ]; then verdict "settings entries new $p" $c; else echo "REPORT settings entries old $p (exit $c)"; fi
     grep -E "entries:|: (crash|opened|left Settings|anr|not on screen)|Settings entries:|^fixed:|^failure:" "$out/settings-$which-$p.log"
