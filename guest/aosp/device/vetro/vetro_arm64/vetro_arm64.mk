@@ -18,7 +18,12 @@ PRODUCT_ENFORCE_ARTIFACT_PATH_REQUIREMENTS := relaxed
 #
 $(call inherit-product, $(SRC_TARGET_DIR)/product/handheld_system_ext.mk)
 # No telephony_system_ext.mk (CarrierConfig, EmergencyInfo): no modem (ADR
-# 0040) and no telephony apps (ADR 0043).
+# 0040) and no telephony apps (ADR 0043). EmergencyInfo alone is back: Settings'
+# "Safety & emergency" screen queries its provider (com.android.emergency.gesture)
+# and closes Settings without it (docs/progress/M5.md, 2026-12-06). The app has
+# only activities and providers, no receiver or service: nothing of it runs
+# until Settings asks.
+PRODUCT_PACKAGES += EmergencyInfo
 
 #
 # product
