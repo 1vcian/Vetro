@@ -3,6 +3,7 @@ node_modules/
 dist/
 *.img
 *.snap
+!crates/vetro-machine/tests/data/*.snap
 .DS_Store
 /plan.docx
 .claude/worktrees/
