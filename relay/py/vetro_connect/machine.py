@@ -46,6 +46,59 @@ def accelerators(available):
     return ["tcg"]
 
 
+QEMU_MINIMUM = (8, 1)
+"""The oldest QEMU that has every device Connect gives the phone: the
+multitouch screen (`virtio-multitouch-device`) is new in QEMU 8.1 (its
+source, hw/input/virtio-input-hid.c, has it from tag v8.1.0, not in
+v8.0.0). The other devices and options are older; `-run-with
+exit-with-parent` is used only where QEMU lists it (exit_with_parent)."""
+QEMU_DEVICES = ("virtio-multitouch-device", "virtio-gpu-device", "virtio-keyboard-device",
+                "virtio-net-device", "virtio-blk-device")
+
+
+def qemu_version(text):
+    """(major, minor) from `qemu-system-aarch64 --version`, or None."""
+    m = re.search(r"\bversion (\d+)\.(\d+)", text or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def qemu_problem(version_text, device_help):
+    """None if this QEMU has every device Connect passes it (`-device help`
+    lists it), else what is missing and what to do, in plain words."""
+    missing = [d for d in QEMU_DEVICES if not re.search(r'name "%s"' % re.escape(d), device_help or "")]
+    if not missing:
+        return None
+    version = qemu_version(version_text)
+    have = "QEMU %d.%d" % version if version else "This QEMU"
+    return ("%s is too old for Vetro: it has no %s. Vetro needs QEMU %d.%d or later. "
+            "Debian 12 and Raspberry Pi OS 12 (bookworm) ship QEMU 7.2: install a newer one from "
+            "bookworm-backports (sudo apt install -t bookworm-backports qemu-system-arm qemu-utils), "
+            "or use Debian 13 (trixie); Ubuntu 22.04 ships 6.2: Ubuntu 24.04 or later has it."
+            % (have, ", ".join(missing), *QEMU_MINIMUM))
+
+
+def qemu_failure(log):
+    """Why QEMU ended at its start, from the end of its log: its last
+    message, or plain words for a cause we know."""
+    lines = [l.strip() for l in (log or "").splitlines() if l.strip()]
+    if not lines:
+        return "QEMU did not start"
+    last = lines[-1]
+    if "does not support DES" in last:
+        return ("This QEMU was built without a crypto library (nettle, gcrypt or gnutls), so it cannot protect "
+                "the phone's display with a password. Install your system's QEMU package (Homebrew's on macOS), "
+                "or build QEMU with one of those libraries. QEMU said: " + last)
+    return last
+
+
+async def check_qemu(qemu):
+    """Raises with qemu_problem's text when this QEMU cannot run the phone,
+    before the image is downloaded."""
+    problem = qemu_problem(await output(qemu, "--version"), await output(qemu, "-device", "help"))
+    if problem:
+        raise RuntimeError(problem)
+
+
 def machine_option(accel):
     """QEMU's machine for the accelerator. KVM uses the host's own interrupt
     controller: a Raspberry Pi 4 (GIC-400) only has GICv2, and KVM cannot
@@ -330,6 +383,29 @@ def guest_cpus(host_cpus):
     return max(2, min(4, host_cpus // 2))
 
 
+# The display's rotation (ADR 0081 and its amendment for Connect): the
+# page's own command, web/node/rotation-watch.mjs's ROTATION_LOG, character for
+# character (relay/py/tests/test_machine.py reads that file and compares).
+# It turns WindowManager's orientation log to text, prints the current
+# rotation once (`rotation <n>`), then follows the log's lines for display 0.
+ROTATION_LOG = ("for p in $(pidof logcat); do grep -q 'rotation changed to' /proc/$p/cmdline 2>/dev/null && kill $p; done; "
+                "cmd window logging enable-text WM_DEBUG_ORIENTATION >/dev/null; "
+                "t=$(date +'%m-%d %H:%M:%S.000'); "
+                "dumpsys window displays | grep -o 'mRotation=[0-3]' | head -n 1 | sed 's/mRotation=/rotation /'; "
+                "exec logcat -v raw -T \"$t\" -s WindowManager:V -e 'Display id=0 rotation changed to'")
+ROTATION_RETRY_S = 5
+"""Between two tries of the rotation's stream (Android not booted yet, or
+adbd restarted)."""
+
+
+def rotation_line(line):
+    """The rotation (0..3) in a line of ROTATION_LOG's output, or None
+    (web/app/rotation.mjs's parseRotationLine)."""
+    m = (re.fullmatch(r"rotation ([0-3])\s*", line)
+         or re.search(r"\bDisplay id=0 rotation changed to ([0-3]) from [0-3]\b", line))
+    return int(m.group(1)) if m else None
+
+
 class LocalMachine:
     def __init__(self, gateway, directory=None):
         self.gateway = gateway
@@ -343,6 +419,8 @@ class LocalMachine:
         self.progress = None
         self.backend = ""
         self.ws_port = 0
+        #: The display's rotation (Surface.ROTATION_*), followed by _follow_rotation.
+        self.rotation = 0
         self.input_lock = asyncio.Lock()
         self.shutdown_task = None
         self.tracking = 0
@@ -471,13 +549,24 @@ class LocalMachine:
             self.proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE, stderr=log, cwd=directory)
         end_with_connect(self.proc.pid)
-        greeting = await asyncio.wait_for(self.proc.stdout.readline(), 15)
-        if not greeting or "QMP" not in json.loads(greeting):
-            error = (directory/"qemu.log").read_text(errors="replace")[-1000:].strip()
-            raise RuntimeError(error or "QEMU did not start")
-        await self._qmp("qmp_capabilities")
-        await self._qmp("set_password", {"protocol": "vnc", "password": self.password})
-        await self._qmp("cont")
+        def failed():
+            # What QEMU said before it ended, in plain words where we know it.
+            log = (directory/"qemu.log").read_text(errors="replace")[-1000:] if (directory/"qemu.log").exists() else ""
+            return RuntimeError(qemu_failure(log))
+        try:
+            greeting = await asyncio.wait_for(self.proc.stdout.readline(), 15)
+            if not greeting or "QMP" not in json.loads(greeting):
+                raise failed()
+            await self._qmp("qmp_capabilities")
+            await self._qmp("set_password", {"protocol": "vnc", "password": self.password})
+            await self._qmp("cont")
+        except (RuntimeError, ValueError, ConnectionError, asyncio.TimeoutError) as e:
+            if self.proc.returncode is None:
+                try:
+                    await asyncio.wait_for(self.proc.wait(), 2)
+                except asyncio.TimeoutError:
+                    raise e from None
+            raise failed() from e
         if self.stop_flag.is_set():
             raise InterruptedError("Local machine stopped")
         self.ws_port = ws_port
@@ -495,6 +584,8 @@ class LocalMachine:
             qemu = executable("qemu-system-aarch64")
             img = executable("qemu-img")
             helper = executable("vetro-connect-host")
+            # Before the 1.7 GB download: an older QEMU could not run it.
+            await check_qemu(qemu)
             await asyncio.to_thread(self.directory.mkdir, parents=True, exist_ok=True)
             lock = DirectoryLock(self.directory/LOCKFILE)
             if not await asyncio.to_thread(lock.acquire):
@@ -542,6 +633,7 @@ class LocalMachine:
                         raise
             wait = asyncio.create_task(self.proc.wait())
             failed = asyncio.create_task(self.network.failed.wait())
+            rotation = asyncio.create_task(self._follow_rotation(self.network))
             try:
                 await asyncio.wait([wait, failed], return_when=asyncio.FIRST_COMPLETED)
                 if not self.stop_flag.is_set():
@@ -549,7 +641,8 @@ class LocalMachine:
             finally:
                 failed.cancel()
                 wait.cancel()
-                await asyncio.gather(failed, wait, return_exceptions=True)
+                rotation.cancel()
+                await asyncio.gather(failed, wait, rotation, return_exceptions=True)
         except Exception as e:
             self.progress = None
             self.status = "Failed: " + (str(e) or type(e).__name__)
@@ -560,6 +653,30 @@ class LocalMachine:
                 self.lock = None
             if self.stop_flag.is_set():
                 self.status = "Stopped"
+
+    async def _follow_rotation(self, network):
+        """The display's rotation into self.rotation, on Connect's own adb
+        connection (ADR 0081 amendment): once Android has booted, ROTATION_LOG
+        until it ends, then again; never the page's adb lease."""
+        self.rotation = 0
+        if not getattr(network, "system_adb", False):
+            # An older helper: no rotation (the viewer shows rotation 0), the phone runs.
+            return
+
+        def line(text):
+            rotation = rotation_line(text)
+            if rotation is not None:
+                self.rotation = rotation
+
+        while not self.stop_flag.is_set() and network is self.network:
+            try:
+                booted = []
+                await network.guest_lines("getprop sys.boot_completed", booted.append)
+                if booted[:1] == ["1"]:
+                    await network.guest_lines(ROTATION_LOG, line)
+            except (ConnectionError, OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+                pass
+            await asyncio.sleep(ROTATION_RETRY_S)
 
     async def _cleanup(self):
         self.ws_port = 0
@@ -690,12 +807,13 @@ class LocalMachine:
                 return Response(200, {**headers, "content-type": "application/json"}, json.dumps(events).encode())
             payload = {"status": self.status_text, "backend": self.backend, "version": VERSION,
                        "internet": self.gateway.cfg.enabled, "port": self.ws_port,
+                       "rotation": self.rotation if self.ws_port else 0,
                        "password": self.password if self.ws_port else ""}
             return Response(200, {**headers, "content-type": "application/json"}, json.dumps(payload).encode())
         shared = {
             "app/": "app/index.html", "app/app.css": "app/app.css", "app/analysis.mjs": "app/analysis.mjs", "app/files.mjs": "app/files.mjs", "app/sqlite.mjs": "app/sqlite.mjs",
             "app/isolation.js": "app/isolation.js", "app/start.mjs": "app/start.mjs", "app/coi-serviceworker.js": "app/coi-serviceworker.js", "app/catalog.mjs": "app/catalog.mjs", "node/catalog.mjs": "node/catalog.mjs",
-            "app/wheel.mjs": "app/wheel.mjs", "app/local-key.mjs": "app/local-key.mjs",
+            "app/wheel.mjs": "app/wheel.mjs", "app/local-key.mjs": "app/local-key.mjs", "app/rotation.mjs": "app/rotation.mjs",
             "node/apk.mjs": "node/apk.mjs",
             **{"app/icons/icon-%d.png" % n: "app/icons/icon-%d.png" % n for n in (32, 64, 180, 192)},
         }

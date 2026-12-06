@@ -44,6 +44,18 @@ def adb_messages(buffer):
     return out
 
 
+async def helper_features(helper):
+    """What the network helper can do (`vetro-connect-host features`, one
+    word per line); none for an older helper, which does not know the word."""
+    try:
+        proc = await asyncio.create_subprocess_exec(helper, "features", stdin=asyncio.subprocess.DEVNULL,
+                                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+    except (OSError, asyncio.TimeoutError):
+        return set()
+    return set(out.decode(errors="replace").split()) if proc.returncode == 0 else set()
+
+
 class MachineNetwork:
     def __init__(self, gateway):
         self.gateway = gateway
@@ -59,6 +71,11 @@ class MachineNetwork:
         self.lease = ""
         self.lease_at = 0
         self.reply = None
+        #: Connect's own adb connection (helper kinds 9 to 11, ADR 0081
+        #: amendment): a long-lived stream that never takes the page's lease.
+        self.system_lock = asyncio.Lock()
+        self.system_reply = None
+        self.system_adb = False
         self.connected = asyncio.Event()
         self.failed = asyncio.Event()
         self.ledger = Ledger(gateway.limits, enabled=lambda: gateway.cfg.enabled)
@@ -67,6 +84,10 @@ class MachineNetwork:
 
     async def start(self, helper):
         self.helper = helper
+        # Connect's own adb connection needs a helper that knows kinds 9 to 11:
+        # one built from older sources (a checkout updated without
+        # `cargo build --release -p vetro-connect-host`) would exit on them.
+        self.system_adb = "system-adb" in await helper_features(helper)
         self.proc = await asyncio.create_subprocess_exec(helper, "network", stdin=asyncio.subprocess.PIPE,
                                                          stdout=asyncio.subprocess.PIPE)
         self.server = await asyncio.start_server(self._accept, "127.0.0.1", 0)
@@ -121,6 +142,8 @@ class MachineNetwork:
                 self.lane.on_message(data)
             elif kind == 4 and self.reply and not self.reply.done():
                 self.reply.set_result(data)
+            elif kind == 9 and self.system_reply and not self.system_reply.done():
+                self.system_reply.set_result(data)
             elif kind == 8:
                 self.events.append(data.decode("utf-8", errors="replace"))
 
@@ -192,39 +215,75 @@ class MachineNetwork:
             if self.failed.is_set():
                 raise ConnectionError("Network helper stopped")
             self.lease = ""
-            loop = asyncio.get_running_loop()
+            await self._shell(command, (4, 5, 6), "reply", lambda data: None, idle_s=0.01)
 
-            async def exchange(op, data=b""):
-                self.reply = loop.create_future()
-                self._write(op, data)
-                reply = await asyncio.wait_for(self.reply, 5)
-                return reply[0], struct.unpack(">I", reply[1:5])[0], reply[5:]
+    async def guest_lines(self, command, on_line):
+        """Runs `command` in the guest's shell on Connect's own adb connection
+        (helper kinds 9 to 11), independent of the page's, and hands each line
+        of its output to `on_line` as it arrives, until the command ends.
+        Raises ConnectionError when adbd is not there or goes away."""
+        if not self.system_adb:
+            raise RuntimeError("This vetro-connect-host has no second adb connection: rebuild it "
+                               "(cargo build --release -p vetro-connect-host)")
+        async with self.system_lock:
+            if self.failed.is_set():
+                raise ConnectionError("Network helper stopped")
+            text = bytearray()
 
-            out = bytearray(adb_message(A_CNXN, 0x01000001, 256 * 1024, b"host::\0"))
-            incoming = bytearray()
-            op = 4
+            def data(chunk):
+                text.extend(chunk)
+                while (nl := text.find(b"\n")) >= 0:
+                    line = text[:nl].decode("utf-8", errors="replace").rstrip("\r")
+                    del text[:nl + 1]
+                    on_line(line)
+
+            # Idle between lines: polled at most four times a second.
+            await self._shell(command, (9, 10, 11), "system_reply", data, idle_s=0.25)
+
+    async def _shell(self, command, kinds, reply, on_data, idle_s):
+        """One `shell:` command over the helper's adb connection `kinds`
+        (open, poll, close), its output to `on_data`; returns when adbd closes
+        the stream. Polls every 10 ms while bytes move, slowing to `idle_s`."""
+        loop = asyncio.get_running_loop()
+        open_, poll, close = kinds
+
+        async def exchange(op, data=b""):
+            future = loop.create_future()
+            setattr(self, reply, future)
+            self._write(op, data)
+            answer = await asyncio.wait_for(future, 5)
+            return answer[0], struct.unpack(">I", answer[1:5])[0], answer[5:]
+
+        out = bytearray(adb_message(A_CNXN, 0x01000001, 256 * 1024, b"host::\0"))
+        incoming = bytearray()
+        op = open_
+        wait = 0.01
+        try:
+            while True:
+                state, accepted, data = await exchange(op, bytes(out[:32768]))
+                op = poll
+                del out[:accepted]
+                incoming += data
+                for cmd, arg0, arg1, payload in adb_messages(incoming):
+                    if cmd == A_CNXN:
+                        out += adb_message(A_OPEN, 1, 0, b"shell:" + command.encode() + b"\0")
+                    elif cmd == A_WRTE and arg1 == 1:
+                        on_data(payload)
+                        out += adb_message(A_OKAY, 1, arg0)
+                    elif cmd == A_CLSE and arg1 == 1:
+                        return
+                if state == 0 and not data:
+                    raise ConnectionError("adbd closed the connection")
+                if not accepted and not data:
+                    await asyncio.sleep(wait)
+                    wait = min(idle_s, wait * 2)
+                else:
+                    wait = 0.01
+        finally:
             try:
-                while True:
-                    state, accepted, data = await exchange(op, bytes(out[:32768]))
-                    op = 5
-                    del out[:accepted]
-                    incoming += data
-                    for cmd, arg0, arg1, payload in adb_messages(incoming):
-                        if cmd == A_CNXN:
-                            out += adb_message(A_OPEN, 1, 0, b"shell:" + command.encode() + b"\0")
-                        elif cmd == A_WRTE and arg1 == 1:
-                            out += adb_message(A_OKAY, 1, arg0)
-                        elif cmd == A_CLSE and arg1 == 1:
-                            return
-                    if state == 0 and not data:
-                        raise ConnectionError("adbd closed the connection")
-                    if not accepted and not data:
-                        await asyncio.sleep(0.01)
-            finally:
-                try:
-                    await exchange(6)
-                except (asyncio.TimeoutError, ConnectionError):
-                    pass
+                await exchange(close)
+            except (asyncio.TimeoutError, ConnectionError):
+                pass
 
     async def _tick(self):
         while True:
@@ -277,8 +336,9 @@ class MachineNetwork:
         self._reopen = asyncio.get_running_loop().call_later(REOPEN_S, self._open_lane)
 
     async def close(self):
-        if self.reply and not self.reply.done():
-            self.reply.set_exception(ConnectionError("Local machine stopped"))
+        for future in (self.reply, self.system_reply):
+            if future and not future.done():
+                future.set_exception(ConnectionError("Local machine stopped"))
         self.closing = True
         self.set_enabled(False)
         if self.server:

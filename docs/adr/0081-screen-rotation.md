@@ -207,3 +207,55 @@ system's own keys).
 - Vetro Connect's local phone viewer (`relay/py/vetro_connect/viewer`,
   noVNC) has its own layout code; it would need the same turn and mapping
   (it can reuse rotation.mjs and the watcher through its adb).
+
+## Amendment (2026-12-05): Vetro Connect's viewer follows the rotation
+
+Context. Connect's phone has the same physical screen as `light` (QEMU's
+`virtio-gpu-device`, 960 x 600, density 180) and the same image, so a
+portrait-only app turns the display and the VNC picture arrives sideways,
+exactly as described above. The viewer (Connect's own page `/machine/` and
+the workspace `/machine/app/`) must turn it the same way (docs/PLAN.md,
+First release, C4). The browser's source of the rotation, one long-lived
+adb stream, does not fit Connect as it is: the network helper
+(`vetro-connect-host network`) has exactly one adb connection to the guest,
+and Connect lends it to one page operation at a time (`/machine/adb/*`, a
+lease). A stream that never ends would hold it, and the Apps panel, Recents
+and APK installs would be refused.
+
+Decision.
+
+1. **A second adb connection, for Connect only.** The helper's pipe gains
+   three input kinds, 9, 10 and 11 (open, poll and close of that
+   connection, the same bodies as 4, 5 and 6), and one output kind, 9, the
+   answer (the same layout as 4). They are documented with the other kinds
+   at the top of `crates/vetro-connect-host/src/main.rs`. The page's
+   connection (4 to 6) is unchanged; the page never reaches the second one.
+2. **Connect itself follows the rotation**, not the page: once Android has
+   booted (`sys.boot_completed`), Connect runs the same command as the
+   page, `ROTATION_LOG` (web/node/rotation-watch.mjs), on the second
+   connection, reads the same lines (`rotation <n>`, and WindowManager's
+   `Display id=0 rotation changed to <n> from <m>`), and starts it again if
+   it ends (adbd restarted). Python keeps its own copy of the command; a
+   unit test (`relay/py/tests/test_machine.py`) reads rotation-watch.mjs
+   and fails when the two differ. Doing it in Connect keeps one stream per
+   phone whatever the number of pages, survives a page reload, and costs
+   the page nothing (no long poll over HTTP).
+3. **`/machine/status` gains `rotation`** (0 to 3, Surface.ROTATION_*; 0
+   until known), the interface change of this amendment
+   (docs/specs/relay.md). The viewer already reads the status every second,
+   so the page follows a change within about a second.
+4. **The viewer turns the picture as the page does** (decision 1 above):
+   the frame stays physical, the viewer turns the box that holds noVNC's
+   canvas with CSS and maps each pointer position on the turned screen back
+   to the physical one before it becomes a touch (`toPhysical`). It imports
+   `web/app/rotation.mjs` (served by Connect as `/machine/app/rotation.mjs`
+   and bundled in the packages with the rest of web/app), and its keys
+   follow `systemNavBar` with the physical screen's size and density 180:
+   on 960 x 600 the page's Back, Home and Recents are shown in every
+   rotation, as on `light`.
+
+Consequences. A Connect older than this amendment never sends `rotation`;
+the viewer then behaves as before (rotation 0). The command's start costs
+the guest what the table above says, once per boot. The first boot on a
+slow computer (QEMU's TCG) waits for `sys.boot_completed` before the
+command runs, so the rotation is followed from the home screen on.

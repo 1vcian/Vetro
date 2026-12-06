@@ -118,9 +118,18 @@ To keep the phone offline on purpose, do not start Vetro Connect, or add
 This needs Vetro Connect 0.1.1-rc.4 or later (see
 [Get Vetro Connect](#get-vetro-connect)). In Vetro Connect select **Run
 Android on this computer**. Connect opens a
-local browser display. Install QEMU on the host first, including
+local browser display. Install QEMU 8.1 or later on the host first, including
 `qemu-system-aarch64` with VNC/WebSocket and virtio multitouch support,
-and `qemu-img`. On Apple silicon the Homebrew `qemu` package provides
+and `qemu-img`. An older QEMU has no multitouch screen for the phone: Connect
+says so and stops before downloading the image. Debian 12 and Raspberry Pi
+OS 12 (bookworm) ship QEMU 7.2; install QEMU 10 from Debian's
+bookworm-backports or use Debian 13 (trixie), or a Raspberry Pi OS based on it:
+
+    echo 'deb http://deb.debian.org/debian bookworm-backports main' | sudo tee /etc/apt/sources.list.d/backports.list
+    sudo apt update
+    sudo apt install -t bookworm-backports qemu-system-arm qemu-utils
+
+Ubuntu 22.04 ships 6.2; Ubuntu 24.04 has 8.2. On Apple silicon the Homebrew `qemu` package provides
 both. On Windows Connect also looks under `Program Files\qemu`. On Linux
 install your distribution's ARM system emulator, image utilities and UI
 modules. When running Connect from source, first run
@@ -137,7 +146,11 @@ software) and its disk is the microSD card. A Raspberry Pi 5 or a computer
 with more memory is faster.
 
 The first start downloads about 1.7 GB of the official Vetro AOSP 15 image,
-checks its hashes and assembles a sparse 15.1 GiB disk. Allow enough space
+checks its hashes and assembles a sparse 15.1 GiB disk. Connect checks
+first that the disk has room for it (the download, the data of the disk
+built from it, and 1 GB for the phone's own data) and says how much is
+missing if not. A download that breaks is tried again, from where it
+stopped; if it still fails, starting the phone again resumes it. Allow enough space
 for the full disk on filesystems without sparse allocation and for changes
 made by Android. Later starts reuse the base and the local writable disk.
 With local execution enabled, **Open Vetro** opens the Vetro site, which then drives the Android running on this computer with its hardware accelerator instead of starting the emulator in the browser. Chrome may ask to allow the site to reach this computer: allow it. Its screen, app catalog, APK drop area and ADB shell target the local Android device. The local phone has its own apps and data. Click or drag in the screen to

@@ -15,8 +15,13 @@
 // - The key leaves the address bar once read (web/app/local-key.mjs).
 // - The layout of the embedded phone: the screen at the display's aspect
 //   ratio, a thin strip right under it with Power; Back, Home and Recents in
-//   the strip only in landscape. Back and Home are VNC keys, Recents goes
+//   the strip when Android draws none (a portrait phone draws them, Connect's
+//   960 x 600 screen does not). Back and Home are VNC keys, Recents goes
 //   through adb.
+// - Rotation (ADR 0081 amendment): when the status says the display is turned
+//   (rotation 3, then 1) the 960 x 600 frame is shown upright in a portrait
+//   box, the keys stay, and a tap where the visitor sees it reaches the
+//   physical point toPhysical gives; back to rotation 0, landscape again.
 //
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
 // VETRO_REQUIRE_BROWSER=1 an error).
@@ -29,6 +34,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { extname, join, normalize } from 'node:path';
 import { check, Fail, root, run } from '../../tests/web/lib.mjs';
+import { toPhysical } from '../../web/app/rotation.mjs';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 
 const VIEWER = join(root, 'relay/py/vetro_connect/viewer');
@@ -130,7 +136,7 @@ function vnc(socket, head, req, { width, height, log }) {
 
 /** The fake Connect: the viewer's files, a status, touches and adb recorded, the display. */
 async function fakeConnect() {
-  const state = { touches: [], adb: [], vnc: [], width: 360, height: 640, port: 5999, failEnds: 0 };
+  const state = { touches: [], adb: [], vnc: [], width: 360, height: 640, port: 5999, failEnds: 0, rotation: 0 };
   const server = createServer((req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
     let body = '';
@@ -138,7 +144,7 @@ async function fakeConnect() {
     req.on('end', () => {
       if (path === '/machine/status') {
         res.writeHead(200, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ status: 'Android is running', backend: 'tcg', version: 'test', internet: false, port: state.port, password: 'pw' }));
+        return res.end(JSON.stringify({ status: 'Android is running', backend: 'tcg', version: 'test', internet: false, port: state.port, password: 'pw', rotation: state.rotation }));
       }
       if (path === '/machine/touch' && req.method === 'POST') {
         const touch = JSON.parse(body);
@@ -190,6 +196,7 @@ async function viewer(cdp, connect, path, ids) {
   const { state } = connect;
   state.width = 360;
   state.height = 640;
+  state.rotation = 0;
   state.touches.length = 0;
   state.vnc.length = 0;
   state.adb.length = 0;
@@ -247,14 +254,14 @@ async function viewer(cdp, connect, path, ids) {
   // The key out of the address bar (and the history) once read.
   check(await page.eval('location.hash') === '', `${path}: the key is still in the address: ${await page.eval('location.href')}`);
 
-  // Landscape (the display reconnects with another size): Back, Home and
-  // Recents in the strip, at its middle.
-  state.width = 1280;
-  state.height = 720;
+  // Landscape, Connect's own screen (the display reconnects with another
+  // size): Back, Home and Recents in the strip, at its middle.
+  state.width = 960;
+  state.height = 600;
   state.port = state.port === 5999 ? 6000 : 5999;
-  c = await picture(1280, 720);
+  c = await picture(960, 600);
   const wide = await box(ids.screen);
-  check(Math.abs(wide.w / wide.h - 1280 / 720) < 0.02, `${path}: landscape screen box ${wide.w}x${wide.h}, not 16:9`);
+  check(Math.abs(wide.w / wide.h - 960 / 600) < 0.02, `${path}: landscape screen box ${wide.w}x${wide.h}, not 16:10`);
   const strip = await box(ids.bar);
   check(Math.abs(strip.y - (wide.y + wide.h)) < 2 && Math.abs(strip.w - wide.w) < 3, `${path}: the strip under the landscape screen`);
   for (const id of [ids.back, ids.home, ids.recents]) {
@@ -276,6 +283,37 @@ async function viewer(cdp, connect, path, ids) {
   await click(ids.recents);
   await page.waitFor(`${path}: Recents through adb`, async () => state.adb.includes('/machine/adb/open'), 5000);
   console.log(`${path}: landscape: Back and Home sent as keys, Recents through adb, all in the strip`);
+
+  // Rotation: the frame stays 960 x 600; the screen is shown turned.
+  const shownCanvas = () => page.eval(`(() => { const r = document.querySelector('#${ids.screen} canvas').getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height}; })()`);
+  for (const rotation of [3, 1]) {
+    state.rotation = rotation;
+    await page.waitFor(`${path}: rotation ${rotation} shown`, () => page.eval(`document.documentElement.dataset.screen === 'portrait' && document.getElementById('${ids.screen}').dataset.rotation === '${rotation}'`), 10_000);
+    await sleep(300);
+    const tall = await box(ids.screen);
+    check(Math.abs(tall.w / tall.h - 600 / 960) < 0.02, `${path}: rotation ${rotation}: the screen box ${tall.w}x${tall.h}, not 600:960`);
+    const shown = await shownCanvas();
+    check(Math.abs(shown.w / shown.h - 600 / 960) < 0.02 && shown.w > tall.w - 3 && shown.h > tall.h - 3,
+      `${path}: rotation ${rotation}: the turned picture fills the box (${JSON.stringify({ shown, tall })})`);
+    check(await page.eval(`document.querySelector('#${ids.screen} canvas').width`) === 960, `${path}: the frame stays physical`);
+    check((await box(ids.back)).shown, `${path}: rotation ${rotation}: Back, Home and Recents stay (Android draws none on this screen)`);
+    // A tap where the visitor sees (u, v) reaches the physical point.
+    const [u, v] = [0.25, 0.1];
+    state.touches.length = 0;
+    const at = { x: shown.x + u * shown.w, y: shown.y + v * shown.h, button: 'left', clickCount: 1 };
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at }, page.s);
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at }, page.s);
+    await page.waitFor(`${path}: the tap's finger lifted`, async () => state.touches.at(-1)?.[0] === 'end', 5000);
+    const [px, py] = toPhysical(u, v, rotation);
+    const [, tx, ty] = state.touches[0];
+    check(state.touches[0][0] === 'begin' && Math.abs(tx - px * 32767) < 400 && Math.abs(ty - py * 32767) < 400,
+      `${path}: rotation ${rotation}: the tap at (${u}, ${v}) as shown reached (${tx}, ${ty}), not (${px}, ${py}) of the frame`);
+  }
+  state.rotation = 0;
+  await page.waitFor(`${path}: back to landscape`, () => page.eval(`document.documentElement.dataset.screen === 'landscape' && document.getElementById('${ids.screen}').dataset.rotation === '0'`), 10_000);
+  const back = await box(ids.screen);
+  check(Math.abs(back.w / back.h - 960 / 600) < 0.02, `${path}: back to 960:600 (${back.w}x${back.h})`);
+  console.log(`${path}: rotation 3 and 1 shown upright, taps mapped to the frame, back to landscape`);
   await cdp.send('Target.closeTarget', { targetId });
 }
 
