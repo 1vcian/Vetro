@@ -34,6 +34,7 @@ export function settingsVerdict(entries, known = [], { minEntries = 4, only = fa
   const fixed = [];
   for (const e of entries) {
     if (e.result === 'crash' && !known.includes(e.fragment)) failures.push(`${e.title} (${e.fragment ?? 'fragment unknown'}) crashes Settings`);
+    if (e.result === 'not on screen') failures.push(`${e.title}: not reached (not on screen after the recorded swipes)`);
     if (e.result === 'anr') failures.push(`${e.title} (${e.fragment ?? 'fragment unknown'}) did not answer (ANR)`);
     if (e.result === 'left Settings') failures.push(`${e.title} (${e.fragment ?? 'fragment unknown'}) left Settings without a crash record`);
   }

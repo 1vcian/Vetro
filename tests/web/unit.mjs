@@ -639,6 +639,7 @@ test('Settings entries: known crashes per image, by fragment (tests/web/browser-
   eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad'], [CD, 'com.android.settings.accessibility.AccessibilitySettings', 'com.android.settings.emergency.EmergencyDashboardFragment'], 'c60d1ad: Connected devices, Accessibility, Safety & emergency');
   eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-next'], undefined, 'any other image: none');
   eq(settingsVerdict([...base, e('Security', null, 'anr')], []).ok, false, 'an ANR fails');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash'), e('System', null, 'not on screen')], [CD]).ok, false, 'an entry not reached fails (everything else must open)');
   // A recorded run judged with a rerun of one entry in its place.
   const recorded = [...base, e('Connected devices', CD, 'crash'), e('Security &amp; privacy', null, 'left Settings')];
   eq(settingsVerdict(recorded, [CD]).ok, false, 'recorded: Security & privacy left Settings');
