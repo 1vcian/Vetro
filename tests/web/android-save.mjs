@@ -21,6 +21,14 @@
 //
 // `--install --restore`: then, if it was saved, the page again: the saved
 // phone restores with Chromium installed (ADR 0088 step 2).
+// `--two --restore`: Chromium, then Minesweeper, then Chromium's APK copied
+// inside the guest (a second large body of written clusters), saved with the
+// Save button after a sync, the page again: both apps there and the copy
+// equal to the original (md5sum of both, every restored cluster checked),
+// with the written clusters and the module's memory before the save, after
+// it and after the restore (ADR 0088 step 3).
+// `--boot`: the first restore alone (the ready-made demo phone): its time,
+// the module's memory and the written clusters after it.
 // `--install`: the real case instead, alone: the demo phone with the page's
 // own saves, Chromium installed from the catalog; the save it asks for ends
 // saved (deferred or in the foreground) or refused, never frozen, and an adb
@@ -62,7 +70,7 @@ async function until(what, ms, pred) {
   }
 }
 
-async function saveCase(cdp, url, { label, refused, install = null, bootOnly = false, full = false, resumeUrl = null }) {
+async function saveCase(cdp, url, { label, refused, install = null, copyApk = false, bootOnly = false, full = false, resumeUrl = null }) {
   // The tab opened blank, its console and the browser's log listened to
   // before the page loads (an exception in its first second shows), then
   // the page.
@@ -85,8 +93,13 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
   const ev = (e) => within(page.eval(e), 30_000, e.slice(0, 60));
   const sh = async (cmd, ms = 60_000) => (await within(page.eval(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), ms, `adb shell ${cmd}`))?.stdout ?? '';
   const r = { label };
+  // The module's memory and the disks' written clusters (ADR 0088).
+  const heapNow = () => ev(`(() => { const t = window.vetroState.stats ?? {}; return { memory: t.memory, clusters: (t.disks ?? []).map((d) => d.dirtyClusters ?? null) }; })()`);
+  const bootTimes = (boot) => ({ mode: boot.mode, ms: Math.round(boot.ms ?? 0), restoreMs: Math.round(boot.times?.restore ?? 0), readMs: Math.round(boot.times?.readSnapshot ?? 0), size: boot.size });
   try {
-    await until('restored', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+    const boot0 = await until('restored', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+    // The first restore (the ready-made demo phone): its time.
+    r.boot0 = bootTimes(boot0);
     if (full) {
       // ADR 0088 amendment: `cowlimit` lets the phone write only a few more
       // disk clusters; the next write past them stops it, unsaved, with the
@@ -107,6 +120,7 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
     }
     await until('adb', 8 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready');
     r.cores = await until('cores', 5 * 60_000, () => ev('window.vetroState.stats?.coresOnline ?? null'));
+    r.boot0.heap = await heapNow();
     r.parallel = await ev('window.vetroState.stats?.parallelCores ?? null');
     if (bootOnly) {
       r.coi = await ev('crossOriginIsolated');
@@ -120,38 +134,84 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
     const before = await ev('window.vetroState.snapshots.length');
     const t0 = Date.now();
     if (install) {
-      // The real case: an app installed from the catalog asks for a save
-      // ("app installed"); it ends saved (deferred or in the foreground) or
-      // refused, and the phone goes on either way.
+      // The real case: apps installed from the catalog, one after the other,
+      // each asking for a save ("app installed"); each ends saved (deferred
+      // or in the foreground) or refused, and the phone goes on either way.
       await until('the catalog', 3 * 60_000, async () => (await ev('window.vetroCatalog?.state().apps.length ?? 0')) > 0);
-      await ev(`(window.vetroCatalog.install(${JSON.stringify(install)}), 0)`);
-      r.installed = await until(`${install} installed`, 25 * 60_000, async () => {
-        const a = (await ev('window.vetroCatalog.state().apps')).find((x) => x.id === install);
-        if (a?.phase === 'error') throw new Fail(`install: ${a.error}`);
-        return a?.phase === 'installed' ? (Date.now() - t0) / 1000 : null;
-      });
-      r.outcome = await until('the save after the install', 15 * 60_000, async () => {
-        const st = await ev(`({ n: window.vetroState.snapshots.length, last: window.vetroState.snapshots.at(-1) ?? null, refused: window.vetroState.saveRefused?.reason ?? null, stopped: window.vetroState.stopped })`);
-        if (st.stopped) return { stopped: st.stopped };
-        if (st.refused) return { refused: st.refused };
-        return st.n > before ? { saved: { background: !!st.last.background, saveMs: Math.round(st.last.saveMs ?? 0), size: st.last.size, why: st.last.why } } : null;
-      });
+      const apps = [install].flat();
+      const packages = [];
+      r.installs = [];
+      let n0 = before;
+      for (const id of apps) {
+        const t1 = Date.now();
+        const pkg = (await ev('window.vetroCatalog.state().apps')).find((x) => x.id === id)?.package;
+        check(pkg, `${id} is not in the catalog`);
+        packages.push(pkg);
+        await ev(`(window.vetroCatalog.install(${JSON.stringify(id)}), 0)`);
+        const step = { id };
+        step.installed = await until(`${id} installed`, 25 * 60_000, async () => {
+          const a = (await ev('window.vetroCatalog.state().apps')).find((x) => x.id === id);
+          if (a?.phase === 'error') throw new Fail(`install: ${a.error}`);
+          return a?.phase === 'installed' ? (Date.now() - t1) / 1000 : null;
+        });
+        step.outcome = await until(`the save after installing ${id}`, 15 * 60_000, async () => {
+          const st = await ev(`({ n: window.vetroState.snapshots.length, last: window.vetroState.snapshots.at(-1) ?? null, refused: window.vetroState.saveRefused?.reason ?? null, stopped: window.vetroState.stopped })`);
+          if (st.stopped) return { stopped: st.stopped };
+          if (st.refused) return { refused: st.refused };
+          return st.n > n0 ? { saved: { background: !!st.last.background, saveMs: Math.round(st.last.saveMs ?? 0), size: st.last.size, why: st.last.why } } : null;
+        });
+        n0 = await ev('window.vetroState.snapshots.length');
+        step.heapAfter = await heapNow();
+        r.installs.push(step);
+        if (!step.outcome.saved) break;
+      }
+      r.outcome = r.installs.at(-1).outcome;
+      if (copyApk && r.outcome.saved) {
+        // A second large body of written clusters (the catalog has one large
+        // app): Chromium's APK copied inside the guest, then a save asked
+        // for with the Save button, after a sync.
+        const apk = (await sh(`pm path org.chromium.chrome`, 120_000)).trim().split('\n')[0].replace(/^package:/, '');
+        r.copy = { from: apk };
+        const t2 = Date.now();
+        await sh(`cp ${apk} /data/local/tmp/copy.apk && sync && echo done`, 15 * 60_000);
+        r.copy.cpS = (Date.now() - t2) / 1000;
+        r.copy.size = (await sh('stat -c %s /data/local/tmp/copy.apk')).trim();
+        r.copy.heapBeforeSave = await heapNow();
+        const t3 = Date.now();
+        await ev(`document.getElementById('save').click()`);
+        r.outcome = await until('the save after the copy', 15 * 60_000, async () => {
+          const st = await ev(`({ n: window.vetroState.snapshots.length, last: window.vetroState.snapshots.at(-1) ?? null, refused: window.vetroState.saveRefused?.reason ?? null, stopped: window.vetroState.stopped })`);
+          if (st.stopped) return { stopped: st.stopped };
+          if (st.refused) return { refused: st.refused };
+          return st.n > n0 ? { saved: { background: !!st.last.background, saveMs: Math.round(st.last.saveMs ?? 0), size: st.last.size, why: st.last.why } } : null;
+        });
+        r.copy.saveS = (Date.now() - t3) / 1000;
+        r.copy.heapAfterSave = await heapNow();
+      }
       r.saveS = (Date.now() - t0) / 1000;
       r.after = (await sh('echo ok', 120_000)).trim();
       r.stopped = await ev('window.vetroState.stopped');
-      r.heapAfter = await ev(`(() => { const t = window.vetroState.stats ?? {}; return { memory: t.memory, disks: (t.disks ?? []).map((d) => d.overlay ?? null) }; })()`);
-      r.ok = r.after === 'ok' && !r.stopped && !r.outcome.stopped;
+      r.heapAfter = await heapNow();
+      r.ok = r.after === 'ok' && !r.stopped && !r.outcome.stopped && r.installs.length === apps.length;
       if (r.outcome.saved && process.argv.includes('--restore')) {
-        // ADR 0088 step 2: the phone saved after the install restores, with
-        // the app (the restore's time and the module's memory measured).
+        // ADR 0088 steps 2 and 3: the phone saved after the installs restores,
+        // with the apps (the restore's time and the module's memory measured).
         await cdp.send('Page.navigate', { url }, page.s);
         await sleep(3000);
         const boot = await until('restored after the install', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
         await until('adb after the restore', 8 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready');
-        r.restore = { mode: boot.mode, ms: Math.round(boot.ms ?? 0), restoreMs: Math.round(boot.times?.restore ?? 0), readMs: Math.round(boot.times?.readSnapshot ?? 0), size: boot.size,
-          memory: await ev('window.vetroState.stats?.memory ?? null') };
-        r.restore.app = (await sh(`pm path org.chromium.chrome`, 120_000)).trim();
-        r.ok = r.ok && boot.mode === 'snapshot' && /package:/.test(r.restore.app);
+        r.restore = { ...bootTimes(boot), heap: await heapNow() };
+        r.restore.memory = r.restore.heap.memory;
+        r.restore.apps = [];
+        for (const pkg of packages) r.restore.apps.push((await sh(`pm path ${pkg}`, 120_000)).trim());
+        r.restore.app = r.restore.apps[0];
+        r.ok = r.ok && boot.mode === 'snapshot' && r.restore.apps.every((a) => /package:/.test(a));
+        if (r.copy) {
+          // Every restored cluster right: the whole copy against the original.
+          const sums = (await sh(`md5sum ${r.copy.from} /data/local/tmp/copy.apk`, 10 * 60_000)).trim().split('\n').map((l) => l.split(/\s+/)[0]);
+          r.restore.md5 = sums;
+          r.ok = r.ok && sums.length === 2 && /^[0-9a-f]{32}$/.test(sums[0]) && sums[0] === sums[1];
+        }
       }
       return r;
     }
@@ -212,7 +272,15 @@ run(async () => {
   try {
     // --install: the real case alone, the demo phone with the page's own
     // saves (deferred first) and Chromium installed from the catalog.
-    const cases = process.argv.includes('--install')
+    // --two: Chromium and Minesweeper, then a copy of Chromium's APK inside
+    // the guest (the catalog has one large app), saved, restored, compared.
+    // --boot: only the first restore (the ready-made demo phone) and an adb
+    // shell, in the install cases' setup: its time and the module's memory.
+    const cases = process.argv.includes('--boot')
+      ? [{ label: 'boot', url: base.replace('&bgsave=0', ''), bootOnly: true }]
+      : process.argv.includes('--two')
+      ? [{ label: 'install two', url: base.replace('&bgsave=0', ''), install: ['chromium', 'minesweeper'], copyApk: true }]
+      : process.argv.includes('--install')
       ? [{ label: 'install chromium', url: base.replace('&bgsave=0', ''), install: 'chromium' }]
       : [{ label: 'refused', extra: '&savelimit=1', refused: true }, { label: 'saved', extra: '', refused: false },
         // The setup of VM job 00133's failed run, to say what it was: COOP/COEP
