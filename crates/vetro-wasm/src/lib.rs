@@ -104,7 +104,9 @@ use display::WebDisplay;
 /// the cores in parallel, ADR 0068).
 /// 23: `vetro_time_cores` and `vetro_snapshot_config_hash_cpus` (one
 /// ready-made phone for every core count, ADR 0074).
-pub const ABI_VERSION: u32 = 23;
+/// 24: `vetro_snapshot_save_stream` refuses (0, the reason in the message) a
+/// save the heap cannot hold; `vetro_snapshot_save_limit` (ADR 0088).
+pub const ABI_VERSION: u32 = 24;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -188,6 +190,9 @@ pub struct Vm {
     /// Deferred save in progress (ABI 16, ADR 0046) and whether its last
     /// bytes have been given.
     deferred: Option<(vetro_machine::DeferredSave, bool)>,
+    /// The most heap a save in the foreground may ask for (ABI 24, ADR 0088):
+    /// `usize::MAX` but in tests and measurements (`vetro_snapshot_save_limit`).
+    save_limit: usize,
     /// Persistent overlay of every disk (API index), if open.
     overlays: Vec<Option<DiskOverlay>>,
     /// Last writes of `vetro_overlay_take`, until JS applies them.
@@ -289,6 +294,7 @@ impl Vm {
             disks: Vec::new(),
             snapshot: Vec::new(),
             deferred: None,
+            save_limit: usize::MAX,
             overlays: Vec::new(),
             patches: Vec::new(),
             files: None,
@@ -1640,10 +1646,28 @@ pub unsafe extern "C" fn vetro_snapshot_save(vm: *mut Vm) -> usize {
 /// header stays in the [`vetro_snapshot_ptr`] buffer. Returns the length of the
 /// whole file. On the native target (tests) the chunks end up in the buffer
 /// after the header.
+///
+/// ABI 24 (ADR 0088): returns 0, with the reason in the message, when the
+/// module's heap has no room for what the save holds in memory (the part
+/// before the RAM, with the disks' written clusters and the GPU's contents,
+/// read back and compressed). Checked before anything is taken: a save that
+/// ran out of memory halfway would trap with the board's lock held, and the
+/// machine would wait for that lock for good (VM job 00120: the phone froze
+/// after a Chromium install).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_snapshot_save_stream(vm: *mut Vm) -> u64 {
     // SAFETY: `vm` comes from `vetro_machine_new`.
     let vm = unsafe { &mut *vm };
+    if let Err(r) = save_room(vm) {
+        vm.message = format!(
+            "no memory for a save in the foreground ({} MiB needed: {} written disk clusters, {} MiB of GPU contents; heap {} MiB): the phone goes on unsaved",
+            r.need >> 20,
+            r.cow,
+            r.gpu >> 20,
+            heap_bytes() >> 20
+        );
+        return 0;
+    }
     let mut total = vetro_machine::vetro_snapshot::HEADER_LEN as u64;
     #[cfg(target_arch = "wasm32")]
     {
@@ -1664,6 +1688,56 @@ pub unsafe extern "C" fn vetro_snapshot_save_stream(vm: *mut Vm) -> u64 {
         vm.snapshot = [head.as_slice(), &body].concat();
     }
     total
+}
+
+/// Heap a save in the foreground needs free (ADR 0088): the writer of the
+/// part before the RAM (`Vm::save_state_stream`'s reserve), the GPU's
+/// contents read back and their compressed copy, and a margin for the
+/// compression's buffers. Asked for fallibly and given back at once: `Err`
+/// with the bytes when they are not there (or above `save_limit`).
+fn save_room(vm: &mut Vm) -> Result<(), SaveRoom> {
+    let cow: usize = (0..vm.disks.len() as u32).map(|i| vm.disk_dirty_clusters(i)).sum();
+    let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
+    let need = cow
+        .saturating_mul(4096 + 13)
+        .saturating_add(16 << 20)
+        .saturating_add(gpu.saturating_mul(2))
+        .saturating_add(32 << 20);
+    let room = SaveRoom { need, cow, gpu };
+    if need > vm.save_limit {
+        return Err(room);
+    }
+    let mut probe: Vec<u8> = Vec::new();
+    probe.try_reserve_exact(need).map_err(|_| room)
+}
+
+/// What a save in the foreground asked for ([`save_room`]), for its refusal.
+struct SaveRoom {
+    need: usize,
+    cow: usize,
+    gpu: usize,
+}
+
+/// The module's memory now, in bytes (0 on the native target).
+fn heap_bytes() -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        core::arch::wasm32::memory_size(0) * 65536
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        0
+    }
+}
+
+/// The most heap a save in the foreground may ask for (ABI 24, ADR 0088), in
+/// bytes; 0 lifts the limit. For tests and measurements (`?savelimit=` in the
+/// app): a save above it is refused as one the heap cannot hold.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_save_limit(vm: *mut Vm, bytes: u64) {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    vm.save_limit = if bytes == 0 { usize::MAX } else { usize::try_from(bytes).unwrap_or(usize::MAX) };
 }
 
 /// Starts a deferred save (ABI 16, ADR 0046) of the machine as it is now:
@@ -2433,6 +2507,57 @@ mod tests {
             assert!(vetro_snapshot_bg_begin(vm) > 0);
             vetro_snapshot_bg_cancel(vm);
             assert_eq!(vetro_snapshot_bg_pump(vm, 1 << 16), -1);
+            vetro_machine_free(vm);
+        }
+    }
+
+    /// ABI 24 (ADR 0088): a save in the foreground the heap cannot hold is
+    /// refused before it takes anything (0 and the reason), the board's lock
+    /// is free afterwards (the machine runs, a save without the limit works),
+    /// and the counting accounts for the disks' written clusters.
+    #[test]
+    fn save_without_room_is_refused_and_leaves_the_machine_running() {
+        let disk = vec![0u8; 1 << 20];
+        let vm = vetro_machine_new_with(64 << 20, 0, 0, dev::DEFAULT, 320, 200);
+        unsafe {
+            assert_eq!(vetro_disk_add_mem(vm, disk.as_ptr(), disk.len(), 0), 0);
+            assert_eq!(vetro_run(vm, 1000), stop::BUDGET);
+            let slot = (&*vm).disks[0];
+            for s in 0..64u64 {
+                (&mut *vm)
+                    .m
+                    .device::<VirtioBlk, _>(Some(slot), |b| {
+                        b.backend_mut().write_sectors(s * 8, &[0xcd; 4096])
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+            assert!(save_room(&mut *vm).is_ok(), "the test machine's save fits");
+            // A limit just under what the save needs: refused, with the reason.
+            let cow = (&mut *vm).disk_dirty_clusters(0);
+            assert!(cow >= 64, "the written clusters count ({cow})");
+            vetro_snapshot_save_limit(vm, (48 << 20) as u64);
+            assert_eq!(vetro_snapshot_save_stream(vm), 0);
+            let msg = core::str::from_utf8(bytes(vetro_message_ptr(vm), vetro_message_len(vm)))
+                .unwrap()
+                .to_string();
+            assert!(msg.contains("no memory for a save"), "{msg}");
+            assert!(msg.contains(&format!("{cow} written disk clusters")), "{msg}");
+            assert!(vetro_snapshot_ptr(vm).is_null(), "nothing kept from the refused save");
+            // The board's lock is free: the machine runs and is read.
+            let _board = (&*vm).m.board.borrow();
+            drop(_board);
+            assert_eq!(vetro_run(vm, 1000), stop::BUDGET);
+            // Without the limit the same save goes through and restores.
+            vetro_snapshot_save_limit(vm, 0);
+            let total = vetro_snapshot_save_stream(vm) as usize;
+            assert!(total > vetro_machine::vetro_snapshot::HEADER_LEN);
+            let snap = bytes(vetro_snapshot_ptr(vm), total).to_vec();
+            vetro_snapshot_clear(vm);
+            let b = vetro_machine_new_with(64 << 20, 0, 0, dev::DEFAULT, 320, 200);
+            assert_eq!(vetro_disk_add_mem(b, disk.as_ptr(), disk.len(), 0), 0);
+            assert_eq!(vetro_snapshot_restore(b, snap.as_ptr(), snap.len()), restore::OK);
+            vetro_machine_free(b);
             vetro_machine_free(vm);
         }
     }

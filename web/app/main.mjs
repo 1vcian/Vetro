@@ -1242,6 +1242,14 @@ async function start() {
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
+    // A measurement and test knob: `?bgsave=0` refuses every deferred save
+    // (ADR 0046), so snapshots take the foreground path, as when the
+    // machine has no memory for one (tests/web/android-dip-embed.mjs --save).
+    bgSave: q.get('bgsave') !== '0',
+    // A test knob (ADR 0088): `?savelimit=MiB`, the most heap a save in the
+    // foreground may ask for; above it the save is refused as when the heap
+    // has no room (tests/web/android-save.mjs).
+    saveLimit: Number(q.get('savelimit') ?? 0) * 2 ** 20,
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
     // `log` (rotate=1): WindowManager's own text log; `watch` (rotate=watch):
     // the app_process watcher (ADR 0081, "Candidates").
@@ -1463,6 +1471,10 @@ async function start() {
         break;
       case 'status':
         setStatus(msg.text);
+        break;
+      case 'save-refused':
+        // A save the machine had no memory for (ADR 0088): the phone goes on unsaved.
+        vetroState.saveRefused = msg;
         break;
       case 'busy':
         // The Worker is saving the snapshot: the guest is stopped meanwhile.

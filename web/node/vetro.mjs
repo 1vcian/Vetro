@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 23;
+export const ABI_VERSION = 24;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
 
@@ -679,6 +679,15 @@ export class Machine {
   }
 
   /**
+   * The most heap a save in the foreground may ask for, in bytes (0: no
+   * limit): above it `snapshotSaveTo` refuses as when the heap has no room
+   * (ABI 24, ADR 0088; tests and `?savelimit=` in the app).
+   */
+  setSaveLimit(bytes) {
+    this.#x.vetro_snapshot_save_limit(this.#vm, BigInt(bytes));
+  }
+
+  /**
    * Chunked snapshot (ABI 12, ADR 0028), never held whole in the module's
    * memory or in JS: `write(bytes, offset)` (synchronous: it is called from
    * inside vetro-wasm) receives the file's chunks in order, then the header at
@@ -699,6 +708,9 @@ export class Machine {
     } finally {
       snapshotSink = null;
     }
+    // ABI 24 (ADR 0088): refused before anything was written, the heap
+    // having no room for the save; the machine is untouched and goes on.
+    if (total === 0) throw Object.assign(new Error(this.#message()), { code: 'Memory' });
     const head = new Uint8Array(x.memory.buffer, x.vetro_snapshot_ptr(this.#vm) >>> 0, SNAPSHOT_HEADER_LEN).slice();
     x.vetro_snapshot_clear(this.#vm);
     write(head, 0);

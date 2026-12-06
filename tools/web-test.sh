@@ -72,6 +72,9 @@
 #      SB+dmbs, MP+dmbs, MP+rel+acq, the exclusive counter, with the cores in
 #      Workers, interpreter and JIT (the software TLB's fast paths); a core
 #      Worker that does not load makes startParallel fail, not hang;
+#  17b. a save the heap cannot hold (tests/web/save-memory.mjs, ADR 0088):
+#      refused before it takes anything, never a trap, and the cores start
+#      and run after it;
 #  18. two guest cores in parallel in the app in Chrome (tests/web/browser-smp.mjs,
 #      ADR 0042): threads build, core 1 in a Worker, two processors seen, the
 #      snapshot with the cores in turns, restored with the cores parallel again.
@@ -209,6 +212,8 @@ $limit 15 node tests/web/gl.mjs
 echo "==> litmus tests of the parallel cores in V8 (ADR 0042)"
 $limit 40 tools/wasm-threads.sh
 $limit 15 node tests/web/litmus.mjs
+echo "==> a save the heap cannot hold: refused, never a trap, the cores run after it (ADR 0088)"
+$limit 10 node tests/web/save-memory.mjs
 
 echo "==> two guest cores in parallel in the app in Chrome (ADR 0042)"
 $limit 15 node tests/web/browser-smp.mjs
