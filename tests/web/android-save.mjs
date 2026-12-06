@@ -14,6 +14,10 @@
 //   saved    `bgsave=0`: the same save goes through in the foreground (the
 //            snapshot is posted, not in the background) and the phone goes
 //            on afterwards.
+//   storage full  `cowlimit=32`: the phone may write only 32 more disk
+//            clusters; the next write stops it (ADR 0088 amendment) with the
+//            words, unsaved, and a page without the limit resumes the last
+//            saved phone (an adb shell answers).
 //
 // `--install`: the real case instead, alone: the demo phone with the page's
 // own saves, Chromium installed from the catalog; the save it asks for ends
@@ -56,7 +60,7 @@ async function until(what, ms, pred) {
   }
 }
 
-async function saveCase(cdp, url, { label, refused, install = null, bootOnly = false }) {
+async function saveCase(cdp, url, { label, refused, install = null, bootOnly = false, full = false, resumeUrl = null }) {
   // The tab opened blank, its console and the browser's log listened to
   // before the page loads (an exception in its first second shows), then
   // the page.
@@ -81,6 +85,24 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
   const r = { label };
   try {
     await until('restored', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+    if (full) {
+      // ADR 0088 amendment: `cowlimit` lets the phone write only a few more
+      // disk clusters; the next write past them stops it, unsaved, with the
+      // words, and nothing is saved after; a page without the limit then
+      // resumes the last saved phone and adb answers.
+      r.stopped = await until('the stop', 5 * 60_000, () => ev('window.vetroState.stopped'));
+      r.progress = await ev(`document.getElementById('progress-text')?.textContent ?? ''`);
+      const n0 = await ev('window.vetroState.snapshots.length');
+      await sleep(15_000);
+      r.savedAfter = (await ev('window.vetroState.snapshots.length')) - n0;
+      await cdp.send('Page.navigate', { url: resumeUrl }, page.s);
+      await sleep(3000);
+      await until('restored again', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+      await until('adb again', 8 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready');
+      r.after = (await sh('echo ok')).trim();
+      r.ok = r.stopped?.storageFull === true && /cannot hold more of the phone's storage/.test(r.progress) && r.savedAfter === 0 && r.after === 'ok';
+      return r;
+    }
     await until('adb', 8 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready');
     r.cores = await until('cores', 5 * 60_000, () => ev('window.vetroState.stats?.coresOnline ?? null'));
     r.parallel = await ev('window.vetroState.stats?.parallelCores ?? null');
@@ -123,6 +145,9 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
     if (refused) {
       r.refusal = await until('the refusal', 3 * 60_000, () => ev('window.vetroState.saveRefused?.reason ?? null'));
       check(/no memory for a save/.test(r.refusal), `refused for another reason: ${r.refusal}`);
+      // The visitor is told what a reload would lose (ADR 0088 amendment).
+      r.note = await until('the note', 30_000, () => ev(`document.getElementById('progress-note')?.hidden === false ? document.getElementById('progress-note').textContent : null`));
+      check(/could not be saved in this browser/.test(r.note), `no note for the refused save: ${r.note}`);
     } else {
       r.snapshot = await until('the snapshot', 10 * 60_000, async () => {
         const s = await ev('window.vetroState.snapshots');
@@ -144,7 +169,7 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
     cdp.events.delete(onEvent);
     await within(cdp.send('Target.closeTarget', { targetId }), 20_000, 'closing').catch(() => {});
   }
-  if (install || bootOnly) {
+  if (install || bootOnly || full) {
     r.ok = !r.error && !!r.ok;
     return r;
   }
@@ -173,7 +198,9 @@ run(async () => {
         // The setup of VM job 00133's failed run, to say what it was: COOP/COEP
         // from this server (as tools/web-serve.mjs and with-app.sh send them),
         // the page on localhost; only the restore and an adb shell.
-        { label: 'server COOP/COEP', url: `${coop.url.replace('127.0.0.1', 'localhost')}/app/?${process.env.VETRO_MIRROR_QUERY}&demo=1`, bootOnly: true, optional: true }];
+        { label: 'server COOP/COEP', url: `${coop.url.replace('127.0.0.1', 'localhost')}/app/?${process.env.VETRO_MIRROR_QUERY}&demo=1`, bootOnly: true, optional: true },
+        // ADR 0088 amendment: a write the overlay cannot hold stops the phone.
+        { label: 'storage full', url: `${base.replace('&bgsave=0', '')}&cowlimit=32`, resumeUrl: base.replace('&bgsave=0', ''), full: true }];
     const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
     for (const c of cases.filter((x) => !only || x.label === only)) {
       const profile = join(tmp, `chrome-save-${c.label.replace(/\W/g, '')}`);

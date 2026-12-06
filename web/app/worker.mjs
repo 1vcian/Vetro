@@ -706,7 +706,7 @@ async function saveSnapshotNow(why) {
     }));
   } catch (e) {
     // Refused for lack of memory (ADR 0088): nothing written, the phone goes on.
-    if (e.code === 'Memory') post({ type: 'save-refused', reason: e.message });
+    if (e.code === 'Memory') post({ type: 'save-refused', reason: e.message, since: lastSnapshot?.savedAt ?? null });
     throw e;
   } finally {
     post({ type: 'busy', text: null });
@@ -955,6 +955,11 @@ async function start(c) {
   postRr();
   post({ type: 'started', pointer: c.pointer, restored: !!restored });
   running = true;
+  // A test knob (ADR 0088, amendment): `?cowlimit=N`, at most N more written
+  // disk clusters than the phone has now; a write past them stops the phone.
+  if (c.cowLimit > 0) {
+    for (let i = 0; i < feeder.disks.length; i++) m.setDiskLimit(i, (m.diskStats(i)?.dirtyClusters ?? 0) + c.cowLimit);
+  }
   loop().catch((e) => {
     running = false;
     // A trap inside vetro-wasm (ADR 0088): said plainly, with the way out;
@@ -1771,6 +1776,13 @@ async function rr(cmd) {
   if (mode === 'live' && m.rrStatus().state !== 'Recording') await resumeCores();
 }
 
+/** ADR 0088, amendment: the module's limit (wasm32), the warning's threshold, how often it is checked. */
+const HEAP_MAX = 4 * 2 ** 30;
+const STORAGE_WARN_BYTES = 3.5 * 2 ** 30;
+const STORAGE_CHECK_MS = 10_000;
+let storageWarned = false;
+let lastStorageCheck = 0;
+
 async function loop() {
   resetClock();
   const guestMs = () => Number(m.guestNs - clock.g0) / 1e6;
@@ -1900,6 +1912,15 @@ async function loop() {
       if (realtime && aheadMs() > AHEAD_MS) break;
     }
     if (mode === 'paused') continue;
+    // A disk write the copy-on-write layer could not hold (ADR 0088,
+    // amendment): the machine stops here, unsaved; that write was never
+    // acknowledged to the guest, so the last saved phone is intact.
+    if (stop === 'StorageFull') {
+      running = false;
+      bgSave?.cancel('storage full');
+      post({ type: 'stopped', reason: 'StorageFull', storageFull: true, steps: Number(m.steps) });
+      return;
+    }
     adjustSpeed(performance.now());
     if (flush()) activity();
     if (pumpRelay()) activity();
@@ -1942,6 +1963,18 @@ async function loop() {
     if (m.steps < steps0) {
       steps0 = m.steps;
       wall0 = now;
+    }
+    // Close to what the module can hold (ADR 0088, amendment): once a save
+    // of the phone as it is would no longer fit in 4 GiB, or the module has
+    // passed 3.5 GiB, the page says so, once.
+    if (!storageWarned && now - lastStorageCheck > STORAGE_CHECK_MS) {
+      lastStorageCheck = now;
+      const memory = m.memoryBytes;
+      const need = m.saveNeed();
+      if (memory + need > HEAP_MAX || memory > STORAGE_WARN_BYTES) {
+        storageWarned = true;
+        post({ type: 'storage-warning', memory, need });
+      }
     }
     if (now - lastStats > 500) {
       const mips = Number(m.steps - steps0) / ((now - wall0) * 1000);

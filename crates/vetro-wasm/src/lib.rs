@@ -106,7 +106,9 @@ use display::WebDisplay;
 /// ready-made phone for every core count, ADR 0074).
 /// 24: `vetro_snapshot_save_stream` refuses (0, the reason in the message) a
 /// save the heap cannot hold; `vetro_snapshot_save_limit` (ADR 0088).
-pub const ABI_VERSION: u32 = 24;
+/// 25: stop code 6 (`STORAGE_FULL`), `vetro_disk_limit`,
+/// `vetro_snapshot_save_need` (ADR 0088, amendment).
+pub const ABI_VERSION: u32 = 25;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -121,6 +123,10 @@ pub mod stop {
     /// A disk is waiting for blocks from JS (`vetro_disk_wanted`): guest time
     /// is stopped until they arrive.
     pub const BLOCKED: u32 = 5;
+    /// ABI 25 (ADR 0088, amendment): a disk write could not be held (the
+    /// copy-on-write layer has no room for its clusters). The request waits
+    /// unacknowledged; the machine must not run on, nor be saved.
+    pub const STORAGE_FULL: u32 = 6;
 }
 
 /// Device bits of [`vetro_machine_new_with`].
@@ -570,8 +576,21 @@ impl Vm {
                 self.message = what.into();
                 stop::UNIMPLEMENTED
             }
+            Stop::Blocked if self.storage_full() => {
+                self.message = "a disk write could not be held: no room for the copy-on-write layer".into();
+                stop::STORAGE_FULL
+            }
             Stop::Blocked => stop::BLOCKED,
         }
+    }
+
+    /// A disk's request waits because its write could not be held
+    /// ([`stop::STORAGE_FULL`]).
+    fn storage_full(&self) -> bool {
+        let b = self.m.board.borrow();
+        self.disks.iter().any(|&slot| {
+            b.virt.virtio(slot).and_then(|t| t.device_as::<VirtioBlk>()).is_some_and(VirtioBlk::storage_full)
+        })
     }
 
     /// Machine snapshot (M6, ADR 0015). The console output already
@@ -1696,6 +1715,17 @@ pub unsafe extern "C" fn vetro_snapshot_save_stream(vm: *mut Vm) -> u64 {
 /// compression's buffers. Asked for fallibly and given back at once: `Err`
 /// with the bytes when they are not there (or above `save_limit`).
 fn save_room(vm: &mut Vm) -> Result<(), SaveRoom> {
+    let room = save_need(vm);
+    let need = room.need;
+    if need > vm.save_limit {
+        return Err(room);
+    }
+    let mut probe: Vec<u8> = Vec::new();
+    probe.try_reserve_exact(need).map_err(|_| room)
+}
+
+/// What a save in the foreground of the machine as it is now asks for.
+fn save_need(vm: &mut Vm) -> SaveRoom {
     let cow: usize = (0..vm.disks.len() as u32).map(|i| vm.disk_dirty_clusters(i)).sum();
     let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
     let need = cow
@@ -1703,12 +1733,7 @@ fn save_room(vm: &mut Vm) -> Result<(), SaveRoom> {
         .saturating_add(16 << 20)
         .saturating_add(gpu.saturating_mul(2))
         .saturating_add(32 << 20);
-    let room = SaveRoom { need, cow, gpu };
-    if need > vm.save_limit {
-        return Err(room);
-    }
-    let mut probe: Vec<u8> = Vec::new();
-    probe.try_reserve_exact(need).map_err(|_| room)
+    SaveRoom { need, cow, gpu }
 }
 
 /// What a save in the foreground asked for ([`save_room`]), for its refusal.
@@ -1727,6 +1752,37 @@ fn heap_bytes() -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {
         0
+    }
+}
+
+/// The heap a save in the foreground of the machine as it is now would need
+/// (ABI 25, ADR 0088 amendment): the page warns, before the module runs out,
+/// when the module's memory and this no longer fit in 4 GiB.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_save_need(vm: *mut Vm) -> u64 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    save_need(vm).need as u64
+}
+
+/// The most clusters disk `index`'s copy-on-write layer may hold (ABI 25,
+/// ADR 0088 amendment; 0: no limit but memory): a write past it stops the
+/// machine with `STORAGE_FULL`. Tests and measurements (`?cowlimit=` in the app).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_disk_limit(vm: *mut Vm, index: u32, clusters: u64) {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    let n = if clusters == 0 { usize::MAX } else { usize::try_from(clusters).unwrap_or(usize::MAX) };
+    let slot = vm.disks.get(index as usize).copied();
+    let mut b = vm.m.board.borrow_mut();
+    let Some(blk) = slot.and_then(|s| b.virt.virtio_mut(s)).and_then(|t| t.device_as_mut::<VirtioBlk>())
+    else {
+        return;
+    };
+    if let Some(c) = blk.backend_as_mut::<CowBackend<HostDisk>>() {
+        c.set_limit(n);
+    } else if let Some(c) = blk.backend_as_mut::<CowBackend<MemBackend>>() {
+        c.set_limit(n);
     }
 }
 

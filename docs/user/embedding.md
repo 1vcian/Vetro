@@ -101,6 +101,27 @@ The [live demo](https://1vcian.me/Vetro/live/?rotate=1) does this: with
 `?rotate=1` in its own address it passes the option to the phone, and its
 frame turns with the screen.
 
+## When the phone cannot be saved
+
+The phone saves itself in the visitor's browser (after an app is installed,
+and when it is at rest). After a very large install the browser page may
+have no room left to save it: the phone goes on, says so under its progress
+line, and posts `{ type: 'vetro:save-refused', since }` to your page, where
+`since` is the time of the last save that worked (an ISO date string, or
+`null` if there was none in this visit). What the visitor did after `since`
+will be gone if the page is reloaded or closed. You can tell them, for
+example:
+
+```js
+addEventListener('message', (e) => {
+  if (e.origin !== 'https://1vcian.me' || e.data?.type !== 'vetro:save-refused') return;
+  showNotice('The phone could not be saved: keep this page open to keep your changes.');
+});
+```
+
+A later save that works clears the phone's own note; no message is posted
+for it.
+
 ## What visitors get
 
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then

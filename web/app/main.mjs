@@ -204,6 +204,18 @@ function progressNote(kind, text) {
   vetroState.progressNote = all || null;
 }
 
+// ADR 0088 (and its amendment): what the visitor is told when the phone
+// cannot be saved, when it is close to what this page can hold, and when a
+// disk write did not fit.
+const SAVE_TITLE = $('save').title;
+/** The note of a refused save: `since` is the last save's ISO time, or null. */
+function saveRefusedText(since) {
+  const when = since ? new Date(since).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
+  return `This phone could not be saved in this browser: what you have done ${when ? `since ${when}` : 'in this visit'} will be lost if you reload or close this page. Keep the page open to keep it.`;
+}
+const STORAGE_WARNING = 'This phone is close to what this page can hold: large installs may not be saved, and a very large one may stop it.';
+const STORAGE_FULL_TEXT = 'This page cannot hold more of the phone\'s storage, so the phone stopped before a write that did not fit. Reload the page to resume from the last saved phone.';
+
 // ---- Embedded phone (ADR 0052) ------------------------------------------------
 
 const embedded = () => document.documentElement.classList.contains('embed');
@@ -1250,6 +1262,10 @@ async function start() {
     // foreground may ask for; above it the save is refused as when the heap
     // has no room (tests/web/android-save.mjs).
     saveLimit: Number(q.get('savelimit') ?? 0) * 2 ** 20,
+    // A test knob (ADR 0088, amendment): `?cowlimit=N`, at most N more
+    // written disk clusters; a write past them stops the phone, unsaved
+    // (tests/web/android-save.mjs --full).
+    cowLimit: Number(q.get('cowlimit') ?? 0),
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
     // `log` (rotate=1): WindowManager's own text log; `watch` (rotate=watch):
     // the app_process watcher (ADR 0081, "Candidates").
@@ -1464,6 +1480,12 @@ async function start() {
         break;
       case 'snapshot':
         vetroState.snapshots.push({ ...msg, at: performance.now() - startedAt });
+        if (vetroState.saveRefused) {
+          // Saved again: the refusal's note goes (the warning stays if there was one).
+          vetroState.saveRefused = null;
+          progressNote('save', vetroState.storageWarning ? STORAGE_WARNING : null);
+          $('save').title = SAVE_TITLE;
+        }
         keepStorage();
         $('snapinfo').textContent = msg.background
           ? `snapshot saved in the background (${msg.why}): ${(msg.size / 2 ** 20).toFixed(1)} MiB in ${(msg.writeMs / 1000).toFixed(1)} s, ${msg.saveMs.toFixed(0)} ms on the machine's thread`
@@ -1473,8 +1495,17 @@ async function start() {
         setStatus(msg.text);
         break;
       case 'save-refused':
-        // A save the machine had no memory for (ADR 0088): the phone goes on unsaved.
+        // A save the machine had no memory for (ADR 0088): the phone goes on
+        // unsaved; the visitor is told what a reload would lose.
         vetroState.saveRefused = msg;
+        progressNote('save', saveRefusedText(msg.since));
+        $('save').title = saveRefusedText(msg.since);
+        if (parent !== window) parent.postMessage({ type: 'vetro:save-refused', since: msg.since ?? null }, '*');
+        break;
+      case 'storage-warning':
+        // Close to what this page can hold (ADR 0088, amendment).
+        vetroState.storageWarning = msg;
+        if (!vetroState.saveRefused) progressNote('save', STORAGE_WARNING);
         break;
       case 'busy':
         // The Worker is saving the snapshot: the guest is stopped meanwhile.
@@ -1512,7 +1543,8 @@ async function start() {
       case 'stopped':
         vetroState.stopped = msg;
         setStatus(`machine stopped: ${msg.reason} after ${msg.steps} instructions`);
-        progress(`Vetro stopped (${msg.reason}). Reload the page to start it again.`, undefined, 'error');
+        if (msg.storageFull) progress(STORAGE_FULL_TEXT, undefined, 'error');
+        else progress(`Vetro stopped (${msg.reason}). Reload the page to start it again.`, undefined, 'error');
         break;
       case 'error':
         setStatus(`error: ${msg.text.split('\n')[0]}`);

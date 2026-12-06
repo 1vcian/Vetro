@@ -462,3 +462,35 @@ fn disco_cow_dietro_virtio_blk() {
     assert_eq!(&data[512..1024], &[0xC3; 512][..]);
     assert_eq!(&data[1024..], &[0x5A; 512][..]);
 }
+
+/// ADR 0088 (amendment): a write the copy-on-write layer cannot hold (here
+/// its cluster limit; in the browser the module's memory) is refused whole:
+/// no cluster is added, nothing already written changes, the request stays
+/// in the queue unacknowledged (no used entry, no interrupt, no status), and
+/// the device says why (`storage_full`), so that the host stops the machine
+/// instead of retrying. A write inside clusters already held still works.
+#[test]
+fn a_write_the_overlay_cannot_hold_stops_unacknowledged() {
+    let base = MemBackend::from_vec(vec![0x5A; 4 * 4096]).read_only();
+    let mut cow = CowBackend::new(base);
+    cow.set_limit(1);
+    let mut d = driver(cow, VirtioBlkConfig::default());
+    // Cluster 0 fits.
+    assert_eq!(request(&mut d, T_OUT, 0, &[0xC3; 512], 0).0, S_OK);
+    // A write over clusters 0 and 1 needs a second one: refused whole.
+    let (_, status) = submit(&mut d, T_OUT, 7, &[0xEE; 1024], 0, false);
+    d.service();
+    assert_eq!(d.pop_used(0), None, "not acknowledged");
+    assert_eq!(d.irq() & INT_VRING, 0, "no interrupt");
+    assert_eq!(d.mem(status, 1), [0xFF], "no status written");
+    assert!(blk(&mut d).has_pending());
+    assert!(blk(&mut d).storage_full(), "the device says why");
+    let cow = blk(&mut d).backend_as_mut::<CowBackend<MemBackend>>().unwrap();
+    assert_eq!(cow.clusters().map(|(c, _)| c).collect::<Vec<_>>(), [0], "no cluster added");
+    let mut c0 = vec![0x5A; 4096];
+    c0[..512].fill(0xC3);
+    assert_eq!(cow.cluster(0), Some(&c0[..]), "the half inside cluster 0 was not applied");
+    // The same allocation path refuses a direct write too, before any piece.
+    assert_eq!(cow.write_sectors(8, &[1; 512]), Err(BlockError::Full));
+    assert_eq!(cow.write_sectors(1, &[2; 512]), Ok(()), "inside a held cluster it still works");
+}

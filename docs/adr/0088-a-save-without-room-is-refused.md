@@ -112,3 +112,51 @@ a large install the written clusters grow by the app's size and its compiled
 code, and the GPU contents with what is on screen: in VM job 00120 that need
 did not fit, and the deferred save's probe (the same order, plus a second
 copy of the GPU contents) had already failed.
+
+## Amendment (2026-12-06): a disk write without room, the visitor's words
+
+VM job 00151 measured the other side of the same limit: Chromium installed
+from the catalog took the written disk clusters from about 21,500 to 204,086
+and the module's memory from 2.37 to 3.26 GiB, because every written 4 KiB
+cluster of the phone's disk is held in the module's memory (Android has no
+separate overlay). A few more large installs would leave no room for the
+guest's own writes: today a new cluster's allocation then fails inside
+virtio-blk, under the board's lock, a trap.
+
+1. **A write that cannot be held stops the phone cleanly.** The
+   copy-on-write layer asks for a write's new clusters fallibly, all of them
+   before any piece is applied (`BlockBackend::prepare_write` for the whole
+   request, then `write_sectors`); without room it returns
+   `BlockError::Full` and changes nothing. virtio-blk leaves the request in
+   the queue unacknowledged, as for data not arrived yet; the machine stops
+   (`Stop::Blocked` on core 0, from whichever core serviced the queue:
+   nothing traps, no lock is left held) and vetro-wasm reports it as the new
+   stop code `STORAGE_FULL` (6, ABI 25). The page stops there, cancels a
+   deferred save in progress and saves nothing; it says: "This page cannot
+   hold more of the phone's storage, so the phone stopped before a write
+   that did not fit. Reload the page to resume from the last saved phone."
+   Not an I/O error into the guest: a block device cannot say "no space",
+   and a filesystem taking write errors on /data goes read-only or
+   inconsistent; a save after that would keep a damaged phone for good.
+2. **Before that point, a warning.** Every 10 s the page compares the
+   module's memory with what a save of the phone as it is would need
+   (`vetro_snapshot_save_need`, ABI 25): when the two no longer fit in
+   4 GiB, or the module has passed 3.5 GiB, the note under the progress line
+   says "This phone is close to what this page can hold: large installs may
+   not be saved, and a very large one may stop it."
+3. **A refused save is explained.** The note under the progress line and the
+   Save button's tooltip: "This phone could not be saved in this browser:
+   what you have done since <the last save> will be lost if you reload or
+   close this page. Keep the page open to keep it." It goes at the next save
+   that works. An embedding page gets `{ type: 'vetro:save-refused', since }`
+   (`docs/user/embedding.md`).
+
+`vetro_disk_limit(vm, index, clusters)` (ABI 25, `?cowlimit=N` in the app:
+N more clusters than now) makes the stop testable.
+
+Tests: `cargo test -p vetro-platform a_write_the_overlay_cannot_hold`
+(refused whole, no cluster added, nothing applied, the request not
+acknowledged, the device says why); `tests/web/android-save.mjs` case
+`storage full` (the demo phone with `cowlimit=32` stops with the words,
+saves nothing after, and a page without the limit resumes the last saved
+phone) and the note in case `refused`.

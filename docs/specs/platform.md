@@ -87,10 +87,14 @@ RAM does not go through the MMIO bus: the CPU/MMU memory handles it.
     `read`/`write`/`read_to_vec` over contiguous space), `push_used`,
     `available`, `rewind`.
   - `VirtioBlk::new(Box<dyn BlockBackend>, VirtioBlkConfig)`;
-    `trait BlockBackend: Any { size, read_only, read_sectors, write_sectors, flush, save_state, restore_state }`
+    `trait BlockBackend: Any { size, read_only, read_sectors, write_sectors, flush, full, prepare_write, save_state, restore_state }`
     (the last two empty by default: the backend is a link; `MemBackend`
     and `CowBackend` save the data written by the guest)
-    (512-byte sectors, `BlockError::{Io, OutOfRange, ReadOnly, NotReady}`);
+    (512-byte sectors, `BlockError::{Io, OutOfRange, ReadOnly, NotReady, Full}`;
+    `Full`, ADR 0088 amendment: `CowBackend` cannot hold a write's new
+    clusters (its limit, `set_limit`, or the heap, asked for fallibly before
+    any piece is applied); `full` says so, `prepare_write` checks a whole
+    request before it is split);
     `MemBackend` (in memory, also read-only) and `CowBackend<B>`
     (copy-on-write in 4 KiB clusters over a base used read-only).
   - `VirtioNet::new(Box<dyn NetBackend>, mac)`, `with_mrg_rxbuf`,
@@ -232,7 +236,9 @@ RAM does not go through the MMIO bus: the CPU/MMU memory handles it.
   backend or the configuration are read-only; queues of 256, seg_max
   254 (like QEMU), size_max 1 MiB, blk_size 512. IN/OUT/FLUSH/GET_ID, the
   rest UNSUPP; accesses beyond capacity or not multiples of 512 and writes to
-  read-only: IOERR. I/O in 64 KiB pieces. `BlockError::NotReady` leaves
+  read-only: IOERR. I/O in 64 KiB pieces. `BlockError::NotReady` (and
+  `Full`, after which `VirtioBlk::storage_full` is true and the host stops
+  the machine instead of retrying, ADR 0088 amendment) leaves
   the request pending and retries it at the next `service` (for the disks
   downloaded in pieces in M5). With a pending request `Machine::run`
   returns `Stop::Blocked` without executing instructions until the host

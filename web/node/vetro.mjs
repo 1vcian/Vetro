@@ -4,9 +4,9 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 24;
+export const ABI_VERSION = 25;
 /** Codes of vetro_run. */
-export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
+export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
 /** Device bits of vetro_machine_new_with. */
 /** GPU_3D: gfxstream GLES over virtio-gpu 3D, drawn by WebGL2 (ADR 0037). */
@@ -685,6 +685,24 @@ export class Machine {
    */
   setSaveLimit(bytes) {
     this.#x.vetro_snapshot_save_limit(this.#vm, BigInt(bytes));
+  }
+
+  /**
+   * The heap a save in the foreground of the machine as it is now would
+   * need, in bytes (ABI 25, ADR 0088 amendment): the page warns when the
+   * module's memory and this no longer fit in 4 GiB.
+   */
+  saveNeed() {
+    return Number(this.#x.vetro_snapshot_save_need(this.#vm));
+  }
+
+  /**
+   * The most clusters disk `index`'s copy-on-write layer may hold (0: no
+   * limit but memory); a write past it stops the machine with
+   * 'StorageFull' (ABI 25, ADR 0088 amendment; tests, `?cowlimit=`).
+   */
+  setDiskLimit(index, clusters) {
+    this.#x.vetro_disk_limit(this.#vm, index, BigInt(clusters));
   }
 
   /**
