@@ -48,6 +48,7 @@ import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
+import { followFrames } from '../../tools/aosp/follow-frames.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
@@ -2801,6 +2802,45 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   check(worker.includes("afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
+});
+
+test('live-path follows frames: the canvas is read only after a new frame, a change timed at its frame (tools/aosp/follow-frames.mjs)', async () => {
+  // A fake page: frames drawn at the given page times; the screen's
+  // signature is that of the last frame drawn. 100 ms polls, page clock = wall clock.
+  const page = (frames, sigs, start = 1000) => {
+    let now = start;
+    let reads = 0;
+    const drawn = () => frames.filter((t) => t <= now).length;
+    return {
+      f0: { n: 0, t: null, now: start },
+      frame: async () => ({ n: drawn(), t: drawn() ? frames[drawn() - 1] : null, now }),
+      sig: async () => { reads++; return sigs[drawn()]; },
+      sleep: async (ms) => { now += ms; },
+      wall: () => now,
+      reads: () => reads,
+    };
+  };
+  const A = [0, 0, 0, 0], B = [1, 1, 0, 0], C = [1, 1, 1, 1];
+  // Frames at +130 ms (B) and +460 ms (C), then nothing: changed at the
+  // first frame's time, settled at the last one's, 2 canvas reads in all.
+  let p = page([1130, 1460], [A, B, C]);
+  let r = await followFrames({ ...p, before: A, stillMs: 2000, limitMs: 10_000 });
+  eq([r.changed, r.settled, r.frames, r.reads], [130, 460, 2, 2], 'timed at the frames, two reads');
+  eq(p.reads(), 2, 'no canvas read without a new frame (the timer read it every 100 ms: about 25 times here)');
+  // No frame at all: no canvas read, ends at the limit.
+  p = page([], [A]);
+  r = await followFrames({ ...p, before: A, limitMs: 3000 });
+  eq([r.changed, r.settled, r.reads], [null, null, 0], 'nothing drawn, nothing read');
+  // `until` already true before any frame: done at once, the end conditions unchanged.
+  p = page([1250], [A, C]);
+  let calls = 0;
+  r = await followFrames({ ...p, before: A, until: async () => { calls++; return true; }, stillMs: 1000, limitMs: 10_000 });
+  eq([r.done, r.changed, r.settled], [100, 250, 250], 'until at the first look, then the change at its frame');
+  check(calls <= 1, `until evaluated ${calls} times after it held`);
+  // A small change below minChange does not count as changed.
+  p = page([1100], [A, [1, 0, 0, 0]]);
+  r = await followFrames({ ...p, before: A, minChange: 0.3, limitMs: 2000 });
+  eq(r.changed, null, 'below minChange');
 });
 
 test('first-action summary: when the restored phone stopped being busy, Worker shares (tools/aosp/first-action-summary.mjs, ADR 0084)', () => {

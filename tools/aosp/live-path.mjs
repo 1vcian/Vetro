@@ -13,7 +13,7 @@
 // page without it), a catalog app (Minesweeper)
 // installed and opened from the Apps panel, Home. For each action: press to
 // the first frame (`vetroState.perf`), press to the screen changing and to it
-// settling (canvas sampled every 100 ms), the disk wait and HTTP reads it
+// settling (the canvas read after each new frame, timed at the frame), the disk wait and HTTP reads it
 // caused (`vetroState.stats`). Every 5 s the page's stats (MIPS, guest time,
 // disk wait, HTTP reads and bytes) go to a timeline; the guest's own load
 // (`top -b -n1`, /proc/loadavg) is read with the page's adb before and after
@@ -58,6 +58,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { findChrome, launch, openFramed, openPage, serveHost } from '../../tests/web/chrome.mjs';
+import { FRAME, followFrames } from './follow-frames.mjs';
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -169,7 +170,6 @@ const SIG = `(() => {
   for (let y = 4; y < c.height; y += 12) for (let x = 4; x < c.width; x += 12) { const o = (y * c.width + x) * 4; out.push((d[o] >> 3) << 10 | (d[o + 1] >> 3) << 5 | d[o + 2] >> 3); }
   return out;
 })()`;
-const diff = (a, b) => (a && b && a.length === b.length ? a.reduce((n, v, i) => n + (v !== b[i]), 0) / a.length : 1);
 
 /**
  * The JIT profile now (`vetroState.jitProfile`, cumulative, every 5 s), as
@@ -220,9 +220,17 @@ async function at(gx, gy) {
 const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons, clickCount: 1 }, input.s);
 
 /**
- * One timed action: `act()` presses; then the canvas is sampled every 100 ms
- * until it has changed (> `minChange` of the grid) and stayed still for
- * `stillMs`, or `limitMs`. Also the disk wait and reads during it.
+ * One timed action: `act()` presses; then the screen is followed frame by
+ * frame until it has changed (> `minChange` of the grid) and stayed still
+ * for `stillMs`, or `limitMs`. Also the disk wait and reads during it.
+ *
+ * followFrames (follow-frames.mjs): the frame counter is looked at every
+ * 100 ms; the canvas is read (SIG, and `until`) only after a new frame was
+ * drawn, and a change is timed at that frame's time on the page's clock. Before 2026-12-06 the whole canvas was read every 100 ms during
+ * every action, a read-back that competed with the guest's cores for host
+ * threads, and a change was timed when the sample saw it: `changed` and
+ * `settled` were up to one sample (100 ms) plus the eval's latency later
+ * than the frame. The end conditions are the same.
  */
 async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90_000, check = null, until = null, settledHook = null } = {}) {
   const before = await ev(SIG);
@@ -231,33 +239,21 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
   const p0 = await jitProf();
   const cpu = CPU_ACTIONS && /drawer|Settings|open (?!app)/.test(name)
     ? profileWorker(name.replace(/\W+/g, '-'), CPU_ACTIONS).catch((e) => log(`no Worker profile: ${e.message}`)) : null;
+  const f0 = await ev(FRAME);
   const ts = Date.now();
   await act();
-  let changed = null;
-  let settled = null;
-  let last = before;
-  let lastChange = ts;
-  let done = null;
-  for (;;) {
-    await sleep(100);
-    const now = Date.now();
-    const sig = await ev(SIG);
-    if (until && done === null && (await ev(until))) done = now - ts;
-    if (diff(sig, last) > 0.002) lastChange = now;
-    if (changed === null && diff(sig, before) > minChange) changed = now - ts;
-    last = sig;
-    if (changed !== null && now - lastChange >= stillMs && (!until || done !== null)) {
-      settled = lastChange - ts;
-      break;
-    }
-    if (now - ts > limitMs) break;
-  }
+  const { changed, settled, done, frames, reads } = await followFrames({
+    f0, before, frame: () => ev(FRAME), sig: () => ev(SIG), until: until && (() => ev(until)),
+    sleep, wall: Date.now, minChange, stillMs, limitMs,
+  });
   // Runs before the Worker profile's window ends (a guest read right after the action).
   if (settledHook) await settledHook();
   if (cpu) await cpu;
   const frame = await ev(`window.vetroState.perf.taps[${n0}]?.frameMs ?? null`);
   const s1 = await stats();
   const a = { name, frameMs: frame, changedMs: changed, doneMs: done, settledMs: settled, ...costs(s0, s1), wallS: (Date.now() - ts) / 1000, startedAt: ts,
+    // Frames drawn during the action, and how many times the canvas was read.
+    frames, canvasReads: reads,
     // The guest CPU speed at the end of the action (ADR 0051).
     speed: s1?.speed ?? null };
   if (JIT_PROFILE) {
