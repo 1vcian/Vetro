@@ -14,6 +14,9 @@
 # 3. tests/web/browser-older-image.mjs: a phone saved on the published image
 #    is kept when the new one is the default (ADR 0087).
 # 4. tests/web/browser-settings-entries.mjs: a gate on the new image, a report on the old.
+# CHECKS (default "phones navkeys older settings") picks which run, e.g.
+# CHECKS="navkeys settings" to redo two of them; SETTINGS_RUNS picks the
+# Settings runs (image:profile).
 # Verdict lines: "CHECK <name>: PASS|FAIL (exit N)".
 set -u
 new=${1:?NEW_VERSION}
@@ -34,6 +37,8 @@ oldApp="$VETRO_APP_URL"
 newApp="$(echo "$VETRO_APP_URL" | sed "s|manifest=[^&]*|manifest=$newM|")"
 oldM="$(echo "$VETRO_APP_URL" | sed 's|.*manifest=\([^&]*\).*|\1|')"
 fails=0
+checks=" ${CHECKS:-phones navkeys older settings} "
+want() { case $checks in *" $1 "*) return 0 ;; esac; return 1; }
 verdict() {
   local name=$1 code=$2 want=${3:-0}
   if { [ "$want" = 0 ] && [ "$code" = 0 ]; } || { [ "$want" = fail ] && [ "$code" != 0 ]; }; then echo "CHECK $name: PASS (exit $code)"
@@ -41,12 +46,15 @@ verdict() {
 }
 
 export TMPDIR="$VETRO_RUN_TMP"
+if want phones; then
 node tools/release/check-phones.mjs --assets "$HOME/image-out/phones/check/assets" --mirror "$stage" \
   --port $((port + 1)) --plain-port $((port + 2)) --out "$out/verification.json" --shots "$out/shots" \
   --minutes 20 --commit "$commit" > "$out/check-phones.log" 2>&1
 verdict check-phones $?
 tail -n 15 "$out/check-phones.log"
+fi
 
+if want navkeys; then
 for p in light phone-light; do
   VETRO_APP_URL="$newApp" VETRO_NAVKEYS_PROFILE=$p node tests/web/browser-navkeys.mjs --shots "$out/navkeys-new" > "$out/navkeys-new-$p.log" 2>&1
   verdict "navkeys new $p" $?
@@ -56,23 +64,34 @@ VETRO_APP_URL="$oldApp" VETRO_NAVKEYS_PROFILE=light node tests/web/browser-navke
 verdict "navkeys old light (expected to fail: no keys on fc198d7)" $? fail
 tail -n 6 "$out/navkeys-old-light.log"
 
+fi
+
+if want older; then
 VETRO_OLD_MANIFEST="$oldM" VETRO_NEW_MANIFEST="$newM" node tests/web/browser-older-image.mjs > "$out/older-image.log" 2>&1
 verdict older-image $?
 tail -n 12 "$out/older-image.log"
 
+fi
+
+if want settings; then
 # 4. Each top-level Settings entry tapped in turn (every crash's FATAL
 #    EXCEPTION block in the log and settings-*.json): a gate on the new
 #    image, a report on the published one (fc198d7: "Connected devices").
-for which in new old; do
+# SETTINGS_RUNS (default "new:phone-light new:light old:phone-light old:light"): image:profile pairs.
+for run in ${SETTINGS_RUNS:-new:phone-light new:light old:phone-light old:light}; do
+  which=${run%%:*}
+  p=${run#*:}
   app=$newApp
   [ $which = old ] && app=$oldApp
-  for p in phone-light light; do
+  {
     VETRO_APP_URL="$app" VETRO_SETTINGS_PROFILE=$p node tests/web/browser-settings-entries.mjs --out "$out/settings-$which-$p.json" > "$out/settings-$which-$p.log" 2>&1
     c=$?
     if [ $which = new ]; then verdict "settings entries new $p" $c; else echo "REPORT settings entries old $p (exit $c)"; fi
-    grep -E "entries:|: (crash|opened|left Settings|not on screen)|Settings entries:" "$out/settings-$which-$p.log"
-  done
+    grep -E "entries:|: (crash|opened|left Settings|anr|not on screen)|Settings entries:|^fixed:|^failure:" "$out/settings-$which-$p.log"
+  }
 done
+
+fi
 
 echo "checks failed: $fails"
 exit $(( fails > 0 ))
