@@ -178,6 +178,8 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
     r.after = (await sh('echo ok')).trim();
     r.stopped = await ev('window.vetroState.stopped');
     r.busy = await ev(`document.getElementById('screen-busy')?.hidden === false ? document.getElementById('screen-busy').textContent : null`);
+    // A save that worked shows no refusal note (ADR 0088 amendment).
+    r.note = await ev(`document.getElementById('progress-note')?.hidden === false ? document.getElementById('progress-note').textContent : null`);
   } catch (e) {
     r.error = e.message.split('\n')[0];
     r.logs = logs;
@@ -191,7 +193,7 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
     r.ok = !r.error && !!r.ok;
     return r;
   }
-  r.ok = !r.error && r.after === 'ok' && !r.stopped && !r.busy && (refused ? r.snapshots === 0 : r.snapshots === 1 && !r.snapshot.background);
+  r.ok = !r.error && r.after === 'ok' && !r.stopped && !r.busy && (refused ? r.snapshots === 0 : r.snapshots === 1 && !r.snapshot.background && !/could not be saved/.test(r.note ?? ''));
   return r;
 }
 
