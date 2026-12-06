@@ -29,7 +29,10 @@ const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
 
 /**
  * The versions of Vetro's AOSP image the app offers, on R2 (ADR 0022, 0028,
- * 0030), newest first: the first is the default. `…-fc198d7` (ADR 0066) is
+ * 0030), newest first: the first is the default. `…-c60d1ad` is `…-fc198d7`'s
+ * image with Launcher3 drawing the system's own Back, Home and Recents on
+ * landscape screens (ADR 0081) and vetro-files' CPU request (ADR 0084);
+ * `…-fc198d7` stays published for phones saved on it (ADR 0087). `…-fc198d7` (ADR 0066) is
  * `…-f08b79e`'s image with its native code built for plain ARMv8.0-A (no
  * AES/SHA/PMULL without a HWCAP check; f08b79e was removed from R2 on
  * 2026-12-03). `…-f08b79e` (ADR 0043) was
@@ -39,7 +42,8 @@ const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
  * removed from R2 on 2026-10-09 to stay within the free tier.
  */
 export const ANDROID_VERSIONS = [
-  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7', label: 'AOSP 15, image fc198d7 (default: slim, ARMv8.0)' },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad', label: 'AOSP 15, image c60d1ad (default: slim, ARMv8.0, Android\'s own keys in landscape)', landscapeNavKeys: true },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7', label: 'AOSP 15, image fc198d7 (the previous image)' },
 ].map((v) => ({ ...v, manifest: `${R2_AOSP}/${v.version}/manifest.json` }));
 
 /**

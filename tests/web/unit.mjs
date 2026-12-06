@@ -1113,7 +1113,7 @@ test('the home-screen check reads a 3D scanout only after a new frame', () => {
 
 test('Android image versions and app colours (ADR 0032)', () => {
   eq(DEFAULT_MANIFEST, ANDROID_VERSIONS[0].manifest, 'the first version is the default');
-  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-fc198d7/manifest.json'), `default image fc198d7: ${DEFAULT_MANIFEST}`);
+  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad/manifest.json'), `default image c60d1ad: ${DEFAULT_MANIFEST}`);
   for (const gone of ['8b519e5', '64fcd35', 'bd09e2f', '9d91633']) {
     check(!ANDROID_VERSIONS.some((v) => v.version.endsWith(`-${gone}`)), `${gone} no longer offered (removed from R2)`);
   }
@@ -3406,7 +3406,8 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
   eq(screenLayout(960, 600, 3, { systemBar: bar('light', 3) }).pageKeys, true, 'light turned for Flowit: still the page keys (the system\'s bar is empty)');
   // An image that draws its keys in landscape (Launcher3 patched): the page never shows its own on a phone.
   eq([0, 1].map((r) => systemNavBar(...P.light, r, { landscapeKeys: true })), [true, true], 'light, patched image');
-  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, 'the current image draws no keys in landscape');
+  eq(landscapeNavKeys(DEFAULT_MANIFEST), true, 'the current image (c60d1ad) draws its keys in landscape');
+  eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-fc198d7')).manifest), false, 'the previous image (fc198d7) does not: the page keeps its keys for a phone saved on it');
   eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
 });
 
