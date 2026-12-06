@@ -327,6 +327,16 @@ impl Machine {
 
     /// The sections before the RAM.
     fn load_head(&mut self, r: &mut Reader<'_>) -> Result<(), Error> {
+        self.load_before_plat(r)?;
+        let mut b = self.board.borrow_mut();
+        let mut s = r.section(b"PLAT")?;
+        b.virt.restore(&mut s)?;
+        s.finish()?;
+        Ok(())
+    }
+
+    /// The sections before `PLAT` (all small: clock, cores, MMU).
+    fn load_before_plat(&mut self, r: &mut Reader<'_>) -> Result<(), Error> {
         // Another state: the hot starts kept for the previous one are not its own.
         self.hot_carry.clear();
         self.hot_seed.clear();
@@ -376,10 +386,6 @@ impl Machine {
         }
         let mut s = r.section(b"MMU ")?;
         self.mmu.restore(&mut s)?;
-        s.finish()?;
-        let mut b = self.board.borrow_mut();
-        let mut s = r.section(b"PLAT")?;
-        b.virt.restore(&mut s)?;
         s.finish()?;
         Ok(())
     }
@@ -911,6 +917,32 @@ pub(super) mod tests {
 
     fn cfg_8m() -> MachineConfig {
         MachineConfig { ram_size: 8 << 20, ..cfg() }
+    }
+
+    /// What a lazy restore relies on (it arms the RAM instead of reading
+    /// it): `load_head` reads every section before `RAM ` and nothing of
+    /// it, then stops, and it works on a head that ends right after the
+    /// `RAM ` section's header.
+    #[test]
+    fn load_head_stops_at_the_ram_section() {
+        let mut m = probe();
+        run_to(&mut m, 123_457, 10_000, &mut Vec::new());
+        let snap = m.save();
+        let payload = &snap[vetro_snapshot::HEADER_LEN..];
+        let mut at = 0;
+        while &payload[at..at + 4] != b"RAM " {
+            at += 12 + u64::from_le_bytes(payload[at + 4..at + 12].try_into().unwrap()) as usize;
+        }
+        let mut n = probe();
+        let mut r = Reader::new(payload);
+        n.load_head(&mut r).unwrap();
+        assert_eq!(r.position(), at, "everything before the RAM section, nothing of it");
+        assert_eq!(r.peek_tag(), Some(*b"RAM "));
+        let mut n = probe();
+        let mut r = Reader::new(&payload[..at + 12]);
+        n.load_head(&mut r).unwrap();
+        assert_eq!(r.remaining(), 12, "a head ending after the RAM header");
+        assert_eq!(r.section(b"RAM ").err(), Some(Error::Truncated), "the RAM's content is not there");
     }
 
     /// Restoring into a machine that has already run (different state
