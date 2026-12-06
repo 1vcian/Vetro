@@ -85,7 +85,19 @@ run(async () => {
       await sh('logcat -b crash -c; logcat -c');
       await sh(`input tap ${e.x} ${e.y}`);
       await sleep(15_000);
-      const focus = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
+      let focus = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
+      // An entry that opens another app by intent (Security & privacy: the
+      // Safety Center of PermissionController) can take longer on one core:
+      // wait (up to 90 s more) for a named window, a crash or an ANR.
+      let anr = null;
+      for (let waited = 0; waited < 90_000 && !/\//.test(focus); waited += 5000) {
+        if ((await sh('logcat -b crash -d | grep -c "FATAL EXCEPTION"')).trim() !== '0') break;
+        anr = (await sh('logcat -b events -d | grep am_anr | tail -n 1')).trim() || null;
+        if (anr) break;
+        await sleep(5000);
+        focus = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
+      }
+      const started = (await sh('logcat -d -s ActivityTaskManager:I | grep "START u0" | tail -n 1')).trim() || null;
       // The entry's fragment: SettingsActivity logs it before the switch.
       const fragment = /Switching to fragment ([\w.$]+)/.exec((await sh('logcat -d -s SettingsActivity:D | grep "Switching to fragment" | tail -n 1')))?.[1] ?? null;
       // The crash buffer, and the main buffer's AndroidRuntime lines as a
@@ -99,8 +111,8 @@ run(async () => {
       const causes = lines.filter((l) => /Caused by:/.test(l));
       // Back at the launcher without a crash record: left Settings. Another
       // app in front (an entry that opens microG's own screen): opened.
-      const result = at >= 0 ? 'crash' : (/launcher/i.test(focus) || !/\//.test(focus) ? 'left Settings' : 'opened');
-      report.entries.push({ title, fragment, x: e.x, y: e.y, result, focus, exception, causes, crash: lines });
+      const result = at >= 0 ? 'crash' : anr ? 'anr' : (/launcher/i.test(focus) || !/\//.test(focus) ? 'left Settings' : 'opened');
+      report.entries.push({ title, fragment, x: e.x, y: e.y, result, focus, started, anr, exception, causes, crash: lines });
       log(`${title} [${fragment ?? '-'}]: ${result}; ${focus}${exception ? `; ${exception.trim()}` : ''}${causes.length ? `; ${causes.at(-1).trim()}` : ''}`);
       if (result === 'crash') console.log(lines.join('\n'));
       await sh('input keyevent KEYCODE_BACK');

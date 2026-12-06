@@ -636,7 +636,9 @@ test('Settings entries: known crashes per image, by fragment (tests/web/browser-
   const CD = 'com.android.settings.connecteddevice.ConnectedDeviceDashboardFragment';
   const e = (title, fragment, result) => ({ title, fragment, result });
   const base = [e('Network', 'a.Net', 'opened'), e('Apps', 'a.Apps', 'opened'), e('Display', 'a.Disp', 'opened'), e('Google', null, 'opened')];
-  eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad'], [CD], 'c60d1ad: Connected devices only');
+  eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad'], [CD, 'com.android.settings.accessibility.AccessibilitySettings', 'com.android.settings.emergency.EmergencyDashboardFragment'], 'c60d1ad: Connected devices, Accessibility, Safety & emergency');
+  eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-next'], undefined, 'any other image: none');
+  eq(settingsVerdict([...base, e('Security', null, 'anr')], []).ok, false, 'an ANR fails');
   eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], [CD]).ok, true, 'the listed crash: pass');
   eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], []).ok, false, 'an image with no list: any crash fails (the gate)');
   const fixed = settingsVerdict([...base, e('Connected devices', CD, 'opened')], [CD]);
