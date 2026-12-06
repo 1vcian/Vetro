@@ -744,7 +744,7 @@ async function firstAction() {
     done.push(await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 90_000, until: SETTINGS_SHOWN }));
   }
   if (FIRST === 'app') {
-    const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
+    const sel = `li.app-card[data-app=${CATALOG_APP}] button`;
     await waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
     const si0 = await stats();
     const ti = Date.now();
@@ -890,7 +890,7 @@ try {
   const HOME = hasHomeKey ? 'home (key)' : 'home (swipe up)';
   await timed(HOME, goHome, { until: DARK, limitMs: LONG });
   // 4. A catalog app from the Apps panel: Install, then Open.
-  const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
+  const sel = `li.app-card[data-app=${CATALOG_APP}] button`;
   await waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
   if (GUEST_PHASES) await guestCpu('before install');
   const si0 = await stats();
