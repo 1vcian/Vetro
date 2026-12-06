@@ -1,0 +1,38 @@
+--- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
++++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+@@ -1123,7 +1123,11 @@
+     public void setTaskbarWindowSize(int size) {
+         // In landscape phone button nav mode, we should set the task bar width instead of height
+         // because this is the only case in which the nav bar is not on the display bottom.
+-        boolean landscapePhoneButtonNav = isPhoneButtonNavMode() && mDeviceProfile.isLandscape;
++        // Vetro: the bar is on the side only in rotations 90 and 270 (see
++        // populatePhoneButtonNavModeWindowLayoutParams), whatever the screen's natural orientation.
++        int rotation = getDisplay().getRotation();
++        boolean landscapePhoneButtonNav = isPhoneButtonNavMode()
++                && (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270);
+         if ((landscapePhoneButtonNav ? mWindowLayoutParams.width : mWindowLayoutParams.height)
+                 == size || mIsDestroyed) {
+             return;
+--- a/quickstep/src/com/android/launcher3/taskbar/navbutton/NavButtonLayoutFactory.kt
++++ b/quickstep/src/com/android/launcher3/taskbar/navbutton/NavButtonLayoutFactory.kt
+@@ -17,6 +17,8 @@
+ package com.android.launcher3.taskbar.navbutton
+ 
+ import android.content.res.Resources
++import android.view.Surface.ROTATION_0
++import android.view.Surface.ROTATION_180
+ import android.view.Surface.ROTATION_90
+ import android.view.Surface.Rotation
+ import android.view.ViewGroup
+@@ -78,7 +80,10 @@
+             val isPhoneGestureMode = phoneMode && !isThreeButtonNav
+             return when {
+                 isPhoneNavMode -> {
+-                    if (!deviceProfile.isLandscape) {
++                    // Vetro: the bar is along the bottom in rotations 0 and 180 (the window
++                    // TaskbarActivityContext gives it), also on a screen whose natural
++                    // orientation is landscape: lay the buttons out for it, not by isLandscape.
++                    if (surfaceRotation == ROTATION_0 || surfaceRotation == ROTATION_180) {
+                         navButtonsView.setIsVertical(false)
+                         PhonePortraitNavLayoutter(
+                             resources,

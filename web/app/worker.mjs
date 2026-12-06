@@ -122,15 +122,15 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
-import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_WATCH, rotationDex } from '../node/rotation-watch.mjs';
-import { parseRotationLine } from './rotation.mjs';
+import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
+import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findPhone, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -262,6 +262,11 @@ let restoreShell = null;
 let coresFiles = null;
 /** ADR 0084: the clock's shell waiting for the guest to catch up ({ send, deadline }), or null. */
 let deferredRest = null;
+/**
+ * ADR 0081, "The default": when and why the rotation source started
+ * ({ source, why, startedMs, firstLineMs }, ms from the start), or null.
+ */
+let rotationStarted = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
 let prebuiltHint = null;
 /** Metadata of the last snapshot saved or restored in this session. */
@@ -478,6 +483,7 @@ function makeGlExecutor(c) {
     probe.getExtension('WEBGL_lose_context')?.loseContext();
     if (short.length) return { why: `WebGL2 limits below the profile: ${short.join(', ')}` };
     const exec = new WebGlExecutor(new OffscreenCanvas(c.width, c.height), (bitmap, width, height) => {
+      turnWithFrame('frame');
       post({ type: 'frame3d', bitmap, width, height, at: performance.timeOrigin + performance.now() }, [bitmap]);
     });
     return { exec };
@@ -820,7 +826,42 @@ async function start(c) {
           snapKey = legacy.key;
           post({ type: 'snapshot-key', key: snapKey, legacy: legacy.cpus });
         }
-        const phone = legacy ?? await findPhone({
+        // ADR 0087: no phone saved for this (default) image, but one saved on
+        // an older published image: that phone is resumed, on its image.
+        let older = null;
+        if (!legacy && c.android.older?.length
+          && !await findSavedPhone(store, snapKey, { source: await prebuiltSource(android.manifestUrl, c.android.prebuiltBase ?? null), app: c.android.app ?? null })) {
+          older = await findOlderPhone({
+            store, older: c.android.older, app: c.android.app ?? null,
+            keysOf: async (image) => {
+              const req = { ...c.android, manifest: image.manifest, prebuiltBase: image.prebuiltBase ?? null };
+              const cc = { ...c, android: req };
+              const src = [];
+              const a = await prepareAndroid(cc, src);
+              const args = { machine: c, devices: devicesOf(c), manifest: a.manifest, images: a.images, params: a.params, layout: src[0] };
+              const keys = [{ cpus: c.cpus, key: (await androidSnapshotKey(m, args)).key }];
+              if (c.hotplug) for (const n of LEGACY_CORES) if (n !== c.cpus) keys.push({ cpus: n, key: (await androidSnapshotKey(m, { ...args, cpus: n })).key });
+              return { keys, source: await prebuiltSource(a.manifestUrl, req.prebuiltBase), android: a, disk: src[0], disks: cc.disks, req };
+            },
+          });
+          if (older) {
+            status(`your phone, saved on ${older.image.version}`);
+            android = older.opened.android;
+            sources[0] = older.opened.disk;
+            c.disks = older.opened.disks;
+            c.android = older.opened.req;
+            const cpusBefore = c.cpus;
+            if (older.cpus !== c.cpus) Object.assign(c, { cpus: older.cpus, hotplug: false, cpuTurns: false });
+            await build(c, sources);
+            snapKey = older.machineKey;
+            post({ type: 'snapshot-key', key: snapKey, ...(older.cpus !== cpusBefore ? { legacy: older.cpus } : {}) });
+            post({ type: 'older-image', version: older.image.version });
+          } else {
+            // The default image's own (findOlderPhone opened none, or none had the phone).
+            status(`Android image: ${android.manifestUrl}`);
+          }
+        }
+        const phone = legacy ?? older?.phone ?? await findPhone({
           store, key: snapKey, manifestUrl: android.manifestUrl, base: c.android.prebuiltBase ?? null,
           // Without WebGL2 there is no ready-made phone to look for (ADR
           // 0047, amendment of 2026-12-03: published for WebGL2 only, and
@@ -910,7 +951,12 @@ async function start(c) {
       apps: Array.isArray(restored.meta.apps) ? restored.meta.apps : null, front: restored.meta.front ?? null,
       progress: android?.progress.events ?? null, memory: m.memoryBytes }, [tail.buffer]);
     // Saved with its display turned (ADR 0081): the page turns before the watcher runs.
-    if (android && restored.meta.rotation) post({ type: 'rotation', rotation: (android.rotation = restored.meta.rotation) });
+    // The saved rotation is the one the page showed, which matches the frame
+    // saved with it (TurnOnFrame), so the restored frame is shown with it.
+    if (android && restored.meta.rotation) {
+      android.turn = new TurnOnFrame(restored.meta.rotation, { waitShown: cfg.rotate === 'turn' });
+      post({ type: 'rotation', rotation: (android.rotation = android.turn.shown) });
+    }
   } else if (android) {
     if (prebuilt) status('the prebuilt snapshot could not be restored: cold boot');
     const [boot, vendorBoot, initBoot] = await androidImages(android);
@@ -1101,6 +1147,12 @@ async function prepareAndroid(c, sources) {
     rotation: 0,
     rotationWatch: null,
     rotationRetryNs: 0n,
+    // When the source may start (RotationGate, ADR 0081 "The default"); at
+    // once with `?app=` (the page opens that app).
+    rotationGate: new RotationGate({ asked: !!c.rotateAtOnce }),
+    // The rotation the page shows, turned with the guest's next frame (ADR
+    // 0081, "Turning with the frame"); `rotation` is its `shown`.
+    turn: new TurnOnFrame(0, { waitShown: c.rotate === 'turn' }),
   };
 }
 
@@ -1326,7 +1378,7 @@ function androidTick() {
     });
   }
   a.adb?.pump();
-  if (cfg.rotate && a.adbReady && !a.rotationWatch && m.guestNs >= a.rotationRetryNs) a.rotationWatch = watchRotation(a);
+  if (cfg.rotate && a.adbReady && a.rotationGate.why && !a.rotationWatch && m.guestNs >= a.rotationRetryNs) a.rotationWatch = watchRotation(a);
   if (a.adb?.lost && a.adbReady) {
     const why = a.adb.lost;
     a.adbReady = false;
@@ -1378,7 +1430,7 @@ function androidTick() {
 }
 
 /**
- * The guest display's rotation as it changes (ADR 0081, `?rotate=1`): the
+ * The guest display's rotation as it changes (ADR 0081, on unless `?rotate=0`): the
  * watcher's dex pushed, then run on its own adb stream for as long as the
  * connection lasts (web/node/rotation-watch.mjs). Each change is posted to
  * the page (`rotation`) and kept for the snapshot's metadata. If the
@@ -1387,16 +1439,24 @@ function androidTick() {
 function watchRotation(a) {
   const adb = a.adb;
   const w = { adb };
-  const log = cfg.rotate === 'log';
-  (log ? Promise.resolve() : adb.push(ROTATION_DEX_PATH, rotationDex()))
-    .then(() => adb.lines(log ? ROTATION_LOG : ROTATION_WATCH, (line) => {
-      const r = parseRotationLine(line);
+  if (!rotationStarted) rotationStarted = { source: cfg.rotate, why: a.rotationGate.why, startedMs: Math.round(performance.now() - startT0), firstLineMs: null };
+  // `turn` (the default): RotationTurn, which also says when the composition
+  // has the rotation (`shown`); `watch`: RotationWatch; `log`: WindowManager's log.
+  const src = cfg.rotate;
+  const push = src === 'turn' ? adb.push(ROTATION_TURN_DEX_PATH, rotationTurnDex()) : src === 'watch' ? adb.push(ROTATION_DEX_PATH, rotationDex()) : Promise.resolve();
+  push
+    .then(() => adb.lines(src === 'turn' ? ROTATION_TURN : src === 'watch' ? ROTATION_WATCH : ROTATION_LOG, (line) => {
+      const t = src === 'turn' ? parseTurnLine(line) : null;
+      const r = src === 'turn' ? (t ? t.rotation : null) : parseRotationLine(line);
       if (r === null || a.adb !== adb) return;
-      // The first line always goes to the page (the watcher runs); then changes.
-      if (w.seen && r === a.rotation) return;
+      if (rotationStarted.firstLineMs === null) rotationStarted.firstLineMs = Math.round(performance.now() - startT0);
+      // A change waits for the composition (`shown`, the turn source) and the
+      // guest's next frame (TurnOnFrame: turnWithFrame).
+      if (t?.kind === 'shown') a.turn.composed(r, Number(m.guestNs) / 1e6);
+      else a.turn.report(r, Number(m.guestNs) / 1e6);
+      // The first line tells the page the source runs, with what it shows now.
+      if (!w.seen) post({ type: 'rotation', rotation: a.turn.shown, watching: true });
       w.seen = true;
-      a.rotation = r;
-      post({ type: 'rotation', rotation: r, watching: true });
     }))
     .then((s) => s.done)
     .catch(() => {})
@@ -1408,6 +1468,22 @@ function watchRotation(a) {
   return w;
 }
 
+/**
+ * ADR 0081, "Turning with the frame": a rotation the guest reported is
+ * posted to the page right before the guest's next frame (`frame`, called
+ * where frames are posted) or at TURN_CAP_GUEST_MS of guest time without
+ * one (`cap`, from the loop), so the page never shows the old frame turned.
+ */
+function turnWithFrame(why) {
+  const a = android;
+  if (!a?.turn.pending) return;
+  const guestMs = Number(m.guestNs) / 1e6;
+  const t = why === 'frame' ? a.turn.frame(guestMs) : a.turn.tick(guestMs);
+  if (!t) return;
+  a.rotation = t.rotation;
+  post({ type: 'rotation', rotation: t.rotation, watching: true, turn: { why: t.why, waitedGuestMs: Math.round(t.waitedMs) } });
+}
+
 /** An ADB request from the page (one at a time). */
 function runAdbOp(msg) {
   const a = android;
@@ -1415,6 +1491,9 @@ function runAdbOp(msg) {
   inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package }]);
   const reply = (r) => post({ type: 'adb-reply', id: msg.id, ...r });
   const t0 = performance.now();
+  // ADR 0081: an app the page opens or installs may turn the screen, so the
+  // rotation source starts now rather than when the guest is idle.
+  if (msg.op === 'install' || msg.op === 'open') a.rotationGate.ask();
   let p;
   switch (msg.op) {
     case 'shell':
@@ -1643,6 +1722,7 @@ function flush() {
     } else {
       const rect = m.displayTakeDirty();
       if (rect) {
+        turnWithFrame('frame');
         const pixels = m.displayCopy(rect);
         post({ type: 'frame', width: size.width, height: size.height, rect, pixels, at: absNow() }, [pixels.buffer]);
       }
@@ -1984,6 +2064,14 @@ async function loop() {
     if (pumpRelay()) activity();
     pumpFiles();
     if (android) androidTick();
+    if (android?.turn.pending) turnWithFrame('cap');
+    // ADR 0081: the rotation source waits for the guest's first idle after
+    // the phone is ready (ADR 0084's rule, clockDue, in a live real-time run
+    // only), at most ROTATE_CAP_MS, or for an app the page opens.
+    if (android && cfg.rotate && !android.rotationGate.why) {
+      const now = performance.now();
+      android.rotationGate.tick({ now, adb: android.adbReady, home: android.homeNs !== null, caughtUp: realtime && clockDue({ aheadMs: aheadMs(), now, deadline: Infinity }) });
+    }
     if (deferredRest && clockDue({ online: !!gateway, aheadMs: aheadMs(), now: performance.now(), deadline: deferredRest.deadline })) {
       const { send } = deferredRest;
       deferredRest = null;
@@ -2062,6 +2150,7 @@ async function loop() {
         coresOnline,
         restoreShell,
         inputHold,
+        rotationStarted,
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),

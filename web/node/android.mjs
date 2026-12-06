@@ -29,7 +29,10 @@ const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
 
 /**
  * The versions of Vetro's AOSP image the app offers, on R2 (ADR 0022, 0028,
- * 0030), newest first: the first is the default. `…-fc198d7` (ADR 0066) is
+ * 0030), newest first: the first is the default. `…-c60d1ad` is `…-fc198d7`'s
+ * image with Launcher3 drawing the system's own Back, Home and Recents on
+ * landscape screens (ADR 0081) and vetro-files' CPU request (ADR 0084);
+ * `…-fc198d7` stays published for phones saved on it (ADR 0087). `…-fc198d7` (ADR 0066) is
  * `…-f08b79e`'s image with its native code built for plain ARMv8.0-A (no
  * AES/SHA/PMULL without a HWCAP check; f08b79e was removed from R2 on
  * 2026-12-03). `…-f08b79e` (ADR 0043) was
@@ -39,7 +42,8 @@ const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
  * removed from R2 on 2026-10-09 to stay within the free tier.
  */
 export const ANDROID_VERSIONS = [
-  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7', label: 'AOSP 15, image fc198d7 (default: slim, ARMv8.0)' },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad', label: 'AOSP 15, image c60d1ad (default: slim, ARMv8.0, Android\'s own keys in landscape)', landscapeNavKeys: true },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7', label: 'AOSP 15, image fc198d7 (the previous image)' },
 ].map((v) => ({ ...v, manifest: `${R2_AOSP}/${v.version}/manifest.json` }));
 
 /**
@@ -51,7 +55,20 @@ export const ANDROID_VERSIONS = [
  * keeps its own keys there.
  */
 export function landscapeNavKeys(manifest) {
-  return !!ANDROID_VERSIONS.find((v) => v.manifest === manifest)?.landscapeNavKeys;
+  return !!imageOf(manifest)?.landscapeNavKeys;
+}
+
+/**
+ * The entry of ANDROID_VERSIONS a manifest URL is of: the published one, or
+ * a copy of it served elsewhere under the version's own directory name (a
+ * mirror of the bucket, as the build VM's tests use: the same image, so the
+ * page must treat it the same). undefined for any other address.
+ */
+export function imageOf(manifest) {
+  const exact = ANDROID_VERSIONS.find((v) => v.manifest === manifest);
+  if (exact) return exact;
+  const path = String(manifest ?? '').split(/[?#]/)[0];
+  return ANDROID_VERSIONS.find((v) => path.endsWith(`/${v.version}/manifest.json`));
 }
 
 /**
@@ -148,6 +165,27 @@ export async function forgetRetired({ store, keep, images, blockSize }) {
 
 /** The version of Vetro's AOSP image the app uses by default. */
 export const DEFAULT_MANIFEST = ANDROID_VERSIONS[0].manifest;
+
+/**
+ * ADR 0087: the older published images a start may resume a saved phone of,
+ * newest first, when no phone is saved for the default image. Only for a
+ * start on the default image that nobody chose (no `manifest=`, no choice in
+ * the System selector, no `prebuilt=`): a visitor who saved a phone on an
+ * image keeps getting it after the default moves on, with their apps; a new
+ * visitor gets the new image. Each entry is { version, manifest }.
+ */
+export function olderImages(manifest, { chosen = false } = {}) {
+  if (chosen || manifest !== DEFAULT_MANIFEST) return [];
+  return ANDROID_VERSIONS.slice(1).map((v) => ({ version: v.version, manifest: v.manifest }));
+}
+
+/**
+ * The note shown once when a start resumed a phone of an older image
+ * (olderImages): it does not block, and says how to move to the newer one.
+ */
+export const olderImageNote = (version) => `Your saved phone runs an older system (${version.replace(/^.*-/, 'image ')}); a newer one is available. ` +
+  'To move to it, delete the saved phone (Tools → Delete saved data: your apps and files on it go too), ' +
+  'or choose the newer system in the System selector (?advanced=1). Until then you keep your phone as it is.';
 
 /**
  * Bootloader parameters for Vetro's AOSP image (ADR 0028): `nokaslr` like

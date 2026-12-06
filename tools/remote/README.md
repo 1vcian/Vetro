@@ -218,3 +218,14 @@ python3 tests/remote/test_vm_queue.py -v      # on the VM (Linux): the queue wit
 node tests/remote/mirror-serve.test.mjs       # anywhere: the mirror's server
 tests/remote/vm-smoke.sh                      # from the Mac, VM free: real phones through the queue and the mirror
 ```
+
+## Reading the screen during a measurement
+
+A test or probe that reads the phone's picture while it measures should
+follow the frames rather than a timer: read the canvas again only after the
+page drew a new frame (`vetroState.gpu.frames` changed), from a small copy,
+and take screenshots at events (a turn, an action). Each read of the WebGL
+canvas is host work beside the machine's; how much it slows the guest has
+not been measured (job 00119's slow turns, first blamed on a 250 ms
+sampler, were the guest itself: 0.2 x real time with no sampler at all in
+job 00125, Settings relaying out after its restart).
