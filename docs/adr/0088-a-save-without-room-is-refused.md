@@ -186,5 +186,27 @@ Test: `cargo test -p vetro-machine --test save_peak` (a counting global
 allocator): a save with 50 000 written clusters held 385 MiB above the
 machine before this step and holds under 16 MiB with it. The deferred
 save (ADR 0046) still copies the part before the RAM as it is: its cluster
-copy-on-write trap is the next step (2b). The restore still holds the part
-before the RAM whole (its pull-based reader is a separate step).
+copy-on-write trap is the next step (2b).
+
+## Step 3 (2026-12-06): the restore pulls the part before the RAM
+
+The restore no longer reads the whole part before the RAM into one buffer
+either (`vetro_snapshot::PullReader`, `Machine::load_state_pulled`,
+vetro-wasm ABI 26): devices restore from a 1 MiB pull window, and disk
+copy-on-write clusters and GPU contents decode straight into place.
+`load_head` is split so `load_before_plat` keeps what lazy restore relies on.
+
+Tests: `cargo test -p vetro-machine --test restore_peak` and
+`--test restore_old_file` (backwards compatibility with existing snapshots);
+VM job `00187-restore-agent` (image `c60d1ad`, 4 cores online via `vetro-files`,
+`android-save.mjs` + `--two --restore`):
+- `refused` (`bgsave=0&savelimit=1`): refused in 1.0 s ("102 MiB needed"),
+  note says "in this visit", phone goes on;
+- `saved` (`bgsave=0`): 725 MB saved in 24.4 s, module memory unchanged at
+  2,455,371,776 bytes;
+- `storage full` (`cowlimit=32`): stopped cleanly (`StorageFull`), zero saves
+  after, reload resumes last saved phone;
+- `install two` (Chromium + Minesweeper + 381 MB APK copy inside the guest =
+  299,122 dirty clusters): 2.13 GB snapshot saved in 55.1 s with zero heap
+  growth (3,748,855,808 bytes before and after), restored in 9.9 s at
+  3.61 GB heap with both apps present and identical `md5sum` on the copied APK.
