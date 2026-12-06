@@ -49,6 +49,7 @@ import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mj
 import { check, makeZip, root, run } from './lib.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
 import { followFrames } from '../../tools/aosp/follow-frames.mjs';
+import { installsVerdict, sessionVerdict } from '../../tools/aosp/soak-verdict.mjs';
 import { watchdog } from '../../tools/aosp/watchdog.mjs';
 import { KNOWN_CRASHES, mergeEntries, plainTitle, settingsEntries, settingsVerdict } from './settings-entries.mjs';
 import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
@@ -3645,6 +3646,28 @@ test('screen rotation: the page turns with the guest\'s next frame (ADR 0081)', 
   check((worker.match(/turnWithFrame\('frame'\);\n\s+(post\(\{ type: 'frame3d'|const pixels = m\.displayCopy)/g) ?? []).length === 2, 'turnWithFrame before both frame paths');
   check(/a\.turn\.report\(r, /.test(worker) && /a\.turn\.composed\(r, /.test(worker) && !/post\(\{ type: 'rotation', rotation: r,/.test(worker), 'a reported rotation is never posted directly');
   check(/new TurnOnFrame\(0, \{ waitShown: c\.rotate === 'turn' \}\)/.test(worker), 'the turn source waits for shown');
+});
+
+test('soak verdicts (B5 repeated installs, B7 30-minute session: tools/aosp/soak-verdict.mjs)', () => {
+  const step = (i, over = {}) => ({ round: Math.floor(i / 3) + 1, app: ['minesweeper', 'flowit', 'chromium'][i % 3], installed: true, opened: true, guestNs: (i + 1) * 1e9, parallelCores: 4, stopped: null, ...over });
+  const nine = Array.from({ length: 9 }, (_, i) => step(i));
+  check(installsVerdict(nine, { expected: 9, minCores: 4 }).ok, '9 clean 4-core installs pass');
+  check(!installsVerdict(nine.slice(0, 8), { expected: 9, minCores: 4 }).ok, 'fewer than 9 installs fail');
+  check(!installsVerdict([step(0), step(1, { guestNs: 1e9 })], { expected: 2, minCores: 4 }).ok, 'stalled guest clock fails B5');
+  check(!installsVerdict([step(0), step(1, { opened: false })], { expected: 2, minCores: 4 }).ok, 'unopened app fails B5');
+  check(!installsVerdict([step(0), step(1, { stopped: { reason: 'StorageFull' } })], { expected: 2, minCores: 4 }).ok, 'stopped machine fails B5');
+  check(!installsVerdict([step(0, { parallelCores: 1 })], { expected: 1, minCores: 4 }).ok, 'too few cores fails B5');
+
+  const ticks = [
+    { atS: 0, adbOk: true, tapAnswered: true, guestNs: 10e9, parallelCores: 4, stopped: null },
+    { atS: 900, adbOk: true, tapAnswered: true, guestNs: 910e9, parallelCores: 4, stopped: null },
+    { atS: 1800, adbOk: true, tapAnswered: true, guestNs: 1810e9, parallelCores: 4, stopped: null },
+  ];
+  check(sessionVerdict(ticks, { minDurationS: 1770, minCores: 4 }).ok, '30-minute session with moving clock and answered taps passes');
+  check(!sessionVerdict(ticks.slice(0, 2), { minDurationS: 1770, minCores: 4 }).ok, 'short session fails B7');
+  check(!sessionVerdict([ticks[0], { ...ticks[1], tapAnswered: false }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'unanswered tap fails B7');
+  check(!sessionVerdict([ticks[0], { ...ticks[1], guestNs: ticks[0].guestNs }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'stalled clock fails B7');
+  check(!sessionVerdict([ticks[0], { ...ticks[1], adbOk: false }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'dead adb fails B7');
 });
 
 run(async () => {
