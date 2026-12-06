@@ -18,6 +18,7 @@
 //!
 //! No external dependencies: it also compiles for `wasm32-unknown-unknown`.
 
+pub mod counts;
 pub mod driver;
 pub mod engine;
 pub mod helper;

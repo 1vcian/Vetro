@@ -304,6 +304,9 @@ std::thread_local! {
     static SHARED: core::cell::Cell<Option<bool>> = const { core::cell::Cell::new(None) };
     /// The step limit of the next runs (longer programs than the random ones).
     static LIMIT: core::cell::Cell<u64> = const { core::cell::Cell::new(STEP_LIMIT) };
+    /// `SysJitConfig::profile` for the next runs (measurements: the class
+    /// profile and the base blocks' execution counters).
+    static PROFILE: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
 }
 
 impl CpuEnv for NoEnv {
@@ -565,7 +568,7 @@ fn run_jit_shared<E: Engine>(
     vetro_jit::Engine::reserve(&mut engine, RAM_IN_ENGINE + RAM_LEN);
     let (hot_threshold, batch, names) =
         CFG.get().unwrap_or((rng.below(3) as u32, 1 + rng.below(4) as usize, rng.below(2) == 1));
-    let cfg = SysJitConfig { hot_threshold, batch, names, ..Default::default() };
+    let cfg = SysJitConfig { hot_threshold, batch, names, profile: PROFILE.get(), ..Default::default() };
     let mut jit = SysJit::new(engine, cfg);
     jit.set_stops(stops);
     // Odd seeds: WFE and YIELD stay with the interpreter (several cores).
@@ -2336,4 +2339,216 @@ fn eviction_keeps_the_execution() {
     );
     // Evicting frees the budget: resets become the exception.
     assert!(resets * 10 < evictions, "{evictions} evictions but {resets} resets");
+}
+
+/// The measurement mode (`SysJitConfig::profile`: base block counters in the
+/// regions, `vetro_jit::counts`) changes nothing: the same random programs
+/// give the interpreter's exceptions, registers and RAM. Its counts add up to
+/// the regions' steps, more only by the base blocks a fault, a store to code
+/// or a YIELD left early (these random programs fault often: about 20% more
+/// here; Android's regions fault rarely), and say how the code runs. Without the counters in the
+/// regions (`Tx::bb`) nothing is counted and the test fails.
+#[test]
+fn counting_mode_changes_nothing_and_counts_the_regions() {
+    let cases = env_u64("VETRO_JIT_SYS_PARITY_CASES", 400).min(150);
+    let (mut counted, mut executed) = (0u64, 0u64);
+    let mut report = String::new();
+    PROFILE.set(true);
+    for seed in 0..cases {
+        let (cpu, ram) = setup(seed);
+        DIV.set(1);
+        let want = run_interp(cpu.clone(), ram.clone());
+        let (got, s, _, mut jit) = run_jit_shared(NativeEngine::new(), cpu, &ram, seed, &[], false, None);
+        assert!(got == want, "seed {seed}: the counting mode changed the execution");
+        let r = jit.path_report(20, 5).expect("a report with the profile on");
+        let head = r.lines().next().unwrap_or_default();
+        let n = |after: &str| -> u64 {
+            let i = head.find(after).unwrap_or_else(|| panic!("{head}"));
+            head[..i].split_whitespace().last().unwrap().trim_start_matches('(').parse().unwrap()
+        };
+        let (c, e) = (n(" instructions counted"), n(" executed by them"));
+        assert_eq!(e, s.jit_steps, "{head}");
+        assert!(c >= e, "seed {seed}: counted {c} < executed {e}: {head}");
+        // A base block left early (a fault, a store to code, a YIELD after
+        // MSR DAIF) was counted whole: less than a block's steps each.
+        let early = s.faults + s.stops + s.yields;
+        assert!(c - e < 64 * early.max(1), "seed {seed}: counted {c}, executed {e}, early exits {early}");
+        counted += c;
+        executed += e;
+        if seed == cases - 1 {
+            report = r;
+        }
+    }
+    PROFILE.set(false);
+    eprintln!("counted {counted}, executed by the regions {executed}\n{report}");
+    assert!(executed > cases * STEP_LIMIT / 10, "too few steps in the regions");
+    assert!(report.contains("path ") && report.contains("class ") && report.contains("\nbb "), "{report}");
+}
+
+/// A hot guest loop timed through the JIT (wasmtime) and the host doing the
+/// same work (M4, "where the time goes"): `iters` calls of the routine at
+/// `START + routine_at` from the driver at `START`, which ends at a BRK
+/// (`end`, never executed). EL1, every data page read/write Normal memory.
+/// Returns the guest instructions and the seconds of the JIT run (after one
+/// warm-up run that compiles); the final state is checked against the
+/// interpreter's on a short run.
+fn bench_guest(
+    driver: &[u32],
+    routine_at: u64,
+    routine: &[u32],
+    end: u64,
+    regs: &[(usize, u64)],
+    data: &[(u64, &[u8])],
+) -> (u64, f64) {
+    let seed = (0..100).find(|&s| setup(s).0.sys.el == 1).expect("a case at EL1");
+    let (mut cpu, mut ram) = setup(seed);
+    let l3 = TABLES + 0x2000;
+    let mut put = |at: u64, b: &[u8]| {
+        let o = (at - RAM_BASE) as usize;
+        ram[o..o + b.len()].copy_from_slice(b);
+    };
+    for i in 0..512u64 {
+        let pte = (DATA + i * 0x1000) | VALID_PAGE | AF | SH_INNER | AP_RW_EL1 | ATTR_NORMAL;
+        put(l3 + 8 * i, &pte.to_le_bytes());
+    }
+    let words = |ws: &[u32]| ws.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    put(START, &words(driver));
+    put(START + routine_at, &words(routine));
+    for &(at, d) in data {
+        put(at, d);
+    }
+    cpu.pc = START;
+    cpu.sys.cpacr_el1 = 0b11 << 20;
+    cpu.sys.sctlr_el1 &= !(sctlr::A | sctlr::SA);
+    for &(r, v) in regs {
+        cpu.x[r] = v;
+    }
+    let run = |cpu: Cpu, ram: &[u8], use_jit: bool| {
+        let mut engine = NativeEngine::new();
+        vetro_jit::Engine::reserve(&mut engine, RAM_IN_ENGINE + RAM_LEN);
+        let cfg = SysJitConfig { hot_threshold: 1, batch: 1, ..Default::default() };
+        let mut jit = SysJit::new(engine, cfg);
+        let base = vetro_jit::Engine::memory(jit.engine())[RAM_IN_ENGINE..].as_mut_ptr();
+        let mut phys = TestPhys { ram: base, watched: vec![false; RAM_LEN >> 12], dirty: Vec::new() };
+        phys.bytes().copy_from_slice(ram);
+        let mut mmu = Mmu::new(Mmu::PA_BITS_CORTEX_A53);
+        let mut cpu = cpu;
+        let (mut n, mut events) = (0u64, Vec::new());
+        let t = std::time::Instant::now();
+        while cpu.pc != end {
+            let r = if use_jit {
+                jit.run(&mut cpu, &mut mmu, &mut phys, 1 << 20)
+            } else {
+                vetro_jit::SysRun { steps: 0, next: Next::One, flushed: 0 }
+            };
+            n += r.steps;
+            if cpu.pc != end && (r.steps == 0 || r.next != Next::Jit) {
+                n += 1;
+                assert!(step(&mut cpu, &mut mmu, &mut phys, &mut events, n), "{events:?}");
+            }
+        }
+        assert!(events.is_empty(), "no exceptions in a bench: {events:?}");
+        (n, t.elapsed().as_secs_f64(), cpu, hash(phys.bytes()))
+    };
+    // Parity on a short run, then the timed one.
+    let mut short = cpu.clone();
+    short.x[19] = 3;
+    let (wn, _, want, wh) = run(short.clone(), &ram, false);
+    let (n, _, got, h) = run(short, &ram, true);
+    assert_eq!((n, &got, h), (wn, &want, wh), "JIT and interpreter differ");
+    run(cpu.clone(), &ram, true);
+    let (n, secs, _, _) = run(cpu, &ram, true);
+    (n, secs)
+}
+
+/// The NEON copy loop of bionic's memcpy (64 bytes an iteration: two LDP Q,
+/// two STP Q) over one 4 KiB page, and a byte-at-a-time scan (strlen's
+/// shape), through the JIT and on the host. Timing only: run alone with
+/// `cargo test --release -p vetro-jit-native --test sys_parity bench_ -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn bench_hot_loops_jit_against_host() {
+    const ITERS: u64 = 40_000;
+    let (dst, src) = (DATA + 0x4_0000, DATA + 0x6_0000);
+    // tools/a64asm.sh
+    let driver = [
+        0xaa1403e0, // mov x0, x20
+        0xaa1503e1, // mov x1, x21
+        0xaa1603e2, // mov x2, x22
+        0x94000400, // bl 0x100c
+        0xf1000673, // subs x19, x19, #0x1
+        0x54ffff61, // b.ne 0x0
+        0xd4200000, // brk #0
+    ];
+    let copy = [
+        0xad400420, // ldp q0, q1, [x1]
+        0xad410c22, // ldp q2, q3, [x1, #0x20]
+        0x91010021, // add x1, x1, #0x40
+        0xad000400, // stp q0, q1, [x0]
+        0xad010c02, // stp q2, q3, [x0, #0x20]
+        0x91010000, // add x0, x0, #0x40
+        0xf1010042, // subs x2, x2, #0x40
+        0x54ffff28, // b.hi 0x0
+        0xd65f03c0, // ret
+    ];
+    let regs = [(19, ITERS), (20, dst), (21, src), (22, 4096)];
+    let (n, s) = bench_guest(&driver, 0x100c, &copy, START + 0x18, &regs, &[]);
+    let bytes = (ITERS * 4096) as f64;
+    // The host: the same copies within a buffer of the same size.
+    let mut buf = vec![7u8; 0x10_0000];
+    let t = std::time::Instant::now();
+    for i in 0..ITERS {
+        let o = (i as usize * 64) & 0xffff;
+        buf.copy_within(0x6_0000 + o..0x6_0000 + o + 4096, 0x4_0000 + o);
+        std::hint::black_box(&mut buf);
+    }
+    let h = t.elapsed().as_secs_f64();
+    eprintln!(
+        "copy 4 KiB: JIT {:.2} ns/byte ({} guest instructions, {:.0} MIPS), host {:.3} ns/byte: host {:.0}x faster",
+        1e9 * s / bytes,
+        n,
+        n as f64 / s / 1e6,
+        1e9 * h / bytes,
+        s / h
+    );
+    let driver = [
+        0xaa1503e0, // mov x0, x21
+        0x94000400, // bl 0x1004
+        0xf1000673, // subs x19, x19, #0x1
+        0x54ffffa1, // b.ne 0x0
+        0xd4200000, // brk #0
+    ];
+    let strlen = [
+        0xaa0003e1, // mov x1, x0
+        0x38401403, // ldrb w3, [x0], #0x1
+        0x35ffffe3, // cbnz w3, 0x4
+        0xcb010000, // sub x0, x0, x1
+        0xd65f03c0, // ret
+    ];
+    // A string of 999 bytes and its terminator.
+    let hay: Vec<u8> = (0..1000u32).map(|i| if i == 999 { 0 } else { 1 + (i % 200) as u8 }).collect();
+    let iters = 20_000;
+    let (n, s) = bench_guest(
+        &driver,
+        0x1004,
+        &strlen,
+        START + 0x10,
+        &[(19, iters), (21, DATA + 0x1_0000)],
+        &[(DATA + 0x1_0000, &hay)],
+    );
+    let scanned = (iters * 1000) as f64;
+    let t = std::time::Instant::now();
+    let mut tot = 0;
+    for _ in 0..iters {
+        tot += std::hint::black_box(&hay).iter().position(|&b| b == 0).unwrap();
+    }
+    let h = t.elapsed().as_secs_f64();
+    let host_bytes = (tot as f64).max(1.0);
+    eprintln!(
+        "byte scan: JIT {:.2} ns/byte ({n} guest instructions, {:.0} MIPS), host {:.3} ns/byte: host {:.0}x faster",
+        1e9 * s / scanned,
+        n as f64 / s / 1e6,
+        1e9 * h / host_bytes,
+        (s / scanned) / (h / host_bytes)
+    );
 }

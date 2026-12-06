@@ -29,7 +29,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { serve } from '../../tools/web-serve.mjs';
-import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+import { closeChrome, findChrome, followFrame, launch, openPage } from './chrome.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { prebuiltKey } from '../../tools/aosp/prebuilt-key.mjs';
 import { DEFAULT_GPU } from '../../web/node/android.mjs';
@@ -219,6 +219,14 @@ run(async () => {
     // Home screen preselected (ADR 0052, amendment of 2026-12-03): the frame
     // asks for the demo phone, the snippet stays the plain phone for other sites.
     check(before.snippet.includes('src="https://1vcian.me/Vetro/app/?embed=1"'), `live demo snippet: ${before.snippet}`);
+    // The phone's frame is isolated by Document-Isolation-Policy (ADR 0076):
+    // an agent cluster of its own, which the page cannot reach into
+    // synchronously, so its state is read through its own target.
+    const { frame: phoneFrame, done: unfollow } = await followFrame(cdp, page);
+    const inPhone = async (expr) => {
+      if (phoneFrame.s) return phoneFrame.eval(expr);
+      return page.eval(`(() => { const window = document.getElementById('live').contentWindow; return ${expr}; })()`);
+    };
     await page.eval("document.getElementById('start').click()");
     const after = await page.eval(`(() => { const f = document.getElementById('live'); const r = f.getBoundingClientRect();
       return { src: f.src, frame: f.checkVisibility(), poster: document.getElementById('poster').checkVisibility(),
@@ -226,10 +234,23 @@ run(async () => {
     check(after.src === `${srv.url}/Vetro/app/?embed=1&demo=1` && after.frame && !after.poster && after.top, `live demo after Start: ${JSON.stringify(after)}`);
     // Another app: asked of the running phone, not a reload (a reload restored
     // the saved phone with the previous app and started over).
-    await page.waitFor('the embedded phone started', () => page.eval("document.getElementById('live').contentWindow.vetroState?.progress ?? null"), 60_000);
+    await page.waitFor('the embedded phone started', () => inPhone('window.vetroState?.progress ?? null').catch(() => null), 60_000);
+    // Chrome 137+ (DIP), auto picking more than one core (4+ threads): the
+    // phone's frame is cross-origin isolated, in a page that is not.
+    const { product } = await cdp.send('Browser.getVersion');
+    const chromeMajor = Number(/Chrome\/(\d+)/.exec(product)?.[1] ?? 0);
+    const iso = await page.waitFor('the phone frame isolated', async () => {
+      const r = await inPhone('({ coi: crossOriginIsolated, threads: navigator.hardwareConcurrency })').catch(() => null);
+      return r && (r.coi || chromeMajor < 137 || r.threads < 4) ? r : null;
+    }, 60_000);
+    check(!(await page.eval('crossOriginIsolated')), 'the live demo page itself is isolated');
+    console.log(`live demo: the phone's frame ${iso.coi ? 'is cross-origin isolated (Document-Isolation-Policy)' : `is not isolated (${product}, ${iso.threads} threads)`}`);
     await page.eval("document.querySelector('[data-app=\"flowit\"]').click()");
-    const asked = await page.waitFor('the switch to Flowit', () => page.eval(`(() => { const f = document.getElementById('live');
-      const r = f.contentWindow.vetroState?.embedRequest; return r ? { r, src: f.src } : null; })()`), 10_000);
+    const asked = await page.waitFor('the switch to Flowit', async () => {
+      const r = await inPhone('window.vetroState?.embedRequest ?? null').catch(() => null);
+      return r ? { r, src: await page.eval("document.getElementById('live').src") } : null;
+    }, 10_000);
+    unfollow();
     check(asked.r.app === 'flowit' && asked.src === after.src, `live demo, Flowit: ${JSON.stringify(asked)}`);
     const snip = await page.waitFor('the snippet for Flowit', () => page.eval("(() => { const t = document.getElementById('snippet').textContent; return t.includes('app=flowit') ? t : null; })()"), 10_000)
       .catch(() => page.eval("document.getElementById('snippet').textContent"));

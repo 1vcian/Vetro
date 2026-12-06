@@ -42,6 +42,9 @@ pub mod ty {
     pub const WATCH: u8 = 12;
     pub const UNWATCH: u8 = 13;
     pub const SQL: u8 = 14;
+    /// Guest core online or parked (ADR 0084): after version 2, without a
+    /// version change; an older daemon answers `ENOSYS`.
+    pub const CPU: u8 = 15;
     pub const HELLO: u8 = 0x80;
     pub const REPLY: u8 = 0x81;
     pub const EVENT: u8 = 0x82;
@@ -280,6 +283,12 @@ pub enum Request {
         expect: Option<u32>,
         readonly: bool,
     },
+    /// Guest core `core` (1..=3) online (`on`) or parked through Linux CPU
+    /// hotplug (ADR 0084); the reply is the kernel's online mask.
+    Cpu {
+        core: u8,
+        on: bool,
+    },
 }
 
 /// A protocol error: the daemon sent bytes that don't add up.
@@ -370,6 +379,7 @@ impl Request {
             Request::Watch { .. } => ty::WATCH,
             Request::Unwatch { .. } => ty::UNWATCH,
             Request::Sql { .. } => ty::SQL,
+            Request::Cpu { .. } => ty::CPU,
         }
     }
 
@@ -407,6 +417,10 @@ impl Request {
                 w.str(to);
             }
             Request::Unwatch { wd } => w.u32(*wd),
+            Request::Cpu { core, on } => {
+                w.u8(*core);
+                w.u8(u8::from(*on));
+            }
             Request::Sql { path, sql, params, expect, readonly } => {
                 w.str(path);
                 w.u8(u8::from(*readonly));
@@ -442,6 +456,7 @@ impl Request {
             ty::DELETE => Request::Delete { path: r.name()?, recursive: r.u8()? & 1 != 0 },
             ty::RENAME => Request::Rename { from: r.name()?, to: r.name()? },
             ty::UNWATCH => Request::Unwatch { wd: r.u32()? },
+            ty::CPU => Request::Cpu { core: r.u8()?, on: r.u8()? != 0 },
             ty::SQL => {
                 let path = r.name()?;
                 let readonly = r.u8()? & 1 != 0;
@@ -735,6 +750,21 @@ pub fn parse_watch(body: &[u8]) -> Result<u32, ProtoError> {
     let wd = r.u32()?;
     r.end()?;
     Ok(wd)
+}
+
+/// The reply to [`Request::Cpu`]: the kernel's online mask (e.g. `0-3`).
+pub fn parse_cpu(body: &[u8]) -> Result<String, ProtoError> {
+    let mut r = R::new(body);
+    let mask = r.name()?;
+    r.end()?;
+    Ok(String::from_utf8_lossy(&mask).into_owned())
+}
+
+/// The body of a CPU reply (fake daemons of the tests).
+pub fn encode_cpu(mask: &str) -> Vec<u8> {
+    let mut w = W(Vec::new());
+    w.str(mask.as_bytes());
+    w.0
 }
 
 /// Accumulates the daemon's bytes and extracts the complete frames.

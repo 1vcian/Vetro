@@ -14,7 +14,9 @@
   <!-- ADR 0042: cross-origin isolation where the host cannot send COOP/COEP
        (GitHub Pages), only when the threads build or more than one core is
        asked for (?threads=1, ?cpus=2|4|auto): the service worker adds the
-       headers, at the cost of one reload on the first visit. -->
+       headers, at the cost of one reload on the first visit, before
+       start.mjs loads the app. In a frame (an embedded phone) it adds
+       Document-Isolation-Policy instead (ADR 0076). -->
   <script src="isolation.js"></script>
   <!-- In app/, not vendor/: a service worker controls only the pages under
        its own folder (from vendor/ the page was never controlled, so never

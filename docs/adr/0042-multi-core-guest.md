@@ -5,7 +5,9 @@
   review's fixes and a core Worker that dies: "Amendment, second part"), and again
   2026-12-03 (the core count in Chrome on 8 threads, cores in turns, the
   user's path from multi-core snapshots), and 2026-12-04 (one 4-core
-  Android machine with cores parked, the clock in turns: ADR 0074). Carries out the three steps of ADR 0038
+  Android machine with cores parked, the clock in turns: ADR 0074), and
+  2026-12-04 (embedded phones isolated with Document-Isolation-Policy, the
+  service worker no longer unmodified: ADR 0076). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
   0024, 0036 (JIT), 0019 (record & replay), 0028 (Android in the browser).
   Measurements: `docs/progress/M4.md` (2026-10-02).
@@ -31,7 +33,8 @@ against QEMU, determinism as the default, standard browser mechanisms
   one; JIT modules import a shared memory too (`MemoryImport::shared_max`).
   `TextDecoder` cannot read a SharedArrayBuffer view in Chrome: copies.
 - Isolation: COOP/COEP from our server (`tools/web-serve.mjs`), and
-  `coi-serviceworker` 0.1.7 (MIT, vendored unmodified) where the host cannot
+  `coi-serviceworker` 0.1.7 (MIT, vendored; unmodified until ADR 0076, which
+  adds Document-Isolation-Policy for pages loaded in a frame) where the host cannot
   send headers (Pages). It registers only when the page asks for threads
   (`?threads=1` or `cpus` other than 1), so the default page is unchanged.
   Its scope is `app/` (it is served from `web/app/`), and Chrome refuses a

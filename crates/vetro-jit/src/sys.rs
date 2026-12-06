@@ -947,6 +947,8 @@ pub struct SysJit<E: Engine> {
     ram_key: Option<(u64, usize, usize)>,
     dirty: Vec<u64>,
     profile: Option<Profile>,
+    /// Execution counters of the translated base blocks (with `cfg.profile`).
+    counts: Option<crate::counts::BbCounts>,
     /// Clock of the next run ([`SysJit::set_time`]).
     time: Option<Clock>,
     /// Virtual addresses that no region contains
@@ -1261,7 +1263,11 @@ impl<E: Engine> SysJit<E> {
                 crate::helper::profile(true);
                 Profile::default()
             }),
+            counts: None,
         };
+        if cfg.profile {
+            j.counts = Some(crate::counts::BbCounts::new(&mut j.engine));
+        }
         j.init_area();
         j
     }
@@ -1315,7 +1321,8 @@ impl<E: Engine> SysJit<E> {
     /// of compiled. Only *who compiles* changes: a region is taken only with
     /// the same key, instructions and settings, i.e. the same bytes.
     pub fn set_share(&mut self, share: Option<std::sync::Arc<CodeShare>>) {
-        self.share = share.filter(|_| self.engine.shared_table());
+        // Counted code names this JIT's counters: never shared.
+        self.share = share.filter(|_| self.engine.shared_table() && self.counts.is_none());
     }
 
     /// The JIT's settings that the code of a region depends on besides its
@@ -1464,6 +1471,15 @@ impl<E: Engine> SysJit<E> {
     /// Interpreter instructions per class, if `cfg.profile`.
     pub fn profile(&self) -> Option<&Profile> {
         self.profile.as_ref()
+    }
+
+    /// With `cfg.profile`: the instructions the regions executed, by how
+    /// their code runs and by class (the `n` largest), and the `hot` base
+    /// blocks that executed the most ([`crate::counts`]).
+    pub fn path_report(&mut self, n: usize, hot: usize) -> Option<String> {
+        let k = self.counts.as_mut()?;
+        k.harvest(&mut self.engine);
+        Some(k.report(n, hot, self.cache.stats.jit_steps))
     }
 
     /// Empty jump cache and empty software TLB.
@@ -2081,9 +2097,11 @@ impl<E: Engine> SysJit<E> {
         // table entries, so the chunk comes first.
         let (memory, names) = (self.cfg.memory, self.cfg.names);
         let shared = self.engine.shared_table();
+        let counts: Option<Vec<Vec<u32>>> =
+            self.counts.as_mut().map(|c| blocks.iter().map(|b| c.slots(b)).collect());
         let generate = |chunk: u32| {
             let c = if shared { Chaining::Shared } else { Chaining::Own(chunk * per) };
-            translate::module_chained(&blocks, memory, names, Some(c))
+            translate::module_counted(&blocks, memory, names, Some(c), counts.as_deref())
         };
         // Table full or engine full (the browser's code budget, wasmtime's
         // instances per store): first the modules not entered since the last
@@ -2282,8 +2300,14 @@ impl<E: Engine> SysJit<E> {
         c.stats.resets += 1;
         self.adopted.clear();
         self.dispatcher = None;
+        if let Some(k) = &mut self.counts {
+            k.harvest(&mut self.engine);
+        }
         self.engine.reset();
         self.engine.reserve(self.cfg.state_addr as usize + area::SIZE as usize);
+        if let Some(k) = &mut self.counts {
+            k.after_reset(&mut self.engine);
+        }
         self.ram_key = None;
         self.init_area();
         self.new_epoch();
@@ -2342,6 +2366,10 @@ pub trait SysJitDyn {
     fn profile(&self) -> Option<&Profile> {
         None
     }
+    /// [`SysJit::path_report`].
+    fn path_report(&mut self, _n: usize, _hot: usize) -> Option<String> {
+        None
+    }
     /// The starts of the compiled regions ([`SysJit::hot_starts`]).
     fn hot_starts(&self) -> Vec<(u64, u8)> {
         Vec::new()
@@ -2397,6 +2425,9 @@ impl<E: Engine> SysJitDyn for SysJit<E> {
     }
     fn profile(&self) -> Option<&Profile> {
         SysJit::profile(self)
+    }
+    fn path_report(&mut self, n: usize, hot: usize) -> Option<String> {
+        SysJit::path_report(self, n, hot)
     }
 }
 

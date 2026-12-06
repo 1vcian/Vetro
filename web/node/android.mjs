@@ -613,7 +613,86 @@ const TIME_ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+){0,3}$/;
 export function timeZoneCommand(tz) {
   if (typeof tz !== 'string' || tz.length > 64 || !TIME_ZONE.test(tz)) return null;
   const c = `cmd alarm set-timezone ${tz} >/dev/null 2>&1`;
-  return `{ ${c} || su 0 ${c}; }`;
+  // ADR 0084: nothing when the guest already has it (no TIMEZONE_CHANGED
+  // broadcast and its receivers, seconds of a restored guest's time).
+  return `[ "$(getprop persist.sys.timezone)" = ${tz} ] || { ${c} || su 0 ${c}; }`;
+}
+
+/** The longest a restored phone shows the saved phone's time with no network (ms from the restore, ADR 0084). */
+export const CLOCK_DEFER_MS = 45_000;
+/** Guest time this close to the real clock (ms behind at most) counts as caught up: its work after the restore done. */
+export const CLOCK_CAUGHT_UP_MS = 250;
+
+/**
+ * Whether the guest clock and time zone are set now after a restore (ADR
+ * 0084): at once if the phone has a network path (TLS needs the date), else
+ * once the guest has caught up with the real clock (`aheadMs`, its work after
+ * the restore done: setting the clock starts broadcast receivers in a
+ * handful of apps, seconds of guest work that would compete with the
+ * visitor's first action), or at `deadline` (performance.now() ms) at the
+ * latest, so a visitor who never stops tapping still gets the right time.
+ */
+export function clockDue({ online = false, aheadMs = 0, now = 0, deadline = 0 } = {}) {
+  return !!online || aheadMs >= -CLOCK_CAUGHT_UP_MS || now >= deadline;
+}
+
+/** How long the page waits for vetro-files to bring the cores online before adb does it too (ms, ADR 0084). */
+export const CORES_FILES_WAIT_MS = 15_000;
+
+/**
+ * ADR 0084: the guest cores 1..cores-1 brought online (those below `wanted`)
+ * or parked through vetro-files' CPU request (`files.cpu(core, on)`, a
+ * GuestFiles), without adb, all three asked at once right after a restore.
+ * Resolves with { via: 'files', online, ms } when the daemon did it, or
+ * { via: null, why, ms }: no files channel, a daemon without the request
+ * (ENOSYS: an older image), another error, or no answer within `waitMs`;
+ * then the page brings them online through adb as before.
+ */
+export async function coresThroughFiles({ files, wanted, cores = ANDROID_CORES, waitMs = CORES_FILES_WAIT_MS, now = () => performance.now() }) {
+  const t0 = now();
+  if (!files?.cpu) return { via: null, why: 'no files channel', ms: 0 };
+  const n = Math.max(1, Math.min(cores, wanted | 0));
+  const asks = [];
+  for (let i = 1; i < cores; i++) asks.push(files.cpu(i, i < n));
+  let timer = null;
+  const late = new Promise((ok) => { timer = setTimeout(() => ok('timeout'), waitMs); });
+  try {
+    const r = await Promise.race([Promise.all(asks).then((masks) => ({ masks })), late]);
+    if (r === 'timeout') return { via: null, why: `no answer in ${waitMs} ms`, ms: Math.round(now() - t0) };
+    return { via: 'files', online: r.masks.at(-1), ms: Math.round(now() - t0) };
+  } catch (e) {
+    return { via: null, why: e?.code ?? String(e?.message ?? e), ms: Math.round(now() - t0) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The guest commands a page runs after adb connects to a restored phone
+ * (ADR 0084), as two adb shells in this order:
+ *
+ * - `cores`: the guest cores brought online or parked (ADR 0074), ALONE and
+ *   first, before the setup check: a restored phone runs on one core until
+ *   it ends, and every other command (and the visitor's first action) is
+ *   slower on one core. Null without hotplug.
+ * - `rest`: the guest clock and time zone (`clock`, `zone`), then the tuning
+ *   (`tuning`), each followed by a mark with the guest's uptime
+ *   (`at:<name> <seconds>`, a shell builtin read, no process) so the page can
+ *   say which command cost what (`restoreMarks`). Null if there is nothing.
+ */
+export function afterRestoreShells({ cores = null, clock = null, zone = null, tuning = null } = {}) {
+  const mark = (name) => `read u _ < /proc/uptime; echo "at:${name} $u"`;
+  const parts = [['clock', clock], ['zone', zone], ['tuning', tuning]].filter(([, c]) => c);
+  const rest = parts.length ? [mark('start'), ...parts.flatMap(([name, c]) => [c, mark(name)])].join('; ') : null;
+  return { cores, rest };
+}
+
+/** The marks of `afterRestoreShells().rest`'s output: guest seconds each command took, in order. */
+export function restoreMarks(stdout) {
+  const at = [...String(stdout ?? '').matchAll(/^at:(\w+) ([\d.]+)$/gm)].map((m) => [m[1], Number(m[2])]);
+  const out = {};
+  for (let i = 1; i < at.length; i++) out[at[i][0]] = +(at[i][1] - at[i - 1][1]).toFixed(2);
+  return out;
 }
 
 /** A short digest of the setup commands (FNV-1a, hex): a changed setup runs again. */

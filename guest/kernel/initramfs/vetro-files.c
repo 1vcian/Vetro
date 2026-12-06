@@ -14,6 +14,7 @@
  *   replaced are kept; new files take the owner and SELinux context
  *   of the directory), create, mkdir, delete (also
  *   recursive), rename, watch with inotify (live events);
+ *   guest cores 1-3 online or parked (ADR 0084, CPU hotplug: nothing else);
  *   SQL on an SQLite database (ADR 0021) with the real SQLite engine, linked
  *   statically, in a child process with the uid and gid of the database
  *   owner: locks, journal and WAL like the app's.
@@ -84,6 +85,7 @@ enum {
 	T_WATCH = 12,
 	T_UNWATCH = 13,
 	T_SQL = 14,
+	T_CPU = 15,
 	T_HELLO = 0x80,
 	T_REPLY = 0x81,
 	T_EVENT = 0x82,
@@ -1027,6 +1029,59 @@ static void reply_hello(struct client *c)
 	frame_end(&c->out, at);
 }
 
+/* cpu-op begin (extracted and built on the host by tests/web/unit.mjs) */
+/* Highest guest core CPU (ADR 0084) may bring online or park (cores 1..3 of
+ * Vetro's Android machine; core 0 cannot be parked). */
+#define CPU_MAX 3
+#ifndef CPU_SYSFS
+#define CPU_SYSFS "/sys/devices/system/cpu"
+#endif
+
+/*
+ * CPU (ADR 0084): guest core `core` (1..CPU_MAX) online (`on` 1) or parked
+ * (0) through Linux CPU hotplug, "1" or "0" written in place on the sysfs
+ * file whose path the daemon builds itself; then the kernel's online mask
+ * (CPU_SYSFS/online, e.g. "0-3") in `mask` (NUL-terminated). Nothing else
+ * can be written this way: any other core or value is EINVAL. 0 or errno.
+ */
+static int cpu_set(unsigned core, unsigned on, char *mask, size_t size)
+{
+	if (core < 1 || core > CPU_MAX || on > 1 || size < 2)
+		return EINVAL;
+	char path[sizeof CPU_SYSFS + 32];
+	snprintf(path, sizeof path, CPU_SYSFS "/cpu%u/online", core);
+	int fd = open(path, O_WRONLY | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+	int e = write(fd, on ? "1" : "0", 1) == 1 ? 0 : errno;
+	if (close(fd) && !e)
+		e = errno;
+	if (e)
+		return e;
+	int m = open(CPU_SYSFS "/online", O_RDONLY | O_CLOEXEC);
+	if (m < 0)
+		return errno;
+	ssize_t n = read(m, mask, size - 1);
+	e = n < 0 ? errno : 0;
+	close(m);
+	if (e)
+		return e;
+	while (n > 0 && (mask[n - 1] == '\n' || mask[n - 1] == 0))
+		n--;
+	mask[n] = 0;
+	return 0;
+}
+/* cpu-op end */
+
+static int do_cpu(struct buf *o, uint8_t core, uint8_t on)
+{
+	char mask[64];
+	int e = cpu_set(core, on, mask, sizeof mask);
+	if (!e)
+		put_str(o, mask, strlen(mask));
+	return e;
+}
+
 static void handle_request(struct client *c, const uint8_t *p, size_t len)
 {
 	struct rd r = {p, len, 0, 0};
@@ -1144,6 +1199,13 @@ static void handle_request(struct client *c, const uint8_t *p, size_t len)
 		get_sqlreq(&r, &q);
 		if (!r.bad)
 			e = do_sql(o, path, &q);
+		break;
+	}
+	case T_CPU: {
+		uint8_t core = get_u8(&r);
+		uint8_t on = get_u8(&r);
+		if (!r.bad)
+			e = do_cpu(o, core, on);
 		break;
 	}
 	default:
