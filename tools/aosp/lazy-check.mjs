@@ -4,7 +4,7 @@
 // /__ctl/ cuts the line):
 //
 //   node tools/aosp/lazy-check.mjs --url URL --ctl http://127.0.0.1:PORT --profile DIR --out DIR \
-//        --scenario reload|drop|cut [--webgl]
+//        --scenario reload|drop|cut|cutstop [--webgl]
 //
 // - reload: once the phone runs and part of its memory has arrived, the page
 //   is reloaded: the second load restores again from what was kept (the
@@ -16,6 +16,10 @@
 // - cut: the line is cut for good: within 4 minutes the page says, in its
 //   progress note or the machine's stop, that the rest of the phone could
 //   not be had or that it waits for the network.
+//
+// - cutstop: the line cut for good, 4 cores: the page shows the machine's
+//   stop within the blocking fetch's give-up time (10 min) plus a margin;
+//   the line mended, a reload restores from what was kept, adb answers.
 //
 // Prints one VERDICT line (PASS or FAIL and why); exit status 0 only on PASS.
 
@@ -136,6 +140,36 @@ try {
     }
     note('what the page says', { said });
     verdict = said ? `PASS: with the line cut for good the page says: ${said.slice(0, 160)}` : 'FAIL: nothing said within 4 minutes of the line cut';
+  } else if (SCENARIO === 'cutstop') {
+    // The line cut for good with 4 cores online: within the blocking
+    // fetch's give-up time (10 min) plus a margin, the page shows the stop
+    // (its progress line), then, the line mended, a reload restores from
+    // what was kept and the phone answers adb.
+    await lazyUntil('a few pieces', (x) => x.background > 50 || x.done, 10 * 60_000);
+    const cores = await ev('window.vetroState.stats?.coresOnline ?? null');
+    note('cutting the line for good', { said: await ctl('drop?ms=-1'), cores });
+    const tc = Date.now();
+    let stop = null;
+    const seen = new Set();
+    while (Date.now() - tc < 12 * 60_000 && !stop) {
+      const st = await ev('({ progress: window.vetroState.progress ?? "", note: window.vetroState.progressNote ?? "", stopped: window.vetroState.stopped ?? null })');
+      for (const t of [st.progress, st.note]) if (t && !seen.has(t)) { seen.add(t); note('the page says', { text: t }); }
+      if (st.stopped || /Something went wrong|Vetro stopped/.test(st.progress)) stop = st;
+      else await sleep(2000);
+    }
+    if (!stop) throw new Error('no stop shown within 12 minutes of the line cut');
+    note('stop shown', { afterS: (Date.now() - tc) / 1000, progress: stop.progress, stopped: stop.stopped });
+    note('line mended, reloading', { said: await ctl('up') });
+    await cdp.send('Page.reload', { ignoreCache: false }, page.s);
+    const boot2 = await ready();
+    const l2 = await lazyUntil('the lazy restore\'s stats after the reload', () => true, 60_000);
+    note('ready again', { mode: boot2.mode, resumed: l2?.resumed, pagesLeft: l2?.pagesLeft });
+    if (!(l2?.resumed > 0)) throw new Error(`the reload did not use what was kept: ${JSON.stringify(l2)}`);
+    await adbReady();
+    const c = await clockMoves();
+    note('guest clock', c);
+    if (!c.moves) throw new Error('the guest clock stopped');
+    verdict = `PASS: the stop shown ${((Date.now() - tc) / 1000).toFixed(0)} s after the cut ("${stop.progress.slice(0, 200)}"), the reload resumed from ${(l2.resumed / 2 ** 20).toFixed(0)} MiB kept, adb ready, clock moving`;
   } else throw new Error(`unknown scenario ${SCENARIO}`);
 } catch (e) {
   verdict = `FAIL: ${e.message ?? e}`;

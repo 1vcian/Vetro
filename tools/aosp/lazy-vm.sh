@@ -6,7 +6,7 @@
 #   tools/aosp/lazy-vm.sh prepare             # wasm builds, V8 test, side file, order, side file with order
 #   tools/aosp/lazy-vm.sh matrix NAME RUNS     # RUNS: "MODE:MBIT ..." one after the other (timing jobs)
 #   tools/aosp/lazy-vm.sh correct NAME         # 4 cores, every piece on demand, installs, save, second visit
-#   tools/aosp/lazy-vm.sh network NAME MBIT    # lazy-check.mjs reload, drop, cut on a shaped line
+#   tools/aosp/lazy-vm.sh network NAME MBIT    # lazy-check.mjs reload, drop, cut (VETRO_LAZY_SCENARIOS) on a shaped line
 #
 # The phone: the light one the live site serves (KEY), 4 cores online.
 set -u
@@ -130,7 +130,7 @@ network)
   port=${VETRO_RUN_PORT:-8080}
   version=android-15.0.0_r36-BP1A.250505.005.D1-fc198d7
   fails=0
-  for sc in reload drop cut; do
+  for sc in ${VETRO_LAZY_SCENARIOS:-reload drop cut}; do
     node tools/aosp/shaped-serve.mjs --port "$port" --image "$IMG" --mbit "$mbit" --rtt 20 > "$out/$sc.server.log" 2>&1 &
     server=$!
     sleep 1
@@ -143,7 +143,7 @@ network)
     wait $server 2>/dev/null
     rm -rf "$VETRO_RUN_TMP/chrome-$sc"
   done
-  if [ "$fails" = 0 ]; then say "VERDICT network: PASS"; exit 0; else say "VERDICT network: FAIL ($fails of 3)"; exit 1; fi
+  if [ "$fails" = 0 ]; then say "VERDICT network: PASS"; exit 0; else say "VERDICT network: FAIL ($fails scenarios)"; exit 1; fi
   ;;
 *) echo "unknown command $cmd" >&2; exit 2 ;;
 esac
