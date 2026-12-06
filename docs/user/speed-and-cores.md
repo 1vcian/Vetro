@@ -41,7 +41,7 @@ run ([One core or more](#one-core-or-more)).
 
 ## Which ready-made phones exist
 
-For the current image (fc198d7, revision 2), the site has these ready-made
+For the current image (c60d1ad), the site has these ready-made
 phones (the [Downloads page](downloads.md) lists them with their
 checksums). Each is a four-core phone made with three cores parked, so the
 same phone serves every number of cores:
@@ -75,7 +75,7 @@ depends on your computer and on the page:
 
 | Address | Cores that run |
 |---|---|
-| (nothing), or `?cpus=auto` | 4 with 8 threads or more on this computer, 2 with 4 to 7, otherwise 1 |
+| (nothing), or `?cpus=auto` | 4 with 8 threads or more on this computer, 2 with 6 or 7, otherwise 1 |
 | `?cpus=1`, `?cpus=2`, `?cpus=4` | that many |
 
 More than one core runs only where the page is cross-origin isolated
@@ -99,9 +99,11 @@ not once per core. The phone's 3D graphics stay on the first core's thread,
 which owns the page's WebGL2 context; the other cores do everything else
 in parallel. A parked core's thread sleeps.
 
-Each core needs a thread of your computer for itself, and the browser needs
-about one more for compiling the JIT's code. That is why `auto` takes at most
-half the threads ([ADR 0042](https://github.com/1vcian/Vetro/blob/main/docs/adr/0042-multi-core-guest.md)).
+Each core needs a thread of your computer for itself, and the page, the
+graphics and the browser need about two more. That is why `auto` runs 4
+cores from 8 threads and 2 from 6, and one core on a computer with 4
+threads: there two cores were slower than one at every step
+([measured](#measured), [ADR 0042](https://github.com/1vcian/Vetro/blob/main/docs/adr/0042-multi-core-guest.md)).
 
 The phone saved in your browser is the same whatever the number of cores:
 start it with another `cpus=` (or on a page that is not isolated) and it
@@ -117,7 +119,7 @@ page that promises not to load anything from another site unless that site
 agrees. The site cannot send the two headers that make a page isolated
 (GitHub Pages serves it), so the app installs a small service worker that
 adds them, and **reloads the page once**. This happens the first time you
-open the page on a computer with at least 4 threads (where `auto` runs more
+open the page on a computer with at least 6 threads (where `auto` runs more
 than one core), or with `cpus=` above 1; later visits are isolated from the
 start.
 
@@ -174,8 +176,8 @@ Two small files help it start sooner:
 - Keep the tab in the foreground: browsers slow down background tabs.
 - Close other heavy tabs and programs: the tab needs close to 3 GiB of
   memory, and each core needs a free thread.
-- The page picks the cores itself: half your computer's threads, at most
-  4. `?cpus=1` runs one core and leaves more of the computer free.
+- The page picks the cores itself: 4 with 8 threads or more, 2 with 6 or
+  7, otherwise 1. `?cpus=1` runs one core and leaves more of the computer free.
 - The second opening of an app is faster than the first (its files are
   already there, and its code is compiled).
 - Smaller screens are cheaper to draw: the light profiles are the
@@ -221,6 +223,22 @@ actions, build VM, Chrome 154, image fc198d7, two runs each, 2026-12-03
 | 1 (one thread, as on a page that is not isolated) | 113.7, 117.3 s | 93.9, 92.5 s |
 | 2 | 71.2, 73.1 s | 73.5, 67.3 s |
 | 4 | 55.7 s (a second run, slow at every step, 135.0 s) | 54.1, 53.3 s |
+
+**Two cores against one on a 4-thread computer**: hosted runners (4
+threads, headless Chrome, WebGL drawn in software), the same build, the
+user path of `tools/aosp/live-path.mjs`, two runs each, 2026-12-06
+(nightly run 47601300546); this is why `auto` runs one core below 6
+threads ([ADR 0042](https://github.com/1vcian/Vetro/blob/main/docs/adr/0042-multi-core-guest.md)):
+
+| Step | 2 cores | 1 core |
+|---|---|---|
+| App drawer | 2.2, 2.4 s | 1.1, 1.1 s |
+| Settings | 12.5, 13.5 s | 8.9, 8.7 s |
+| Home key | 6.6, 7.2 s | 3.5, 4.0 s |
+| Minesweeper installed | 26.4, 27.5 s | 17.7, 16.7 s |
+| Minesweeper opened | 11.0, 17.0 s | 5.7, 6.3 s |
+| Warm start | 5.2, 6.8 s | 3.5, 4.1 s |
+| Cold start | 6.8, 8.0 s | 4.0, 4.6 s |
 
 **Other steps**, one core:
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The page follows the guest display's rotation (?rotate=1, ADR 0081), in
+// The page follows the guest display's rotation (ADR 0081), in
 // Chrome with the real phone: the light (landscape) ready-made phone opens
 // Flowit, a portrait-only catalog app; Android turns its display, and the
 // page must turn the canvas (the box portrait, the content upright) and map
@@ -17,7 +17,9 @@
 // through its queue (tools/remote/README.md), the phone from the VM's mirror:
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 30 -- tools/remote/with-app.sh --build \
 //     sh -c 'VETRO_ROTATE_PROFILE=light node tests/web/browser-rotation.mjs --shots $HOME/rotate-out/light'
-// (VETRO_ROTATE_PROFILE=phone-light for the portrait phone). Outside a job
+// (VETRO_ROTATE_PROFILE=phone-light for the portrait phone; the source:
+// VETRO_ROTATE_SOURCE=log, watch or 1, or `default`, the default: no rotate=
+// in the address, the source started by the page's own rule). Outside a job
 // it serves the app itself on port 8080 with the published image.
 // Needs the release wasm builds and Chrome (VETRO_CHROME); SKIP without
 // Chrome unless VETRO_REQUIRE_BROWSER=1.
@@ -29,6 +31,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 import { toPhysical, toShown } from '../../web/app/rotation.mjs';
+import { DEFAULT_MANIFEST, landscapeNavKeys } from '../../web/node/android.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
@@ -40,6 +43,12 @@ const FLOWIT = 'com.bytehamster.flowitgame';
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
+
+/** The focused window's component (`dumpsys window`), or null in a transition. */
+function focusOf(text) {
+  const m = /mCurrentFocus=Window\{[^}]*\s(\S+)\}/.exec(text);
+  return m ? m[1] : null;
+}
 
 /** "Last Cooked Touch" pointers of the touchscreen in `dumpsys input`: [[x, y], ...]. */
 function cookedTouches(text) {
@@ -73,7 +82,8 @@ run(async () => {
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-rotation-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
   try {
-    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}&rotate=${process.env.VETRO_ROTATE_SOURCE ?? '1'}`);
+    const source = process.env.VETRO_ROTATE_SOURCE ?? 'default';
+    const { page } = await openPage(cdp, `${base}&profile=${PROFILE}${source === 'default' ? '' : `&rotate=${source}`}`);
     const ev = (e) => page.eval(e);
     const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
     /** The page as the visitor sees it, and the canvas's own frame (physical, not turned). */
@@ -92,18 +102,26 @@ run(async () => {
       await page.waitFor(`${what} drawn (at least 4 colours on the screen)`, async () => (await colours()) >= 4, 3 * 60_000);
       log(`${what}: drawn, ${await colours()} colours on the screen`);
     };
-    /** Distinct colours on a 16 x 16 grid of the canvas (the app has drawn: more than a few). */
+    /**
+     * Distinct colours on a 16 x 16 grid of the canvas (the app has drawn:
+     * more than a few), read again only after the page drew a new frame and
+     * from a 64 x 64 copy: canvas reads follow frames, not a timer
+     * (tools/remote/README.md, "Reading the screen during a measurement").
+     */
     const colours = () => ev(`(() => {
       const c = document.getElementById('screen');
-      const o = new OffscreenCanvas(c.width, c.height);
-      const g = o.getContext('2d');
-      g.drawImage(c, 0, 0);
-      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const f = window.vetroState.gpu?.frames; const memo = window.__colours;
+      if (f !== undefined && memo && memo.f === f) return memo.n;
+      const g = new OffscreenCanvas(64, 64).getContext('2d');
+      g.imageSmoothingEnabled = false;
+      g.drawImage(c, 0, 0, 64, 64);
+      const d = g.getImageData(0, 0, 64, 64).data;
       const seen = new Set();
       for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
-        const i = (Math.floor((y + 0.5) * c.height / 16) * c.width + Math.floor((x + 0.5) * c.width / 16)) * 4;
+        const i = ((y * 4 + 2) * 64 + x * 4 + 2) * 4;
         seen.add((d[i] << 16) | (d[i + 1] << 8) | d[i + 2]);
       }
+      window.__colours = { f, n: seen.size };
       return seen.size;
     })()`);
     const until = (what, expr, ms) => page.waitFor(what, () => ev(expr).catch(() => null), ms);
@@ -113,7 +131,10 @@ run(async () => {
     const fb = await ev("(() => { const c = document.getElementById('screen'); return { w: c.width, h: c.height }; })()");
     log(`adb ready; the frame is ${fb.w}x${fb.h}`);
     await until('the rotation watcher', 'window.vetroState.rotationWatch === true', 5 * 60_000);
-    log(`watcher running, rotation ${await ev('window.vetroState.rotation')}`);
+    // ADR 0081, "The default": when and why the source started (idle, cap, an app opened).
+    const started = await until('the source in the stats', "window.vetroState.stats?.rotationStarted?.firstLineMs != null ? window.vetroState.stats.rotationStarted : null", 30_000);
+    log(`watcher running (${source}), rotation ${await ev('window.vetroState.rotation')}; started ${JSON.stringify(started)}`);
+    check(started && started.source === ({ watch: 'watch', log: 'log', 1: 'log' }[source] ?? 'turn') && ['idle', 'cap'].includes(started.why), `the source started by itself, without an app opened: ${JSON.stringify(started)}`);
 
     /** The shown screen: the wrap's box, the canvas's box, the turn. */
     const layout = () => ev(`(() => {
@@ -146,10 +167,13 @@ run(async () => {
     };
 
     const landscape = fb.w > fb.h;
-    // The page's keys: on light the system's bar is empty in every rotation
-    // (the page keeps its keys); on phone-light the system draws its own
-    // (the page hides them) (ADR 0081, systemNavBar).
-    const pageKeys = landscape;
+    // The page's keys, exactly where the system draws none (ADR 0081,
+    // systemNavBar): phone-light's system draws its own in every rotation;
+    // light's bar is empty in every rotation on fc198d7, and on an image that
+    // draws Android's keys in landscape (c60d1ad, `landscapeNavKeys`) only
+    // turned: at rotation 0 the system's keys are there and the page hides its own.
+    const imageKeys = landscapeNavKeys(new URL(base).searchParams.get('manifest') ?? DEFAULT_MANIFEST);
+    const pageKeysAt = (r) => landscape && !(imageKeys && r === 0);
     /** The shown screen for rotation r: turned a quarter or not, at the right proportions, the keys by the rule. */
     const expectShown = (L, r, what) => {
       const odd = r % 2 === 1;
@@ -158,7 +182,7 @@ run(async () => {
       check(L.rotation === r && L.turn === ['', '270', '180', '90'][r] && L.screen === ((landscape !== odd) ? 'landscape' : 'portrait') && Math.abs(ratio - want) < 0.01,
         `${what}: the box for rotation ${r}: ${JSON.stringify(L)}`);
       check(Math.abs(L.canvas.w - L.wrap.w) < 3 && Math.abs(L.canvas.h - L.wrap.h) < 3 && L.hit === 'screen', `${what}: the canvas fills the box: ${JSON.stringify(L)}`);
-      check(L.keys === pageKeys, `${what}: the page's keys ${L.keys ? 'shown' : 'hidden'}, expected ${pageKeys ? 'shown' : 'hidden'}`);
+      check(L.keys === pageKeysAt(r), `${what}: the page's keys ${L.keys ? 'shown' : 'hidden'}, expected ${pageKeysAt(r) ? 'shown' : 'hidden'} (image keys in landscape: ${imageKeys})`);
     };
 
     // Not turned.
@@ -208,12 +232,11 @@ run(async () => {
     // shown) pressed at its shown place must open its page.
     const dump = () => sh('uiautomator dump /data/local/tmp/rotation-ui.xml >/dev/null 2>&1; cat /data/local/tmp/rotation-ui.xml');
     // Rotation 0 first: the same quick tap on a screen not turned, as the control.
-    for (const [i, r] of (PROFILE === 'light' ? [0, 1] : [0, 1, 3]).entries()) {
+    for (const r of (PROFILE === 'light' ? [0, 1] : [0, 1, 3])) {
       // Settings at its top level, in front (the launcher keeps its own
-      // orientation: the user rotation turns only an app that lets it). Back
-      // leaves the entry's page a press opened before.
-      if (i) await sh('input keyevent KEYCODE_BACK');
-      await sh('am start -W -n com.android.settings/.Settings');
+      // orientation: the user rotation turns only an app that lets it),
+      // started afresh (-S) so no page a press opened before is on top.
+      await sh('am start -S -W -n com.android.settings/.Settings');
       await page.waitFor('Settings in front', async () => (await sh('dumpsys window | grep mCurrentFocus')).includes('com.android.settings/'), 3 * 60_000);
       // Fixed to the user rotation: the display takes it whatever the app
       // asks (on light, Settings and the launcher keep the natural rotation
@@ -227,58 +250,16 @@ run(async () => {
         expectShown(L, r, `Settings at rotation ${r}`);
         await drawn(`Settings at rotation ${r}`);
         await shot(`rotation-${PROFILE}-settings-${r}-drawn`);
-        // The quick-tap bug (docs/progress/M10.md, 2026-12-05): at rotation 0,
-        // taps of 100, 200 and 400 ms (real time) on "Connected devices": how
-        // long the guest saw each (the dispatcher's DOWN and UP), the guest's
-        // speed against real time, and whether Settings opened the entry.
-        // Logged only: it is not a rotation matter.
-        if (r === 0 && PROFILE === 'phone-light' && process.env.VETRO_TAP_LENGTHS === '1') {
-          const uptime = async () => Number((await sh('cat /proc/uptime')).split(' ')[0]);
-          const g0 = await uptime();
-          const t0 = Date.now();
-          await sleep(10_000);
-          const speed = ((await uptime()) - g0) / ((Date.now() - t0) / 1000);
-          log(`tap lengths: the guest runs at ${speed.toFixed(2)} x real time (uptime over 10 s)`);
-          const ui0 = await dump();
-          const node = [...ui0.matchAll(/<node [^>]*?text="Connected devices"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)][0];
-          for (const hold of [100, 200, 400]) {
-            if (!node) break;
-            const b = node.slice(1, 5).map(Number);
-            const u = (b[0] + b[2]) / 2 / fb.w;
-            const v = (b[1] + b[3]) / 2 / fb.h;
-            const L0 = await layout();
-            const at = { x: L0.wrap.x + L0.wrap.w * u, y: L0.wrap.y + L0.wrap.h * v };
-            const tr = Date.now();
-            await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...at, button: 'left', clickCount: 1 }, page.s);
-            await sleep(hold);
-            await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...at, button: 'left', clickCount: 1 }, page.s);
-            const real = Date.now() - tr;
-            await sleep(2000);
-            const q = (await sh("dumpsys input | sed -n '/RecentQueue/,/PendingEvent/p'")).split('\n')
-              .map((l) => /action=(DOWN|UP).*age=(\d+)ms/.exec(l)).filter(Boolean).map((m) => [m[1], Number(m[2])]);
-            const down = q.filter(([k]) => k === 'DOWN').at(-1);
-            const up = q.filter(([k]) => k === 'UP').at(-1);
-            const guestMs = down && up ? down[1] - up[1] : null;
-            const ok = await page.waitFor('the entry opened', async () => ((await dump()).includes('text="Pair new device"') ? true : null), 45_000).catch(() => false);
-            log(`tap of ${hold} ms (real ${real} ms): the guest saw DOWN to UP in ${guestMs ?? '?'} ms; Settings ${ok ? 'OPENED the entry' : 'did not open it'}`);
-            if (ok) {
-              await sh('input keyevent KEYCODE_BACK');
-              await sleep(5000);
-            }
-          }
-        }
         // Exactly first, on the status bar (a held press there opens nothing).
         await pressAt(0.5, 0.03, `Settings at rotation ${r}, status bar`);
         const ui = await dump();
         const nodes = [...ui.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)]
           .map((m) => ({ text: m[1], b: m.slice(2, 6).map(Number) }));
         log(`Settings shows: ${nodes.slice(0, 8).map((n) => `${n.text} ${n.b}`).join('; ')}`);
-        // "Connected devices": its page says "Pair new device", which none
-        // of its neighbours' pages does (Network & internet, Apps), so a
-        // press that landed on another entry cannot pass. On a wide screen
-        // Settings keeps the list beside the page (two panes).
-        const target = nodes.find((n) => n.text === 'Connected devices');
-        check(target, 'the "Connected devices" entry to press');
+        // "Apps" (an entry that opens SubSettings). "Connected devices" is not
+        // used: it crashes Settings on image fc198d7 whatever the tap.
+        const target = nodes.find((n) => n.text === 'Apps');
+        check(target, 'the "Apps" entry to press');
         // The turned display's size (logical): the frame's, swapped.
         const [lw, lh] = r % 2 ? [fb.h, fb.w] : [fb.w, fb.h];
         const cx = (target.b[0] + target.b[2]) / 2 / lw;
@@ -299,14 +280,21 @@ run(async () => {
         // recent queue: physical coordinates), DOWN and UP.
         const near = (kind) => recent.some((t) => { const m = /^(\w+) \(([\d.]+), ([\d.]+)\) (\d+) ms/.exec(t); return m[1] === kind && Math.abs(m[2] - want[0]) < 3 && Math.abs(m[3] - want[1]) < 3 && Number(m[4]) < 30_000; });
         check(near('DOWN') && near('UP'), `rotation ${r}: the quick tap reached the dispatcher at ${want.map((n) => n.toFixed(0))}`);
-        // Whether Settings then opened the entry is only logged: on 2026-12-05
-        // a quick tap at the right point did not open it at rotation 0 either
-        // (job 00043, the control), so it says nothing about rotation.
-        const opened = await page.waitFor(`"${target.text}" opened`, async () => ((await dump()).includes('text="Pair new device"') ? true : null), 60_000).catch(() => false);
-        log(`rotation ${r}: "${target.text}" ${opened ? 'opened' : 'did not open (not counted, see the control at rotation 0)'}`);
+        // The tap opened the entry: the focus goes from Settings' home window
+        // to its SubSettings page.
+        const opened = await page.waitFor(`"${target.text}" opened`, async () => (focusOf(await sh('dumpsys window | grep mCurrentFocus')) ?? '').includes('SubSettings') || null, 60_000).catch(() => false);
+        log(`rotation ${r}: "${target.text}" ${opened ? 'opened (SubSettings in front)' : 'did not open'}`);
+        check(opened === true, `rotation ${r}: a quick tap on "${target.text}" at its shown place opened it (SubSettings in front)`);
         await shot(`rotation-${PROFILE}-settings-${r}-pressed`);
+        // Back to Settings' home page.
+        await sh('input keyevent KEYCODE_BACK');
+        const back = await page.waitFor('Settings\' home page again', async () => {
+          const f = focusOf(await sh('dumpsys window | grep mCurrentFocus')) ?? '';
+          return f.startsWith('com.android.settings/') && !f.includes('SubSettings') ? f : null;
+        }, 60_000).catch(() => null);
+        log(`rotation ${r}: Back: ${back ?? 'Settings\' home page not in front'}`);
         // And exactly (after the end-to-end press: a held press on an entry
-        // could open it when released).
+        // could open it when released; the next rotation starts Settings afresh).
         await pressAt(0.3, 0.8, `Settings at rotation ${r}`);
       } finally {
         await sh('wm user-rotation lock 0; wm fixed-to-user-rotation default; input keyevent KEYCODE_HOME');

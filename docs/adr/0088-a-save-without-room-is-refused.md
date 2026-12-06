@@ -112,3 +112,101 @@ a large install the written clusters grow by the app's size and its compiled
 code, and the GPU contents with what is on screen: in VM job 00120 that need
 did not fit, and the deferred save's probe (the same order, plus a second
 copy of the GPU contents) had already failed.
+
+## Amendment (2026-12-06): a disk write without room, the visitor's words
+
+VM job 00151 measured the other side of the same limit: Chromium installed
+from the catalog took the written disk clusters from about 21,500 to 204,086
+and the module's memory from 2.37 to 3.26 GiB, because every written 4 KiB
+cluster of the phone's disk is held in the module's memory (Android has no
+separate overlay). A few more large installs would leave no room for the
+guest's own writes: today a new cluster's allocation then fails inside
+virtio-blk, under the board's lock, a trap.
+
+1. **A write that cannot be held stops the phone cleanly.** The
+   copy-on-write layer asks for a write's new clusters fallibly, all of them
+   before any piece is applied (`BlockBackend::prepare_write` for the whole
+   request, then `write_sectors`); without room it returns
+   `BlockError::Full` and changes nothing. virtio-blk leaves the request in
+   the queue unacknowledged, as for data not arrived yet; the machine stops
+   (`Stop::Blocked` on core 0, from whichever core serviced the queue:
+   nothing traps, no lock is left held) and vetro-wasm reports it as the new
+   stop code `STORAGE_FULL` (6, ABI 25). The page stops there, cancels a
+   deferred save in progress and saves nothing; it says: "This page cannot
+   hold more of the phone's storage, so the phone stopped before a write
+   that did not fit. Reload the page to resume from the last saved phone."
+   Not an I/O error into the guest: a block device cannot say "no space",
+   and a filesystem taking write errors on /data goes read-only or
+   inconsistent; a save after that would keep a damaged phone for good.
+2. **Before that point, a warning.** Every 10 s the page compares the
+   module's memory with what a save of the phone as it is would need
+   (`vetro_snapshot_save_need`, ABI 25): when the two no longer fit in
+   4 GiB, or the module has passed 3.5 GiB, the note under the progress line
+   says "This phone is close to what this page can hold: large installs may
+   not be saved, and a very large one may stop it."
+3. **A refused save is explained.** The note under the progress line and the
+   Save button's tooltip: "This phone could not be saved in this browser:
+   what you have done since <the last save> will be lost if you reload or
+   close this page. Keep the page open to keep it." It goes at the next save
+   that works. An embedding page gets `{ type: 'vetro:save-refused', since }`
+   (`docs/user/embedding.md`).
+
+`vetro_disk_limit(vm, index, clusters)` (ABI 25, `?cowlimit=N` in the app:
+N more clusters than now) makes the stop testable.
+
+Tests: `cargo test -p vetro-platform a_write_the_overlay_cannot_hold`
+(refused whole, no cluster added, nothing applied, the request not
+acknowledged, the device says why); `tests/web/android-save.mjs` case
+`storage full` (the demo phone with `cowlimit=32` stops with the words,
+saves nothing after, and a page without the limit resumes the last saved
+phone) and the note in case `refused`.
+
+## Step 2 (2026-12-06): the part before the RAM streamed
+
+A save in the foreground no longer holds the part of the snapshot before
+the RAM in one buffer. `vetro_snapshot::Writer` gained a counting and a
+streaming mode: `Machine::save_stream_with` runs `save_head` once counting
+(every byte measured, compression included, the section lengths recorded
+in the order the sections start), then again streaming (the counted
+lengths written where a buffered writer backpatches them, the bytes given
+to the sink in pieces of about 1 MiB, the content hash fed as they go). The
+file is the one a buffered writer makes, byte for byte: old phones restore,
+the ready-made ones and their lazy side files stay valid. vetro-gfxstream's
+save reads the GPU's contents back one item at a time, in the order it
+writes them, instead of all of them into one buffer.
+
+What a save needs free in the heap is now one GPU item (bounded by all of
+them) and 32 MiB for the stream's buffer and the compression's scratch,
+whatever the disks' written clusters (`save_room`): for the phone after a
+Chromium install, about 100 MiB instead of 984. The price is a second
+compression pass over the part before the RAM (and a second read-back of
+the GPU's contents).
+
+Test: `cargo test -p vetro-machine --test save_peak` (a counting global
+allocator): a save with 50 000 written clusters held 385 MiB above the
+machine before this step and holds under 16 MiB with it. The deferred
+save (ADR 0046) still copies the part before the RAM as it is: its cluster
+copy-on-write trap is the next step (2b).
+
+## Step 3 (2026-12-06): the restore pulls the part before the RAM
+
+The restore no longer reads the whole part before the RAM into one buffer
+either (`vetro_snapshot::PullReader`, `Machine::load_state_pulled`,
+vetro-wasm ABI 26): devices restore from a 1 MiB pull window, and disk
+copy-on-write clusters and GPU contents decode straight into place.
+`load_head` is split so `load_before_plat` keeps what lazy restore relies on.
+
+Tests: `cargo test -p vetro-machine --test restore_peak` and
+`--test restore_old_file` (backwards compatibility with existing snapshots);
+VM job `00187-restore-agent` (image `c60d1ad`, 4 cores online via `vetro-files`,
+`android-save.mjs` + `--two --restore`):
+- `refused` (`bgsave=0&savelimit=1`): refused in 1.0 s ("102 MiB needed"),
+  note says "in this visit", phone goes on;
+- `saved` (`bgsave=0`): 725 MB saved in 24.4 s, module memory unchanged at
+  2,455,371,776 bytes;
+- `storage full` (`cowlimit=32`): stopped cleanly (`StorageFull`), zero saves
+  after, reload resumes last saved phone;
+- `install two` (Chromium + Minesweeper + 381 MB APK copy inside the guest =
+  299,122 dirty clusters): 2.13 GB snapshot saved in 55.1 s with zero heap
+  growth (3,748,855,808 bytes before and after), restored in 9.9 s at
+  3.61 GB heap with both apps present and identical `md5sum` on the copied APK.

@@ -256,6 +256,17 @@ pub trait VirtioDevice: Any {
     /// Brings back to the saved state a device built with the same
     /// configuration (and with its external backends already connected).
     fn restore_state(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()>;
+    /// [`restore_state`](Self::restore_state) from a pulled source (ADR 0088
+    /// step 3): the state's `len` bytes are next in `r`. By default they are
+    /// materialised and given to `restore_state`; a device holding large
+    /// data (disks, GPU contents) reads them straight from the source.
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        r.with_taken(len, |r| self.restore_state(r))
+    }
 }
 
 /// Reads `data.len()` bytes from the configuration structure `cfg`

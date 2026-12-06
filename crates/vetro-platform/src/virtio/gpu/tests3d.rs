@@ -323,6 +323,23 @@ fn snapshot_keeps_contexts_resources_and_renderer_state() {
     // The restored scanout is presented again (the guest may not flush soon).
     assert_eq!(other.renderer_as::<Mock>().unwrap().log, ["flush 0 40 64x64+0+0"]);
 
+    // Pulled (ADR 0088 step 3): the same device, the renderer's state
+    // materialised by its default.
+    let mut pulled = gpu3d();
+    vetro_snapshot::pull::read_pulled(&bytes, 5, 64, |r| {
+        let n = r.remaining();
+        pulled.restore_state_pulled(r, n)
+    })
+    .unwrap();
+    assert_eq!(pulled.context_count(), 1);
+    assert_eq!(pulled.resource_3d_count(), 1);
+    assert_eq!(pulled.scanout_3d(0), Some((40, Rect::new(0, 0, 64, 64))));
+    assert_eq!(pulled.renderer_as::<Mock>().unwrap().state, 1234);
+    let (mut a, mut b) = (vetro_snapshot::Writer::new(), vetro_snapshot::Writer::new());
+    other.save_state(&mut a);
+    pulled.save_state(&mut b);
+    assert_eq!(a.into_bytes(), b.into_bytes(), "the pulled restore saves the same bytes");
+
     // A 2D-only device keeps the old format: its snapshot doesn't restore
     // into a 3D one (the configuration differs, the key already says so).
     let plain = VirtioGpu::new(Box::new(MemDisplay::default()), GpuConfig::default());
@@ -331,6 +348,12 @@ fn snapshot_keeps_contexts_resources_and_renderer_state() {
     let bytes = w.into_bytes();
     let mut again = VirtioGpu::new(Box::new(MemDisplay::default()), GpuConfig::default());
     again.restore_state(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
+    let mut again = VirtioGpu::new(Box::new(MemDisplay::default()), GpuConfig::default());
+    vetro_snapshot::pull::read_pulled(&bytes, 3, 64, |r| {
+        let n = r.remaining();
+        again.restore_state_pulled(r, n)
+    })
+    .unwrap();
 }
 
 #[test]

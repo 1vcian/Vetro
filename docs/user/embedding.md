@@ -74,10 +74,9 @@ function ask(msg) {
 }
 ```
 
-## When the app turns the screen (preview)
+## When the app turns the screen
 
-With `&rotate=1` in the frame's address, the phone follows an app that
-turns the screen (a landscape-only app on the portrait light phone): the
+The phone follows an app that turns the screen (a landscape-only app on the portrait light phone): the
 screen is shown upright, whole, inside your frame, so in a frame made for
 the portrait phone it is smaller, with black margins. The phone then posts
 `{ type: 'vetro:screen', width, height, rotation }` to your page whenever
@@ -97,9 +96,34 @@ addEventListener('message', (e) => {
 });
 ```
 
-The [live demo](https://1vcian.me/Vetro/live/?rotate=1) does this: with
-`?rotate=1` in its own address it passes the option to the phone, and its
-frame turns with the screen.
+If your page ignores these messages nothing breaks: the frame keeps its
+size and the turned screen is shown whole inside it. `&rotate=0` in the
+frame's address turns this off: the phone then always shows its physical
+screen and posts no `vetro:screen`.
+
+The [live demo](https://1vcian.me/Vetro/live/) does this: its frame turns
+with the screen (`?rotate=0` in its own address is passed on to the phone).
+
+## When the phone cannot be saved
+
+The phone saves itself in the visitor's browser (after an app is installed,
+and when it is at rest). After a very large install the browser page may
+have no room left to save it: the phone goes on, says so under its progress
+line, and posts `{ type: 'vetro:save-refused', since }` to your page, where
+`since` is the time of the last save that worked (an ISO date string, or
+`null` if there was none in this visit). What the visitor did after `since`
+will be gone if the page is reloaded or closed. You can tell them, for
+example:
+
+```js
+addEventListener('message', (e) => {
+  if (e.origin !== 'https://1vcian.me' || e.data?.type !== 'vetro:save-refused') return;
+  showNotice('The phone could not be saved: keep this page open to keep your changes.');
+});
+```
+
+A later save that works clears the phone's own note; no message is posted
+for it.
 
 ## What visitors get
 
@@ -133,7 +157,7 @@ frame turns with the screen.
   also warns phones and small computers before the download.
 - Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs
   as many cores as the full page would on that computer (`auto`: 4 with 8
-  threads or more, 2 with 4 to 7:
+  threads or more, 2 with 6 or 7, otherwise 1:
   [Speed and cores](speed-and-cores.md#one-core-or-more)), whatever your
   page sends: the frame makes itself
   cross-origin isolated with Document-Isolation-Policy. On its first visit

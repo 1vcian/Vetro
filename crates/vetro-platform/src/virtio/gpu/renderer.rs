@@ -181,4 +181,14 @@ pub trait Renderer3d: Any {
         0
     }
     fn restore_state(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()>;
+    /// [`restore_state`](Self::restore_state) from a pulled source (ADR 0088
+    /// step 3): the state's `len` bytes are next in `r`. By default they are
+    /// materialised; a renderer with large contents reads them as they come.
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        r.with_taken(len, |r| self.restore_state(r))
+    }
 }

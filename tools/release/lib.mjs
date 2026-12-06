@@ -214,7 +214,7 @@ export function planRelease(def, manifest, infos, { diskJsonSha = null, diskHead
   }
   const ids = new Set(phones.map((p) => p.id));
   if (ids.size !== phones.length) throw new Error('two phones with the same profile, cores and variant');
-  return { tag: releaseTag(version, revision), title: releaseTitle(version, revision), version, short: imageShort(version), revision, bucket: `${def.bucket ?? BUCKET_AOSP}/${version}/`, assets, phones };
+  return { tag: releaseTag(version, revision), title: releaseTitle(version, revision), version, short: imageShort(version), revision, bucket: `${def.bucket ?? BUCKET_AOSP}/${version}/`, assets, phones, knownIssues: def.knownIssues ?? [] };
 }
 
 /** The bucket URL of an asset's first path. */
@@ -258,6 +258,8 @@ export function releaseIndex(plan, { verification = null, buildInfo = {} } = {})
     image: { version: plan.version, short: plan.short, builtBy: buildInfo.vetro_rev ?? plan.short, buildId: buildInfo.build_id ?? null, manifestTag: buildInfo.manifest_tag ?? null, bucket: plan.bucket },
     assets: plan.assets.map(({ name, kind, paths, size, sha256, extract, members }) => ({ name, kind, paths, size, sha256, ...(extract ? { extract, members } : {}) })),
     phones: plan.phones.map((p) => ({ ...p, url: phoneUrl(p), verified: byKey.get(p.name) ?? null })),
+    // Plain words for a visitor (the release definition's `knownIssues`).
+    ...(plan.knownIssues?.length ? { knownIssues: plan.knownIssues } : {}),
     verification: verification ? { date: verification.date, vetroCommit: verification.vetroCommit, chrome: verification.chrome, host: verification.host, source: verification.source, ...(verification.note ? { note: verification.note } : {}), passed: verification.phones.every((r) => r.pass) } : null,
   };
 }
@@ -286,6 +288,12 @@ export function releaseNotes(index, { repo = REPO } = {}) {
   };
   for (const x of assets.filter((x) => x.kind === 'image')) L.push(`| \`${x.name}\` | ${sizeText(x.size)} | ${imageWhat[x.name] ?? ''} |`);
   L.push('');
+  if (index.knownIssues?.length) {
+    L.push('## Known issues');
+    L.push('');
+    for (const k of index.knownIssues) L.push(`- ${k}`);
+    L.push('');
+  }
   L.push('## Ready-made phones');
   L.push('');
   L.push('Each phone is three files: `.snap` (the snapshot), `.json` (its info file: key, size, sha256, the sha256 of every 16 MiB piece) and, when the phone has one, `.jit` (where the JIT starts, so the first minutes are faster). The page finds a phone by its key, which it computes from the machine it is about to start (profile, cores, memory, devices), its snapshot format and the image: a phone restores on every Vetro build that keeps those the same, otherwise the page cold boots.' + (phones.some((p) => p.parked) ? ' The phones made with cores parked are every core count\'s: the page starts the four-core machine everywhere and switches on as many cores as it runs (ADR 0074).' : ''));

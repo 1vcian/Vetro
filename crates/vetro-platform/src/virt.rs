@@ -275,6 +275,37 @@ impl vetro_snapshot::Snapshot for Virt {
     }
 }
 
+impl Virt {
+    /// [`Snapshot::restore`](vetro_snapshot::Snapshot::restore) from a pulled
+    /// source (ADR 0088 step 3), the `PLAT` section's content: the small
+    /// devices materialised one by one, every virtio slot pulled (a disk's
+    /// written clusters and the GPU's contents are never held compressed).
+    pub fn restore_pulled(&mut self, r: &mut vetro_snapshot::PullReader<'_>) -> vetro_snapshot::Result<()> {
+        r.section(b"TIMR", |r, len| r.restore_taken(len, &mut self.timers[0]))?;
+        r.section(b"GIC3", |r, len| r.restore_taken(len, self.gic_mut()))?;
+        r.section(b"UART", |r, len| r.restore_taken(len, self.uart_mut()))?;
+        r.section(b"RTC ", |r, len| r.restore_taken(len, self.rtc_mut()))?;
+        r.section(b"GPIO", |r, len| r.restore_taken(len, self.gpio_mut()))?;
+        for k in 0..map::VIRTIO_SLOTS as u32 {
+            r.section(b"VIO ", |r, _| {
+                vetro_snapshot::Input::expect_u64(r, "virtio slot", u64::from(k))?;
+                self.virtio_mut(k).expect("32 slots").restore_pulled(r)
+            })?;
+        }
+        if self.timers.len() > 1 {
+            r.section(b"TMRS", |r, len| {
+                r.with_taken(len, |r| {
+                    for t in &mut self.timers[1..] {
+                        r.get(t)?;
+                    }
+                    Ok(())
+                })
+            })?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

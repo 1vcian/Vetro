@@ -397,6 +397,30 @@ impl vetro_snapshot::Snapshot for VirtioMmio {
     }
 
     fn restore(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
+        self.restore_transport(r)?;
+        if let Some(d) = &mut self.device {
+            let mut s = r.section(b"VDEV")?;
+            d.restore_state(&mut s)?;
+            s.finish()?;
+        }
+        Ok(())
+    }
+}
+
+impl VirtioMmio {
+    /// [`Snapshot::restore`](vetro_snapshot::Snapshot::restore) from a pulled
+    /// source (ADR 0088 step 3): the transport's state (small, of no length
+    /// of its own) from the window, the device's state pulled.
+    pub fn restore_pulled(&mut self, r: &mut vetro_snapshot::PullReader<'_>) -> vetro_snapshot::Result<()> {
+        r.parse(|r| self.restore_transport(r))?;
+        if let Some(d) = &mut self.device {
+            r.section(b"VDEV", |r, len| d.restore_state_pulled(r, len))?;
+        }
+        Ok(())
+    }
+
+    /// The transport's state and its queues (everything before `VDEV`).
+    fn restore_transport(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
         let id = self.device.as_ref().map_or(0, |d| d.device_id());
         r.expect_u64("virtio DeviceID", u64::from(id))?;
         r.expect_u64("features removed from the offer", self.removed)?;
@@ -411,11 +435,6 @@ impl vetro_snapshot::Snapshot for VirtioMmio {
         r.expect_u64("number of queues", self.queues.len() as u64)?;
         for q in &mut self.queues {
             r.get(q)?;
-        }
-        if let Some(d) = &mut self.device {
-            let mut s = r.section(b"VDEV")?;
-            d.restore_state(&mut s)?;
-            s.finish()?;
         }
         Ok(())
     }

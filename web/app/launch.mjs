@@ -95,6 +95,24 @@ export const SIMD_PROBE = Uint8Array.of(
 const CHROMIUM_BRANDS = ['Google Chrome', 'Microsoft Edge', 'Chromium', 'HeadlessChrome'];
 
 /** Memory the computer should have (GB, as `navigator.deviceMemory` reports it) for each system. */
+/**
+ * Guest cores for `auto`, the default (ADR 0042, amended 2026-12-03 and
+ * 2026-12-06): a guest core needs a host thread of its own, and the page,
+ * the graphics and the browser need about two more. So 4 cores from 8 host
+ * threads (measured: two threads to spare, cold boot 2.1x sooner than one
+ * core on the build VM), 2 from 6 or 7 (the same margin; reasoned, not
+ * measured), 1 below 6: on 4-thread hosts 2 cores were slower than 1 at
+ * every step of the user path (GitHub's runners, 2026-12-06). `?cpus=N`
+ * overrides it. web/app/isolation.js isolates the page for `auto` exactly
+ * where this gives more than one core. With Android every count restores
+ * the same ready-made phone (ADR 0074).
+ */
+export function autoCpus(logical = globalThis.navigator?.hardwareConcurrency ?? 1) {
+  if (logical >= 8) return 4;
+  if (logical >= 6) return 2;
+  return 1;
+}
+
 export const MEMORY_GB = { android: 8, linux: 2 };
 
 /**

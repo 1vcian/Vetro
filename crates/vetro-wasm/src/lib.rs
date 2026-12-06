@@ -106,12 +106,17 @@ use display::WebDisplay;
 /// ready-made phone for every core count, ADR 0074).
 /// 24: `vetro_snapshot_save_stream` refuses (0, the reason in the message) a
 /// save the heap cannot hold; `vetro_snapshot_save_limit` (ADR 0088).
-/// 25: lazy restore (ADR 0078): `vetro_snapshot_restore_lazy`,
+/// 25: stop code 6 (`STORAGE_FULL`), `vetro_disk_limit`,
+/// `vetro_snapshot_save_need` (ADR 0088, amendment).
+/// 26: `vetro_snapshot_restore_stream` takes any prefix of the file as its
+/// head, empty included, and pulls the rest: the part before the RAM is no
+/// longer copied into the module first (ADR 0088 step 3).
+/// 27: lazy restore (ADR 0078): `vetro_snapshot_restore_lazy`,
 /// `vetro_lazy_next`, `vetro_lazy_give`, `vetro_lazy_stats`,
 /// `vetro_lazy_trace`, `vetro_lazy_sums`, `vetro_lazy_ram`,
 /// `vetro_lazy_ram_give`, `vetro_lazy_ram_drop`; import
 /// `vetro_host.lazy_fetch`.
-pub const ABI_VERSION: u32 = 25;
+pub const ABI_VERSION: u32 = 27;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -126,6 +131,10 @@ pub mod stop {
     /// A disk is waiting for blocks from JS (`vetro_disk_wanted`): guest time
     /// is stopped until they arrive.
     pub const BLOCKED: u32 = 5;
+    /// ABI 25 (ADR 0088, amendment): a disk write could not be held (the
+    /// copy-on-write layer has no room for its clusters). The request waits
+    /// unacknowledged; the machine must not run on, nor be saved.
+    pub const STORAGE_FULL: u32 = 6;
 }
 
 /// Device bits of [`vetro_machine_new_with`].
@@ -575,8 +584,21 @@ impl Vm {
                 self.message = what.into();
                 stop::UNIMPLEMENTED
             }
+            Stop::Blocked if self.storage_full() => {
+                self.message = "a disk write could not be held: no room for the copy-on-write layer".into();
+                stop::STORAGE_FULL
+            }
             Stop::Blocked => stop::BLOCKED,
         }
+    }
+
+    /// A disk's request waits because its write could not be held
+    /// ([`stop::STORAGE_FULL`]).
+    fn storage_full(&self) -> bool {
+        let b = self.m.board.borrow();
+        self.disks.iter().any(|&slot| {
+            b.virt.virtio(slot).and_then(|t| t.device_as::<VirtioBlk>()).is_some_and(VirtioBlk::storage_full)
+        })
     }
 
     /// Machine snapshot (M6, ADR 0015). The console output already
@@ -593,8 +615,9 @@ impl Vm {
         &mut self,
         sink: &mut dyn FnMut(&[u8]),
     ) -> [u8; vetro_machine::vetro_snapshot::HEADER_LEN] {
-        let cow: usize = (0..self.disks.len() as u32).map(|i| self.disk_dirty_clusters(i)).sum();
-        self.m.save_stream_with(self.snapshot_level, cow * (4096 + 13) + (16 << 20), sink)
+        // Streamed in two passes (ADR 0088 step 2): no reserve for the part
+        // before the RAM.
+        self.m.save_stream_with(self.snapshot_level, 0, sink)
     }
 
     /// Restores a snapshot onto this machine, which must be
@@ -1707,25 +1730,30 @@ pub unsafe extern "C" fn vetro_snapshot_save_stream(vm: *mut Vm) -> u64 {
     total
 }
 
-/// Heap a save in the foreground needs free (ADR 0088): the writer of the
-/// part before the RAM (`Vm::save_state_stream`'s reserve), the GPU's
-/// contents read back and their compressed copy, and a margin for the
-/// compression's buffers. Asked for fallibly and given back at once: `Err`
+/// Heap a save in the foreground needs free (ADR 0088, step 2: streamed):
+/// one GPU item read back (bounded by all of them) and a margin for the
+/// stream's buffer and the compression's scratch. Asked for fallibly and given back at once: `Err`
 /// with the bytes when they are not there (or above `save_limit`).
 fn save_room(vm: &mut Vm) -> Result<(), SaveRoom> {
-    let cow: usize = (0..vm.disks.len() as u32).map(|i| vm.disk_dirty_clusters(i)).sum();
-    let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
-    let need = cow
-        .saturating_mul(4096 + 13)
-        .saturating_add(16 << 20)
-        .saturating_add(gpu.saturating_mul(2))
-        .saturating_add(32 << 20);
-    let room = SaveRoom { need, cow, gpu };
+    let room = save_need(vm);
+    let need = room.need;
     if need > vm.save_limit {
         return Err(room);
     }
     let mut probe: Vec<u8> = Vec::new();
     probe.try_reserve_exact(need).map_err(|_| room)
+}
+
+/// What a save in the foreground of the machine as it is now asks for.
+fn save_need(vm: &mut Vm) -> SaveRoom {
+    let cow: usize = (0..vm.disks.len() as u32).map(|i| vm.disk_dirty_clusters(i)).sum();
+    let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
+    // Streamed (ADR 0088 step 2): the written clusters go to the sink as
+    // they are compressed, the GPU's contents one item at a time; what the
+    // heap must hold is the stream's 1 MiB buffer, one GPU item (at most all
+    // of them) and the compression's scratch, whatever the clusters.
+    let need = gpu.saturating_add(32 << 20);
+    SaveRoom { need, cow, gpu }
 }
 
 /// What a save in the foreground asked for ([`save_room`]), for its refusal.
@@ -1744,6 +1772,37 @@ fn heap_bytes() -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {
         0
+    }
+}
+
+/// The heap a save in the foreground of the machine as it is now would need
+/// (ABI 25, ADR 0088 amendment): the page warns, before the module runs out,
+/// when the module's memory and this no longer fit in 4 GiB.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_save_need(vm: *mut Vm) -> u64 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    save_need(vm).need as u64
+}
+
+/// The most clusters disk `index`'s copy-on-write layer may hold (ABI 25,
+/// ADR 0088 amendment; 0: no limit but memory): a write past it stops the
+/// machine with `STORAGE_FULL`. Tests and measurements (`?cowlimit=` in the app).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_disk_limit(vm: *mut Vm, index: u32, clusters: u64) {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    let n = if clusters == 0 { usize::MAX } else { usize::try_from(clusters).unwrap_or(usize::MAX) };
+    let slot = vm.disks.get(index as usize).copied();
+    let mut b = vm.m.board.borrow_mut();
+    let Some(blk) = slot.and_then(|s| b.virt.virtio_mut(s)).and_then(|t| t.device_as_mut::<VirtioBlk>())
+    else {
+        return;
+    };
+    if let Some(c) = blk.backend_as_mut::<CowBackend<HostDisk>>() {
+        c.set_limit(n);
+    } else if let Some(c) = blk.backend_as_mut::<CowBackend<MemBackend>>() {
+        c.set_limit(n);
     }
 }
 
@@ -2045,10 +2104,12 @@ pub unsafe extern "C" fn vetro_snapshot_restore(vm: *mut Vm, data: *const u8, le
     }
 }
 
-/// Chunked restore (ABI 12, ADR 0028), without the whole file in the module's
-/// memory: `head` is the file's bytes up to and including the header of the
-/// `RAM ` section; the rest (the RAM content) is requested from JS through the
-/// import `vetro_host.snapshot_read(ptr, cap) -> bytes written` (0 = end).
+/// Chunked restore (ABI 12, ADR 0028; ABI 26, ADR 0088 step 3), without the
+/// file in the module's memory: `head` is any prefix of the file (empty
+/// included), the rest is requested from JS through the import
+/// `vetro_host.snapshot_read(ptr, cap) -> bytes written` (0 = end) about
+/// 1 MiB at a time; the disks' clusters and the GPU's contents are
+/// decompressed from that window straight into place.
 /// Same codes as [`vetro_snapshot_restore`]; with `CORRUPT` (including a wrong
 /// checksum, found at the end) the machine must be discarded.
 #[unsafe(no_mangle)]
@@ -2057,7 +2118,6 @@ pub unsafe extern "C" fn vetro_snapshot_restore_stream(vm: *mut Vm, head: *const
     // SAFETY: `vm` comes from `vetro_machine_new`, `head` is valid for `head_len` bytes.
     let vm = unsafe { &mut *vm };
     let head = unsafe { bytes(head, head_len) };
-    reserve_heap(head_len);
     #[cfg(target_arch = "wasm32")]
     let mut pull = |buf: &mut [u8]| -> usize {
         // SAFETY: `vetro_host` import: writes at most `buf.len()` bytes into `buf`.
@@ -2079,7 +2139,7 @@ pub unsafe extern "C" fn vetro_snapshot_restore_stream(vm: *mut Vm, head: *const
     }
 }
 
-/// Lazy restore (ABI 25, ADR 0078): like [`vetro_snapshot_restore_stream`]
+/// Lazy restore (ABI 27, ADR 0078): like [`vetro_snapshot_restore_stream`]
 /// without the RAM content. `head`: the snapshot up to and including the
 /// header of the `RAM ` section; `index`: its side file (`<key>.lazy`). The
 /// RAM's pages arrive when they are first needed, through the import
@@ -2133,7 +2193,7 @@ pub unsafe extern "C" fn vetro_snapshot_restore_lazy(
     }
 }
 
-/// The next pieces to fetch of a lazy restore (ABI 25), in the side file's
+/// The next pieces to fetch of a lazy restore (ABI 27), in the side file's
 /// order: at most `max`, 16 bytes each into `out` (u32 piece, u32 length, u64
 /// offset in the snapshot); returns how many (0: nothing left).
 #[unsafe(no_mangle)]
@@ -2152,7 +2212,7 @@ pub unsafe extern "C" fn vetro_lazy_next(vm: *mut Vm, out: *mut u8, max: usize) 
     next.len()
 }
 
-/// Gives piece `piece` of a lazy restore (ABI 25), fetched by the host in the
+/// Gives piece `piece` of a lazy restore (ABI 27), fetched by the host in the
 /// background: checked against its SHA-256 (unless `checked` is 1: the host
 /// compared the bytes with the sum `vetro_lazy_sums` gave), then its absent
 /// pages written. Returns the pages written (0 if it was there already), or
@@ -2177,7 +2237,7 @@ pub unsafe extern "C" fn vetro_lazy_give(
     }
 }
 
-/// The SHA-256 of every piece of the lazy restore in progress (ABI 25), in
+/// The SHA-256 of every piece of the lazy restore in progress (ABI 27), in
 /// piece order: at most `max` sums of 32 bytes into `out`; returns how many
 /// pieces there are (0: no lazy restore).
 #[unsafe(no_mangle)]
@@ -2192,7 +2252,7 @@ pub unsafe extern "C" fn vetro_lazy_sums(vm: *mut Vm, out: *mut u8, max: usize) 
     sums.len()
 }
 
-/// The machine's RAM for another thread of the threads build (ABI 25): a
+/// The machine's RAM for another thread of the threads build (ABI 27): a
 /// Worker that gives a lazy restore's pieces itself
 /// (`vetro_lazy_ram_give`), so that the machine's own thread does not
 /// spend its time on them. Released with `vetro_lazy_ram_drop`.
@@ -2237,7 +2297,7 @@ pub unsafe extern "C" fn vetro_lazy_ram_drop(ram: *const vetro_machine::Ram) {
 }
 
 /// The pieces the guest's accesses waited for since the lazy restore, in
-/// order (ABI 25): at most `max` u32 into `out`; returns how many there are
+/// order (ABI 27): at most `max` u32 into `out`; returns how many there are
 /// in all (the order of first use, for the side file).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_lazy_trace(vm: *mut Vm, out: *mut u32, max: usize) -> usize {
@@ -2251,7 +2311,7 @@ pub unsafe extern "C" fn vetro_lazy_trace(vm: *mut Vm, out: *mut u32, max: usize
     t.len()
 }
 
-/// Counters of the lazy restore (ABI 25) into `out` (6 u64): pages left,
+/// Counters of the lazy restore (ABI 27) into `out` (6 u64): pages left,
 /// pieces left, faults (accesses that waited), pieces fetched by the
 /// blocking import and their bytes, bytes kept for copies.
 #[unsafe(no_mangle)]
@@ -2744,7 +2804,7 @@ mod tests {
             // A limit just under what the save needs: refused, with the reason.
             let cow = (&mut *vm).disk_dirty_clusters(0);
             assert!(cow >= 64, "the written clusters count ({cow})");
-            vetro_snapshot_save_limit(vm, (48 << 20) as u64);
+            vetro_snapshot_save_limit(vm, (1 << 20) as u64);
             assert_eq!(vetro_snapshot_save_stream(vm), 0);
             let msg = core::str::from_utf8(bytes(vetro_message_ptr(vm), vetro_message_len(vm)))
                 .unwrap()

@@ -442,6 +442,14 @@ impl Renderer3d for Gfxstream {
     fn restore_state(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
         self.restore(r)
     }
+
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        _len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        self.restore_pulled(r)
+    }
 }
 
 #[cfg(test)]

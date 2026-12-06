@@ -5,7 +5,8 @@ tools/remote/vm-run.sh. Python 3.8+, standard library only, Linux only.
     vm-queue.py submit --class functional|timing --owner NAME --timeout MIN
                 [--weight K] [--max-wait MIN] [--cwd DIR] [--detach] -- COMMAND...
     vm-queue.py status
-    vm-queue.py cancel OWNER [--running]
+    vm-queue.py cancel OWNER|ID [--running]
+    vm-queue.py bump ID
     vm-queue.py follow OWNER|ID
     vm-queue.py precheck --owner NAME [--cwd DIR]
     vm-queue.py mirror-start | mirror-stop
@@ -21,14 +22,26 @@ Classes:
   ~/vm-measure.lock shared, so an old-style exclusive `flock` waits for them
   and they wait for it.
 
-Fairness: one queue in arrival order. A job starts only when it is the first
-waiting job and its class allows it (a timing job: nothing running; a
-functional job: no timing job running and a free slot). So once a timing job
-waits, functional jobs that arrived after it wait behind it (a turnstile) and
-timing jobs are served in arrival order. An old-style exclusive flock waiting
-on ~/vm-measure.lock (seen in /proc/locks) counts as a waiting timing job:
-no new functional job starts until it has had its turn. Each owner has at
-most one waiting job: a second submit is refused (exit 75).
+Fairness: one queue in arrival order. A job starts when its class allows it
+and it is the first waiting job (a timing job: nothing running; a
+functional job: no timing job running and a free slot), or, for a
+functional job further back, by backfill: it fits in the free slots now and
+cannot delay any job ahead of it (the rule is in `plan`). Nothing passes a
+waiting timing job: functional jobs that arrived after it wait behind it (a
+turnstile) and timing jobs are served in arrival order. An old-style
+exclusive flock waiting on ~/vm-measure.lock (seen in /proc/locks) counts as
+a waiting timing job: no new functional job starts until it has had its
+turn. Each owner has at most one waiting job: a second submit is refused
+(exit 75). `cancel ID` withdraws one job, `cancel OWNER` the owner's;
+`bump ID` moves a waiting job to the front, refused while a timing job runs
+or waits ahead of it.
+
+Queue versions: vm-run.sh installs a newer vm-queue.py at the next submit,
+but supervisors of jobs already queued keep the code they started with.
+Version 4 supervisors start only the first waiting job and count every
+running job in the slots, so beside version 5 supervisors nothing starts
+wrongly: an old job only starts later than backfill would allow. `bump` is
+refused over a version 4 job (it would not see the new order).
 
 Each job runs in its own session with the environment below, its output in
 <state>/jobs/<id>/log; on exit, timeout, cancel or a signal to its supervisor
@@ -63,7 +76,7 @@ import subprocess
 import sys
 import time
 
-VERSION = 4
+VERSION = 5
 HOME = os.path.expanduser('~')
 STATE = os.environ.get('VM_RUN_DIR', os.path.join(HOME, 'vm-run'))
 MEASURE_LOCK = os.environ.get('VM_RUN_MEASURE_LOCK', os.path.join(HOME, 'vm-measure.lock'))
@@ -107,16 +120,19 @@ def slots():
 # ------------------------------------------------------------------ processes
 
 def proc_start(pid):
-    """The start time of `pid` (clock ticks since boot), or None if it is gone."""
+    """The start time of `pid` (clock ticks since boot), or None if it is gone or a zombie."""
     try:
         with open(f'/proc/{pid}/stat') as f:
-            return int(f.read().rsplit(')', 1)[1].split()[19])
+            rest = f.read().rsplit(')', 1)[1].split()
+        if rest[0] in ('Z', 'X'):
+            return None
+        return int(rest[19])
     except (OSError, IndexError, ValueError):
         return None
 
 
 def alive(pid, start):
-    return pid is not None and proc_start(pid) == start
+    return pid is not None and start is not None and proc_start(pid) == start
 
 
 def all_procs():
@@ -275,7 +291,7 @@ def tickets():
         t = read_ticket(n)
         if t:
             out.append(t)
-    return sorted(out, key=lambda t: t['seq'])
+    return sorted(out, key=order)
 
 
 def next_seq():
@@ -418,27 +434,97 @@ def wait_measure_lock(cls, secs):
 
 # ------------------------------------------------------------------ admission
 
-def admissible(t, ts, legacy_waiting):
-    """Whether waiting ticket `t` may start now, else why not."""
-    waiting = [x for x in ts if x['state'] == 'waiting']
+def order(t):
+    """A ticket's place in the queue: its arrival (seq), or the place `bump` gave it."""
+    return t.get('order', t['seq'])
+
+
+def weight(t):
+    return min(t.get('weight', 1), slots())
+
+
+def plan(ts, legacy_waiting):
+    """{id: why} for every waiting job: '' for those that may start now, else why not.
+
+    The queue is scanned in order with the free slots. A functional job that
+    fits and has no held job ahead of it starts (strict order). A job that
+    cannot start is held. A functional job behind a held one starts beside
+    it (backfill) only if all of these hold:
+    - it fits in the slots left free now;
+    - the first held job F is never delayed by it: every job running now
+      (or starting in this round) frees, alone, enough for F beside the new
+      job when it ends; without the new job F also needs at least one of them
+      to end, so F starts no later than it would have;
+    - every held job B ahead of it still fits beside every job that overtook
+      B (running jobs behind B in the queue) plus the new one, so overtakers
+      never pile up: B starts at the latest when the jobs ahead of it end.
+    Nothing passes a waiting timing job (the turnstile) or an old-style
+    exclusive flock waiting on the measure lock, and nothing starts while a
+    timing job runs. A timing job starts only first in the queue with
+    nothing running.
+    """
+    waiting = sorted((x for x in ts if x['state'] == 'waiting'), key=order)
     running = [x for x in ts if x['state'] == 'running']
-    if waiting and waiting[0]['id'] != t['id']:
-        first = waiting[0]
-        return False, f"behind {first['owner']}'s {first['class']} job ({first['id']})"
-    if t['class'] == 'timing':
-        if running:
-            return False, f'{len(running)} job(s) running: ' + ', '.join(f"{x['owner']} ({x['class']})" for x in running)
-        return True, ''
+    out = {}
     if any(x['class'] == 'timing' for x in running):
-        return False, 'a timing job is running'
-    if legacy_waiting:
-        return False, 'an old-style exclusive flock on the measure lock is waiting (pid ' + ', '.join(str(p) for p, _ in legacy_waiting) + ')'
+        return {x['id']: 'a timing job is running' for x in waiting}
     n = slots()
-    used = sum(x.get('weight', 1) for x in running)
-    want = min(t.get('weight', 1), n)
-    if used + want > n:
-        return False, f'{used} of {n} functional slots busy' + (f' (this job takes {want})' if want > 1 else '')
-    return True, ''
+    started = list(running)  # running now, plus the jobs this round starts
+    free = n - sum(weight(x) for x in running)
+    held = []
+    stop = None
+    for x in waiting:
+        if stop:
+            out[x['id']] = stop
+            continue
+        if x['class'] == 'timing':
+            if held or len(started) > len(running):
+                first = held[0] if held else started[len(running)]
+                out[x['id']] = f"behind {first['owner']}'s {first['class']} job ({first['id']})"
+            elif running:
+                out[x['id']] = f'{len(running)} job(s) running: ' + ', '.join(f"{r['owner']} ({r['class']})" for r in running)
+            else:
+                out[x['id']] = ''
+                started.append(x)
+            stop = f"behind {x['owner']}'s timing job ({x['id']})"
+            continue
+        if legacy_waiting:
+            out[x['id']] = ('an old-style exclusive flock on the measure lock is waiting (pid '
+                            + ', '.join(str(p) for p, _ in legacy_waiting) + ')')
+            stop = out[x['id']]
+            continue
+        w = weight(x)
+        why = ''
+        if w > free:
+            why = f'{n - free} of {n} functional slots busy' + (f' (this job takes {w})' if w > 1 else '')
+            if held:
+                f = held[0]
+                why = f"behind {f['owner']}'s functional job ({f['id']}); " + why
+        elif held:
+            f = held[0]
+            if any(free - w + weight(r) < weight(f) for r in started):
+                why = (f"behind {f['owner']}'s functional job ({f['id']}, {weight(f)} slots): "
+                       f'starting beside it now could delay it')
+            for b in held:
+                if why:
+                    break
+                over = sum(weight(r) for r in started if order(r) > order(b))
+                if weight(b) + w + over > n:
+                    why = (f"behind {b['owner']}'s functional job ({b['id']}, {weight(b)} slots): "
+                           f'{over} slot(s) already taken by jobs that passed it')
+        out[x['id']] = why
+        if why:
+            held.append(x)
+        else:
+            started.append(x)
+            free -= w
+    return out
+
+
+def admissible(t, ts, legacy_waiting):
+    """Whether waiting ticket `t` may start now, else why not (see plan)."""
+    why = plan(ts, legacy_waiting).get(t['id'], 'not waiting')
+    return not why, why
 
 
 def free_slot(ts):
@@ -808,18 +894,51 @@ def follow(ref):
         time.sleep(1)
 
 
-def cancel(owner, running):
+def cancel(ref, running):
+    """Withdraws one job (REF a job id) or an owner's jobs (REF an owner): waiting ones, running ones with --running."""
     with Mutex():
         gc()
-        ts = [x for x in owner_jobs(owner, tickets()) if x['state'] == 'waiting' or (running and x['state'] == 'running')]
+        ts = tickets()
+        by_id = [x for x in ts if x['id'] == ref]
+        ts = by_id or owner_jobs(ref, ts)
+        ts = [x for x in ts if x['state'] == 'waiting' or (running and x['state'] == 'running')]
         for x in ts:
             open(os.path.join(job_dir(x['id']), 'cancel'), 'w').close()
     if not ts:
-        print(f'vm-run: {owner} has no waiting job' + (' or running job' if running else '') +
+        what = f'job {ref} is not' if by_id else f'{ref} has no'
+        print(f'vm-run: {what} waiting' + (' or running' if running else '') + (' job' if not by_id else '') +
               ('' if running else ' (a running one is stopped with --running)'))
         return 1
     for x in ts:
         print(f"vm-run: {x['id']} ({x['class']}, {x['state']}) withdrawn")
+    return 0
+
+
+def bump(job_id):
+    """Moves one waiting job to the front of the queue, unless that could break the rules."""
+    with Mutex():
+        gc()
+        ts = tickets()
+        t = next((x for x in ts if x['id'] == job_id), None)
+        if not t or t['state'] != 'waiting':
+            print(f'vm-run: refused: {job_id} is not a waiting job', file=sys.stderr)
+            return 1
+        ahead = [x for x in ts if x['state'] == 'waiting' and order(x) < order(t)]
+        why = None
+        if any(x['class'] == 'timing' for x in ts if x['state'] == 'running'):
+            why = 'a timing job is running'
+        elif any(x['class'] == 'timing' for x in ahead):
+            why = 'a timing job waits ahead of it (the turnstile: nothing passes a waiting timing job)'
+        elif any(x.get('version', 0) < 5 for x in ahead):
+            # Their supervisors run code before version 5: they keep arrival order and would not see the bump.
+            why = 'a job ahead of it was queued by an older queue version that does not know about bump'
+        if why:
+            print(f'vm-run: refused: {why}', file=sys.stderr)
+            return EXIT_REFUSED
+        if ahead:
+            t['order'] = min(order(x) for x in ahead) - 1
+            write_ticket(t)
+    print(f"vm-run: {job_id} moved to the front ({len(ahead)} job(s) passed)")
     return 0
 
 
@@ -887,8 +1006,10 @@ def main():
     s.add_argument('command', nargs=argparse.REMAINDER)
     sub.add_parser('status')
     c = sub.add_parser('cancel')
-    c.add_argument('owner')
+    c.add_argument('ref', help='a job id or an owner')
     c.add_argument('--running', action='store_true')
+    bp = sub.add_parser('bump')
+    bp.add_argument('id')
     f = sub.add_parser('follow')
     f.add_argument('ref')
     pc = sub.add_parser('precheck')
@@ -907,7 +1028,9 @@ def main():
     if a.cmd == 'status':
         return status()
     if a.cmd == 'cancel':
-        return cancel(a.owner, a.running)
+        return cancel(a.ref, a.running)
+    if a.cmd == 'bump':
+        return bump(a.id)
     if a.cmd == 'follow':
         try:
             return follow(a.ref)

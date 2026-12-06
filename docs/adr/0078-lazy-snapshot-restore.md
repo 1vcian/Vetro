@@ -6,11 +6,13 @@
 > file (`<key>.lazy`) made later from the finished `.snap`. Nothing has to
 > ride on the remake of the phones.
 
-- Status: proposed (M10, 2026-12-04). Builds on ADR 0015 (snapshot format),
+- Status: accepted behind `?lazy=1` (M10, 2026-12-06); proposed 2026-12-04.
+  The default is decided on image c60d1ad's phones (below, "The default"). Builds on ADR 0015 (snapshot format),
   0028 (chunked restore), 0031 (ready-made phones), 0044 (disk prefetch
   list), 0046 (deferred saves and the RAM write trap), 0042/0068/0074
   (parallel cores, one phone for every core count).
-- Branch `snapshot/lazy-restore`. Prototype behind `?lazy=1`, off by default.
+- Branch `snapshot/lazy-restore`. Behind `?lazy=1`, off by default until the
+  flip (a separate last commit).
 
 ## Context
 
@@ -138,7 +140,7 @@ every `Store` accessor (`get`, `get_mut_shared`, `load`, `store`, `cmpxchg`,
 - `vetro-snapshot` `lazy` tests: pieces in any order rebuild the RAM at both
   levels and piece sizes; damaged pieces, damaged side files and side files
   whose routing lies are refused before a page is written;
-- `vetro-wasm` `lazy_restore_from_the_api` (ABI 25);
+- `vetro-wasm` `lazy_restore_from_the_api` (ABI 27);
 - removing the `ensure` from `Ram::read` turns four of these red (checked).
 
 ### Waiting, cores, saves, network, integrity, replay
@@ -155,10 +157,31 @@ every `Store` accessor (`get`, `get_mut_shared`, `load`, `store`, `cmpxchg`,
   same case: the core Workers get the snapshot's URL in their start message.
 - **Saving**: the module completes the RAM before any save. The app does not
   let it get there: a save waits for the background download (it would
-  otherwise fetch every missing piece at once, blocking).
-- **Lost connection**: a blocking fetch retries with a growing pause for up
-  to 120 s, then gives up and the machine stops with a message (it cannot go
-  on without the bytes); the background download retries 8 times.
+  otherwise fetch every missing piece at once, blocking). If the download
+  is not running or failed, the save first stops keeping it (`abandon`: the
+  save writes the same file, which the download held open; found by F1, a
+  save after an install that left nothing) and the module fetches the
+  missing pieces itself.
+- **Lost connection**: a blocking fetch tries each request for at most
+  30 s, retries with a growing pause for up to 10 minutes
+  (`LAZY_GIVE_UP_MS`), then gives up and the machine stops (it cannot go on
+  without the bytes); the background download retries 8 times. Meanwhile
+  the page says "Waiting for the network: the phone needs a part of its
+  memory that has not arrived yet. It goes on by itself when the connection
+  is back; reloading the page keeps what has arrived." (when the machine's
+  Worker sends no stats for 4 s), and at the stop "Vetro stopped (part of
+  the phone's memory could not be downloaded (no network for 10 minutes);
+  reload the page when the connection is back: what has arrived is kept
+  (…)). Reload the page to start it again." (`lazyStopText`, the save
+  fix's `stopped` message, ADR 0088). A reload resumes from what was kept.
+- **A side file that is not this phone's** (another length, or refused by
+  the module before the machine changed): the whole phone is downloaded as
+  without one (`side file not used (…)`). Without a side file (404): the
+  same, one request more.
+- **A trap while giving** (in the fetcher's giver or the machine's Worker):
+  the module is not called again from that thread; the background download
+  stops with the reason (the instance, and maybe the lazy lock, are in an
+  unknown state).
 - **SHA-256 in the crate** (`vetro_snapshot::sha256`, tested against the
   FIPS 180-4 vectors, the padding edges of 55, 56 and 64 bytes and one
   million `a`): a piece is checked inside a guest memory access, on the
@@ -233,7 +256,7 @@ by the Worker's check).
 
 ### The order of the background download
 
-`Ram::lazy_trace` (ABI 25 `vetro_lazy_trace`) lists the pieces the guest
+`Ram::lazy_trace` (ABI 27 `vetro_lazy_trace`) lists the pieces the guest
 waited for, in order: a session with `?lazy=1` and no background download
 gives the order of first use, which goes into the side file
 (`lazy-index ... order.txt`). `the_order_of_first_use_saves_waits`: the
@@ -355,13 +378,125 @@ Worker) costs more than the download it saves (the unshaped row).
   twice each, alternated: base (293215b) 27.6 / 27.4 MIPS, this branch
   27.9 / 27.9 MIPS: no difference beyond the noise.
 
-### Not measured yet
+### Final measurements (build VM, 2026-12-05 and 06)
 
-Runs of the last version at every line (most rows are single runs);
-lazy without the order on the last version; 2 cores online while pieces
-arrive (4 were online in every run); a save during the download and the
-second visit from it; the check's cost in the browser engine (the same path,
-eager, base against this branch).
+Build VM (8 vCPUs), headless Chrome with WebGL2 (SwiftShader), the r2
+light phone (`562c41b8…`, image fc198d7, 4 cores, parked, brought online
+by the page), its side file with the order of a session of its own; the
+page, the image and the phone served by `tools/aosp/shaped-serve.mjs`
+through one line (a shared token bucket, 20 ms before every response;
+"unshaped": no limit, the VM's disk). Each run a fresh profile, eager and
+lazy interleaved in the same `timing` job (`tools/aosp/lazy-vm.sh matrix`,
+`tools/aosp/lazy-path.sh`: live-path `--short`). Seconds from opening the
+page to: the phone ready / adb ready / the app drawer open / the five-action
+path done. Medians of 3 runs unless said. Trees: 6257fd4 (before the merge
+of the 2026-12-06 release candidate), cf9b2b5 and later (after it, with ADR
+0084's cores-first order).
+
+| line | eager | lazy | lazy against eager | runs (job, tree) |
+|---|---|---|---|---|
+| 20 Mbit/s | 304.2 / 323.7 / 403.8 / 442.9 | 47.7 / 120.4 (120.4, 120.4, 152.5) / 293.6 / 362.2 | -257 / -203 / -110 / -81 | 2 + 2 (00108, 6257fd4), 1 + 1 (00121, cf9b2b5) |
+| 50 Mbit/s | 130.6 / 150.2 / 225.5 / 261.6 | 22.7 / 80.0 / 187.2 / 225.7 | -108 / -70 / -38 / -36 | 2 + 2 (00121), 1 + 1 (00136), cf9b2b5 |
+| 100 Mbit/s | 69.4 / 89.6 / 166.8 / 202.7 | 14.0 / 62.5 / 151.2 / 189.0 | -55 / -27 / -16 / -14 | 3 + 3 (00136, cf9b2b5) |
+| unshaped, before the merge | 16.4 / 26.7 / 108.0 / 139.3 | 5.8 / 25.2 / 112.5 / 145.7 (2 clean runs) | -11 / -1.5 / +4.5 / +6.4 (+4.6%) | 3 + 3 (00071, 6257fd4; one lazy run disturbed by another agent's disk scan) |
+| unshaped, after the merge | 16.4 / 33.0 / 104.0 / 135.9 | 5.8 / 40.0 / 117.3 / 152.8 | -11 / +7 (+21%) / +13 / +17 (+12%) | 3 + 3 (00144, 185325e) |
+
+The lazy adb at 20 Mbit/s varies by 27% across its runs (the third on the
+merged tree): its spread is given, not only the median.
+
+**The first release's bar, "on screen within 30 s at 50 Mbit/s"
+(docs/PLAN.md), is met by lazy restore and missed by eager by about 100 s:**
+ready at 22.6, 22.7 and 22.7 s lazy (00121, 00121, 00136) against 130.6,
+129.8 and 131.7 s eager.
+
+Waits a visitor pays (lazy): 20 Mbit/s 2131-2248 per run, 123-141 s in all,
+longest 183-289 ms, 774-894 of them on the path (69-87 s); 50 Mbit/s
+1712-1850, 50-59 s, longest 88-104 ms; 100 Mbit/s 1490-1565, 32-36 s,
+longest 72-107 ms; unshaped 465-516, 1.4-3.2 s, none on the path. The RAM is
+complete at 336 s (20), 156-160 s (50), 110-112 s (100), 29-32 s (unshaped).
+
+**What taking the pieces in costs** (00071, unshaped, 6257fd4, 3 runs each):
+the old way (the machine's Worker gives every piece, the module checks it)
+5.8 / 24.8 / 112.6 / 154.6, RAM complete at 72-78 s, 15.2-15.8 s of the
+machine's Worker; the new way (the fetcher checks with WebCrypto and gives,
+`?lazygive=main&lazycheck=module` gives the old) 5.8 / 25.5 / 114.8 / 145.7,
+RAM complete at 29-31 s, 4.2-4.4 s of the machine's Worker. In V8
+(`tests/web/lazy.mjs`): giving costs 13.2-13.7 ms per MiB checked by the
+module and 3.3-3.4 ms per MiB checked by the host (608 MiB: about 8 s
+against 2 s, the 2 s now on the fetcher's thread).
+
+**The cores after a lazy restore (ADR 0084).** After the merge the page
+brings the guest cores online right after the restore and holds adb behind
+that step; on image fc198d7 the step goes through adb (vetro-files has no
+CPU request there) and takes about 15 s eager and 25 s lazy (the RAM still
+arriving). Unshaped, 3 interleaved rounds (00152, 6846a9b):
+
+| variant | ready / adb / drawer / path | cores online at (s from page open) | lazy waits before / after the cores came online |
+|---|---|---|---|
+| eager | 17.1 / 34.1 / 106.2 / 139.3 | 30.8-56.5 | - |
+| lazy, cores first (ADR 0084) | 5.8 / 39.8 / 119.3 / 150.9 | 25.7-46.4 | 465-506 (1.4-3.2 s) / 0 |
+| lazy, `?coresfirst=0` | 5.7 / 27.2 / 111.2 / 146.5 | 50.8-55.8 | 470-516 (1.5-2.3 s) / 0 |
+
+(one round was slow for eager and lazy alike: eager ready 38.7, lazy 12.6;
+the medians leave it out.) So the cores do not make each other wait for
+pieces: the waits end before the cores come online. What costs is adb held
+behind the cores step. ADR 0084's own measure, the first action (Settings
+tapped 1 s after the phone shows, to its window; `tools/aosp/lazy-first.sh`,
+00155, 6846a9b, 3 rounds):
+
+| variant | Settings settled, median (rounds) | cores 1-3 online after showing | adb after showing |
+|---|---|---|---|
+| eager | 34.4 s (40.3 / 34.4 / 32.4) | 31.5 s | 45.2 s |
+| lazy, cores first | 32.2 s (36.5 / 32.2 / 30.9) | 52.4 s | 68.7 s |
+| lazy, `?coresfirst=0` | 49.7 s (lost / 48.2 / 51.3) | 75.1 s | 52.0 s |
+
+Decision (coordinator, 2026-12-06): ADR 0084's order stays with lazy
+restore. Cores first is what makes the first action fast, and lazy with
+cores first matches eager there; the old order loses 15-17 s and one action
+in three. Its price on fc198d7, unshaped, is adb +6 to +7 s and the path +8% to
++12% (00152 and 00144), caused by the adb fallback of the cores step running while the
+RAM arrives. A rule that would keep both ("adb ready once connected, the
+cores step beside it") changes ADR 0084 and needs its own first-action
+check: not done now. Image c60d1ad brings the cores online through
+vetro-files' CPU request in about 3 guest seconds, without adb.
+
+### Correctness on the build VM (2026-12-05 and 06)
+
+- **F1** (00090, functional, 617a6bc, exit 0, `VERDICT correct: PASS`): 4
+  cores, every piece on demand (`?lazybg=0`), the whole live path with
+  Minesweeper installed and opened, the save after it, the second visit from
+  the saved phone; at pace 1, at pace 0.1 (the install freeze's
+  reproduction: lazy 40.2 s against eager 38.1 s in the same job, 1.06x, the
+  rule 1.3x), and after a background download that failed part-way
+  (`?lazybgfail=300`): all three saved a whole phone and the second visit
+  restored it from the browser (9.9 / 10.1 / 11.0 s). The first F1s found
+  the save that left nothing (fixed: `abandon`) and two faults of the runs
+  themselves (no catalog; stats read too early).
+- **T2b** (00102, timing, 20 Mbit/s, 4 cores, exit 0, `VERDICT network:
+  PASS`): a reload mid-download resumed from 233 MiB kept; a 30 s cut showed
+  "Waiting for the network" and the download completed; a cut for good was
+  said within 4 minutes. An install at 8 Mbit/s, pace 0.1, passed but ran
+  after the RAM was complete (the path is too slow at pace 0.1 to reach it
+  before): the case of an install with pieces missing is F1's.
+- **cutstop** (the line cut for good, 4 cores, then a reload): CUTSTOP_RESULT
+- **The merged tree** (00161, functional, bd338bc: main with the save fix,
+  ADR 0088, lazy restore at ABI 25, exit 0): both wasm builds,
+  `tests/web/lazy.mjs` (the giver Worker against faults, the RAM equal to
+  the eager restore's, a damaged piece refused), `tests/web/save-memory.mjs`
+  (ADR 0088's own test), and one lazy short path with 4 cores (ready 7.8 s,
+  path 166.3 s, functional: several jobs shared the VM).
+
+### Known limit: a device's DMA on an absent page
+
+A device (virtio) reads and writes guest RAM with the board's lock held. If
+such an access touches a page that has not arrived, the fault waits for the
+network with that lock held, up to the 10-minute give-up; if the fetch is
+given up, the module panics, and so traps, with the board's lock held. The
+visitor then sees the stop message above, from the machine's Worker; the
+core Workers stay blocked on the board's lock until the page is reloaded.
+It needs 10 minutes without the network; a 30 s cut recovers (T2b). It is
+fixed by a later unit (an interruptible board lock and a clean stop for any
+trap under it, after ADR 0088), not here.
 
 ## Rejected
 
@@ -382,7 +517,7 @@ eager, base against this branch).
 
 ## Consequences
 
-- vetro-wasm ABI 25 (`vetro_snapshot_restore_lazy`, `vetro_lazy_next`,
+- vetro-wasm ABI 27 (`vetro_snapshot_restore_lazy`, `vetro_lazy_next`,
   `vetro_lazy_give`, `vetro_lazy_stats`, `vetro_lazy_trace`, import
   `vetro_host.lazy_fetch`); `Machine::load_state_lazy`; `Ram::lazy_*`.
 - **Rule for whoever changes the JIT (`crates/vetro-jit`): a direct memory
@@ -400,17 +535,25 @@ eager, base against this branch).
 - A side file per published phone (made from the `.snap`, then given the
   order of a traced session); upload is a manual step like the prefetch list.
 
-## What remains to make it the default
+## The default
 
-1. The measurements above that are missing, then the decision: lazy restore
-   wins clearly at 20 and 50 Mbit/s (adb ready 1.6-2.6 times sooner, the
-   first actions 37-103 s sooner), ties at 100 and loses on a fast line;
-   a default could follow the rate measured while the head downloads.
-2. Side files with the order for every published phone (the order recorded
-   per phone with `?lazybg=0`; `tools/aosp/lazy-summary.mjs --order`,
-   `lazy-index ... order.txt`), uploaded next to the `.snap` by the owner.
-3. Taking pieces in costs the machine's Worker on a fast line: give them in
-   a core Worker, or skip the per-piece SHA-256 once the 16 MiB chunk
-   holding it is verified.
-4. The head (about 85 MiB, mostly the disk's copy-on-write layer and the
+Decided on image c60d1ad's phones (the image the flip ships with): the same
+cores matrix and first action on its light phone. If lazy restore with
+cores first is within 5% of eager unshaped (adb ready and the five-action
+path) and still wins on the shaped lines, the default flips with the image
+switch and ADR 0084's order stays; if not, a rule for the cores after a
+lazy restore is proposed first. The flip is a separate last commit
+(`?lazy=0` keeps the whole download).
+
+Follow-ups, not needed for the default:
+
+1. Where the disk prefetch list (ADR 0044, 0084) starts with a lazy
+   restore: today once the RAM is complete (`lazyPhone.ramDone`); at the
+   restore's start it would share the line with the RAM (about 16 s more
+   before the RAM is complete at 20 Mbit/s, 6 s at 50). Measured with
+   `?prefetchat=restore|ram` and `tools/aosp/lazy-prefetch.sh`.
+2. The device-DMA limit above.
+3. The head (about 85 MiB, mostly the disk's copy-on-write layer and the
    GPU's contents) could be lazy too: measure what it holds first.
+4. tools/remote/mirror.mjs does not know `.lazy` files yet (the runs use a
+   tree of links, `tools/aosp/lazy-img.sh`).

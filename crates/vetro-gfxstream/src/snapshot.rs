@@ -284,39 +284,41 @@ fn from_rgba(fmt: u32, rgba: &[u8]) -> Vec<u8> {
 }
 
 enum Item {
-    Cb(u32, usize),
-    Surface(u32, usize),
-    Level { tex: u32, image: u32, level: u32, n: usize },
-    Buffer(u32, usize),
+    Cb(u32),
+    Surface(u32),
+    Level { tex: u32, image: u32, level: u32 },
+    Buffer(u32),
 }
 
 impl Gfxstream {
-    /// The readbacks a save needs, in one batch: what each one is and the ops
-    /// that read it (`OpBuf::out_len` is the bytes they fill).
-    fn readbacks(&self) -> (Vec<Item>, OpBuf) {
+    /// The readbacks a save needs, one batch each (ADR 0088 step 2: read
+    /// back and compressed one at a time, never all at once): what each one
+    /// is and the ops that read it (`OpBuf::out_len` is the bytes they fill).
+    fn readbacks(&self) -> Vec<(Item, OpBuf)> {
         let gl = &self.gl;
         let mut items = Vec::new();
-        let mut ops = OpBuf::default();
         for (&h, cb) in &gl.cbs {
             if cb.tex.transferable {
                 let n = (cb.width * cb.height * cb.tex.bpp) as usize;
+                let mut ops = OpBuf::default();
                 ops.op_read(
                     Code::ReadTexture,
                     &[cb.id, 0, 0, cb.width, cb.height, cb.tex.format, cb.tex.ty, n as u32],
                     n,
                 );
-                items.push(Item::Cb(h, n));
+                items.push((Item::Cb(h), ops));
             }
         }
         for (&h, s) in &gl.surfaces {
             if s.cb != 0 && s.width > 0 && s.height > 0 {
                 let n = (s.width * s.height * 4) as usize;
+                let mut ops = OpBuf::default();
                 ops.op_read(
                     Code::ReadTexture,
                     &[s.color, 0, 0, s.width, s.height, 0x1908, 0x1401, n as u32],
                     n,
                 );
-                items.push(Item::Surface(h, n));
+                items.push((Item::Surface(h), ops));
             }
         }
         for s in gl.shares.values() {
@@ -327,91 +329,89 @@ impl Gfxstream {
                 for (&(image, level), spec) in &ti.levels {
                     if readable(spec, image) {
                         let n = (spec.w * spec.h * 4) as usize;
+                        let mut ops = OpBuf::default();
                         ops.op_read(Code::ReadTextureLevel, &[id, image, level, spec.w, spec.h, n as u32], n);
-                        items.push(Item::Level { tex: id, image, level, n });
+                        items.push((Item::Level { tex: id, image, level }, ops));
                     }
                 }
             }
             for (&id, &size) in &s.buffer_sizes {
                 if size > 0 {
                     let n = size as usize;
+                    let mut ops = OpBuf::default();
                     ops.op_read(
                         Code::ReadBufferData,
                         &[id, s.element_buffers.contains(&id) as u32, n as u32],
                         n,
                     );
-                    items.push(Item::Buffer(id, n));
+                    items.push((Item::Buffer(id), ops));
                 }
             }
         }
-        (items, ops)
+        items
     }
 
     /// Bytes of contents [`Gfxstream::save`] reads back from the executor and
     /// writes (colour buffers, surfaces, texture levels, buffer data): what a
     /// deferred save holds uncompressed (ADR 0046).
     pub(crate) fn save_bytes(&self) -> usize {
-        self.readbacks().1.out_len
+        self.readbacks().iter().map(|(_, o)| o.out_len).sum()
     }
 
     /// Writes the renderer's state (see the module).
     pub(crate) fn save(&self, w: &mut Writer) {
         let gl = &self.gl;
         gl.run_ops();
-        let (items, ops) = self.readbacks();
-        let mut out = vec![0u8; ops.out_len];
-        if !ops.is_empty() {
-            gl.exec.borrow_mut().execute(&ops.words, &ops.blob, &mut out);
-        }
+        let items = self.readbacks();
+        // One item read back, written and dropped at a time (ADR 0088 step
+        // 2): the heap holds the largest one, not all of them.
+        let read = |ops: &OpBuf| {
+            let mut out = vec![0u8; ops.out_len];
+            if !ops.is_empty() {
+                gl.exec.borrow_mut().execute(&ops.words, &ops.blob, &mut out);
+            }
+            out
+        };
 
         w.u32(VERSION);
         // Contents first (by kind and id).
-        let mut at = 0usize;
         let mut cbs = BTreeMap::new();
         let mut levels = BTreeMap::new();
         let mut bufs = BTreeMap::new();
         let mut surfs = BTreeMap::new();
-        for it in &items {
-            let (n, slot) = match it {
-                Item::Cb(h, n) => (*n, (0u8, *h, 0, 0)),
-                Item::Surface(h, n) => (*n, (3, *h, 0, 0)),
-                Item::Level { tex, image, level, n } => (*n, (1, *tex, *image, *level)),
-                Item::Buffer(id, n) => (*n, (2, *id, 0, 0)),
-            };
-            let bytes = &out[at..at + n];
-            at += n;
-            match slot.0 {
-                0 => {
-                    cbs.insert(slot.1, bytes);
+        for (it, ops) in &items {
+            match it {
+                Item::Cb(h) => {
+                    cbs.insert(*h, ops);
                 }
-                1 => {
-                    levels.insert((slot.1, slot.2, slot.3), bytes);
+                Item::Surface(h) => {
+                    surfs.insert(*h, ops);
                 }
-                2 => {
-                    bufs.insert(slot.1, bytes);
+                Item::Level { tex, image, level } => {
+                    levels.insert((*tex, *image, *level), ops);
                 }
-                _ => {
-                    surfs.insert(slot.1, bytes);
+                Item::Buffer(id) => {
+                    bufs.insert(*id, ops);
                 }
             }
         }
-        w.seq(&cbs, |w, (&h, b)| {
+        w.seq(&cbs, |w, (&h, ops)| {
             w.u32(h);
-            vetro_snapshot::compress(w, b);
+            vetro_snapshot::compress(w, &read(ops));
         });
-        w.seq(&levels, |w, (&(t, i, l), b)| {
+        w.seq(&levels, |w, (&(t, i, l), ops)| {
             w.u32(t);
             w.u32(i);
             w.u32(l);
-            vetro_snapshot::compress(w, b);
+            vetro_snapshot::compress(w, &read(ops));
         });
-        w.seq(&bufs, |w, (&id, b)| {
+        w.seq(&bufs, |w, (&id, ops)| {
             w.u32(id);
-            vetro_snapshot::compress(w, b);
+            vetro_snapshot::compress(w, &read(ops));
         });
-        w.seq(&surfs, |w, (&h, b)| {
+        w.seq(&surfs, |w, (&h, ops)| {
             w.u32(h);
-            vetro_snapshot::compress(w, b);
+            vetro_snapshot::compress(w, &read(ops));
         });
 
         // The renderer's own state.
@@ -476,21 +476,22 @@ impl Gfxstream {
 
     /// Restores a [`Gfxstream::save`] and rebuilds the executor's objects.
     pub(crate) fn restore(&mut self, r: &mut Reader<'_>) -> Result<()> {
-        let version = r.u32()?;
-        if !(2..=VERSION).contains(&version) {
-            return Err(Error::invalid("gfxstream snapshot version"));
-        }
-        let cbs: BTreeMap<u32, Vec<u8>> =
-            r.seq(4, |r| Ok((r.u32()?, vetro_snapshot::decompress(r)?)))?.into_iter().collect();
-        let levels: BTreeMap<(u32, u32, u32), Vec<u8>> = r
-            .seq(12, |r| Ok(((r.u32()?, r.u32()?, r.u32()?), vetro_snapshot::decompress(r)?)))?
-            .into_iter()
-            .collect();
-        let bufs: BTreeMap<u32, Vec<u8>> =
-            r.seq(4, |r| Ok((r.u32()?, vetro_snapshot::decompress(r)?)))?.into_iter().collect();
-        let surfs: BTreeMap<u32, Vec<u8>> =
-            r.seq(4, |r| Ok((r.u32()?, vetro_snapshot::decompress(r)?)))?.into_iter().collect();
+        let contents = Contents::read(r)?;
+        self.restore_rest(r, contents)
+    }
 
+    /// [`Gfxstream::restore`] from a pulled source (ADR 0088 step 3): the
+    /// contents decompressed as they come, item by item, never held
+    /// compressed; the rest (small) materialised.
+    pub(crate) fn restore_pulled(&mut self, r: &mut vetro_snapshot::PullReader<'_>) -> Result<()> {
+        let contents = Contents::read(r)?;
+        let rest = r.remaining();
+        r.with_taken(rest, |r| self.restore_rest(r, contents))
+    }
+
+    /// Everything after the contents.
+    fn restore_rest(&mut self, r: &mut Reader<'_>, contents: Contents) -> Result<()> {
+        let Contents { version, cbs, levels, bufs, surfs } = contents;
         let n = r.len_of(4)?;
         let mut ctxs = BTreeMap::new();
         for _ in 0..n {
@@ -610,6 +611,31 @@ impl Gfxstream {
         let exec = scratch.gl.set_executor(Box::new(crate::NullExecutor::default()));
         let any: Box<dyn core::any::Any> = exec;
         Some(any.downcast::<crate::Recorder<crate::NullExecutor>>().ok()?.log)
+    }
+}
+
+/// The first part of a renderer's snapshot: its version and the objects'
+/// contents (color buffers, texture levels, buffers, surfaces).
+struct Contents {
+    version: u32,
+    cbs: BTreeMap<u32, Vec<u8>>,
+    levels: BTreeMap<(u32, u32, u32), Vec<u8>>,
+    bufs: BTreeMap<u32, Vec<u8>>,
+    surfs: BTreeMap<u32, Vec<u8>>,
+}
+
+impl Contents {
+    fn read<I: vetro_snapshot::Input>(r: &mut I) -> Result<Self> {
+        let version = r.u32()?;
+        if !(2..=VERSION).contains(&version) {
+            return Err(Error::invalid("gfxstream snapshot version"));
+        }
+        let cbs = r.seq(4, |r| Ok((r.u32()?, r.decompress()?)))?.into_iter().collect();
+        let levels =
+            r.seq(12, |r| Ok(((r.u32()?, r.u32()?, r.u32()?), r.decompress()?)))?.into_iter().collect();
+        let bufs = r.seq(4, |r| Ok((r.u32()?, r.decompress()?)))?.into_iter().collect();
+        let surfs = r.seq(4, |r| Ok((r.u32()?, r.decompress()?)))?.into_iter().collect();
+        Ok(Contents { version, cbs, levels, bufs, surfs })
     }
 }
 

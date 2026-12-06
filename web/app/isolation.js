@@ -32,7 +32,8 @@ function vetroFramed() {
 // When the app's coi-serviceworker (ADR 0042) makes the page cross-origin
 // isolated, as parallel guest cores need: with `?threads=1`, with `cpus`
 // other than 1, and with no `cpus` at all (the default is `auto`) on a
-// computer with at least 4 threads, where auto picks 2 cores or more. In a
+// computer with at least 6 threads, where auto picks 2 cores or more
+// (launch.mjs autoCpus; below 6 threads auto runs one core, unisolated). In a
 // frame only where Document-Isolation-Policy is shipped, and not with
 // `dip=0` (one core, no reload, as before ADR 0076).
 window.coi = {
@@ -48,7 +49,7 @@ window.coi = {
     if (vetroFramed() && (q.get('dip') === '0' || !vetroDipSupported())) return false;
     if (q.get('threads') === '1') return true;
     const cpus = q.get('cpus') ?? 'auto';
-    if (cpus === 'auto') return (navigator.hardwareConcurrency ?? 1) >= 4;
+    if (cpus === 'auto') return (navigator.hardwareConcurrency ?? 1) >= 6;
     return cpus !== '1';
   },
   quiet: true,

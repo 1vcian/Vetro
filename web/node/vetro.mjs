@@ -4,9 +4,9 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 25;
+export const ABI_VERSION = 27;
 /** Codes of vetro_run. */
-export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
+export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
 /** Device bits of vetro_machine_new_with. */
 /** GPU_3D: gfxstream GLES over virtio-gpu 3D, drawn by WebGL2 (ADR 0037). */
@@ -707,6 +707,24 @@ export class Machine {
   }
 
   /**
+   * The heap a save in the foreground of the machine as it is now would
+   * need, in bytes (ABI 25, ADR 0088 amendment): the page warns when the
+   * module's memory and this no longer fit in 4 GiB.
+   */
+  saveNeed() {
+    return Number(this.#x.vetro_snapshot_save_need(this.#vm));
+  }
+
+  /**
+   * The most clusters disk `index`'s copy-on-write layer may hold (0: no
+   * limit but memory); a write past it stops the machine with
+   * 'StorageFull' (ABI 25, ADR 0088 amendment; tests, `?cowlimit=`).
+   */
+  setDiskLimit(index, clusters) {
+    this.#x.vetro_disk_limit(this.#vm, index, BigInt(clusters));
+  }
+
+  /**
    * Chunked snapshot (ABI 12, ADR 0028), never held whole in the module's
    * memory or in JS: `write(bytes, offset)` (synchronous: it is called from
    * inside vetro-wasm) receives the file's chunks in order, then the header at
@@ -802,37 +820,26 @@ export class Machine {
   }
 
   /**
-   * Chunked restore (ABI 12, ADR 0028): `readAt(view, offset)` (synchronous)
-   * fills `view` with the file's bytes from `offset`; `size` is the file
-   * length. Only the part before the RAM goes into the module's memory
-   * (devices and copy-on-write); the RAM arrives in 1 MiB chunks, so a buffer
-   * as large as the snapshot does not fragment the memory of whoever wants to
-   * save again later. Throws like `snapshotRestore`.
+   * Chunked restore (ABI 12, ADR 0028; ABI 26, ADR 0088 step 3):
+   * `readAt(view, offset)` (synchronous) fills `view` with the file's bytes
+   * from `offset`; `size` is the file length. The whole file is pulled in
+   * chunks of about 1 MiB: nothing of it is copied into the module's memory
+   * first (the disks' written clusters and the GPU's contents are
+   * decompressed from those chunks straight into place). Throws like
+   * `snapshotRestore`.
    */
   snapshotRestoreStream(size, readAt) {
     const x = this.#x;
-    const small = new Uint8Array(12);
-    let at = SNAPSHOT_HEADER_LEN;
-    for (;;) {
-      if (at + 12 > size) throw Object.assign(new Error('snapshot: RAM section not found'), { code: 'Corrupt' });
-      readAt(small, at);
-      const tag = String.fromCharCode(...small.subarray(0, 4));
-      if (tag === 'RAM ') break;
-      at += 12 + Number(new DataView(small.buffer).getBigUint64(4, true));
-    }
-    const headLen = at + 12;
-    const ptr = x.vetro_alloc(headLen) >>> 0;
-    if (!ptr) throw Object.assign(new Error(`vetro_alloc(${headLen}) failed: module memory exhausted`), { code: 'Memory' });
-    let pos = headLen;
+    let pos = 0;
     snapshotSource = (p, cap) => {
       const n = Math.min(cap, size - pos);
+      // The module's memory may have grown since the last chunk: a new view each time.
       if (n > 0) readAt(new Uint8Array(x.memory.buffer, p, n), pos);
       pos += n;
       return n;
     };
     try {
-      readAt(new Uint8Array(x.memory.buffer, ptr, headLen), 0);
-      const r = x.vetro_snapshot_restore_stream(this.#vm, ptr, headLen);
+      const r = x.vetro_snapshot_restore_stream(this.#vm, 0, 0);
       if (r !== 0) {
         const e = new Error(`vetro_snapshot_restore_stream: ${RESTORE[r] ?? r}: ${this.#message()}`);
         e.code = RESTORE[r] ?? String(r);
@@ -840,7 +847,6 @@ export class Machine {
       }
     } finally {
       snapshotSource = null;
-      x.vetro_free(ptr, headLen);
     }
   }
 
@@ -856,7 +862,7 @@ export class Machine {
    * reason; with the first three the machine has not changed.
    */
   /**
-   * Lazy restore (ABI 25, ADR 0078): `head` = the snapshot up to and including
+   * Lazy restore (ABI 27, ADR 0078): `head` = the snapshot up to and including
    * the `RAM ` section's header, `index` = its side file. The RAM's pages are
    * fetched when first needed through `setLazySource`'s function, or given
    * with `lazyGive`. Errors as `snapshotRestore`.

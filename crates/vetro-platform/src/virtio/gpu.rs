@@ -1239,6 +1239,42 @@ impl VirtioDevice for VirtioGpu {
     }
 
     fn restore_state(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
+        self.restore_from(r)
+    }
+
+    /// The resources' contents and the renderer's read from the source as
+    /// they come (ADR 0088 step 3).
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        _len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        self.restore_from(r)
+    }
+}
+
+/// What the GPU's state is restored from: a whole buffer or a pulled source,
+/// each giving the renderer its own kind (the renderer's state is the last
+/// part of the device's).
+trait RendererInput: vetro_snapshot::Input {
+    fn restore_renderer(&mut self, rd: &mut dyn Renderer3d) -> vetro_snapshot::Result<()>;
+}
+
+impl RendererInput for vetro_snapshot::Reader<'_> {
+    fn restore_renderer(&mut self, rd: &mut dyn Renderer3d) -> vetro_snapshot::Result<()> {
+        rd.restore_state(self)
+    }
+}
+
+impl RendererInput for vetro_snapshot::PullReader<'_> {
+    fn restore_renderer(&mut self, rd: &mut dyn Renderer3d) -> vetro_snapshot::Result<()> {
+        let len = self.remaining();
+        rd.restore_state_pulled(self, len)
+    }
+}
+
+impl VirtioGpu {
+    fn restore_from<I: RendererInput>(&mut self, r: &mut I) -> vetro_snapshot::Result<()> {
         use vetro_snapshot::Error;
         r.expect_u64("GPU scanouts", self.scanouts.len() as u64)?;
         let n = r.len_of(20)?;
@@ -1248,7 +1284,7 @@ impl VirtioDevice for VirtioGpu {
             let (width, height) = (r.u32()?, r.u32()?);
             let format =
                 PixelFormat::from_virtio(r.u32()?).ok_or_else(|| Error::invalid("resource format"))?;
-            let data = vetro_snapshot::decompress(r)?;
+            let data = r.decompress()?;
             if id == 0 || data.len() as u64 != u64::from(width) * 4 * u64::from(height) {
                 return Err(Error::invalid(format!("GPU resource {id}")));
             }
@@ -1321,7 +1357,7 @@ impl VirtioDevice for VirtioGpu {
         if self.config.virgl {
             let present = r.bool()?;
             match (present, self.renderer.as_mut()) {
-                (true, Some(rd)) => rd.restore_state(r)?,
+                (true, Some(rd)) => r.restore_renderer(rd.as_mut())?,
                 (false, _) => {}
                 (true, None) => {
                     return Err(Error::invalid("GPU snapshot with a 3D renderer, none installed"));

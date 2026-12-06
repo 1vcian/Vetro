@@ -4,7 +4,8 @@
 #   tools/remote/vm-run.sh [--dir DIR] [--no-sync] [--no-artifacts] [--detach] [--max-wait MIN] \
 #       [--weight K] functional|timing OWNER MINUTES -- COMMAND...
 #   tools/remote/vm-run.sh status
-#   tools/remote/vm-run.sh cancel OWNER [--running]
+#   tools/remote/vm-run.sh cancel OWNER|JOB-ID [--running]
+#   tools/remote/vm-run.sh bump JOB-ID
 #   tools/remote/vm-run.sh follow OWNER|JOB-ID
 #   tools/remote/vm-run.sh mirror sync [--now] [mirror.mjs sync options]
 #   tools/remote/vm-run.sh mirror status
@@ -81,6 +82,7 @@ install_queue
 case $1 in
   status) exec $ssh_ "$host" "$q status" ;;
   cancel) shift; vm_quote "$@"; exec $ssh_ "$host" "$q cancel $cmd" ;;
+  bump) [ $# -eq 2 ] || usage; vm_quote "$2"; exec $ssh_ "$host" "$q bump $cmd" ;;
   follow) [ $# -eq 2 ] || usage; vm_quote "$2"; exec $ssh_ "$host" "$q follow $cmd" ;;
   mirror)
     shift

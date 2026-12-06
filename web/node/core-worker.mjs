@@ -24,7 +24,7 @@
 import { JitEngine } from './jit-engine.mjs';
 import { attachStore, syncRangeFetcher } from './lazy.mjs';
 
-const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked'];
+const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 const YIELD_MS = 50;
 
 /** A turn of the event loop (a macrotask: setTimeout(0) would be clamped). */

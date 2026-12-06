@@ -55,6 +55,12 @@ pub enum BlockError {
     ReadOnly,
     /// Data not available yet: retry later.
     NotReady,
+    /// No room to hold the write (ADR 0088, amendment): the copy-on-write
+    /// layer cannot get the memory for a new cluster. Nothing was written;
+    /// the request waits, unacknowledged, like [`NotReady`](Self::NotReady),
+    /// and [`BlockBackend::full`] says why, so that the host stops the
+    /// machine cleanly instead of retrying.
+    Full,
 }
 
 /// Disk as seen by the device. `sector` in 512-byte units; the buffers
@@ -68,6 +74,16 @@ pub trait BlockBackend: Any {
     fn read_sectors(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlockError>;
     fn write_sectors(&mut self, sector: u64, data: &[u8]) -> Result<(), BlockError>;
     fn flush(&mut self) -> Result<(), BlockError>;
+    /// Whether a write could not be held ([`BlockError::Full`]) and waits.
+    fn full(&self) -> bool {
+        false
+    }
+    /// Called before a write of `len` bytes from `sector` is split into
+    /// pieces: a backend that may run out of room refuses the whole write
+    /// here ([`BlockError::Full`]), so that no piece of it is applied.
+    fn prepare_write(&mut self, _sector: u64, _len: u64) -> Result<(), BlockError> {
+        Ok(())
+    }
     /// Backend state in snapshots (M6, ADR 0015). Usually none: the
     /// data lives outside (a file, an image over HTTP) and the backend is a
     /// link that the host recreates before the restore. Backends holding their
@@ -76,6 +92,16 @@ pub trait BlockBackend: Any {
     fn save_state(&self, _w: &mut vetro_snapshot::Writer) {}
     fn restore_state(&mut self, _r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
         Ok(())
+    }
+    /// [`restore_state`](Self::restore_state) from a pulled source (ADR 0088
+    /// step 3): the state's `len` bytes are next in `r`, materialised by
+    /// default; the copy-on-write layer reads its clusters as they come.
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        r.with_taken(len, |r| self.restore_state(r))
     }
 }
 
@@ -179,13 +205,17 @@ pub struct CowBackend<B: BlockBackend> {
     base: B,
     clusters: BTreeMap<u64, Box<[u8]>>,
     dirty: BTreeSet<u64>,
+    /// Most clusters it may hold (tests and measurements); `usize::MAX` by default.
+    limit: usize,
+    /// A write could not get its clusters ([`BlockError::Full`]).
+    full: bool,
 }
 
 impl<B: BlockBackend> CowBackend<B> {
     pub const CLUSTER: u64 = 4096;
 
     pub fn new(base: B) -> Self {
-        Self { base, clusters: BTreeMap::new(), dirty: BTreeSet::new() }
+        Self { base, clusters: BTreeMap::new(), dirty: BTreeSet::new(), limit: usize::MAX, full: false }
     }
 
     pub fn base(&self) -> &B {
@@ -194,6 +224,48 @@ impl<B: BlockBackend> CowBackend<B> {
 
     pub fn base_mut(&mut self) -> &mut B {
         &mut self.base
+    }
+
+    /// The most clusters it may hold (`usize::MAX`: no limit but memory);
+    /// a write past it is [`BlockError::Full`]. For tests and measurements.
+    pub fn set_limit(&mut self, clusters: usize) {
+        self.limit = clusters;
+    }
+
+    /// The clusters of `[pos, pos + len)` not written yet.
+    fn missing(&self, pos: u64, len: usize) -> usize {
+        if len == 0 {
+            return 0;
+        }
+        let (first, last) = (pos / Self::CLUSTER, (pos + len as u64 - 1) / Self::CLUSTER);
+        (first..=last).filter(|c| !self.clusters.contains_key(c)).count()
+    }
+
+    /// Room for `n` more clusters: the limit, then the heap, asked for
+    /// fallibly and given back (ADR 0088, amendment: out of memory a write
+    /// stops the machine cleanly, it does not trap inside the device).
+    fn room_for(&mut self, n: usize) -> Result<(), BlockError> {
+        let fits = self.clusters.len().checked_add(n).is_some_and(|t| t <= self.limit) && {
+            let mut probe: Vec<u8> = Vec::new();
+            probe.try_reserve_exact(n.saturating_mul(Self::CLUSTER as usize + 64)).is_ok()
+        };
+        if fits {
+            Ok(())
+        } else {
+            self.full = true;
+            Err(BlockError::Full)
+        }
+    }
+
+    /// A zeroed cluster buffer of `len` bytes, fallibly.
+    fn fresh(&mut self, len: usize) -> Result<Box<[u8]>, BlockError> {
+        let mut v: Vec<u8> = Vec::new();
+        if v.try_reserve_exact(len).is_err() {
+            self.full = true;
+            return Err(BlockError::Full);
+        }
+        v.resize(len, 0);
+        Ok(v.into_boxed_slice())
     }
 
     /// Number of written clusters.
@@ -274,19 +346,39 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
 
     fn write_sectors(&mut self, sector: u64, data: &[u8]) -> Result<(), BlockError> {
         let r = byte_range(self.size(), sector, data.len())?;
-        Self::pieces(r.start as u64, data.len(), |c, off, a, b| {
+        // The new clusters first, all of them (allocated fallibly, partial
+        // ones filled from the base): a write that cannot be held, or whose
+        // base is not there yet, changes nothing.
+        self.room_for(self.missing(r.start as u64, data.len()))?;
+        let mut new: Vec<(u64, Box<[u8]>)> = Vec::new();
+        Self::pieces(r.start as u64, data.len(), |c, _, a, b| {
             if !self.clusters.contains_key(&c) {
-                let mut fresh = vec![0u8; self.cluster_len(c)].into_boxed_slice();
-                if b - a < fresh.len() {
+                let len = self.cluster_len(c);
+                let mut fresh = self.fresh(len)?;
+                if b - a < len {
                     self.base.read_sectors(c * Self::CLUSTER / BLK_SECTOR_SIZE, &mut fresh)?;
                 }
-                self.clusters.insert(c, fresh);
+                new.push((c, fresh));
             }
-            let cl = self.clusters.get_mut(&c).expect("cluster just inserted");
+            Ok(())
+        })?;
+        self.clusters.extend(new);
+        Self::pieces(r.start as u64, data.len(), |c, off, a, b| {
+            let cl = self.clusters.get_mut(&c).expect("cluster allocated above");
             cl[off..off + (b - a)].copy_from_slice(&data[a..b]);
             self.dirty.insert(c);
             Ok(())
         })
+    }
+
+    fn full(&self) -> bool {
+        self.full
+    }
+
+    fn prepare_write(&mut self, sector: u64, len: u64) -> Result<(), BlockError> {
+        let Ok(r) = byte_range(self.size(), sector, len as usize) else { return Ok(()) };
+        let n = self.missing(r.start as u64, r.len());
+        self.room_for(n)
     }
 
     fn flush(&mut self) -> Result<(), BlockError> {
@@ -306,21 +398,58 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
     }
 
     fn restore_state(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
+        self.restore_clusters(r, false)?;
+        self.base.restore_state(r)
+    }
+
+    /// Each cluster decompressed from the source straight into its own
+    /// buffer: nothing of the compressed clusters is held (ADR 0088 step 3).
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        _len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        self.restore_clusters(r, true)?;
+        let rest = r.remaining();
+        self.base.restore_state_pulled(r, rest)
+    }
+}
+
+impl<B: BlockBackend> CowBackend<B> {
+    /// The written clusters of a snapshot (the part before the base's state).
+    /// With `reserve`, the memory for all of them is asked for once and given
+    /// back before they are decoded: the allocator then takes them from one
+    /// grown region instead of growing the heap 64 KiB at a time (in the
+    /// browser each growth of a memory of gigabytes costs about half a
+    /// millisecond, M4).
+    fn restore_clusters(
+        &mut self,
+        r: &mut impl vetro_snapshot::Input,
+        reserve: bool,
+    ) -> vetro_snapshot::Result<()> {
         r.expect_u64("disk size", self.base.size())?;
         let clusters = self.size().div_ceil(Self::CLUSTER);
         self.clusters.clear();
         self.dirty.clear();
         let n = r.len_of(16)?;
+        if reserve {
+            // A cluster and its allocator header; at most the disk.
+            let bytes = (n.min(clusters as usize)).saturating_mul(Self::CLUSTER as usize + 16);
+            let mut v = Vec::<u8>::new();
+            if v.try_reserve_exact(bytes).is_ok() {
+                core::hint::black_box(v.as_ptr());
+            }
+        }
         for _ in 0..n {
             let c = r.u64()?;
             if c >= clusters || self.clusters.contains_key(&c) {
                 return Err(vetro_snapshot::Error::invalid(format!("disk cluster {c}")));
             }
             let mut data = vec![0u8; self.cluster_len(c)].into_boxed_slice();
-            vetro_snapshot::decompress_into(r, &mut data, |_| {})?;
+            r.decompress_into(&mut data)?;
             self.clusters.insert(c, data);
         }
-        self.base.restore_state(r)
+        Ok(())
     }
 }
 
@@ -399,6 +528,12 @@ impl VirtioBlk {
     }
 
     /// A request is waiting for the backend.
+    /// A request waits because its write could not be held
+    /// ([`BlockError::Full`]): the host stops the machine (ADR 0088, amendment).
+    pub fn storage_full(&self) -> bool {
+        self.has_pending() && self.backend.full()
+    }
+
     pub fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -478,6 +613,13 @@ impl VirtioBlk {
         if end.is_none_or(|e| e > self.capacity()) {
             return Ok(Some(Err(BlockError::OutOfRange)));
         }
+        if out {
+            match self.backend.prepare_write(sector, len) {
+                Ok(()) => {}
+                Err(BlockError::NotReady | BlockError::Full) => return Ok(None),
+                Err(e) => return Ok(Some(Err(e))),
+            }
+        }
         let mut buf = vec![0u8; len.min(CHUNK) as usize];
         let mut done = 0u64;
         while done < len {
@@ -496,7 +638,9 @@ impl VirtioBlk {
             };
             match r {
                 Ok(()) => {}
-                Err(BlockError::NotReady) => return Ok(None),
+                // Full: the request waits unacknowledged and the host,
+                // asking `full`, stops the machine (ADR 0088, amendment).
+                Err(BlockError::NotReady | BlockError::Full) => return Ok(None),
                 Err(e) => return Ok(Some(Err(e))),
             }
             done += n as u64;
@@ -566,6 +710,25 @@ impl VirtioDevice for VirtioBlk {
         }
         self.pending = r.opt(DescChain::restore)?;
         self.backend.restore_state(r)
+    }
+
+    /// The device's fields from the window, the backend's state pulled.
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        _len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        let (capacity, ro, serial) = (self.capacity(), self.is_read_only(), self.cfg.serial.clone());
+        self.pending = r.parse(|r| {
+            r.expect_u64("disk sectors", capacity)?;
+            r.expect_u64("disk read-only flag", u64::from(ro))?;
+            if r.bytes()? != serial.as_slice() {
+                return Err(vetro_snapshot::Error::invalid("different disk identifier"));
+            }
+            r.opt(DescChain::restore)
+        })?;
+        let rest = r.remaining();
+        self.backend.restore_state_pulled(r, rest)
     }
 }
 

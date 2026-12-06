@@ -1362,6 +1362,13 @@ body[data-mode='local'] #power:hover { background: rgb(255 255 255 / 0.1); }
 body[data-mode='local'] #nav svg,
 body[data-mode='local'] #power svg { width: 15px; height: 15px; margin: 0; color: currentColor; }
 html:not([data-screen='landscape']) body[data-mode='local'] #nav { display: none; }
+/* Connect's viewer sets data-keys by the same rule as the emulated page
+   (ADR 0081, systemNavBar in rotation.mjs): the page's keys exactly when
+   the system draws none, whatever the screen's orientation. Only Connect's
+   workspace page has body[data-mode='local'] (the emulated page is 'simple'
+   or 'advanced'), so these never change the emulated phone. */
+html[data-keys='page'] body[data-mode='local'] #nav { display: flex; }
+html[data-keys='system'] body[data-mode='local'] #nav { display: none; }
 
 /* ---- Embedded phone (ADR 0052, ?embed=1) ----------------------------------
    Only the guest's screen, whole, at its own aspect ratio (--screen-ratio,
@@ -1518,7 +1525,7 @@ html.embed-ready #embed-note > img,
 html.embed-ready #embed-note #progress-bar { display: none; }
 html.embed-ready #embed-note #progress-line { gap: 0; width: auto; }
 
-/* ---- The guest display turned (?rotate=1, ADR 0081) ------------------------
+/* ---- The guest display turned (ADR 0081; ?rotate=0 turns it off) ---------
    The frame stays the physical screen; when Android turns its display the
    canvas is turned so the content is upright (data-turn: the CSS angle,
    web/app/rotation.mjs). The box takes the shown aspect ratio
@@ -1549,7 +1556,7 @@ html[data-turn='180'] { --screen-turn: 180deg; }
 html[data-turn='270'] { --screen-turn: 270deg; }
 
 /* The page's keys follow whether the system draws its own (ADR 0081,
-   systemNavBar in web/app/rotation.mjs), with ?rotate=1 or an image that
+   systemNavBar in web/app/rotation.mjs), with rotation on (the default) or an image that
    draws its keys in landscape too:
    data-keys is 'page' when the page must show them, 'system' otherwise. */
 html.keys-rule[data-keys='system'] #nav { display: none !important; }

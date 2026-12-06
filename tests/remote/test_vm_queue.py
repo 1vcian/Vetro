@@ -11,9 +11,14 @@ arrival order; one waiting job per owner; the hard timeout killing the job's
 whole tree (setsid'd and double-forked children too) and removing its
 temporary directory; cancel; status; the job's environment; old-style
 `flock` users of the measure lock excluded both ways; a supervisor killed with
-SIGKILL cleaned up after by the next queue operation.
+SIGKILL cleaned up after by the next queue operation; backfill (a later
+functional job in an idle slot, never delaying a job ahead, never passing a
+timing job), also beside supervisors of the previous queue version
+(tests/remote/fixtures/vm-queue-v4.py, the code those run); cancel by job id;
+bump. TestPlan checks the admission rule itself on made-up queues.
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -26,6 +31,8 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 QUEUE = os.environ.get('VM_QUEUE', os.path.join(ROOT, 'tools', 'remote', 'vm-queue.py'))
+# The queue as version 4 (the code its supervisors run until they end): for the mixed state.
+QUEUE_V4 = os.path.join(ROOT, 'tests', 'remote', 'fixtures', 'vm-queue-v4.py')
 
 
 def read(path):
@@ -71,7 +78,11 @@ class TestQueue(unittest.TestCase):
     def job_script(self, name, secs):
         return ['sh', '-c', f'echo "start {name} $(date +%s.%N)" >> {self.events}; sleep {secs}; echo "end {name} $(date +%s.%N)" >> {self.events}']
 
-    def submit(self, cls, owner, cmd, timeout='5', extra=()):
+    def submit(self, cls, owner, cmd, timeout='5', extra=(), queue=None):
+        if queue:
+            return subprocess.run([sys.executable, queue, 'submit', '--class', cls, '--owner', owner, '--timeout', timeout,
+                                   '--detach', '--cwd', self.dir, *extra, '--', *cmd],
+                                  env=self.env, capture_output=True, text=True, timeout=60)
         r = self.run_q('submit', '--class', cls, '--owner', owner, '--timeout', timeout, '--detach', '--cwd', self.dir, *extra, '--', *cmd)
         return r
 
@@ -383,6 +394,21 @@ class TestQueue(unittest.TestCase):
         self.assertEqual(subprocess.run(['pgrep', '-f', f'sleep 9{mark}1'], capture_output=True).stdout, b'')
         self.assertEqual(subprocess.run(['flock', '-n', self.lock, 'true']).returncode, 0, 'lock not released')
 
+    def test_zombie_is_not_alive(self):
+        # An unreaped dead child (state Z, e.g. adopted by a subreaper) still
+        # has /proc/<pid>/stat with its start time, and must count as gone.
+        q = load_queue()
+        p = subprocess.Popen(['sleep', '30'])
+        try:
+            start = q.proc_start(p.pid)
+            self.assertIsNotNone(start)
+            self.assertTrue(q.alive(p.pid, start))
+            p.kill()
+            self.wait_for(lambda: q.proc_start(p.pid) is None, secs=5, what='zombie reported dead')
+            self.assertFalse(q.alive(p.pid, start))
+        finally:
+            p.wait()
+
     def test_supervisor_signal_stops_job(self):
         mark = f'{os.getpid() % 1000}{int(time.time()) % 1000}'
         j = self.submit_ok('functional', 'sig', ['sh', '-c', f'sleep 6{mark}1'], timeout='10')
@@ -392,10 +418,217 @@ class TestQueue(unittest.TestCase):
         self.assertEqual(self.wait_done(j, 20)['exit'], 128 + signal.SIGTERM)
         self.assertEqual(subprocess.run(['pgrep', '-f', f'sleep 6{mark}1'], capture_output=True).stdout, b'')
 
+    # ---------------------------------------------------------------- backfill, cancel by id, bump
+
+    def test_backfill_beside_weight2_and_the_job_ahead_starts_when_the_first_ends(self):
+        h = self.submit_ok('functional', 'heavy', self.job_script('heavy', 2), extra=('--weight', '2'))
+        self.wait_for(lambda: self.running() == ['heavy'], what='heavy running')
+        a = self.submit_ok('functional', 'ahead', self.job_script('ahead', 1), extra=('--weight', '2'))
+        b = self.submit_ok('functional', 'light', self.job_script('light', 4))
+        for j in (h, a, b):
+            self.assertEqual(self.wait_done(j)['exit'], 0, self.log(j))
+        iv = self.intervals()
+        self.assertLess(iv['light'][0], iv['heavy'][1], 'the weight-1 job did not use the idle slot')
+        self.assertGreaterEqual(iv['ahead'][0], iv['heavy'][1])
+        self.assertLess(iv['ahead'][0] - iv['heavy'][1], 1.5, 'the job ahead was delayed by the backfilled one')
+        self.assertLess(iv['ahead'][0], iv['light'][1], 'the job ahead waited for the backfilled one')
+        self.assertLessEqual(self.max_overlap([iv['heavy'], iv['ahead']]), 1)
+
+    def test_timing_waiting_ahead_blocks_backfill(self):
+        h = self.submit_ok('functional', 'heavy', self.job_script('heavy', 2), extra=('--weight', '2'))
+        self.wait_for(lambda: self.running() == ['heavy'], what='heavy running')
+        a = self.submit_ok('functional', 'ahead', self.job_script('ahead', 0.5), extra=('--weight', '2'))
+        t = self.submit_ok('timing', 'meas', self.job_script('meas', 1))
+        b = self.submit_ok('functional', 'light', self.job_script('light', 0.5))
+        time.sleep(1)
+        self.assertEqual(self.running(), ['heavy'], 'a job passed a waiting timing job')
+        for j in (h, a, t, b):
+            self.assertEqual(self.wait_done(j)['exit'], 0, self.log(j))
+        iv = self.intervals()
+        self.assertGreaterEqual(iv['light'][0], iv['meas'][1], 'the functional job behind the timing job ran before it')
+        self.assertGreaterEqual(iv['meas'][0], max(iv['heavy'][1], iv['ahead'][1]))
+
+    def test_backfill_refused_when_it_would_delay_the_job_ahead(self):
+        # Two weight-1 jobs run; a weight-2 job waits for one of them to end. A weight-1 job
+        # behind it fits in the third slot now, but then the weight-2 job would wait for both.
+        r1 = self.submit_ok('functional', 'r1', self.job_script('r1', 1.5))
+        r2 = self.submit_ok('functional', 'r2', self.job_script('r2', 5))
+        self.wait_for(lambda: self.running() == ['r1', 'r2'], what='two running')
+        a = self.submit_ok('functional', 'ahead', self.job_script('ahead', 1), extra=('--weight', '2'))
+        b = self.submit_ok('functional', 'light', self.job_script('light', 6))
+        time.sleep(0.8)
+        self.assertEqual(self.running(), ['r1', 'r2'], 'the weight-1 job backfilled although it could delay the job ahead')
+        for j in (r1, r2, a, b):
+            self.assertEqual(self.wait_done(j, 30)['exit'], 0, self.log(j))
+        iv = self.intervals()
+        self.assertLess(iv['ahead'][0] - iv['r1'][1], 1.5, 'the job ahead did not start when the first slot freed')
+        self.assertGreaterEqual(iv['light'][0], iv['ahead'][0])
+
+    def test_mixed_versions(self):
+        # A version 4 supervisor (strict order) beside version 5 ones (backfill), one state:
+        # the old job ahead still starts as soon as its slots free and no slot is ever overused.
+        h = self.submit_ok('functional', 'heavy', self.job_script('heavy', 2), extra=('--weight', '2'))
+        self.wait_for(lambda: self.running() == ['heavy'], what='heavy running')
+        r = self.submit('functional', 'old', self.job_script('old', 1), extra=('--weight', '2'), queue=QUEUE_V4)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        old = r.stdout.strip()
+        new = self.submit_ok('functional', 'new', self.job_script('new', 3))
+        self.wait_for(lambda: 'new' in self.running(), what='the version 5 job backfilled')
+        r = self.submit('functional', 'oldlight', self.job_script('oldlight', 0.5), queue=QUEUE_V4)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        oldlight = r.stdout.strip()
+        for j in (h, old, oldlight, new):
+            self.assertEqual(self.wait_done(j, 30)['exit'], 0, self.log(j))
+        iv = self.intervals()
+        # The new job backfilled beside heavy; the old one (strict order) waited its turn.
+        self.assertLess(iv['new'][0], iv['heavy'][1])
+        self.assertGreaterEqual(iv['oldlight'][0], iv['old'][0], 'a version 4 job left arrival order')
+        self.assertLess(iv['old'][0] - iv['heavy'][1], 1.5, 'the version 4 job ahead was delayed')
+        w = {'heavy': 2, 'old': 2, 'oldlight': 1, 'new': 1}
+        for t in sorted({p for v in iv.values() for p in v}):
+            used = sum(w[n] for n, (s, e) in iv.items() if s <= t < e)
+            self.assertLessEqual(used, 3, f'{used} slots in use at {t}')
+
+    def test_cancel_by_id(self):
+        t = self.submit_ok('timing', 'same', self.job_script('same-t', 3))
+        self.wait_for(lambda: self.running() == ['same'], what='timing running')
+        w = self.submit_ok('functional', 'same', ['sh', '-c', 'echo ran-$((20 + 22))'])
+        r = self.run_q('cancel', t)
+        self.assertEqual(r.returncode, 1, 'a running job by id without --running')
+        r = self.run_q('cancel', w)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(w, r.stdout)
+        self.assertNotIn(t, r.stdout, 'cancel by id touched another job of the same owner')
+        self.assertEqual(self.wait_done(w)['exit'], 130)
+        self.assertEqual(self.wait_done(t)['exit'], 0, 'the running job of the same owner was stopped')
+        self.assertNotIn('ran-42', self.log(w))
+        self.assertEqual(self.run_q('cancel', '99999-nobody').returncode, 1)
+
+    def test_bump(self):
+        h = self.submit_ok('functional', 'full', self.job_script('full', 2), extra=('--weight', '3'))
+        self.wait_for(lambda: self.running() == ['full'], what='full running')
+        a = self.submit_ok('functional', 'a', self.job_script('a', 1), extra=('--weight', '3'))
+        b = self.submit_ok('functional', 'b', self.job_script('b', 1), extra=('--weight', '3'))
+        r = self.run_q('bump', b)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.run_q('status').stdout
+        self.assertLess(st.index(b), st.index(a), 'status order after bump')
+        self.assertNotEqual(self.run_q('bump', h).returncode, 0, 'a running job cannot be bumped')
+        for j in (h, a, b):
+            self.assertEqual(self.wait_done(j, 30)['exit'], 0, self.log(j))
+        iv = self.intervals()
+        self.assertGreaterEqual(iv['a'][0], iv['b'][1], 'the bumped job did not go first')
+
+    def test_bump_refusals(self):
+        h = self.submit_ok('functional', 'full', self.job_script('full', 3), extra=('--weight', '3'))
+        self.wait_for(lambda: self.running() == ['full'], what='full running')
+        # A job ahead queued by version 4 does not know the new order.
+        r = self.submit('functional', 'old', self.job_script('old', 0.5), queue=QUEUE_V4)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        old = r.stdout.strip()
+        late = self.submit_ok('functional', 'late', self.job_script('late', 0.5))
+        r = self.run_q('bump', late)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn('older queue version', r.stderr)
+        t = self.submit_ok('timing', 'meas', self.job_script('meas', 3))
+        f = self.submit_ok('functional', 'behind', self.job_script('behind', 0.5))
+        r = self.run_q('bump', f)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn('timing job waits ahead', r.stderr)
+        self.wait_for(lambda: 'meas' in self.running(), secs=30, what='timing running')
+        r = self.run_q('bump', f)
+        self.assertEqual(r.returncode, 75, r.stderr)
+        self.assertIn('timing job is running', r.stderr)
+        for j in (h, old, late, t, f):
+            self.assertEqual(self.wait_done(j, 30)['exit'], 0, self.log(j))
+        iv = self.intervals()
+        self.assertGreaterEqual(iv['behind'][0], iv['meas'][1])
+
     def test_refusals(self):
         self.assertNotEqual(self.submit('slow', 'o', ['true']).returncode, 0)
         self.assertNotEqual(self.submit('functional', 'bad owner', ['true']).returncode, 0)
         self.assertNotEqual(self.submit('functional', 'o', ['true'], timeout='0').returncode, 0)
+
+
+def load_queue():
+    spec = importlib.util.spec_from_file_location('vm_queue', QUEUE)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+class TestPlan(unittest.TestCase):
+    """The admission rule (vm-queue.py plan) on made-up queues: no processes, any platform."""
+
+    def setUp(self):
+        self.old = os.environ.get('VM_RUN_SLOTS')
+        os.environ['VM_RUN_SLOTS'] = '3'
+        self.q = load_queue()
+        self.seq = 0
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop('VM_RUN_SLOTS', None)
+        else:
+            os.environ['VM_RUN_SLOTS'] = self.old
+
+    def job(self, state, cls='functional', w=1, **kw):
+        self.seq += 1
+        return dict({'id': f'{self.seq:05d}-j{self.seq}', 'seq': self.seq, 'owner': f'j{self.seq}', 'class': cls,
+                     'state': state, 'weight': w if cls == 'functional' else 3}, **kw)
+
+    def starts(self, ts, legacy=()):
+        p = self.q.plan(ts, list(legacy))
+        return [t['id'] for t in ts if p.get(t['id']) == '']
+
+    def test_strict_order_when_it_fits(self):
+        ts = [self.job('waiting'), self.job('waiting'), self.job('waiting'), self.job('waiting')]
+        self.assertEqual(self.starts(ts), [t['id'] for t in ts[:3]])
+
+    def test_weight1_beside_weight2_while_a_weight2_waits(self):
+        h, a, b = self.job('running', w=2), self.job('waiting', w=2), self.job('waiting')
+        self.assertEqual(self.starts([h, a, b]), [b['id']])
+        # Once heavy ends, the job ahead fits beside the backfilled one.
+        b['state'] = 'running'
+        h['state'] = 'done'
+        self.assertEqual(self.starts([h, a, b]), [a['id']])
+
+    def test_no_backfill_that_could_delay(self):
+        r1, r2, a, b = self.job('running'), self.job('running'), self.job('waiting', w=2), self.job('waiting')
+        self.assertEqual(self.starts([r1, r2, a, b]), [])
+        self.assertIn('could delay', self.q.plan([r1, r2, a, b], [])[b['id']])
+
+    def test_timing_waiting_blocks_everything_behind(self):
+        h, a, t, b = self.job('running', w=2), self.job('waiting', w=2), self.job('waiting', 'timing'), self.job('waiting')
+        self.assertEqual(self.starts([h, a, t, b]), [])
+        self.assertIn('timing job', self.q.plan([h, a, t, b], [])[b['id']])
+
+    def test_timing_running_blocks_everything(self):
+        t, a = self.job('running', 'timing'), self.job('waiting')
+        self.assertEqual(self.starts([t, a]), [])
+
+    def test_timing_first_and_alone(self):
+        f, t = self.job('running'), self.job('waiting', 'timing')
+        self.assertEqual(self.starts([f, t]), [])
+        f['state'] = 'done'
+        self.assertEqual(self.starts([f, t]), [t['id']])
+        # A timing job behind functional jobs that start now waits for them.
+        a, t2 = self.job('waiting'), self.job('waiting', 'timing')
+        self.assertEqual(self.starts([a, t2]), [a['id']])
+
+    def test_old_style_flock_waiting_blocks_functional(self):
+        h, a, b = self.job('running', w=2), self.job('waiting', w=2), self.job('waiting')
+        self.assertEqual(self.starts([h, a, b], legacy=[(123, 'WRITE')]), [])
+
+    def test_weight3_ahead_is_never_passed(self):
+        r, a, b = self.job('running'), self.job('waiting', w=3), self.job('waiting')
+        self.assertEqual(self.starts([r, a, b]), [])
+
+    def test_bumped_order(self):
+        h, a, b = self.job('running', w=3), self.job('waiting', w=2), self.job('waiting', w=2)
+        b['order'] = a['seq'] - 1
+        h['state'] = 'done'
+        self.assertEqual(self.starts([h, a, b]), [b['id']])
 
 
 if __name__ == '__main__':

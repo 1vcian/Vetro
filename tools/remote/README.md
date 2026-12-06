@@ -15,7 +15,7 @@ the bucket on the VM, so they do not need port 8080.
 6. Inside a job use `$VETRO_RUN_PORT` (and `$VETRO_RUN_PORTS`) for servers and `$VETRO_RUN_TMP` for Chrome profiles and scratch files; never port 8080 or a fixed /tmp path in a functional job.
 7. Phone pages read the phone from the VM's mirror: wrap the command in `tools/remote/with-app.sh` and open `"$VETRO_APP_URL&cpus=1"` (it is `.../app/?os=android&manifest=http://127.0.0.1:18080/aosp/<image>/manifest.json&catalog=http://127.0.0.1:18080/catalog/v1.json`).
 8. A run through the mirror has no real network in it: a run that measures the download must be `timing`, use the bucket (`with-app.sh --bucket`, port 8080) and say which it used.
-9. `vm-run.sh status` shows who runs and who waits; `vm-run.sh cancel OWNER` withdraws your waiting job, `--running` stops your running one; `vm-run.sh follow OWNER` re-attaches to its output.
+9. `vm-run.sh status` shows who runs and who waits; `vm-run.sh cancel OWNER` withdraws your waiting job (`cancel JOB-ID` just that one job), `--running` stops your running one; `vm-run.sh follow OWNER` re-attaches to its output.
 10. If the VM is off (exit 3), run light checks locally and functional phone checks on GitHub's runners (`tools/remote/gh-run.sh`).
 
 ## Commands
@@ -37,6 +37,8 @@ tools/remote/vm-run.sh functional cpu-agent 60 -- cargo test --release -p vetro-
 tools/remote/vm-run.sh status
 tools/remote/vm-run.sh cancel web-agent            # withdraw the waiting job
 tools/remote/vm-run.sh cancel web-agent --running  # stop the running one
+tools/remote/vm-run.sh cancel 01234-web-agent      # withdraw one job by its id
+tools/remote/vm-run.sh bump 01234-web-agent        # move a waiting job to the front (coordinator only)
 tools/remote/vm-run.sh follow web-agent            # its output again, until it ends
 tools/remote/vm-run.sh mirror status               # what the mirror has
 tools/remote/vm-run.sh mirror sync                 # bring it up to date (a queued job)
@@ -66,11 +68,20 @@ week. The worktree is synced to `~/vetro-test/<name>` as with `test.sh`;
 - **functional**: up to 3 slots at once (`~/vm-run/slots` changes it; a job
   with `--weight 2` takes two), never while a timing job runs; each holds
   `~/vm-measure.lock` shared.
-- **One queue, in arrival order.** A job starts only when it is the first
-  waiting job and its class allows it. So once a timing job waits, functional
+- **One queue, in arrival order, with backfill.** A job starts when it is
+  the first waiting job and its class allows it. A functional job further
+  back may start earlier in an idle slot (backfill) when it fits in the free
+  slots now and cannot delay a job ahead of it: the first job held must still
+  start as soon as any running job ends, and every job ahead must still fit
+  beside the jobs that passed it. So a weight-1 job runs beside a weight-2 one
+  while another weight-2 job waits for the third slot to grow into two.
+  Nothing passes a waiting timing job: once a timing job waits, functional
   jobs that arrive after it wait behind it (a turnstile), and timing jobs are
   served in arrival order: a timing job waits at most for the jobs already
   running to end.
+- **`bump JOB-ID`** moves one waiting job to the front; it is refused while a
+  timing job runs or waits ahead of it, or when a job ahead was queued by an
+  older queue version.
 - **One waiting job per owner**: a second submit while the first still waits
   is refused with exit 75 and a message; once it has started the owner may
   queue the next. A long-running owner cannot fill the slots ahead of others:
@@ -218,3 +229,14 @@ python3 tests/remote/test_vm_queue.py -v      # on the VM (Linux): the queue wit
 node tests/remote/mirror-serve.test.mjs       # anywhere: the mirror's server
 tests/remote/vm-smoke.sh                      # from the Mac, VM free: real phones through the queue and the mirror
 ```
+
+## Reading the screen during a measurement
+
+A test or probe that reads the phone's picture while it measures should
+follow the frames rather than a timer: read the canvas again only after the
+page drew a new frame (`vetroState.gpu.frames` changed), from a small copy,
+and take screenshots at events (a turn, an action). Each read of the WebGL
+canvas is host work beside the machine's; how much it slows the guest has
+not been measured (job 00119's slow turns, first blamed on a 250 ms
+sampler, were the guest itself: 0.2 x real time with no sampler at all in
+job 00125, Settings relaying out after its restart).

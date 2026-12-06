@@ -65,17 +65,17 @@
 
 import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
-import { normRotation, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
+import { normRotation, rotateSource, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
-import { blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
@@ -91,12 +91,13 @@ let fb = { width: 0, height: 0 };
 let cursor = null;
 let pointerKind = 'tablet';
 /**
- * The page follows the guest display's rotation (`?rotate=1`, ADR 0081):
+ * The page follows the guest display's rotation (ADR 0081; on by default,
+ * `?rotate=0` turns it off, `?rotate=watch` picks the other source):
  * `rotation` is the display's Surface.ROTATION_* as the guest reports it
  * (worker.mjs, `rotation` messages); the frame stays physical, the canvas
  * is turned (web/app/rotation.mjs). Off: always 0, the page as before.
  */
-const ROTATE_SOURCE = { 1: 'log', log: 'log', watch: 'watch' }[new URLSearchParams(location.search).get('rotate')] ?? null;
+const ROTATE_SOURCE = rotateSource(new URLSearchParams(location.search).get('rotate'));
 const ROTATE = !!ROTATE_SOURCE;
 let rotation = 0;
 /** The dpi the system uses (the profile's), for systemNavBar; null: not Android. */
@@ -107,6 +108,13 @@ let screenDensity = null;
  * ANDROID_VERSIONS). Images so far do not: the page keeps its keys there.
  */
 let imageNavKeys = false;
+/**
+ * The rotation source has spoken (ADR 0081): from then on `rotation` is the
+ * guest's own, not the page's assumption. An image's keys on a naturally
+ * landscape phone are there only while it is not turned, so until the page
+ * knows which way the screen is it keeps its own keys.
+ */
+let rotationWatched = false;
 /** The shown size last posted to an embedding page (`vetro:screen`). */
 let shownSaid = '';
 /** State visible to tests: how the machine started, saved snapshots, disks. */
@@ -236,6 +244,18 @@ function lazyNote(l) {
   progressNote('lazy', `The phone is still arriving (${pct}% of its memory here): a screen it has not shown yet may pause for a moment.`);
 }
 
+// ADR 0088 (and its amendment): what the visitor is told when the phone
+// cannot be saved, when it is close to what this page can hold, and when a
+// disk write did not fit.
+const SAVE_TITLE = $('save').title;
+/** The note of a refused save: `since` is the last save's ISO time, or null. */
+function saveRefusedText(since) {
+  const when = since ? new Date(since).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : null;
+  return `This phone could not be saved in this browser: what you have done ${when ? `since ${when}` : 'in this visit'} will be lost if you reload or close this page. Keep the page open to keep it.`;
+}
+const STORAGE_WARNING = 'This phone is close to what this page can hold: large installs may not be saved, and a very large one may stop it.';
+const STORAGE_FULL_TEXT = 'This page cannot hold more of the phone\'s storage, so the phone stopped before a write that did not fit. Reload the page to resume from the last saved phone.';
+
 // ---- Embedded phone (ADR 0052) ------------------------------------------------
 
 const embedded = () => document.documentElement.classList.contains('embed');
@@ -291,7 +311,7 @@ function screenDrawn(width, height) {
   // (systemNavBar, the same rule for every profile and rotation); otherwise
   // the rule of ADR 0052 (the shown screen landscape).
   const rule = (ROTATE || imageNavKeys) && !!screenDensity;
-  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys }) : null });
+  const shown = screenLayout(width, height, rotation, { systemBar: rule ? systemNavBar(width, height, screenDensity, rotation, { landscapeKeys: imageNavKeys && rotationWatched }) : null });
   root.classList.toggle('keys-rule', rule);
   root.dataset.keys = shown.pageKeys ? 'page' : 'system';
   root.style.setProperty('--screen-ratio', String(shown.ratio));
@@ -355,8 +375,14 @@ function fitScreen() {
 function setRotation(r, watching = false) {
   r = normRotation(r);
   vetroState.rotation = r;
-  if (watching) vetroState.rotationWatch = true;
-  if (!ROTATE || r === rotation) return;
+  const first = watching && !rotationWatched;
+  if (watching) vetroState.rotationWatch = rotationWatched = true;
+  if (!ROTATE) return;
+  if (r === rotation) {
+    // The source's first word, the screen as assumed: the keys' rule may now trust the image's.
+    if (first && fb.width) screenDrawn(fb.width, fb.height);
+    return;
+  }
   rotation = r;
   wheelTouch.end();
   fitScreen();
@@ -774,7 +800,10 @@ const syncVersion = () => {
   const url = form.elements.manifestUrl.value.trim();
   form.elements.androidVersion.value = ANDROID_VERSIONS.some((v) => v.manifest === url) ? url : '';
 };
+/** ADR 0087: whether the image was named in the address or chosen by the visitor. */
+let manifestChosen = false;
 form.elements.androidVersion.addEventListener('change', () => {
+  manifestChosen = true;
   const v = form.elements.androidVersion.value;
   if (!v) return;
   form.elements.manifestUrl.value = v;
@@ -1183,17 +1212,8 @@ $('adb-shell').addEventListener('submit', async (e) => {
  */
 const isolated = () => globalThis.crossOriginIsolated === true;
 
-/**
- * Guest cores for `auto`, the default (ADR 0042, amended 2026-12-03): half
- * the host's logical cores rounded down to an even number, at most 4 (2
- * from 4 threads, 4 from 8), and 1 below 4. Measured in Chrome with WebGL on 8 threads (the build VM): a cold
- * boot reached the home screen 1.64 times sooner with 2 cores than with 1
- * and 2.1 times sooner with 4; on 4-thread hosts 4 cores were slower than 2.
- * With Android every count restores the same ready-made phone (ADR 0074).
- */
-export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
-  return Math.max(1, Math.min(4, Math.floor(logical / 4) * 2));
-}
+// `autoCpus`, the guest cores for `auto`, lives in launch.mjs (unit-tested).
+export { autoCpus };
 
 /**
  * `auto` for this start: autoCpus(), but one core where the page is not
@@ -1304,10 +1324,18 @@ async function start() {
     // foreground may ask for; above it the save is refused as when the heap
     // has no room (tests/web/android-save.mjs).
     saveLimit: Number(q.get('savelimit') ?? 0) * 2 ** 20,
+    // A test knob (ADR 0088, amendment): `?cowlimit=N`, at most N more
+    // written disk clusters; a write past them stops the phone, unsaved
+    // (tests/web/android-save.mjs --full).
+    cowLimit: Number(q.get('cowlimit') ?? 0),
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
-    // `log` (rotate=1): WindowManager's own text log; `watch` (rotate=watch):
+    // `log` (the default, rotate=1): WindowManager's own text log; `watch` (rotate=watch):
     // the app_process watcher (ADR 0081, "Candidates").
     rotate: ROTATE_SOURCE,
+    // The source starts when the guest is first idle after the phone is
+    // ready, or at once for an app the page opens (worker.mjs, rotationGate):
+    // `?app=` opens one (or restored it in front, already open).
+    rotateAtOnce: !!plan.app,
     // ADR 0064: a restored prebuilt snapshot's JIT hint, fetched from next to
     // it (on by default since image fc198d7, which publishes one per
     // snapshot); `?jithint=0` turns it off, `?jithint=URL` reads that file
@@ -1376,7 +1404,14 @@ async function start() {
         new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href),
       // The catalog app asked for: its phone saved in this browser is looked
       // for first (ADR 0052, amendment of 2026-12-03).
-      app: plan.app ?? null } : null,
+      app: plan.app ?? null,
+      // ADR 0087: a phone saved on an older published image is resumed when
+      // none is saved for the default one (not with `prebuilt=`, a chosen image).
+      // `?olderimage=URL` (tests, tests/web/browser-older-image.mjs): that
+      // image's manifest (bucket layout, <version>/manifest.json) instead.
+      older: (q.has('olderimage') ? [{ version: new URL('.', new URL(q.get('olderimage'), location.href)).pathname.split('/').at(-2), manifest: new URL(q.get('olderimage'), location.href).href }]
+        : q.has('prebuilt') ? [] : olderImages(new URL(el.manifestUrl.value.trim() || DEFAULT_MANIFEST, location.href).href, { chosen: manifestChosen }))
+        .map((o) => ({ ...o, prebuiltBase: prebuiltRequest(plan, null, o.manifest).prebuiltBase })) } : null,
     gpu: android ? gpuMode() : null,
     // Internet through the network gateway (ADR 0048): on by default with no
     // choice; `?net=offline` keeps the sinkhole (analysis), `?gateway=URL`
@@ -1473,6 +1508,20 @@ async function start() {
       case 'snapshot-key':
         vetroState.snapshotKey = { key: msg.key, parts: msg.parts ?? vetroState.snapshotKey?.parts, legacy: msg.legacy ?? null };
         break;
+      case 'older-image':
+        // ADR 0087: this start resumed the visitor's phone on an older image;
+        // said once per newer image, never blocking.
+        vetroState.olderImage = msg.version;
+        try {
+          const seen = `vetro-older-image-note:${DEFAULT_MANIFEST}`;
+          if (!localStorage.getItem(seen)) {
+            progressNote('image', olderImageNote(msg.version));
+            localStorage.setItem(seen, new Date().toISOString());
+          }
+        } catch {
+          progressNote('image', olderImageNote(msg.version));
+        }
+        break;
       case 'saved-phone':
         // Where this phone is kept in OPFS (the machine key, or the machine
         // key and its prebuilt source: ADR 0052, amendment of 2026-12-03).
@@ -1496,6 +1545,8 @@ async function start() {
         onCursor(msg);
         break;
       case 'rotation':
+        // ADR 0081: a turn posted with the guest's frame (or at the cap): how long it waited.
+        if (msg.turn) (vetroState.turns ??= []).push({ rotation: msg.rotation, ...msg.turn, at: Math.round(performance.now() - startedAt) });
         setRotation(msg.rotation, msg.watching);
         break;
       case 'stats':
@@ -1540,6 +1591,12 @@ async function start() {
         break;
       case 'snapshot':
         vetroState.snapshots.push({ ...msg, at: performance.now() - startedAt });
+        if (vetroState.saveRefused) {
+          // Saved again: the refusal's note goes (the warning stays if there was one).
+          vetroState.saveRefused = null;
+          progressNote('save', vetroState.storageWarning ? STORAGE_WARNING : null);
+          $('save').title = SAVE_TITLE;
+        }
         keepStorage();
         $('snapinfo').textContent = msg.background
           ? `snapshot saved in the background (${msg.why}): ${(msg.size / 2 ** 20).toFixed(1)} MiB in ${(msg.writeMs / 1000).toFixed(1)} s, ${msg.saveMs.toFixed(0)} ms on the machine's thread`
@@ -1549,8 +1606,17 @@ async function start() {
         setStatus(msg.text);
         break;
       case 'save-refused':
-        // A save the machine had no memory for (ADR 0088): the phone goes on unsaved.
+        // A save the machine had no memory for (ADR 0088): the phone goes on
+        // unsaved; the visitor is told what a reload would lose.
         vetroState.saveRefused = msg;
+        progressNote('save', saveRefusedText(msg.since));
+        $('save').title = saveRefusedText(msg.since);
+        if (parent !== window) parent.postMessage({ type: 'vetro:save-refused', since: msg.since ?? null }, '*');
+        break;
+      case 'storage-warning':
+        // Close to what this page can hold (ADR 0088, amendment).
+        vetroState.storageWarning = msg;
+        if (!vetroState.saveRefused) progressNote('save', STORAGE_WARNING);
         break;
       case 'busy':
         // The Worker is saving the snapshot: the guest is stopped meanwhile.
@@ -1588,7 +1654,8 @@ async function start() {
       case 'stopped':
         vetroState.stopped = msg;
         setStatus(`machine stopped: ${msg.reason} after ${msg.steps} instructions`);
-        progress(`Vetro stopped (${msg.reason}). Reload the page to start it again.`, undefined, 'error');
+        if (msg.storageFull) progress(STORAGE_FULL_TEXT, undefined, 'error');
+        else progress(`Vetro stopped (${msg.reason}). Reload the page to start it again.`, undefined, 'error');
         break;
       case 'error':
         setStatus(`error: ${msg.text.split('\n')[0]}`);
@@ -1720,8 +1787,12 @@ if (q.has('manifest')) {
   form.elements.manifestUrl.value = q.get('manifest');
   syncVersion();
 }
+// ADR 0087: an image named in the address or picked by the visitor is the
+// one they get; only the default leaves room for a phone saved on an older one.
+manifestChosen = q.has('manifest');
 if (osValue() === 'android') showPrebuiltHint();
 form.elements.manifestUrl.addEventListener('change', () => {
+  manifestChosen = true;
   syncVersion();
   showPrebuiltHint();
 });

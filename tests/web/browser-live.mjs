@@ -56,9 +56,9 @@ run(async () => {
     console.log(`request after Start: ${JSON.stringify(got)}`);
     check(got.r.app === 'flowit', `the request kept until the phone took it: ${JSON.stringify(got.r)}`);
     check(got.ready?.type === 'vetro:ready' && got.readies === 1, `the app posted vetro:ready once: ${JSON.stringify(got)}`);
-    // Chrome 137+ with auto asking for cores (4+ threads): isolated, after one reload.
+    // Chrome 137+ with auto asking for cores (6+ threads): isolated, after one reload.
     const { product } = await cdp.send('Browser.getVersion');
-    if (Number(/Chrome\/(\d+)/.exec(product)?.[1] ?? 0) >= 137 && got.iso.threads >= 4) {
+    if (Number(/Chrome\/(\d+)/.exec(product)?.[1] ?? 0) >= 137 && got.iso.threads >= 6) {
       check(got.iso.coi && got.iso.nav === 'reload', `the phone's frame isolated after one reload: ${JSON.stringify(got.iso)}`);
     }
     // Once ready, a request goes straight through.
@@ -82,6 +82,15 @@ run(async () => {
     const upright = await screenBox(540, 960);
     check(upright[0] === 360 && upright[1] === 680, `the frame back to portrait: ${upright}`);
     console.log(`live demo: the frame takes the turned screen's shape (${turned}) and back (${upright})`);
+    // The phone follows its rotation by default (ADR 0081): the frame's
+    // address carries no rotate=; the page's own ?rotate=0 is passed on.
+    check(!(await page.eval("embedUrl('')")).includes('rotate='), 'live demo: no rotate= in the frame by default');
+    {
+      const { page: p, targetId } = await openPage(cdp, `${srv.url}/v/live/?rotate=0`);
+      const u = await p.waitFor('the live demo page with ?rotate=0', () => p.eval("typeof embedUrl === 'function' ? embedUrl('flowit') : null"), 30_000);
+      check(u.endsWith('&app=flowit&rotate=0'), `live demo: ?rotate=0 passed to the phone: ${u}`);
+      await cdp.send('Target.closeTarget', { targetId });
+    }
     // A phone or tablet is told before the download. An iPad's Safari says
     // "Macintosh" (desktop-class browsing, the default) and has no
     // userAgentData: its touch screen tells it apart from a Mac (none).
