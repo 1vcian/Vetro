@@ -316,11 +316,11 @@ run(async () => {
     let at = await page.until('# ');
     const ms = Date.now() - t0;
     // Pages sends no COOP/COEP: the app's service worker isolates the page
-    // for the default cores (`auto`, ADR 0042) on a host with 4+ threads, and
+    // for the default cores (`auto`, ADR 0042) on a host with 6+ threads, and
     // the cores then run in parallel; with fewer threads it stays as it is.
     const isolated = await page.eval('crossOriginIsolated');
     const threads = await page.eval('navigator.hardwareConcurrency');
-    check(isolated === (threads >= 4), `the Linux demo page: isolated ${isolated} with ${threads} threads`);
+    check(isolated === (threads >= 6), `the Linux demo page: isolated ${isolated} with ${threads} threads`);
     if (isolated) await page.waitFor('the cores in parallel', async () => ((await page.state())?.stats?.parallelCores ?? 0) >= 2 || null, 60_000);
     await page.type('uname -sr');
     at = await page.until('Linux 6.18', at);

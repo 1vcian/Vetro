@@ -7,7 +7,8 @@
   user's path from multi-core snapshots), and 2026-12-04 (one 4-core
   Android machine with cores parked, the clock in turns: ADR 0074), and
   2026-12-04 (embedded phones isolated with Document-Isolation-Policy, the
-  service worker no longer unmodified: ADR 0076). Carries out the three steps of ADR 0038
+  service worker no longer unmodified: ADR 0076), and 2026-12-06 (`auto`
+  runs one core below 6 host threads: "Amendment (2026-12-06)"). Carries out the three steps of ADR 0038
   ("the recommendation for the big lever"). Extends ADR 0002 (threads), 0013,
   0024, 0036 (JIT), 0019 (record & replay), 0028 (Android in the browser).
   Measurements: `docs/progress/M4.md` (2026-10-02).
@@ -107,9 +108,9 @@ against QEMU, determinism as the default, standard browser mechanisms
   when its fence or the cmpxchg is removed.
 
 ### The web app
-`autoCpus(navigator.hardwareConcurrency)` (rule changed 2026-12-03, see the
-amendment: now 4 with at least 8 logical cores, 2 with at least 4, else 1;
-originally): 4 with at least 6 logical cores, 2
+`autoCpus(navigator.hardwareConcurrency)` (rule changed 2026-12-06, see the
+last amendment: now 4 with at least 8 logical cores, 2 with 6 or 7, else 1;
+2026-12-03: 4 from 8, 2 from 4; originally): 4 with at least 6 logical cores, 2
 with 3–5, 1 below. Selector 1/2/4/auto; **1 stays the default** until the
 parallel mode is proven on Android. Without cross-origin isolation the app
 falls back to 1. Record & replay forces one deterministic turn order (the
@@ -450,3 +451,40 @@ busy core now runs at 0.65-0.92 of that pace instead of 0.59-0.69.
   with its cost (2 cores: 81.6 s against 73.2 s before the fix on the user
   path). The code of the variants and of the measurement is on branch
   `smp/horizon-slack` (commits 8c87c63 to 8b01916), not merged.
+
+## Amendment (2026-12-06): one core below 6 host threads
+
+- **Measured** on GitHub's 4-thread hosted runners (headless Chrome, WebGL
+  drawn by SwiftShader, the same commit, `tools/aosp/live-path.mjs`, two
+  runs each; nightly run 47601300546): the automatic choice of the
+  2026-12-03 rule (2 guest cores on 4 host threads) against `&cpus=1`:
+
+  | Step | 2 cores | 1 core |
+  |---|---|---|
+  | App drawer | 2.2, 2.4 s | 1.1, 1.1 s |
+  | Settings | 12.5, 13.5 s | 8.9, 8.7 s |
+  | Home key | 6.6, 7.2 s | 3.5, 4.0 s |
+  | Minesweeper installed | 26.4, 27.5 s | 17.7, 16.7 s |
+  | Minesweeper opened | 11.0, 17.0 s | 5.7, 6.3 s |
+  | Warm start | 5.2, 6.8 s | 3.5, 4.1 s |
+  | Cold start | 6.8, 8.0 s | 4.0, 4.6 s |
+  | Late adb reads (`top -b -d 10 -n 2`) | timed out at 120 s (4 of 4) | 3.0-3.4 s |
+
+  Two cores lost to one at every step. On the 8-thread build VM 4 cores
+  work well (2026-12-06: first visit, install, second visit).
+- **Rule** (`autoCpus`, now in `web/app/launch.mjs`): 8 or more host
+  threads → 4 cores; 6 or 7 → 2; fewer than 6 → 1. A guest core needs a host
+  thread of its own, and the page, the graphics and the browser need about
+  two more: 8 → 4 is the proven case with two threads to spare, 6 → 2 keeps
+  the same margin, 4 → 2 has none. `?cpus=N` still overrides it.
+  `web/app/isolation.js` registers the isolation service worker for `auto`
+  only from 6 threads, so a 4-thread host with `auto` runs exactly the
+  measured `cpus=1` path (not isolated, no reload). Unit-tested for 1 to 16
+  threads, the isolation decision against `autoCpus` for each.
+- **Limits**: the runners draw WebGL in software, which takes host threads
+  of its own; a real 4-thread laptop with a GPU is not measured and might
+  do better with two cores. No 6- or 7-thread host was measured: that row
+  is reasoned from the margin, not measured. The 2026-12-04 horizon rule
+  (cores 1..n wait for core 0) is the same in both runs; whether an
+  operation gains from more cores at all is the subject of the next study
+  (branch `smp/cores-per-operation`).

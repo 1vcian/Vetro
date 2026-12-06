@@ -44,7 +44,7 @@ import {
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
-import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
@@ -541,6 +541,14 @@ test('persistence: MemFile, snapshot cache, keys', async () => {
   const b = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 2 });
   const c = await snapshotKey({ ram: 1024, disks: [{ size: 1, id: 'x' }], v: 3 });
   eq(a === b && a !== c && a.length === 32, true, 'key stable with respect to order, different for one value');
+});
+
+test('autoCpus: 4 cores from 8 host threads, 2 from 6 or 7, 1 below 6 (launch.mjs, ADR 0042 amendment of 2026-12-06)', () => {
+  const want = [1, 1, 1, 1, 1, 2, 2, 4, 4, 4, 4, 4, 4, 4, 4, 4];
+  eq(Array.from({ length: 16 }, (_, i) => autoCpus(i + 1)), want, 'threads 1..16');
+  eq([autoCpus(0), autoCpus(64)], [1, 4], 'below one and far above eight');
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(main.includes('export { autoCpus };') && main.includes('isolated() ? autoCpus() : 1'), 'the page uses it for auto');
 });
 
 test('the 4-core phone with auto: the cores autoCpus() chose (the one-core hold of 2026-12-04 is over)', () => {
@@ -2669,8 +2677,11 @@ test('Vetro Connect\'s local phone never registers the isolation service worker 
   };
   check(decide('https://1vcian.me/Vetro/app/?cpus=2'), 'two cores: isolation');
   check(!decide('https://1vcian.me/Vetro/app/?cpus=1'), 'one core: none');
-  check(decide('https://1vcian.me/Vetro/app/'), 'the default (auto) from 4 threads: isolation');
-  check(!decide('https://1vcian.me/Vetro/app/', { threads: 2 }), 'auto below 4 threads: none');
+  check(decide('https://1vcian.me/Vetro/app/'), 'the default (auto) from 6 threads: isolation');
+  check(!decide('https://1vcian.me/Vetro/app/', { threads: 2 }), 'auto below 6 threads: none');
+  for (let threads = 1; threads <= 16; threads++) {
+    eq(decide('https://1vcian.me/Vetro/app/', { threads }), autoCpus(threads) > 1, `auto with ${threads} threads: isolated exactly where autoCpus gives more than one core`);
+  }
   check(decide('https://1vcian.me/Vetro/app/?embed=1&cpus=4'), 'embed=1 opened at the top level: isolation as any page (frames: the DIP test below)');
   check(!decide('https://1vcian.me/Vetro/app/#local=abc'), 'Connect\'s local phone with auto: none');
   check(!decide('https://1vcian.me/Vetro/app/?cpus=2&gateway=http://127.0.0.1:8787#local=abc'), 'Connect\'s local phone with cpus: none');
