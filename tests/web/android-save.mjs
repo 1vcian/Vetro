@@ -148,6 +148,10 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
       // The visitor is told what a reload would lose (ADR 0088 amendment).
       r.note = await until('the note', 30_000, () => ev(`document.getElementById('progress-note')?.hidden === false ? document.getElementById('progress-note').textContent : null`));
       check(/could not be saved in this browser/.test(r.note), `no note for the refused save: ${r.note}`);
+      // The demo phone came ready-made and was not saved in this browser:
+      // what a reload loses is this visit (00165 said "since" the ready-made
+      // phone's own date).
+      check(/in this visit/.test(r.note), `the note's time is not this visit: ${r.note}`);
     } else {
       r.snapshot = await until('the snapshot', 10 * 60_000, async () => {
         const s = await ev('window.vetroState.snapshots');

@@ -266,6 +266,12 @@ let deferredRest = null;
 let prebuiltHint = null;
 /** Metadata of the last snapshot saved or restored in this session. */
 let lastSnapshot = null;
+/**
+ * When this visitor's phone was last saved in this browser (ISO), for a
+ * refused save's note (ADR 0088 amendment); null when the phone came from
+ * the ready-made one and has not been saved since ("in this visit").
+ */
+let lastOwnSave = null;
 let saveRequested = false;
 /** When (performance.now()) the pending snapshot was requested. */
 let saveRequestedAt = 0;
@@ -645,6 +651,7 @@ async function saveSnapshotBackground(why) {
   bg.done.then(
     (r) => {
       lastSnapshot = meta;
+      lastOwnSave = meta.savedAt;
       post({
         type: 'snapshot', why, steps: Number(meta.steps), size: r.size, background: true,
         // On this thread (copies) and in the saver (compression and writes, its wall time).
@@ -712,13 +719,14 @@ async function saveSnapshotNow(why) {
     }));
   } catch (e) {
     // Refused for lack of memory (ADR 0088): nothing written, the phone goes on.
-    if (e.code === 'Memory') post({ type: 'save-refused', reason: e.message, since: lastSnapshot?.savedAt ?? null });
+    if (e.code === 'Memory') post({ type: 'save-refused', reason: e.message, since: lastOwnSave });
     throw e;
   } finally {
     post({ type: 'busy', text: null });
   }
   const saveMs = performance.now() - t0 - writeMs;
   lastSnapshot = meta;
+  lastOwnSave = meta.savedAt;
   post({ type: 'snapshot', why, steps: Number(m.steps), size, saveMs, writeMs, generations: meta.generations, memory: Math.max(memory, m.memoryBytes) });
 }
 
@@ -896,6 +904,7 @@ async function start(c) {
   }
   if (restored) {
     lastSnapshot = restored.meta;
+    lastOwnSave = restored.prebuilt ? null : restored.meta.savedAt ?? null;
     const tail = fromBase64(restored.meta.console ?? '');
     if (tail.length) keepTail(tail);
     if (android) {
