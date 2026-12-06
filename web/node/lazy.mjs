@@ -420,10 +420,19 @@ export class LazyPhone {
     // 0 MIPS. The pool holds the rest meanwhile (the fetcher waits if full).
     const queue = [];
     let draining = false;
+    let failRun = null;
     const pump = () => {
       const t = performance.now();
       const end = t + DRAIN_MS;
-      while (queue.length && performance.now() < end) drainOne(...queue.shift());
+      try {
+        while (queue.length && performance.now() < end) drainOne(...queue.shift());
+      } catch (e) {
+        // A trap while giving: the background download stops with it.
+        queue.length = 0;
+        draining = false;
+        failRun?.(e);
+        return;
+      }
       const ms = performance.now() - t;
       this.stats.drainMs += ms;
       this.stats.maxDrainMs = Math.max(this.stats.maxDrainMs, ms);
@@ -448,7 +457,9 @@ export class LazyPhone {
         const t = performance.now();
         try {
           this.m.lazyGive(p, bytes, how === 'checked');
-        } catch {
+        } catch (e) {
+          // A trap: the module is not called again from here (see fetchPieces).
+          if (e instanceof WebAssembly.RuntimeError) throw e;
           // Refused (damaged on the way): not kept; fetched again later
           // (run's last loop) or by the access that needs it.
           this.stats.refused = (this.stats.refused ?? 0) + 1;
@@ -464,6 +475,7 @@ export class LazyPhone {
     };
     try {
       await new Promise((ok, ko) => {
+        failRun = ko;
         w.onmessage = ({ data: msg }) => {
           try {
             if (this.failAfter && this.stats.background >= this.failAfter) throw new Error(`the background download stopped after ${this.stats.background} pieces (test)`);
@@ -741,6 +753,10 @@ export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 
           give(p.piece, bytes.subarray(p.at - a, p.at - a + p.len));
           given.push(p.piece);
         } catch (e) {
+          // A trap (out of memory, a panic) leaves that instance, and maybe
+          // the lazy restore's lock, in an unknown state: never call into it
+          // again; the download stops with the reason (the page says so).
+          if (e instanceof WebAssembly.RuntimeError) throw new Error(`the lazy giver trapped: ${e.message}`);
           if (e) stats.giveRefused = (stats.giveRefused ?? 0) + 1;
           rest.push(p.piece);
         }

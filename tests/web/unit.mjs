@@ -52,7 +52,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
-import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
+import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
@@ -3388,6 +3388,53 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
     if (mode === 'host checks') check(checkedGives.length > 0, 'pieces given as checked by the machine\'s thread');
     if (mode === 'fetcher gives') check(!checkedGives.length, 'the machine\'s thread gave none as checked: the fetcher gave them');
     check(lp2.stats.ramDoneMs > 0 && lp2.stats.ramDoneMs <= lp2.stats.completeMs, `${mode}: the RAM complete before the file's check`);
+  }
+  // A trap while giving (out of memory, a panic: the instance and maybe the
+  // lazy lock in an unknown state): never called into again, and the
+  // background download stops with the reason, on the fetcher's side and on
+  // the machine's.
+  {
+    const store = PieceStore.create(pieces.length, 64, Math.max(...pieces.map((p) => p.len)));
+    store.lens = pieces.map((p) => p.len);
+    let calls = 0;
+    let err = null;
+    try {
+      await fetchPieces({ url: 'x', store, order: pieces, inFlight: 1, fetch: fetchRange, onArrived: (ps) => ps.forEach((q) => store.take(q)),
+        give: () => {
+          calls++;
+          throw new WebAssembly.RuntimeError('unreachable');
+        } });
+    } catch (e) {
+      err = e;
+    }
+    check(/lazy giver trapped/.test(err?.message) && calls === 1, `the fetcher stops at a trap of its giver (${calls} calls, ${err?.message})`);
+    let trapNow = false;
+    let trapCalls = 0;
+    const trapping = { ...m, lazySums: () => null, lazyGive: (piece, bytes) => {
+      if (trapNow) {
+        trapCalls++;
+        throw new WebAssembly.RuntimeError('unreachable');
+      }
+      return m.lazyGive(piece, bytes);
+    } };
+    const fakeWorker = () => {
+      const w = {
+        terminate() {},
+        postMessage(msg) {
+          const st = attachStore(msg.shared, msg.lens);
+          fetchPieces({ url: msg.url, store: st, order: msg.order, inFlight: 1, fetch: fetchRange, onArrived: (ps, how) => w.onmessage({ data: { type: 'arrived', pieces: ps, how } }) })
+            .then(() => w.onmessage({ data: { type: 'done' } }), () => {});
+        },
+      };
+      return w;
+    };
+    given.clear();
+    const lp5 = new LazyPhone({ m: trapping, info, url: 'x', index: side, file: new MemFile(), fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), fetcher: fakeWorker, hostCheck: false });
+    await lp5.restore();
+    trapNow = true;
+    let runErr = null;
+    await lp5.run().catch((e) => (runErr = e));
+    check(runErr instanceof WebAssembly.RuntimeError && trapCalls === 1, `the machine's side stops at the first trap while giving: ${runErr}, ${trapCalls} calls`);
   }
   // A side file the module refuses (another snapshot's) is marked so the
   // page downloads the whole phone instead; one for another length is
