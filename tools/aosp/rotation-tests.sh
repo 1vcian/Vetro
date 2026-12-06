@@ -8,7 +8,8 @@
 #
 #   tools/remote/with-app.sh tools/aosp/rotation-tests.sh OUT [TESTS]
 #
-# TESTS: default "pl-log light-default pl-default pages live".
+# TESTS: default "pl-log light-default pl-default pages live"; also navkeys-light and
+# navkeys-pl (tests/web/browser-navkeys.mjs).
 set -u
 out=${1:?usage: rotation-tests.sh OUT [TESTS]}
 tests=${2:-pl-log light-default pl-default pages live}
@@ -22,6 +23,8 @@ for t in $tests; do
     pl-default) VETRO_ROTATE_PROFILE=phone-light node tests/web/browser-rotation.mjs --shots "$out/$t" ;;
     pages) node tests/web/browser-rotation-pages.mjs --shots "$out/$t" ;;
     live) node tests/web/browser-live.mjs ;;
+    navkeys-light) VETRO_NAVKEYS_PROFILE=light node tests/web/browser-navkeys.mjs --shots "$out/$t" ;;
+    navkeys-pl) VETRO_NAVKEYS_PROFILE=phone-light node tests/web/browser-navkeys.mjs --shots "$out/$t" ;;
     *) echo "unknown test $t"; false ;;
   esac > "$out/$t.log" 2>&1
   echo "$t: exit $?" | tee -a "$out/verdicts"
