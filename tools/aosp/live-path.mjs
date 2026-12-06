@@ -103,6 +103,20 @@ const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
 const log = (s) => console.log(`[${secs()} s] ${s}`);
 const result = { url: URL_, visit: VISIT, start: new Date().toISOString(), actions: [], timeline: [], guest: [] };
 const save = () => writeFileSync(join(OUT, `measurements-${VISIT}.json`), JSON.stringify(result, null, 2));
+const DEADLINE_MIN = Number(arg('deadline', 75));
+setTimeout(() => {
+  const msg = `HUNG: not done after ${DEADLINE_MIN} min, waiting for ${waiting.what} since ${((Date.now() - waiting.since) / 1000).toFixed(0)} s`;
+  log(msg);
+  result.error = msg;
+  result.end = new Date().toISOString();
+  try {
+    save();
+  } catch {}
+  try {
+    process.kill(-proc.pid, 'SIGKILL');
+  } catch {}
+  process.exit(3);
+}, DEADLINE_MIN * 60_000).unref();
 
 const chrome = findChrome();
 if (!chrome) throw new Error('Chrome not found (VETRO_CHROME)');
@@ -114,7 +128,27 @@ const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
 const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
 const page = opened.frame ?? opened.page;
 const input = opened.host ?? page;
-const ev = (e) => page.eval(e);
+// Nothing waits for ever (a hung tool is a failed measurement): every eval
+// in the page has a limit (EVAL_MS), the waits say what they wait for, and
+// the whole run has a deadline (--deadline MIN, default 75) after which it
+// saves what it has, with the error naming what it was waiting for, and
+// exits 3.
+const EVAL_MS = 180_000;
+let waiting = { what: 'the start', since: Date.now() };
+const waitingFor = (what) => {
+  waiting = { what, since: Date.now() };
+};
+const ev = (e) => {
+  let t;
+  const limit = new Promise((_, no) => {
+    t = setTimeout(() => no(new Error(`the page did not answer in ${EVAL_MS / 1000} s: ${e.slice(0, 80)}`)), EVAL_MS);
+  });
+  return Promise.race([page.eval(e), limit]).finally(() => clearTimeout(t));
+};
+const waitFor = (what, pred, ms) => {
+  waitingFor(what);
+  return page.waitFor(what, pred, ms);
+};
 
 async function shot(name) {
   const url = await ev("document.getElementById('screen').toDataURL('image/png')");
@@ -239,6 +273,7 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
   const p0 = await jitProf();
   const cpu = CPU_ACTIONS && /drawer|Settings|open (?!app)/.test(name)
     ? profileWorker(name.replace(/\W+/g, '-'), CPU_ACTIONS).catch((e) => log(`no Worker profile: ${e.message}`)) : null;
+  waitingFor(`action: ${name}`);
   const f0 = await ev(FRAME);
   const ts = Date.now();
   await act();
@@ -287,6 +322,7 @@ async function swipe(x0, y0, x1, y1, ms = 300) {
 }
 
 const sh = async (cmd, ms = 120_000) => {
+  waitingFor(`adb shell: ${cmd.slice(0, 60)}`);
   const r = await Promise.race([ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), sleep(ms).then(() => ({ stdout: `(timeout ${ms / 1000} s)` }))]);
   return r.stdout ?? '';
 };
@@ -671,10 +707,10 @@ async function firstAction() {
   const H = Number(await ev("document.getElementById('screen').height"));
   result.screen = { W, H };
   // The profiler attaches when the machine is restored, in parallel with the first frame.
-  if (FIRST_PROFILE) await page.waitFor('Worker profiler', () => firstProfiler, 30_000);
+  if (FIRST_PROFILE) await waitFor('Worker profiler', () => firstProfiler, 30_000);
   const profiler = firstProfiler ? await firstProfiler : null;
   if (FIRST_AT === 'cores') {
-    await page.waitFor('cores online', () => ev('window.vetroState.stats?.coresOnline ?? null'), 10 * 60_000);
+    await waitFor('cores online', () => ev('window.vetroState.stats?.coresOnline ?? null'), 10 * 60_000);
     await sleep(1000);
   } else {
     const wait = shownAt + FIRST_AT * 1000 - Date.now();
@@ -697,7 +733,7 @@ async function firstAction() {
     // ready and again at --first-none S seconds after the phone showed.
     // --first-quiet: no guest reads until the end (a profile of the untouched window).
     const quiet = process.argv.includes('--first-quiet');
-    if (!quiet) await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
+    if (!quiet) await waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
     first.adbReadAtS = (Date.now() - shownAt) / 1000;
     if (!quiet) await guestCpu('adb ready');
     await sleep(Math.max(0, shownAt + Number(arg('first-none', 70)) * 1000 - Date.now()));
@@ -717,11 +753,11 @@ async function firstAction() {
   }
   if (FIRST === 'app') {
     const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
-    await page.waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
+    await waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
     const si0 = await stats();
     const ti = Date.now();
     await ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
-    await page.waitFor('catalog app installed', async () => (await ev(`document.querySelector(${JSON.stringify(sel)}).textContent`)) === 'Open', 15 * 60_000);
+    await waitFor('catalog app installed', async () => (await ev(`document.querySelector(${JSON.stringify(sel)}).textContent`)) === 'Open', 15 * 60_000);
     result.install = { app: CATALOG_APP, ms: Date.now() - ti, ...costs(si0, await stats()) };
     log(`${CATALOG_APP} installed in ${(result.install.ms / 1000).toFixed(1)} s`);
     done.push(await timed(`open ${CATALOG_APP}`, () => ev(`document.querySelector(${JSON.stringify(sel)}).click()`), { minChange: 0.3, limitMs: LONG }));
@@ -743,7 +779,7 @@ async function firstAction() {
   }
   if (prof) first.profile = await prof;
   // After the window: what the guest did in it (adb costs guest work).
-  await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
+  await waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 5 * 60_000);
   first.focus = await focus();
   // Where adb's connection time went (the Worker's adbTimes: first try, attempts, connect, setup check).
   first.adbTimes = await ev('window.vetroAndroid.state().adb.times ?? null');
@@ -774,14 +810,14 @@ try {
   // The page as the user sees it: the zero-choice app starts by itself; the
   // older page (and ?advanced=1) has a setup form with a Start button.
   const tStart = Date.now();
-  await page.waitFor('page loaded', () => ev("document.readyState === 'complete' && document.querySelector('select[name=profile]')?.options.length > 0"), 60_000);
+  await waitFor('page loaded', () => ev("document.readyState === 'complete' && document.querySelector('select[name=profile]')?.options.length > 0"), 60_000);
   await sleep(1000);
   result.form = await ev(`(() => { const f = document.getElementById('setup'); const e = f.elements;
     return { hidden: f.hidden, os: e.os?.value, profile: e.profile?.value, version: e.androidVersion?.value, width: e.width?.value, height: e.height?.value, ram: e.ramMiB?.value }; })()`);
   log(`form: ${JSON.stringify(result.form)}`);
   if (!result.form.hidden && (await ev("document.getElementById('machine').hidden"))) await ev("document.querySelector('#setup button[type=submit]').click()");
   if (FIRST) firstWatch(tStart);
-  const boot = await page.waitFor('ready', async () => {
+  const boot = await waitFor('ready', async () => {
     const st = await ev('window.vetroState');
     if (st?.stopped) throw new Error(`machine stopped: ${JSON.stringify(st.stopped)}`);
     return st?.boot;
@@ -792,7 +828,7 @@ try {
   log(`ready after ${((Date.now() - tStart) / 1000).toFixed(1)} s (${boot.mode}, prebuilt ${boot.prebuilt}${pb?.ms ? `, download ${(pb.ms / 1000).toFixed(1)} s` : ''})`);
   // --cpu-profile-ready S: the Worker's profile over the S seconds after the restore.
   if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready'))).catch((e) => log(`no Worker profile: ${e.message}`));
-  const frame = await page.waitFor('first frame', () => ev('window.vetroState.firstFrame'), 120_000);
+  const frame = await waitFor('first frame', () => ev('window.vetroState.firstFrame'), 120_000);
   result.firstFrameMs = frame;
   if (FIRST) {
     await firstAction();
@@ -801,7 +837,7 @@ try {
   await sleep(3000);
   await shot('ready');
   const adbT = Date.now();
-  await page.waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 15 * 60_000);
+  await waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 15 * 60_000);
   result.adbMs = Date.now() - tStart;
   log(`adb ready ${((Date.now() - tStart) / 1000).toFixed(1)} s after Start (waited ${((Date.now() - adbT) / 1000).toFixed(1)} s)`);
   const W = Number((await ev("document.getElementById('screen').width")));
@@ -863,13 +899,13 @@ try {
   await timed(HOME, goHome, { until: DARK, limitMs: LONG });
   // 4. A catalog app from the Apps panel: Install, then Open.
   const sel = `#catalog-list li[data-app=${CATALOG_APP}] button`;
-  await page.waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
+  await waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
   if (GUEST_PHASES) await guestCpu('before install');
   const si0 = await stats();
   const installCpu = CPU_ACTIONS ? profileWorker('install', CPU_ACTIONS).catch((e) => log(`no Worker profile: ${e.message}`)) : null;
   const ti = Date.now();
   await ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
-  await page.waitFor('catalog app installed', async () => (await ev(`document.querySelector(${JSON.stringify(sel)}).textContent`)) === 'Open', 15 * 60_000);
+  await waitFor('catalog app installed', async () => (await ev(`document.querySelector(${JSON.stringify(sel)}).textContent`)) === 'Open', 15 * 60_000);
   const installMs = Date.now() - ti;
   await installCpu;
   const si1 = await stats();
