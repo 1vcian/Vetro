@@ -394,6 +394,21 @@ class TestQueue(unittest.TestCase):
         self.assertEqual(subprocess.run(['pgrep', '-f', f'sleep 9{mark}1'], capture_output=True).stdout, b'')
         self.assertEqual(subprocess.run(['flock', '-n', self.lock, 'true']).returncode, 0, 'lock not released')
 
+    def test_zombie_is_not_alive(self):
+        # An unreaped dead child (state Z, e.g. adopted by a subreaper) still
+        # has /proc/<pid>/stat with its start time, and must count as gone.
+        q = load_queue()
+        p = subprocess.Popen(['sleep', '30'])
+        try:
+            start = q.proc_start(p.pid)
+            self.assertIsNotNone(start)
+            self.assertTrue(q.alive(p.pid, start))
+            p.kill()
+            self.wait_for(lambda: q.proc_start(p.pid) is None, secs=5, what='zombie reported dead')
+            self.assertFalse(q.alive(p.pid, start))
+        finally:
+            p.wait()
+
     def test_supervisor_signal_stops_job(self):
         mark = f'{os.getpid() % 1000}{int(time.time()) % 1000}'
         j = self.submit_ok('functional', 'sig', ['sh', '-c', f'sleep 6{mark}1'], timeout='10')

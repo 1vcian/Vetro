@@ -120,16 +120,19 @@ def slots():
 # ------------------------------------------------------------------ processes
 
 def proc_start(pid):
-    """The start time of `pid` (clock ticks since boot), or None if it is gone."""
+    """The start time of `pid` (clock ticks since boot), or None if it is gone or a zombie."""
     try:
         with open(f'/proc/{pid}/stat') as f:
-            return int(f.read().rsplit(')', 1)[1].split()[19])
+            rest = f.read().rsplit(')', 1)[1].split()
+        if rest[0] in ('Z', 'X'):
+            return None
+        return int(rest[19])
     except (OSError, IndexError, ValueError):
         return None
 
 
 def alive(pid, start):
-    return pid is not None and proc_start(pid) == start
+    return pid is not None and start is not None and proc_start(pid) == start
 
 
 def all_procs():
