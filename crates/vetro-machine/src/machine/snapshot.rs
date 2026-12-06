@@ -20,7 +20,7 @@
 
 use vetro_jit::Next;
 use vetro_platform::map;
-use vetro_snapshot::{Error, Reader, Snapshot, Writer};
+use vetro_snapshot::{Error, PullReader, Reader, Snapshot, Writer};
 
 use super::{Devices, Machine, MachineConfig, Pointer};
 
@@ -69,44 +69,9 @@ fn config_bytes(m: &Machine, cpus: u32) -> Vec<u8> {
     w.into_bytes()
 }
 
-/// The RAM content read in chunks from `pull`, with the file hash advancing
-/// as it goes.
-struct PullSource<'a> {
-    pull: &'a mut dyn FnMut(&mut [u8]) -> usize,
-    buf: Vec<u8>,
-    start: usize,
-    end: usize,
-    /// Bytes of the section still to read from `pull`.
-    left: u64,
-    hash: &'a mut Hash64,
-}
-
-impl crate::board::RamSource for PullSource<'_> {
+impl crate::board::RamSource for PullReader<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], Error> {
-        if self.end - self.start < n {
-            if n > self.buf.len() {
-                self.buf.resize(n.next_power_of_two(), 0);
-            }
-            self.buf.copy_within(self.start..self.end, 0);
-            self.end -= self.start;
-            self.start = 0;
-            while self.end < n {
-                if self.left == 0 {
-                    return Err(Error::Truncated);
-                }
-                let cap = (self.buf.len() - self.end).min(usize::try_from(self.left).unwrap_or(usize::MAX));
-                let got = (self.pull)(&mut self.buf[self.end..self.end + cap]);
-                if got == 0 || got > cap {
-                    return Err(Error::Truncated);
-                }
-                self.hash.update(&self.buf[self.end..self.end + got]);
-                self.end += got;
-                self.left -= got as u64;
-            }
-        }
-        let at = self.start;
-        self.start += n;
-        Ok(&self.buf[at..at + n])
+        self.raw(n)
     }
 }
 
@@ -391,12 +356,15 @@ impl Machine {
     }
 
     /// Like [`Machine::load_state`] without the whole file in memory (ADR
-    /// 0028): `head` is the file's bytes from the start up to and including
-    /// the header of the `RAM ` section (tag and length), `pull` fills the given
-    /// buffer with the next bytes of the file (the RAM content) and returns how
-    /// many (0 = end). Magic, version and configuration are checked before the
+    /// 0028, ADR 0088 step 3): `head` is any prefix of the file (possibly
+    /// empty), `pull` fills the given buffer with the next bytes of the file
+    /// and returns how many (0 = end). Nothing of the file is held whole: the
+    /// sections before `PLAT` (small) are materialised, `PLAT` is read through
+    /// the devices' pulled restores (a disk's written clusters and the GPU's
+    /// contents decompressed straight from a window of about 1 MiB), the RAM
+    /// page by page. Magic, version and configuration are checked before the
     /// machine is touched (as in `load_state`); the checksum is verified while
-    /// the RAM arrives, so a damaged file gives [`Error::Checksum`] with the
+    /// the file arrives, so a damaged file gives [`Error::Checksum`] with the
     /// machine already changed, to be discarded.
     pub fn load_state_stream(
         &mut self,
@@ -404,13 +372,34 @@ impl Machine {
         pull: &mut dyn FnMut(&mut [u8]) -> usize,
     ) -> Result<(), Error> {
         const H: usize = vetro_snapshot::HEADER_LEN;
-        if head.len() < 8 || head[..8] != vetro_snapshot::MAGIC {
+        // The file: first `head`, then what `pull` gives.
+        let mut at = 0;
+        let mut src = |buf: &mut [u8]| -> usize {
+            if at < head.len() {
+                let k = buf.len().min(head.len() - at);
+                buf[..k].copy_from_slice(&head[at..at + k]);
+                at += k;
+                k
+            } else {
+                pull(buf).min(buf.len())
+            }
+        };
+        let mut header = [0u8; H];
+        let mut got = 0;
+        while got < H {
+            let k = src(&mut header[got..]);
+            if k == 0 {
+                break;
+            }
+            got += k;
+        }
+        if got < 8 || header[..8] != vetro_snapshot::MAGIC {
             return Err(Error::BadMagic);
         }
-        if head.len() < H + 12 {
+        if got < H {
             return Err(Error::Truncated);
         }
-        let mut r = Reader::new(&head[8..H]);
+        let mut r = Reader::new(&header[8..]);
         let version = r.u32()?;
         if version != vetro_snapshot::FORMAT_VERSION {
             return Err(Error::Version { found: version, expected: vetro_snapshot::FORMAT_VERSION });
@@ -422,31 +411,46 @@ impl Machine {
         if config_hash != expected {
             return Err(Error::Config { found: config_hash, expected });
         }
-        let body = &head[H..head.len() - 12];
-        let tail = &head[head.len() - 12..];
-        if &tail[..4] != b"RAM " {
-            return Err(Error::Section { expected: *b"RAM ", found: tail[..4].try_into().expect("4 byte") });
+        let mut pr = PullReader::new(&mut src, total, vetro_snapshot::pull::WINDOW);
+        pr.hashing(Hash64::new(total));
+        self.load_pulled(&mut pr)?;
+        if pr.remaining() != 0 {
+            return Err(Error::invalid("bytes after the RAM section"));
         }
-        let ram_len = u64::from_le_bytes(tail[4..].try_into().expect("8 byte"));
-        if (head.len() - H) as u64 + ram_len != total {
-            return Err(Error::Truncated);
-        }
-        let mut hash = Hash64::new(total);
-        hash.update(&head[H..]);
-        let mut r = Reader::new(body);
-        self.load_head(&mut r)?;
-        r.finish()?;
-        let mut src =
-            PullSource { pull, buf: vec![0; 1 << 20], start: 0, end: 0, left: ram_len, hash: &mut hash };
-        self.board.borrow_mut().ram.restore_from(&mut src)?;
-        if src.left != 0 || src.start != src.end {
-            return Err(Error::invalid("RAM section longer than its content"));
-        }
-        if hash.finish() != sum {
+        if pr.into_hash().expect("hashing").finish() != sum {
             return Err(Error::Checksum);
         }
         self.interp = Next::Jit;
         Ok(())
+    }
+
+    /// The sections of a pulled file (see [`Machine::load_state_stream`]).
+    fn load_pulled(&mut self, pr: &mut PullReader<'_>) -> Result<(), Error> {
+        // The sections before PLAT, gathered as they are in the file and read
+        // by the code that reads them from a whole file.
+        let mut before = Vec::new();
+        loop {
+            match pr.peek_tag()? {
+                Some(t) if &t == b"PLAT" => break,
+                Some(t) => {
+                    let len = pr.section_header(&t)?;
+                    before.extend_from_slice(&t);
+                    before.extend_from_slice(&len.to_le_bytes());
+                    before.extend_from_slice(&pr.take_vec(len)?);
+                }
+                None => return Err(Error::Truncated),
+            }
+        }
+        let mut r = Reader::new(&before);
+        self.load_before_plat(&mut r)?;
+        r.finish()?;
+        drop(before);
+        {
+            let mut b = self.board.borrow_mut();
+            pr.section(b"PLAT", |pr, _| b.virt.restore_pulled(pr))?;
+        }
+        let b = self.board.borrow_mut();
+        pr.section(b"RAM ", |pr, _| b.ram.restore_from(pr))
     }
 
     /// A new machine in the state of `bytes`: like
@@ -1038,6 +1042,20 @@ pub(super) mod tests {
         };
         assert_eq!(ram(&n, USED, 16), ram(&ready, USED, 16));
         assert_eq!(ram(&n, DATA, 512), ram(&ready, DATA, 512));
+
+        // Pulled from no head at all (ADR 0088 step 3): the pending request
+        // (read from the window) and the rest, the same machine.
+        let (mut p, _) = blk_machine(false);
+        let mut pos = 0;
+        p.load_state_stream(&[], &mut |buf: &mut [u8]| {
+            let k = buf.len().min(5).min(snap.len() - pos);
+            buf[..k].copy_from_slice(&snap[pos..pos + k]);
+            pos += k;
+            k
+        })
+        .unwrap();
+        assert!(p.blocked(), "restored stopped on the request");
+        assert!(p.save() == snap, "the pulled restore saves the same file");
     }
 
     /// A machine with more RAM than the probe, pages of noise, repeats and

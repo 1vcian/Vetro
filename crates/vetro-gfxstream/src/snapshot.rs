@@ -476,21 +476,22 @@ impl Gfxstream {
 
     /// Restores a [`Gfxstream::save`] and rebuilds the executor's objects.
     pub(crate) fn restore(&mut self, r: &mut Reader<'_>) -> Result<()> {
-        let version = r.u32()?;
-        if !(2..=VERSION).contains(&version) {
-            return Err(Error::invalid("gfxstream snapshot version"));
-        }
-        let cbs: BTreeMap<u32, Vec<u8>> =
-            r.seq(4, |r| Ok((r.u32()?, vetro_snapshot::decompress(r)?)))?.into_iter().collect();
-        let levels: BTreeMap<(u32, u32, u32), Vec<u8>> = r
-            .seq(12, |r| Ok(((r.u32()?, r.u32()?, r.u32()?), vetro_snapshot::decompress(r)?)))?
-            .into_iter()
-            .collect();
-        let bufs: BTreeMap<u32, Vec<u8>> =
-            r.seq(4, |r| Ok((r.u32()?, vetro_snapshot::decompress(r)?)))?.into_iter().collect();
-        let surfs: BTreeMap<u32, Vec<u8>> =
-            r.seq(4, |r| Ok((r.u32()?, vetro_snapshot::decompress(r)?)))?.into_iter().collect();
+        let contents = Contents::read(r)?;
+        self.restore_rest(r, contents)
+    }
 
+    /// [`Gfxstream::restore`] from a pulled source (ADR 0088 step 3): the
+    /// contents decompressed as they come, item by item, never held
+    /// compressed; the rest (small) materialised.
+    pub(crate) fn restore_pulled(&mut self, r: &mut vetro_snapshot::PullReader<'_>) -> Result<()> {
+        let contents = Contents::read(r)?;
+        let rest = r.remaining();
+        r.with_taken(rest, |r| self.restore_rest(r, contents))
+    }
+
+    /// Everything after the contents.
+    fn restore_rest(&mut self, r: &mut Reader<'_>, contents: Contents) -> Result<()> {
+        let Contents { version, cbs, levels, bufs, surfs } = contents;
         let n = r.len_of(4)?;
         let mut ctxs = BTreeMap::new();
         for _ in 0..n {
@@ -610,6 +611,31 @@ impl Gfxstream {
         let exec = scratch.gl.set_executor(Box::new(crate::NullExecutor::default()));
         let any: Box<dyn core::any::Any> = exec;
         Some(any.downcast::<crate::Recorder<crate::NullExecutor>>().ok()?.log)
+    }
+}
+
+/// The first part of a renderer's snapshot: its version and the objects'
+/// contents (color buffers, texture levels, buffers, surfaces).
+struct Contents {
+    version: u32,
+    cbs: BTreeMap<u32, Vec<u8>>,
+    levels: BTreeMap<(u32, u32, u32), Vec<u8>>,
+    bufs: BTreeMap<u32, Vec<u8>>,
+    surfs: BTreeMap<u32, Vec<u8>>,
+}
+
+impl Contents {
+    fn read<I: vetro_snapshot::Input>(r: &mut I) -> Result<Self> {
+        let version = r.u32()?;
+        if !(2..=VERSION).contains(&version) {
+            return Err(Error::invalid("gfxstream snapshot version"));
+        }
+        let cbs = r.seq(4, |r| Ok((r.u32()?, r.decompress()?)))?.into_iter().collect();
+        let levels =
+            r.seq(12, |r| Ok(((r.u32()?, r.u32()?, r.u32()?), r.decompress()?)))?.into_iter().collect();
+        let bufs = r.seq(4, |r| Ok((r.u32()?, r.decompress()?)))?.into_iter().collect();
+        let surfs = r.seq(4, |r| Ok((r.u32()?, r.decompress()?)))?.into_iter().collect();
+        Ok(Contents { version, cbs, levels, bufs, surfs })
     }
 }
 

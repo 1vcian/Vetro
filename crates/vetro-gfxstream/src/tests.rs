@@ -394,6 +394,15 @@ fn snapshot_rebuilds_objects_and_the_guest_goes_on() {
 
     let (mut other, log2) = guest();
     other.gfx.restore_state(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
+    // Pulled (ADR 0088 step 3), through a window smaller than one content:
+    // the same batches, byte for byte, to the executor.
+    let (mut pulled, log3) = guest();
+    vetro_snapshot::pull::read_pulled(&bytes, 777, 256, |r| {
+        let n = r.remaining();
+        pulled.gfx.restore_state_pulled(r, n)
+    })
+    .unwrap();
+    assert!(log3.borrow().batches == log2.borrow().batches, "the pulled restore rebuilds the same way");
     let o = ops(&log2);
     assert_eq!(o[0].0, Code::ResetAll);
     assert_eq!(o.last().unwrap().0, Code::ResetState);

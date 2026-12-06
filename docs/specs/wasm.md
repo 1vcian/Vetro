@@ -230,7 +230,7 @@ The round trip with a network disk:
 | `vetro_snapshot_save` | `(vm) -> usize` | saves the whole machine into an internal buffer and returns its length. Read the console first: output already taken from the UART and not delivered to JS is not included |
 | `vetro_snapshot_ptr` | `(vm) -> *const u8` | the bytes of the last save (null if there is none), valid until the next save, `vetro_snapshot_clear` or `vetro_machine_free` |
 | `vetro_snapshot_clear` | `(vm)` | frees the buffer |
-| `vetro_snapshot_restore_stream` | `(vm, head: *const u8, head_len: usize) -> u32` | ABI 12: restore without the whole file in memory: `head` = the file's bytes up to and including the header of the `RAM ` section; the RAM content is requested from the import `vetro_host.snapshot_read(ptr, cap) -> bytes written` (0 = end). Same codes as `vetro_snapshot_restore`; the checksum is verified at the end (`CORRUPT` = discard the machine). After a restore with a buffer as large as the snapshot, memory stayed high and fragmented and the next save found no contiguous space |
+| `vetro_snapshot_restore_stream` | `(vm, head: *const u8, head_len: usize) -> u32` | ABI 12: restore without the whole file in memory; ABI 26 (ADR 0088 step 3): `head` = any prefix of the file, empty included (the page passes none), the rest is requested from the import `vetro_host.snapshot_read(ptr, cap) -> bytes written` (0 = end). Same codes as `vetro_snapshot_restore`; the checksum is verified at the end (`CORRUPT` = discard the machine). After a restore with a buffer as large as the snapshot, memory stayed high and fragmented and the next save found no contiguous space |
 | `vetro_snapshot_save_stream` | `(vm) -> u64` | ABI 12: the same file as `vetro_snapshot_save` in chunks, without holding it whole in memory (Android): the content's chunks go to the import `vetro_host.snapshot_write(ptr, len)` in order (to be written from offset 36 on), the header (36 bytes) stays in the `vetro_snapshot_ptr` buffer. Returns the file length. Besides the chunks (1 MiB) only the part before the RAM is in memory (devices and disk copy-on-write); the RAM is compressed twice (its length enters the hash). ABI 24 (ADR 0088): returns 0, with the reason in the message, when the heap has no room for what the save holds in memory (written clusters × 4109 + 16 MiB, twice the GPU's contents, 32 MiB of margin), checked fallibly before the board's lock is taken |
 | `vetro_snapshot_save_limit` | `(vm, bytes: u64)` | ABI 24 (ADR 0088): the most heap a save in the foreground may ask for (0: no limit); above it `vetro_snapshot_save_stream` refuses. Tests and measurements (`?savelimit=MiB` in the app) |
 | `vetro_snapshot_save_need` | `(vm) -> u64` | ABI 25 (ADR 0088 amendment): the heap a save in the foreground of the machine as it is would need (the same estimate `vetro_snapshot_save_stream` checks); the page warns when it and the module's memory no longer fit in 4 GiB |
@@ -632,8 +632,9 @@ in the Worker (`opfsFile(folder, name)`), `MemFile` in the tests.
 The `Machine` class of `vetro.mjs` has `snapshotVersion`, `snapshotSave()`
 (copy of the bytes), `snapshotSaveTo(write)` (chunked: synchronous
 `write(bytes, offset)`, then the header at offset 0),
-`snapshotRestoreStream(size, readAt)` (chunked: only the part before the
-RAM goes into the module's memory), `snapshotRestoreWith(n, fill)` (the
+`snapshotRestoreStream(size, readAt)` (chunked, ABI 26: the whole file
+pulled about 1 MiB at a time, nothing of it copied into the module's memory
+first), `snapshotRestoreWith(n, fill)` (the
 bytes read straight into a buffer in the module's memory), `memoryBytes`,
 `snapshotBackground()` (ABI 16: the plan), `snapshotPump(max)` (a new
 buffer to transfer, or null at the end), `snapshotCancelBackground()`,

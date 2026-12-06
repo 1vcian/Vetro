@@ -448,6 +448,30 @@ fn copy_on_write_cluster_scritti_e_caricati() {
     other.restore_state(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
     assert!(other.take_dirty().is_empty(), "after the restore everything is compared");
     assert_eq!(other.clusters().map(|(c, _)| c).collect::<Vec<_>>(), [0, 1]);
+
+    // Pulled (ADR 0088 step 3), with a window smaller than a cluster: the
+    // same clusters, the base's state checked the same way.
+    let mut pulled = CowBackend::new(base());
+    pulled.write_sectors(16, &[4; 512]).unwrap();
+    vetro_snapshot::pull::read_pulled(&bytes, 100, 64, |r| {
+        let n = r.remaining();
+        pulled.restore_state_pulled(r, n)
+    })
+    .unwrap();
+    assert!(pulled.take_dirty().is_empty());
+    let same: Vec<_> = pulled.clusters().map(|(c, d)| (c, d.to_vec())).collect();
+    let want: Vec<_> = other.clusters().map(|(c, d)| (c, d.to_vec())).collect();
+    assert_eq!(same, want);
+    let mut w2 = vetro_snapshot::Writer::new();
+    pulled.save_state(&mut w2);
+    assert_eq!(w2.into_bytes(), bytes, "the pulled restore saves the same bytes");
+    // A different base is refused on the pulled path too.
+    let mut wrong = CowBackend::new(MemBackend::from_vec(vec![0x5B; 3 * 4096 + 1024]).read_only());
+    let e = vetro_snapshot::pull::read_pulled(&bytes, 4096, 1 << 20, |r| {
+        let n = r.remaining();
+        wrong.restore_state_pulled(r, n)
+    });
+    assert!(e.is_err(), "{e:?}");
 }
 
 #[test]

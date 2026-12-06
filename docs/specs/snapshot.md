@@ -114,11 +114,24 @@ memory. Only the fast level (the app's own saves).
   off); `plan()`, `given()`, `kept_bytes()`. A restore (`Ram::restore_from`)
   or another deferred save voids it (pump error); dropping an unfinished one
   turns its trap off. Refused while the cores run in parallel.
-- `Machine::load_state_stream(&mut self, head, pull)` (ADR 0028): chunked
-  restore: `head` = the file up to and including the header of the `RAM `
-  section, `pull` provides the rest (`Ram::restore_from` with a `RamSource`).
+- `Machine::load_state_stream(&mut self, head, pull)` (ADR 0028, ADR 0088
+  step 3): chunked restore: `head` = any prefix of the file (empty
+  included), `pull` provides the rest through a `vetro_snapshot::PullReader`
+  (a window of about 1 MiB). The sections before `PLAT` are materialised,
+  `PLAT` goes through `Virt::restore_pulled` → `VirtioMmio::restore_pulled`
+  → `VirtioDevice::restore_state_pulled` (default: the state's bytes
+  materialised and given to `restore_state`; overridden by virtio-blk →
+  `BlockBackend::restore_state_pulled`, the copy-on-write layer decoding
+  each cluster into its own buffer, and by virtio-gpu →
+  `Renderer3d::restore_state_pulled`, gfxstream decoding its contents item
+  by item), the RAM page by page (`Ram::restore_from` with a `RamSource`).
   Magic, version and configuration are checked before the machine is
   touched; the checksum (chunked hash64) at the end.
+- `vetro_snapshot::Input`: what `Reader` and `PullReader` both offer
+  (integers, lengths, sequences, options, `decompress`); the restorers on
+  the heavy path are written once against it. `PullReader::parse` runs the
+  classic reader on the window for a small piece without a length of its
+  own (a virtio transport's state, virtio-blk's fields).
 - `Machine::load_state(&mut self, &[u8]) -> Result<(), Error>`: onto the
   machine built and completed like the saved one (same `MachineConfig` and
   `Devices`, same devices mounted afterwards with their external backends).

@@ -62,6 +62,30 @@ pub trait Input {
     fn string(&mut self) -> Result<String> {
         String::from_utf8(Input::vec(self)?).map_err(|_| Error::invalid("non-UTF-8 string"))
     }
+    /// `None` = 0; `Some` = 1 followed by the value (as [`Reader::opt`]).
+    fn opt<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<Option<T>>
+    where
+        Self: Sized,
+    {
+        match Input::u8(self)? {
+            0 => Ok(None),
+            1 => f(self).map(Some),
+            v => Err(Error::invalid(format!("option {v}"))),
+        }
+    }
+    /// A sequence (as [`Reader::seq`]); every element takes at least
+    /// `min_item` bytes.
+    fn seq<T>(&mut self, min_item: usize, mut f: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>>
+    where
+        Self: Sized,
+    {
+        let n = Input::len_of(self, min_item)?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            v.push(f(self)?);
+        }
+        Ok(v)
+    }
     /// Checks that a saved configuration value is the expected one.
     fn expect_u64(&mut self, what: &str, expected: u64) -> Result<()> {
         let v = Input::u64(self)?;
@@ -358,13 +382,24 @@ impl<'p> PullReader<'p> {
         Ok(v)
     }
 
+    /// The next `len` bytes read whole by the classic reader `f`
+    /// (materialised: small states only).
+    pub fn with_taken<T>(
+        &mut self,
+        len: u64,
+        f: impl for<'r> FnOnce(&mut Reader<'r>) -> Result<T>,
+    ) -> Result<T> {
+        let bytes = self.take_vec(len)?;
+        let mut r = Reader::new(&bytes);
+        let v = f(&mut r)?;
+        r.finish()?;
+        Ok(v)
+    }
+
     /// A state of `len` bytes restored by its classic [`Snapshot::restore`]
     /// (materialised: small states only).
     pub fn restore_taken<S: crate::Snapshot + ?Sized>(&mut self, len: u64, s: &mut S) -> Result<()> {
-        let bytes = self.take_vec(len)?;
-        let mut r = Reader::new(&bytes);
-        s.restore(&mut r)?;
-        r.finish()
+        self.with_taken(len, |r| s.restore(r))
     }
 }
 
@@ -378,6 +413,31 @@ impl Input for PullReader<'_> {
     fn peek_u64(&mut self) -> Result<u64> {
         self.fill(8)?;
         Ok(u64::from_le_bytes(self.buf[self.start..self.start + 8].try_into().expect("8 bytes")))
+    }
+}
+
+/// `f` on a [`PullReader`] over `bytes`, given in pieces of at most `piece`
+/// bytes through a window of `window` bytes; `f` must read them all (as
+/// [`Reader::finish`]). For tests and tools: the same reads as from a pulled
+/// file.
+pub fn read_pulled<T>(
+    bytes: &[u8],
+    piece: usize,
+    window: usize,
+    f: impl FnOnce(&mut PullReader<'_>) -> Result<T>,
+) -> Result<T> {
+    let mut at = 0;
+    let mut src = |buf: &mut [u8]| {
+        let k = buf.len().min(piece.max(1)).min(bytes.len() - at);
+        buf[..k].copy_from_slice(&bytes[at..at + k]);
+        at += k;
+        k
+    };
+    let mut pr = PullReader::new(&mut src, bytes.len() as u64, window);
+    let v = f(&mut pr)?;
+    match pr.remaining() {
+        0 => Ok(v),
+        n => Err(Error::Trailing { section: *b"    ", bytes: n as usize }),
     }
 }
 

@@ -93,6 +93,16 @@ pub trait BlockBackend: Any {
     fn restore_state(&mut self, _r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
         Ok(())
     }
+    /// [`restore_state`](Self::restore_state) from a pulled source (ADR 0088
+    /// step 3): the state's `len` bytes are next in `r`, materialised by
+    /// default; the copy-on-write layer reads its clusters as they come.
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        r.with_taken(len, |r| self.restore_state(r))
+    }
 }
 
 /// Byte range of `len` bytes from sector `sector`, if it fits in `size`.
@@ -388,21 +398,58 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
     }
 
     fn restore_state(&mut self, r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
+        self.restore_clusters(r, false)?;
+        self.base.restore_state(r)
+    }
+
+    /// Each cluster decompressed from the source straight into its own
+    /// buffer: nothing of the compressed clusters is held (ADR 0088 step 3).
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        _len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        self.restore_clusters(r, true)?;
+        let rest = r.remaining();
+        self.base.restore_state_pulled(r, rest)
+    }
+}
+
+impl<B: BlockBackend> CowBackend<B> {
+    /// The written clusters of a snapshot (the part before the base's state).
+    /// With `reserve`, the memory for all of them is asked for once and given
+    /// back before they are decoded: the allocator then takes them from one
+    /// grown region instead of growing the heap 64 KiB at a time (in the
+    /// browser each growth of a memory of gigabytes costs about half a
+    /// millisecond, M4).
+    fn restore_clusters(
+        &mut self,
+        r: &mut impl vetro_snapshot::Input,
+        reserve: bool,
+    ) -> vetro_snapshot::Result<()> {
         r.expect_u64("disk size", self.base.size())?;
         let clusters = self.size().div_ceil(Self::CLUSTER);
         self.clusters.clear();
         self.dirty.clear();
         let n = r.len_of(16)?;
+        if reserve {
+            // A cluster and its allocator header; at most the disk.
+            let bytes = (n.min(clusters as usize)).saturating_mul(Self::CLUSTER as usize + 16);
+            let mut v = Vec::<u8>::new();
+            if v.try_reserve_exact(bytes).is_ok() {
+                core::hint::black_box(v.as_ptr());
+            }
+        }
         for _ in 0..n {
             let c = r.u64()?;
             if c >= clusters || self.clusters.contains_key(&c) {
                 return Err(vetro_snapshot::Error::invalid(format!("disk cluster {c}")));
             }
             let mut data = vec![0u8; self.cluster_len(c)].into_boxed_slice();
-            vetro_snapshot::decompress_into(r, &mut data, |_| {})?;
+            r.decompress_into(&mut data)?;
             self.clusters.insert(c, data);
         }
-        self.base.restore_state(r)
+        Ok(())
     }
 }
 
@@ -663,6 +710,25 @@ impl VirtioDevice for VirtioBlk {
         }
         self.pending = r.opt(DescChain::restore)?;
         self.backend.restore_state(r)
+    }
+
+    /// The device's fields from the window, the backend's state pulled.
+    fn restore_state_pulled(
+        &mut self,
+        r: &mut vetro_snapshot::PullReader<'_>,
+        _len: u64,
+    ) -> vetro_snapshot::Result<()> {
+        let (capacity, ro, serial) = (self.capacity(), self.is_read_only(), self.cfg.serial.clone());
+        self.pending = r.parse(|r| {
+            r.expect_u64("disk sectors", capacity)?;
+            r.expect_u64("disk read-only flag", u64::from(ro))?;
+            if r.bytes()? != serial.as_slice() {
+                return Err(vetro_snapshot::Error::invalid("different disk identifier"));
+            }
+            r.opt(DescChain::restore)
+        })?;
+        let rest = r.remaining();
+        self.backend.restore_state_pulled(r, rest)
     }
 }
 
