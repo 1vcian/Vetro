@@ -139,6 +139,8 @@ network)
     st=$?
     [ "$st" = 0 ] || fails=$((fails + 1))
     say "run network $sc exit $st $(grep '^VERDICT' "$out/$sc.log")"
+    # What the page did, step by step (the scenario's notes).
+    grep -E '^\[' "$out/$sc.log" | tail -n 25
     kill $server 2>/dev/null
     wait $server 2>/dev/null
     rm -rf "$VETRO_RUN_TMP/chrome-$sc"

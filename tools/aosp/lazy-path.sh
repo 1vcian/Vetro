@@ -11,7 +11,9 @@
 # trace of first use in measurements-first.json, `lazy.trace`) | lazy-main
 # (`?lazygive=main&lazycheck=module`: the arrived pieces checked by the
 # module and given by the machine's Worker, as before 2026-12-05) |
-# lazy-bgfail (`?lazybgfail=300`: the background download fails part-way).
+# lazy-bgfail (`?lazybgfail=300`: the background download fails part-way) |
+# lazy-coreslate (`?coresfirst=0`: the guest cores online after the setup
+# check, the order before ADR 0084).
 # PORT: VETRO_LAZY_PORT, else the job's VETRO_RUN_PORT, else 8080.
 # IMAGE: a directory in the bucket's layout (aosp/<version>/...), with the
 # side files (snapshots/<key>.lazy) for the lazy modes.
@@ -33,6 +35,7 @@ case $mode in
   lazy-nobg) extra='&lazy=1&lazybg=0' ;;
   lazy-main) extra='&lazy=1&lazygive=main&lazycheck=module' ;;
   lazy-bgfail) extra='&lazy=1&lazybgfail=300' ;;
+  lazy-coreslate) extra='&lazy=1&coresfirst=0' ;;
   *) echo "unknown mode $mode" >&2; exit 2 ;;
 esac
 port=${VETRO_LAZY_PORT:-${VETRO_RUN_PORT:-8080}}

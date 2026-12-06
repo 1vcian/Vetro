@@ -76,10 +76,11 @@ const adbReady = () => page.waitFor('adb', async () => (await ev('window.vetroAn
 
 /** The guest clock moves over `ms`. */
 async function clockMoves(ms = 20_000) {
-  const a = await ev('window.vetroState.stats.guestSecs');
+  const q = '({ g: window.vetroState.stats?.guestSecs ?? null, mips: window.vetroState.stats?.mips ?? null, stopped: window.vetroState.stopped ?? null, progress: window.vetroState.progress ?? null, note: window.vetroState.progressNote ?? null, lazy: window.vetroState.stats?.lazy ? (({ trace, ...l }) => l)(window.vetroState.stats.lazy) : null, status: (window.vetroState.statusLog ?? []).slice(-8) })';
+  const a = await ev(q);
   await sleep(ms);
-  const b = await ev('window.vetroState.stats.guestSecs');
-  return { from: a, to: b, moves: b > a + 1 };
+  const b = await ev(q);
+  return { from: a.g, to: b.g, moves: b.g > a.g + 1, ...(b.g > a.g + 1 ? {} : { before: a, after: b }) };
 }
 
 let verdict = 'FAIL: did not finish';
