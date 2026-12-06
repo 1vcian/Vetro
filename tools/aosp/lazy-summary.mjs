@@ -50,6 +50,16 @@ for (const dir of process.argv.includes('--touched') ? [] : process.argv.slice(2
     ramDoneS: lazy?.ramDoneMs ? lazy.ramDoneMs / 1000 : null,
     prefetchAtS: lazy?.prefetchAtMs ? lazy.prefetchAtMs / 1000 : null,
     verifyS: lazy?.verifyMs ? lazy.verifyMs / 1000 : null,
+    // When the page had the guest cores online (the first sample that says
+    // so, every 5 s), and the lazy restore's waits before and after it.
+    ...(() => {
+      const c = r.timeline.find((x) => x.cores);
+      if (!c) return { coresAtS: null, waitsBeforeCores: null, waitSBeforeCores: null, waitsAfterCores: null, waitSAfterCores: null };
+      const a = r.timeline.filter((x) => x.lazy && x.wall <= c.wall).at(-1)?.lazy ?? { waits: 0, waitMs: 0 };
+      const end = lazy ?? r.timeline.findLast((x) => x.lazy)?.lazy ?? null;
+      return { coresAtS: c.wall, waitsBeforeCores: lazy ? a.waits : null, waitSBeforeCores: lazy ? a.waitMs / 1000 : null,
+        waitsAfterCores: end ? end.waits - a.waits : null, waitSAfterCores: end ? (end.waitMs - a.waitMs) / 1000 : null };
+    })(),
     // The waits while the visitor acts (from adb ready to the path's end).
     ...(() => {
       const at = (s) => r.timeline.filter((x) => x.lazy && x.wall <= s).at(-1)?.lazy ?? null;
@@ -98,10 +108,10 @@ for (const x of rows) {
 if (json) for (const x of rows) console.log(JSON.stringify(x));
 else {
   const f = (v, d = 1) => (v === null || v === undefined ? '-' : typeof v === 'number' ? v.toFixed(d) : String(v));
-  console.log('run | ready s | adb s | drawer open s | path done s | waits | wait total s | longest ms | faults | all arrived s | waits on the path | their total s | mode | drain s | give s | fetcher gave | RAM done s | prefetch s | check s');
+  console.log('run | ready s | adb s | drawer open s | path done s | waits | wait total s | longest ms | faults | all arrived s | waits on the path | their total s | mode | drain s | give s | fetcher gave | RAM done s | prefetch s | check s | cores at s | waits before cores (s) | waits after cores (s)');
   for (const x of rows) {
     if (x.error && x.readyS === undefined) console.log(`${x.dir} | ${x.error}`);
-    else console.log(`${x.dir} | ${f(x.readyS)} | ${f(x.adbS)} | ${f(x.drawerS)} | ${f(x.pathS)} | ${f(x.waits, 0)} | ${f(x.waitS)} | ${f(x.maxWaitMs, 0)} | ${f(x.faults, 0)} | ${f(x.completeS)} | ${f(x.pathWaits, 0)} | ${f(x.pathWaitS)} | ${f(x.mode)} | ${f(x.drainS)} | ${f(x.giveS)} | ${f(x.fetcherGiven, 0)} | ${f(x.ramDoneS)} | ${f(x.prefetchAtS)} | ${f(x.verifyS)}${x.error ? ` | ERROR ${x.error}` : ''}`);
+    else console.log(`${x.dir} | ${f(x.readyS)} | ${f(x.adbS)} | ${f(x.drawerS)} | ${f(x.pathS)} | ${f(x.waits, 0)} | ${f(x.waitS)} | ${f(x.maxWaitMs, 0)} | ${f(x.faults, 0)} | ${f(x.completeS)} | ${f(x.pathWaits, 0)} | ${f(x.pathWaitS)} | ${f(x.mode)} | ${f(x.drainS)} | ${f(x.giveS)} | ${f(x.fetcherGiven, 0)} | ${f(x.ramDoneS)} | ${f(x.prefetchAtS)} | ${f(x.verifyS)} | ${f(x.coresAtS)} | ${f(x.waitsBeforeCores, 0)} (${f(x.waitSBeforeCores)}) | ${f(x.waitsAfterCores, 0)} (${f(x.waitSAfterCores)})${x.error ? ` | ERROR ${x.error}` : ''}`);
   }
 }
 if (!json && rows.length > 1) {

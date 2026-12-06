@@ -137,6 +137,8 @@ async function stats() {
     save: s.save ?? null,
     // A lazy restore (ADR 0078): waits, pages and pieces still missing.
     lazy: s.lazy ? (({ trace, ...l }) => l)(s.lazy) : null,
+    // The guest cores online (ADR 0074, 0084): the list once the page has brought them.
+    cores: s.coresOnline?.online ?? null,
     // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
     // and user counters and the machine's step counters (cumulative).
     kstats: s.kstats ?? null, perf: s.perf ?? null };
