@@ -48,6 +48,7 @@ import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { KNOWN_CRASHES, settingsEntries, settingsVerdict } from './settings-entries.mjs';
+import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
@@ -645,6 +646,22 @@ test('Settings entries: known crashes per image, by fragment (tests/web/browser-
   eq(settingsVerdict(base, [CD]).ok, false, 'a listed entry not found at all fails');
   const xml = '<node index="0" text="Apps" resource-id="android:id/title" class="android.widget.TextView" bounds="[100,400][300,440]" /><node text="Hidden" resource-id="android:id/title" bounds="[0,0][0,0]" />';
   eq(settingsEntries(xml), [{ title: 'Apps', x: 200, y: 420 }], 'entries from a dump, empty bounds skipped');
+});
+
+test('navigation keys found in the guest\'s frame (tests/web/navkeys.mjs, ADR 0081)', () => {
+  // A 960x600 frame, dark; the bar 546..600; glyphs as light squares on its middle line.
+  const W = 960, H = 600, bar = [0, 546, W, H];
+  const frame = (xs, y = 573, size = 16) => {
+    const d = new Uint8Array(W * H * 4).fill(30);
+    for (const x0 of xs) for (let y1 = y - size / 2; y1 < y + size / 2; y1++) for (let x = x0; x < x0 + size; x++) d.set([255, 255, 255], (y1 * W + x) * 4);
+    return d;
+  };
+  const keys = navGlyphs(frame([190, 470, 752]), W, bar);
+  eq(keys.map((r) => r.from), [190, 470, 752], 'three glyphs where Back, Home and Recents are');
+  eq(navKeysDrawn(keys, bar), true, 'drawn');
+  eq(navKeysDrawn(navGlyphs(frame([]), W, bar), bar), false, 'an empty bar (fc198d7 on light): not drawn');
+  eq(navKeysDrawn(navGlyphs(frame([190, 230, 270]), W, bar), bar), false, 'three glyphs bunched together: not the keys');
+  eq(navGlyphs(frame([240, 700], 553), W, bar).length, 0, 'hotseat labels at the bar\'s edge are not on its middle line');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {

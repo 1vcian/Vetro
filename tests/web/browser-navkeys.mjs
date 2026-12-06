@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 // Android's own navigation keys on a landscape phone screen (ADR 0081, the
 // Launcher3 patch in guest/aosp/patches/packages/apps/Launcher3): the
-// ready-made phone of the profile is restored in Chrome, and uiautomator must
-// find Launcher3's Back, Home and Recents buttons, shown (non-empty bounds),
-// inside the system's navigation bar: along the bottom in rotation 0, along a
-// side in rotation 1 (the user rotation, `cmd window user-rotation lock 1`).
-// On image fc198d7 the light profile's bar is empty in both (the buttons are
-// laid out for the other orientation): this test fails there.
+// ready-made phone of the profile is restored in Chrome, and the guest's own
+// frame must show three keys (Back, Home, Recents: three light glyphs spread
+// along the bar, tests/web/navkeys.mjs) in the system's navigation bar: along
+// the bottom in rotation 0, and in rotation 1 (the user rotation, `cmd
+// window user-rotation lock 1`: the side column of the turned screen) along
+// an edge of the physical frame, which the page turns. uiautomator is not
+// used: its dump covers only the active window, not the bar's. On image
+// fc198d7 the light profile's bar is empty: this test fails there.
 //
 // Heavy (a phone in Chrome): on the build VM, through its queue, the phone
 // from a mirror (tools/remote/README.md), e.g.
@@ -22,6 +24,7 @@ import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
@@ -30,16 +33,6 @@ const KEYS = ['back', 'home', 'recent_apps'];
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-
-/** Launcher3's nav buttons in a uiautomator dump: { back: [x1, y1, x2, y2], ... }. */
-export function navButtons(xml) {
-  const out = {};
-  for (const m of xml.matchAll(/<node [^>]*?resource-id="com\.android\.launcher3:id\/(back|home|recent_apps)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)) {
-    const b = m.slice(2, 6).map(Number);
-    if (b[2] > b[0] && b[3] > b[1]) out[m[1]] = b;
-  }
-  return out;
-}
 
 run(async () => {
   const chrome = findChrome();
@@ -70,33 +63,44 @@ run(async () => {
     log(`adb ready; the frame is ${fb.w}x${fb.h}`);
     log(`navigation mode ${(await sh('settings get secure navigation_mode')).trim()}`);
 
-    /** The buttons and the bar's inset in rotation `rot`, read after the system settled. */
+    /** The frame's RGBA pixels (physical), read in the page. */
+    const frame = () => ev(`(() => {
+      const c = document.getElementById('screen');
+      const o = new OffscreenCanvas(c.width, c.height);
+      const g = o.getContext('2d');
+      g.drawImage(c, 0, 0);
+      return Array.from(g.getImageData(0, 0, c.width, c.height).data);
+    })()`);
+    /** The four edges of the physical frame, `t` pixels thick. */
+    const edges = (t) => ({ bottom: [0, fb.h - t, fb.w, fb.h], top: [0, 0, fb.w, t], left: [0, 0, t, fb.h], right: [fb.w - t, 0, fb.w, fb.h] });
     const look = async (rot) => {
       await sh(`cmd window user-rotation lock ${rot}; input keyevent KEYCODE_HOME`);
-      let buttons = {};
-      for (let i = 0; i < 12 && Object.keys(buttons).length < KEYS.length; i++) {
-        await sleep(10_000);
-        buttons = navButtons(await sh('uiautomator dump /data/local/tmp/navkeys.xml >/dev/null 2>&1; cat /data/local/tmp/navkeys.xml'));
-      }
+      await sleep(15_000);
       const bar = /InsetsSource[^\n]*navigationBars[^\n]*frame=\[(\d+),(\d+)\]\[(\d+),(\d+)\]/.exec(await sh('dumpsys window | grep -m1 "type=navigationBars"'));
-      log(`rotation ${rot}: bar ${bar ? bar.slice(1).join(',') : 'none'}, buttons ${JSON.stringify(buttons)}`);
+      const b = bar ? bar.slice(1, 5).map(Number) : null;
+      const thick = b ? Math.min(b[2] - b[0], b[3] - b[1]) : 0;
+      const data = await frame();
+      const found = {};
+      for (const [edge, rect] of Object.entries(edges(thick || 54))) {
+        const runs = navGlyphs(data, fb.w, rect);
+        found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect) };
+      }
+      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(found)}`);
       await shot(`rotation-${rot}`);
-      return { buttons, bar: bar ? bar.slice(1, 5).map(Number) : null };
+      return { bar: b, found };
     };
-    const inside = (b, f) => b[0] >= f[0] && b[1] >= f[1] && b[2] <= f[2] && b[3] <= f[3];
 
     for (const rot of [0, 1]) {
-      const { buttons, bar } = await look(rot);
+      const { bar, found } = await look(rot);
       check(bar !== null, `rotation ${rot}: the system has a navigation bar`);
-      for (const k of KEYS) {
-        check(!!buttons[k], `rotation ${rot}: Launcher3's ${k} button is shown`);
-        check(inside(buttons[k], bar), `rotation ${rot}: ${k} ${JSON.stringify(buttons[k])} inside the bar ${JSON.stringify(bar)}`);
+      if (rot === 0) check(found.bottom.drawn, `rotation 0: three keys along the bottom of the screen`);
+      else {
+        // Turned a quarter, the screen's side column is a row of the physical
+        // frame (top or bottom); its left and right columns hold the status
+        // bar, never looked at.
+        check(bar[3] - bar[1] > bar[2] - bar[0], `rotation 1: the bar is a side column of the turned screen (${bar.join(',')})`);
+        check(found.top.drawn || found.bottom.drawn, `rotation 1: three keys along the side column (a top or bottom row of the physical frame)`);
       }
-      // Along the bottom in rotation 0 (side by side), along a side in 1 (one above the other).
-      const xs = KEYS.map((k) => buttons[k][0]);
-      const ys = KEYS.map((k) => buttons[k][1]);
-      const spread = (a) => Math.max(...a) - Math.min(...a);
-      check(rot === 0 ? spread(xs) > spread(ys) : spread(ys) > spread(xs), `rotation ${rot}: the keys are laid out ${rot === 0 ? 'across' : 'down'} the bar`);
     }
     await sh('cmd window user-rotation free; input keyevent KEYCODE_HOME');
   } finally {
