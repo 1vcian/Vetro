@@ -13,7 +13,7 @@
 #    light phone, where they are expected to be missing (the test fails);
 # 3. tests/web/browser-older-image.mjs: a phone saved on the published image
 #    is kept when the new one is the default (ADR 0087).
-# 4. tests/web/browser-settings-entries.mjs, a report (REPORT lines).
+# 4. tests/web/browser-settings-entries.mjs: a gate on the new image, a report on the old.
 # Verdict lines: "CHECK <name>: PASS|FAIL (exit N)".
 set -u
 new=${1:?NEW_VERSION}
@@ -60,14 +60,18 @@ VETRO_OLD_MANIFEST="$oldM" VETRO_NEW_MANIFEST="$newM" node tests/web/browser-old
 verdict older-image $?
 tail -n 12 "$out/older-image.log"
 
-# 4. A report, not a gate: each top-level Settings entry tapped in turn, on
-#    the new and the published phone-light (fc198d7: "Connected devices"
-#    crashes Settings).
+# 4. Each top-level Settings entry tapped in turn (every crash's FATAL
+#    EXCEPTION block in the log and settings-*.json): a gate on the new
+#    image, a report on the published one (fc198d7: "Connected devices").
 for which in new old; do
   app=$newApp
   [ $which = old ] && app=$oldApp
-  VETRO_APP_URL="$app" VETRO_SETTINGS_PROFILE=phone-light node tests/web/browser-settings-entries.mjs --out "$out/settings-$which.json" > "$out/settings-$which.log" 2>&1
-  echo "REPORT settings entries $which (exit $?): $(tail -n 1 "$out/settings-$which.log")"
+  for p in phone-light light; do
+    VETRO_APP_URL="$app" VETRO_SETTINGS_PROFILE=$p node tests/web/browser-settings-entries.mjs --out "$out/settings-$which-$p.json" > "$out/settings-$which-$p.log" 2>&1
+    c=$?
+    if [ $which = new ]; then verdict "settings entries new $p" $c; else echo "REPORT settings entries old $p (exit $c)"; fi
+    grep -E "entries:|: (crash|opened|left Settings|not on screen)|Settings entries:" "$out/settings-$which-$p.log"
+  done
 done
 
 echo "checks failed: $fails"

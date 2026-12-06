@@ -10,8 +10,8 @@
 // Heavy (a phone in Chrome): on the build VM through its queue, inside
 // tools/remote/with-app.sh (VETRO_APP_URL names the image).
 //   VETRO_SETTINGS_PROFILE=phone-light node tests/web/browser-settings-entries.mjs --out FILE.json
-// Exit 0 when the report was made (even with crashes); 1 if Settings could
-// not be read. SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
+// Fails if any top-level entry crashes Settings (or Settings cannot be read);
+// the report (--out) is written either way. SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
 
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -86,13 +86,19 @@ run(async () => {
       await sh(`input tap ${e.x} ${e.y}`);
       await sleep(15_000);
       const focus = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
-      const crash = (await sh('logcat -b crash -d')).split('\n');
+      // The crash buffer, and the main buffer's AndroidRuntime lines as a
+      // second source (a process killed before its crash line reached -b crash).
+      let crash = (await sh('logcat -b crash -d')).split('\n');
+      if (!crash.some((l) => l.includes('FATAL EXCEPTION'))) crash = (await sh('logcat -d -s AndroidRuntime:E')).split('\n');
       const at = crash.findIndex((l) => l.includes('FATAL EXCEPTION'));
-      const lines = at < 0 ? [] : crash.slice(at, at + 40);
-      const exception = lines.find((l, i) => i > 0 && /Exception|Error/.test(l)) ?? null;
+      const lines = at < 0 ? [] : crash.slice(at, at + 120);
+      // The exception class and message, and every "Caused by" (the root cause is the last one).
+      const exception = lines.find((l, i) => i > 0 && /^[\w.$]+(Exception|Error)\b/.test(l.replace(/^.*?AndroidRuntime\s*:\s?/, ''))) ?? null;
+      const causes = lines.filter((l) => /Caused by:/.test(l));
       const result = at >= 0 ? 'crash' : (/com\.android\.settings/.test(focus) ? 'opened' : 'left Settings');
-      report.entries.push({ title, x: e.x, y: e.y, result, focus, exception, crash: lines });
-      log(`${title}: ${result}; ${focus}${exception ? `; ${exception.trim()}` : ''}`);
+      report.entries.push({ title, x: e.x, y: e.y, result, focus, exception, causes, crash: lines });
+      log(`${title}: ${result}; ${focus}${exception ? `; ${exception.trim()}` : ''}${causes.length ? `; ${causes.at(-1).trim()}` : ''}`);
+      if (result === 'crash') console.log(lines.join('\n'));
       await sh('input keyevent KEYCODE_BACK');
     }
   } finally {
@@ -101,4 +107,6 @@ run(async () => {
   }
   const crashed = report.entries.filter((e) => e.result === 'crash').map((e) => e.title);
   console.log(`Settings entries: ${report.entries.length}, crashed: ${crashed.length ? crashed.join(', ') : 'none'}`);
+  // A gate: no top-level entry may crash Settings.
+  check(report.entries.length > 3 && !crashed.length, `no Settings entry crashes (${crashed.length ? crashed.join(', ') : 'none'})`);
 });
