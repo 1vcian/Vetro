@@ -457,14 +457,19 @@ fn deferred_save_is_the_normal_save_and_the_hint_is_its_readbacks() {
     // The scene's 64x64 RGBA colour buffers and the 12-byte buffer at least.
     assert!(hint > 2 * 64 * 64 * 4 + 12, "hint {hint}");
 
+    // One readback batch per item (ADR 0088 step 2): together they fill the hint.
+    let filled = |from: usize| log.borrow().outs[from..].iter().sum::<usize>();
+    let k = log.borrow().outs.len();
     let mut n = vetro_snapshot::Writer::new();
     n.section(b"GFXS", |w| gu.gfx.save_state(w));
     let normal = vetro_snapshot::encode_file(0x77, n.as_bytes());
-    assert_eq!(*log.borrow().outs.last().unwrap(), hint, "the hint is what the readbacks fill");
+    assert_eq!(filled(k), hint, "the hint is what the readbacks fill");
+    assert!(log.borrow().outs.len() - k > 1, "read back one item at a time");
 
+    let k = log.borrow().outs.len();
     let mut d = vetro_snapshot::Writer::deferred(0);
     d.section(b"GFXS", |w| gu.gfx.save_state(w));
-    assert_eq!(*log.borrow().outs.last().unwrap(), hint);
+    assert_eq!(filled(k), hint);
     let (plan, raw) = d.into_plan(0x77, 0);
     // The deferred writer holds the contents uncompressed.
     assert!(raw.len() >= hint, "{} bytes of raw stream for {hint} of contents", raw.len());
@@ -758,7 +763,10 @@ fn capture_keyframe_rebuilds_then_applies_the_live_state() {
     assert_eq!(log.borrow().batches.len(), before);
     let n_ops = ops(&log).len();
     let key = gu.gfx.capture_keyframe(usize::MAX).expect("a keyframe");
-    assert_eq!(log.borrow().batches.len(), before + 1, "one live batch, the readbacks");
+    assert!(
+        log.borrow().batches.len() > before,
+        "live batches: the readbacks, one per item (ADR 0088 step 2)"
+    );
     let read = ops(&log).split_off(n_ops);
     assert!(
         read.iter()

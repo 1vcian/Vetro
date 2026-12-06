@@ -607,8 +607,9 @@ impl Vm {
         &mut self,
         sink: &mut dyn FnMut(&[u8]),
     ) -> [u8; vetro_machine::vetro_snapshot::HEADER_LEN] {
-        let cow: usize = (0..self.disks.len() as u32).map(|i| self.disk_dirty_clusters(i)).sum();
-        self.m.save_stream_with(self.snapshot_level, cow * (4096 + 13) + (16 << 20), sink)
+        // Streamed in two passes (ADR 0088 step 2): no reserve for the part
+        // before the RAM.
+        self.m.save_stream_with(self.snapshot_level, 0, sink)
     }
 
     /// Restores a snapshot onto this machine, which must be
@@ -1709,10 +1710,9 @@ pub unsafe extern "C" fn vetro_snapshot_save_stream(vm: *mut Vm) -> u64 {
     total
 }
 
-/// Heap a save in the foreground needs free (ADR 0088): the writer of the
-/// part before the RAM (`Vm::save_state_stream`'s reserve), the GPU's
-/// contents read back and their compressed copy, and a margin for the
-/// compression's buffers. Asked for fallibly and given back at once: `Err`
+/// Heap a save in the foreground needs free (ADR 0088, step 2: streamed):
+/// one GPU item read back (bounded by all of them) and a margin for the
+/// stream's buffer and the compression's scratch. Asked for fallibly and given back at once: `Err`
 /// with the bytes when they are not there (or above `save_limit`).
 fn save_room(vm: &mut Vm) -> Result<(), SaveRoom> {
     let room = save_need(vm);
@@ -1728,11 +1728,11 @@ fn save_room(vm: &mut Vm) -> Result<(), SaveRoom> {
 fn save_need(vm: &mut Vm) -> SaveRoom {
     let cow: usize = (0..vm.disks.len() as u32).map(|i| vm.disk_dirty_clusters(i)).sum();
     let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
-    let need = cow
-        .saturating_mul(4096 + 13)
-        .saturating_add(16 << 20)
-        .saturating_add(gpu.saturating_mul(2))
-        .saturating_add(32 << 20);
+    // Streamed (ADR 0088 step 2): the written clusters go to the sink as
+    // they are compressed, the GPU's contents one item at a time; what the
+    // heap must hold is the stream's 1 MiB buffer, one GPU item (at most all
+    // of them) and the compression's scratch, whatever the clusters.
+    let need = gpu.saturating_add(32 << 20);
     SaveRoom { need, cow, gpu }
 }
 
@@ -2592,7 +2592,7 @@ mod tests {
             // A limit just under what the save needs: refused, with the reason.
             let cow = (&mut *vm).disk_dirty_clusters(0);
             assert!(cow >= 64, "the written clusters count ({cow})");
-            vetro_snapshot_save_limit(vm, (48 << 20) as u64);
+            vetro_snapshot_save_limit(vm, (1 << 20) as u64);
             assert_eq!(vetro_snapshot_save_stream(vm), 0);
             let msg = core::str::from_utf8(bytes(vetro_message_ptr(vm), vetro_message_len(vm)))
                 .unwrap()

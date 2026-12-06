@@ -179,18 +179,29 @@ impl Machine {
         reserve: usize,
         sink: &mut dyn FnMut(&[u8]),
     ) -> [u8; vetro_snapshot::HEADER_LEN] {
-        let mut w = Writer::with_capacity(reserve.max(1 << 20));
-        w.set_level(level);
-        self.save_head(&mut w);
+        let _ = reserve;
+        // The part before the RAM in two passes (ADR 0088 step 2): counted,
+        // then streamed with the counted section lengths, so it is never held
+        // whole (after a large install it is most of a GiB: the disks'
+        // written clusters and the GPU's contents). The same bytes as one
+        // buffered pass; the machine does not change in between.
+        let (head_len, lens) = Writer::count(level, |w| self.save_head(w));
         // The RAM without the board's lock (`file_header` takes it).
         let ram = self.board.ram();
         let mut ram_len = 0u64;
         ram.save_chunks(level, &mut |c| ram_len += c.len() as u64);
-        let total = w.len() as u64 + 12 + ram_len;
+        let total = head_len + 12 + ram_len;
         let mut h = Hash64::new(total);
-        h.update(w.as_bytes());
-        sink(w.as_bytes());
-        drop(w);
+        let sent = Writer::stream(
+            level,
+            lens,
+            &mut |c| {
+                h.update(c);
+                sink(c);
+            },
+            |w| self.save_head(w),
+        );
+        assert_eq!(sent, head_len, "the part before the RAM changed between its two passes");
         let mut sec = [0u8; 12];
         sec[..4].copy_from_slice(b"RAM ");
         sec[4..].copy_from_slice(&ram_len.to_le_bytes());

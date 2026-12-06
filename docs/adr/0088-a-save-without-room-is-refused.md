@@ -160,3 +160,31 @@ acknowledged, the device says why); `tests/web/android-save.mjs` case
 `storage full` (the demo phone with `cowlimit=32` stops with the words,
 saves nothing after, and a page without the limit resumes the last saved
 phone) and the note in case `refused`.
+
+## Step 2 (2026-12-06): the part before the RAM streamed
+
+A save in the foreground no longer holds the part of the snapshot before
+the RAM in one buffer. `vetro_snapshot::Writer` gained a counting and a
+streaming mode: `Machine::save_stream_with` runs `save_head` once counting
+(every byte measured, compression included, the section lengths recorded
+in the order the sections start), then again streaming (the counted
+lengths written where a buffered writer backpatches them, the bytes given
+to the sink in pieces of about 1 MiB, the content hash fed as they go). The
+file is the one a buffered writer makes, byte for byte: old phones restore,
+the ready-made ones and their lazy side files stay valid. vetro-gfxstream's
+save reads the GPU's contents back one item at a time, in the order it
+writes them, instead of all of them into one buffer.
+
+What a save needs free in the heap is now one GPU item (bounded by all of
+them) and 32 MiB for the stream's buffer and the compression's scratch,
+whatever the disks' written clusters (`save_room`): for the phone after a
+Chromium install, about 100 MiB instead of 984. The price is a second
+compression pass over the part before the RAM (and a second read-back of
+the GPU's contents).
+
+Test: `cargo test -p vetro-machine --test save_peak` (a counting global
+allocator): a save with 50 000 written clusters held 385 MiB above the
+machine before this step and holds under 16 MiB with it. The deferred
+save (ADR 0046) still copies the part before the RAM as it is: its cluster
+copy-on-write trap is the next step (2b). The restore still holds the part
+before the RAM whole (its pull-based reader is a separate step).

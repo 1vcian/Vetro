@@ -129,14 +129,50 @@ pub trait Snapshot {
 // ---- Writing ----------------------------------------------------------------
 
 /// Write buffer: everything little endian, fixed width.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct Writer {
     buf: Vec<u8>,
     level: Level,
     /// A deferred writer ([`Writer::deferred`]): the large data and the
     /// section lengths that depend on it, left to [`deferred::Assembler`].
     marks: Option<Vec<deferred::Mark>>,
+    /// A counting or streaming writer ([`Writer::count`], [`Writer::stream`],
+    /// ADR 0088 step 2): the same bytes as a buffered writer, never held whole.
+    pass: Option<Pass>,
 }
+
+impl Clone for Writer {
+    fn clone(&self) -> Self {
+        assert!(self.pass.is_none(), "a counting or streaming writer is not cloned");
+        Writer { buf: self.buf.clone(), level: self.level, marks: self.marks.clone(), pass: None }
+    }
+}
+
+impl core::fmt::Debug for Writer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Writer").field("len", &self.len()).field("level", &self.level).finish()
+    }
+}
+
+/// Bytes a streaming writer gathers before it gives them to its sink.
+const STREAM_CHUNK: usize = 1 << 20;
+
+/// The state of a counting or streaming writer.
+struct Pass {
+    /// Bytes counted, or already given to the sink (the buffer holds the rest).
+    done: u64,
+    /// The section lengths, in the order the sections start: recorded by a
+    /// counting writer, used by a streaming one in place of backpatching.
+    lens: Vec<u64>,
+    /// The next length a streaming writer uses.
+    next: usize,
+    /// Counting: nothing is kept. Streaming: the sink, valid for the whole
+    /// of [`Writer::stream`]'s call (the writer does not outlive it).
+    sink: Option<SinkPtr>,
+}
+
+/// A streaming writer's sink, lifetime erased (see [`Writer::stream`]).
+type SinkPtr = *mut (dyn FnMut(&[u8]) + 'static);
 
 impl Writer {
     pub fn new() -> Self {
@@ -144,7 +180,74 @@ impl Writer {
     }
 
     pub fn with_capacity(n: usize) -> Self {
-        Writer { buf: Vec::with_capacity(n), level: Level::Fast, marks: None }
+        Writer { buf: Vec::with_capacity(n), level: Level::Fast, marks: None, pass: None }
+    }
+
+    /// The bytes `f` writes, counted, not kept (ADR 0088 step 2): their
+    /// length and the length of every section, in the order they start, for
+    /// [`Writer::stream`]. Compression runs (its output is measured).
+    pub fn count(level: Level, f: impl FnOnce(&mut Writer)) -> (u64, Vec<u64>) {
+        let mut w = Writer {
+            buf: Vec::new(),
+            level,
+            marks: None,
+            pass: Some(Pass { done: 0, lens: Vec::new(), next: 0, sink: None }),
+        };
+        f(&mut w);
+        let p = w.pass.take().expect("counting writer");
+        (p.done, p.lens)
+    }
+
+    /// The bytes `f` writes, given to `sink` in pieces of about 1 MiB, in
+    /// order, without being held whole (ADR 0088 step 2): `lens` are the
+    /// section lengths [`Writer::count`] gave for the same `f`, written in
+    /// place of the lengths a buffered writer backpatches, so the bytes are
+    /// the file a buffered writer makes. Returns how many bytes it gave.
+    pub fn stream(
+        level: Level,
+        lens: Vec<u64>,
+        sink: &mut dyn FnMut(&[u8]),
+        f: impl FnOnce(&mut Writer),
+    ) -> u64 {
+        // SAFETY: the pointer is used only by this writer, which lives inside
+        // this call and is dropped before it returns; `sink` outlives it.
+        let sink: *mut (dyn FnMut(&[u8]) + '_) = sink;
+        let sink: SinkPtr = unsafe { core::mem::transmute(sink) };
+        let mut w = Writer {
+            buf: Vec::with_capacity(STREAM_CHUNK + (64 << 10)),
+            level,
+            marks: None,
+            pass: Some(Pass { done: 0, lens, next: 0, sink: Some(sink) }),
+        };
+        f(&mut w);
+        w.flush_stream();
+        let p = w.pass.take().expect("streaming writer");
+        assert_eq!(p.next, p.lens.len(), "streamed sections differ from the counted ones");
+        p.done
+    }
+
+    /// A streaming writer's buffer to its sink; a counting writer's to its count.
+    fn flush_stream(&mut self) {
+        let Some(p) = self.pass.as_mut() else { return };
+        if self.buf.is_empty() {
+            return;
+        }
+        if let Some(sink) = p.sink {
+            // SAFETY: see `Writer::stream`.
+            unsafe { (*sink)(&self.buf) };
+        }
+        p.done += self.buf.len() as u64;
+        self.buf.clear();
+    }
+
+    /// After a write: a counting writer drops what it counted, a streaming
+    /// one gives a full buffer to its sink.
+    fn after_write(&mut self) {
+        if let Some(p) = &self.pass
+            && (p.sink.is_none() || self.buf.len() >= STREAM_CHUNK)
+        {
+            self.flush_stream();
+        }
     }
 
     /// A deferred writer (ADR 0046): [`compress`] copies the data as it is
@@ -153,7 +256,7 @@ impl Writer {
     /// [`deferred::Assembler`] (on another thread) turns the bytes into the
     /// file a normal writer at [`Level::Fast`] would have written.
     pub fn deferred(n: usize) -> Self {
-        Writer { buf: Vec::with_capacity(n), level: Level::Fast, marks: Some(Vec::new()) }
+        Writer { buf: Vec::with_capacity(n), level: Level::Fast, marks: Some(Vec::new()), pass: None }
     }
 
     /// True for a [`Writer::deferred`].
@@ -192,7 +295,7 @@ impl Writer {
     }
 
     pub fn len(&self) -> usize {
-        self.buf.len()
+        self.buf.len() + self.pass.as_ref().map_or(0, |p| p.done as usize)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -200,30 +303,33 @@ impl Writer {
     }
 
     pub fn into_bytes(self) -> Vec<u8> {
-        self.buf
+        assert!(self.pass.is_none(), "a counting or streaming writer holds no bytes");
+        let mut w = self;
+        core::mem::take(&mut w.buf)
     }
 
     pub fn as_bytes(&self) -> &[u8] {
+        assert!(self.pass.is_none(), "a counting or streaming writer holds no bytes");
         &self.buf
     }
 
     pub fn u8(&mut self, v: u8) {
-        self.buf.push(v);
+        self.raw(&[v]);
     }
     pub fn u16(&mut self, v: u16) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+        self.raw(&v.to_le_bytes());
     }
     pub fn u32(&mut self, v: u32) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+        self.raw(&v.to_le_bytes());
     }
     pub fn u64(&mut self, v: u64) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+        self.raw(&v.to_le_bytes());
     }
     pub fn u128(&mut self, v: u128) {
-        self.buf.extend_from_slice(&v.to_le_bytes());
+        self.raw(&v.to_le_bytes());
     }
     pub fn bool(&mut self, v: bool) {
-        self.buf.push(v as u8);
+        self.raw(&[v as u8]);
     }
     /// A length or a number of elements (u64).
     pub fn len_of(&mut self, n: usize) {
@@ -232,6 +338,7 @@ impl Writer {
     /// Bytes without a length (the reader knows how many there are).
     pub fn raw(&mut self, b: &[u8]) {
         self.buf.extend_from_slice(b);
+        self.after_write();
     }
     /// Bytes preceded by their length.
     pub fn bytes(&mut self, b: &[u8]) {
@@ -267,6 +374,33 @@ impl Writer {
     }
     /// Section: 4-byte tag, length (u64), content written by `f`.
     pub fn section(&mut self, tag: &[u8; 4], f: impl FnOnce(&mut Self)) {
+        if let Some(p) = self.pass.as_mut() {
+            // Counting: the length is recorded in the order the sections
+            // start; streaming: written from that record (ADR 0088 step 2).
+            if p.sink.is_none() {
+                let i = p.lens.len();
+                p.lens.push(0);
+                self.raw(tag);
+                self.u64(0);
+                let start = self.len();
+                f(self);
+                let len = (self.len() - start) as u64;
+                self.pass.as_mut().expect("counting writer").lens[i] = len;
+            } else {
+                let len = p.lens[p.next];
+                p.next += 1;
+                self.raw(tag);
+                self.u64(len);
+                let start = self.len();
+                f(self);
+                assert_eq!(
+                    (self.len() - start) as u64,
+                    len,
+                    "section {tag:?} streamed with another length than counted"
+                );
+            }
+            return;
+        }
         self.raw(tag);
         let at = self.buf.len();
         self.u64(0);
@@ -600,6 +734,50 @@ pub fn is_zero(b: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR 0088 step 2: counting then streaming gives the bytes a buffered
+    /// writer makes (nested sections, compressed data, large and small),
+    /// in pieces of about 1 MiB, never all at once.
+    #[test]
+    fn counted_then_streamed_is_the_buffered_file() {
+        let big: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let write = |w: &mut Writer| {
+            w.u32(7);
+            w.section(b"OUTR", |w| {
+                w.str("vetro");
+                w.section(b"INNR", |w| {
+                    compress(w, &big);
+                    w.seq(&[1u64, 2, 3], |w, &x| w.u64(x));
+                });
+                compress(w, &[0u8; 8192]);
+                w.section(b"EMPT", |_| {});
+            });
+            w.bool(true);
+        };
+        let mut buffered = Writer::new();
+        write(&mut buffered);
+        let want = buffered.into_bytes();
+        let (len, lens) = Writer::count(Level::Fast, write);
+        assert_eq!(len, want.len() as u64);
+        assert_eq!(lens.len(), 3);
+        let mut got = Vec::new();
+        let mut pieces = Vec::new();
+        let n = Writer::stream(
+            Level::Fast,
+            lens,
+            &mut |c| {
+                pieces.push(c.len());
+                got.extend_from_slice(c);
+            },
+            write,
+        );
+        assert_eq!(n, want.len() as u64);
+        assert!(got == want, "streamed bytes differ from the buffered file");
+        assert!(
+            pieces.len() > 1 && pieces.iter().all(|&p| p < STREAM_CHUNK + (64 << 10)),
+            "in pieces: {pieces:?}"
+        );
+    }
 
     #[test]
     fn interi_sezioni_e_opzioni() {

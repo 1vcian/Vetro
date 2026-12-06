@@ -19,6 +19,8 @@
 //            words, unsaved, and a page without the limit resumes the last
 //            saved phone (an adb shell answers).
 //
+// `--install --restore`: then, if it was saved, the page again: the saved
+// phone restores with Chromium installed (ADR 0088 step 2).
 // `--install`: the real case instead, alone: the demo phone with the page's
 // own saves, Chromium installed from the catalog; the save it asks for ends
 // saved (deferred or in the foreground) or refused, never frozen, and an adb
@@ -139,6 +141,18 @@ async function saveCase(cdp, url, { label, refused, install = null, bootOnly = f
       r.stopped = await ev('window.vetroState.stopped');
       r.heapAfter = await ev(`(() => { const t = window.vetroState.stats ?? {}; return { memory: t.memory, disks: (t.disks ?? []).map((d) => d.overlay ?? null) }; })()`);
       r.ok = r.after === 'ok' && !r.stopped && !r.outcome.stopped;
+      if (r.outcome.saved && process.argv.includes('--restore')) {
+        // ADR 0088 step 2: the phone saved after the install restores, with
+        // the app (the restore's time and the module's memory measured).
+        await cdp.send('Page.navigate', { url }, page.s);
+        await sleep(3000);
+        const boot = await until('restored after the install', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+        await until('adb after the restore', 8 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready');
+        r.restore = { mode: boot.mode, ms: Math.round(boot.ms ?? 0), restoreMs: Math.round(boot.times?.restore ?? 0), readMs: Math.round(boot.times?.readSnapshot ?? 0), size: boot.size,
+          memory: await ev('window.vetroState.stats?.memory ?? null') };
+        r.restore.app = (await sh(`pm path org.chromium.chrome`, 120_000)).trim();
+        r.ok = r.ok && boot.mode === 'snapshot' && /package:/.test(r.restore.app);
+      }
       return r;
     }
     await ev(`document.getElementById('save').click()`);
