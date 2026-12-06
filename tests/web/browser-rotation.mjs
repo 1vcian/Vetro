@@ -31,6 +31,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 import { toPhysical, toShown } from '../../web/app/rotation.mjs';
+import { DEFAULT_MANIFEST, landscapeNavKeys } from '../../web/node/android.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
@@ -166,10 +167,13 @@ run(async () => {
     };
 
     const landscape = fb.w > fb.h;
-    // The page's keys: on light the system's bar is empty in every rotation
-    // (the page keeps its keys); on phone-light the system draws its own
-    // (the page hides them) (ADR 0081, systemNavBar).
-    const pageKeys = landscape;
+    // The page's keys, exactly where the system draws none (ADR 0081,
+    // systemNavBar): phone-light's system draws its own in every rotation;
+    // light's bar is empty in every rotation on fc198d7, and on an image that
+    // draws Android's keys in landscape (c60d1ad, `landscapeNavKeys`) only
+    // turned: at rotation 0 the system's keys are there and the page hides its own.
+    const imageKeys = landscapeNavKeys(new URL(base).searchParams.get('manifest') ?? DEFAULT_MANIFEST);
+    const pageKeysAt = (r) => landscape && !(imageKeys && r === 0);
     /** The shown screen for rotation r: turned a quarter or not, at the right proportions, the keys by the rule. */
     const expectShown = (L, r, what) => {
       const odd = r % 2 === 1;
@@ -178,7 +182,7 @@ run(async () => {
       check(L.rotation === r && L.turn === ['', '270', '180', '90'][r] && L.screen === ((landscape !== odd) ? 'landscape' : 'portrait') && Math.abs(ratio - want) < 0.01,
         `${what}: the box for rotation ${r}: ${JSON.stringify(L)}`);
       check(Math.abs(L.canvas.w - L.wrap.w) < 3 && Math.abs(L.canvas.h - L.wrap.h) < 3 && L.hit === 'screen', `${what}: the canvas fills the box: ${JSON.stringify(L)}`);
-      check(L.keys === pageKeys, `${what}: the page's keys ${L.keys ? 'shown' : 'hidden'}, expected ${pageKeys ? 'shown' : 'hidden'}`);
+      check(L.keys === pageKeysAt(r), `${what}: the page's keys ${L.keys ? 'shown' : 'hidden'}, expected ${pageKeysAt(r) ? 'shown' : 'hidden'} (image keys in landscape: ${imageKeys})`);
     };
 
     // Not turned.
