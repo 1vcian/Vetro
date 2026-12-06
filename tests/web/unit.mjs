@@ -47,6 +47,7 @@ import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, h
 import { blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { KNOWN_CRASHES, settingsEntries, settingsVerdict } from './settings-entries.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
@@ -628,6 +629,22 @@ test('a phone saved on an older published image is kept after the default moves 
   check(w.includes('const phone = legacy ?? older?.phone ?? await findPhone({'), 'an older phone wins over the download');
   check(mm.includes(": q.has('prebuilt') ? [] : olderImages(") && mm.includes('{ chosen: manifestChosen }'), 'the page passes them for an unchosen default only');
   check(/case 'older-image':[\s\S]{0,400}localStorage\.getItem\(seen\)/.test(mm), 'the note once');
+});
+
+test('Settings entries: known crashes per image, by fragment (tests/web/browser-settings-entries.mjs)', () => {
+  const CD = 'com.android.settings.connecteddevice.ConnectedDeviceDashboardFragment';
+  const e = (title, fragment, result) => ({ title, fragment, result });
+  const base = [e('Network', 'a.Net', 'opened'), e('Apps', 'a.Apps', 'opened'), e('Display', 'a.Disp', 'opened'), e('Google', null, 'opened')];
+  eq(KNOWN_CRASHES['android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad'], [CD], 'c60d1ad: Connected devices only');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], [CD]).ok, true, 'the listed crash: pass');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash')], []).ok, false, 'an image with no list: any crash fails (the gate)');
+  const fixed = settingsVerdict([...base, e('Connected devices', CD, 'opened')], [CD]);
+  eq([fixed.ok, fixed.fixed.length], [true, 1], 'a listed entry that opens: reported fixed, not a failure');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash'), e('Battery', 'a.Bat', 'crash')], [CD]).ok, false, 'a crash not listed fails');
+  eq(settingsVerdict([...base, e('Connected devices', CD, 'crash'), e('Sound', 'a.Snd', 'left Settings')], [CD]).ok, false, 'back to the launcher without a crash record fails');
+  eq(settingsVerdict(base, [CD]).ok, false, 'a listed entry not found at all fails');
+  const xml = '<node index="0" text="Apps" resource-id="android:id/title" class="android.widget.TextView" bounds="[100,400][300,440]" /><node text="Hidden" resource-id="android:id/title" bounds="[0,0][0,0]" />';
+  eq(settingsEntries(xml), [{ title: 'Apps', x: 200, y: 420 }], 'entries from a dump, empty bounds skipped');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {

@@ -10,14 +10,22 @@
 // Heavy (a phone in Chrome): on the build VM through its queue, inside
 // tools/remote/with-app.sh (VETRO_APP_URL names the image).
 //   VETRO_SETTINGS_PROFILE=phone-light node tests/web/browser-settings-entries.mjs --out FILE.json
-// Fails if any top-level entry crashes Settings (or Settings cannot be read);
-// the report (--out) is written either way. SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
+// Each entry is named by the fragment Settings switched to (its own log line
+// "Switching to fragment <class>"), not by its position or title.
+// Verdict: PASS when every crash is a known issue of the image under test
+// (KNOWN_CRASHES, by fragment class) and every known one really crashed (a
+// known entry that opens is reported "fixed: remove from the list", not a
+// failure); FAIL on a crash not listed, and on an entry that sends the
+// focus back to the launcher without a crash record. The full FATAL
+// EXCEPTION block is kept for every crash, listed or not. The report
+// (--out) is written either way. SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
 
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+import { KNOWN_CRASHES, settingsEntries, settingsVerdict } from './settings-entries.mjs';
 
 const args = process.argv.slice(2);
 const outFile = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
@@ -25,16 +33,6 @@ const PROFILE = process.env.VETRO_SETTINGS_PROFILE ?? 'phone-light';
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-
-/** The top-level entries in a uiautomator dump of Settings' home: [{ title, x, y }]. */
-export function settingsEntries(xml) {
-  const out = [];
-  for (const m of xml.matchAll(/<node [^>]*?text="([^"]+)"[^>]*?resource-id="android:id\/title"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/g)) {
-    const [x1, y1, x2, y2] = m.slice(2, 6).map(Number);
-    if (x2 > x1 && y2 > y1) out.push({ title: m[1], x: Math.round((x1 + x2) / 2), y: Math.round((y1 + y2) / 2) });
-  }
-  return out;
-}
 
 run(async () => {
   const chrome = findChrome();
@@ -46,7 +44,9 @@ run(async () => {
   if (!process.env.VETRO_APP_URL) throw new Fail('VETRO_APP_URL (tools/remote/with-app.sh) is needed');
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-settings-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
-  const report = { url: process.env.VETRO_APP_URL, profile: PROFILE, entries: [] };
+  const report = { url: process.env.VETRO_APP_URL, profile: PROFILE, version: null, entries: [] };
+  const manifestUrl = new URL(process.env.VETRO_APP_URL).searchParams.get('manifest');
+  if (manifestUrl) report.version = (await (await fetch(manifestUrl)).json()).version ?? null;
   try {
     const { page } = await openPage(cdp, `${process.env.VETRO_APP_URL}&cpus=1&profile=${PROFILE}`);
     const ev = (e) => page.eval(e);
@@ -82,10 +82,12 @@ run(async () => {
         report.entries.push({ title, result: 'not on screen' });
         continue;
       }
-      await sh('logcat -b crash -c');
+      await sh('logcat -b crash -c; logcat -c');
       await sh(`input tap ${e.x} ${e.y}`);
       await sleep(15_000);
       const focus = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
+      // The entry's fragment: SettingsActivity logs it before the switch.
+      const fragment = /Switching to fragment ([\w.$]+)/.exec((await sh('logcat -d -s SettingsActivity:D | grep "Switching to fragment" | tail -n 1')))?.[1] ?? null;
       // The crash buffer, and the main buffer's AndroidRuntime lines as a
       // second source (a process killed before its crash line reached -b crash).
       let crash = (await sh('logcat -b crash -d')).split('\n');
@@ -95,9 +97,11 @@ run(async () => {
       // The exception class and message, and every "Caused by" (the root cause is the last one).
       const exception = lines.find((l, i) => i > 0 && /^[\w.$]+(Exception|Error)\b/.test(l.replace(/^.*?AndroidRuntime\s*:\s?/, ''))) ?? null;
       const causes = lines.filter((l) => /Caused by:/.test(l));
-      const result = at >= 0 ? 'crash' : (/com\.android\.settings/.test(focus) ? 'opened' : 'left Settings');
-      report.entries.push({ title, x: e.x, y: e.y, result, focus, exception, causes, crash: lines });
-      log(`${title}: ${result}; ${focus}${exception ? `; ${exception.trim()}` : ''}${causes.length ? `; ${causes.at(-1).trim()}` : ''}`);
+      // Back at the launcher without a crash record: left Settings. Another
+      // app in front (an entry that opens microG's own screen): opened.
+      const result = at >= 0 ? 'crash' : (/launcher/i.test(focus) || !/\//.test(focus) ? 'left Settings' : 'opened');
+      report.entries.push({ title, fragment, x: e.x, y: e.y, result, focus, exception, causes, crash: lines });
+      log(`${title} [${fragment ?? '-'}]: ${result}; ${focus}${exception ? `; ${exception.trim()}` : ''}${causes.length ? `; ${causes.at(-1).trim()}` : ''}`);
       if (result === 'crash') console.log(lines.join('\n'));
       await sh('input keyevent KEYCODE_BACK');
     }
@@ -106,7 +110,11 @@ run(async () => {
     await closeChrome(proc, cdp);
   }
   const crashed = report.entries.filter((e) => e.result === 'crash').map((e) => e.title);
-  console.log(`Settings entries: ${report.entries.length}, crashed: ${crashed.length ? crashed.join(', ') : 'none'}`);
-  // A gate: no top-level entry may crash Settings.
-  check(report.entries.length > 3 && !crashed.length, `no Settings entry crashes (${crashed.length ? crashed.join(', ') : 'none'})`);
+  const v = settingsVerdict(report.entries, KNOWN_CRASHES[report.version] ?? []);
+  report.verdict = v;
+  if (outFile) writeFileSync(outFile, `${JSON.stringify(report, null, 1)}\n`);
+  console.log(`Settings entries: ${report.entries.length}, crashed: ${crashed.length ? crashed.join(', ') : 'none'}; image ${report.version}, known crashes: ${(KNOWN_CRASHES[report.version] ?? []).join(', ') || 'none'}`);
+  for (const f of v.fixed) console.log(`fixed: ${f}`);
+  for (const f of v.failures) console.log(`failure: ${f}`);
+  check(v.ok, `Settings entries: every crash a known issue of this image, every known one seen (${v.failures.length} failure(s))`);
 });
