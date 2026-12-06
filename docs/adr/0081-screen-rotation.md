@@ -1,10 +1,11 @@
 # ADR 0081 — The page follows the guest display's rotation
 
-- Status: proposed (M10, 2026-12-04), behind `?rotate=1` (off by default).
+- Status: accepted (M10), on by default since 2026-12-05 ("The default"
+  below); proposed 2026-12-04 behind `?rotate=1`. `?rotate=0` turns it off.
   Extends ADR 0035 (device profiles) and ADR 0052 (the embedded phone: the
   strip, the portrait and landscape rule). Interfaces: the page's URL and
-  the embed protocol (`docs/user/embedding.md`: a new `vetro:screen`
-  message, sent only with `rotate=1`).
+  the embed protocol (`docs/user/embedding.md`: a `vetro:screen` message,
+  sent unless `rotate=0`).
 
 ## Context
 The default profile is a landscape screen (`light`, 960 x 600). A
@@ -185,12 +186,144 @@ layout and the UI's size, and the ready-made phones would have to be
 remade); keys drawn by the page over the empty bar (the owner wants the
 system's own keys).
 
+## The default (2026-12-05)
+
+The page follows the rotation by default; `?rotate=0` turns it off and the
+page is then exactly as without the feature (no source, no turn, the keys'
+rule of ADR 0052, no `vetro:screen`). `rotate=1` and `rotate=log` name the
+default source (WindowManager's log), `rotate=watch` the watcher; any other
+value is the default (`rotateSource` in rotation.mjs).
+
+**When the source starts.** Right after a restore the phone is saturated
+for tens of seconds and guest work added then costs the visitor several
+times its guest CPU (ADR 0084: 2.9 s of guest CPU for the clock and zone
+cost 11-20 s of the first action). So the source does not start when adb
+is ready (as `rotate=1` did) but (`RotationGate`, `rotationStart`):
+- at the guest's first idle after the phone is ready (adb ready and the
+  home screen shown): the guest within ADR 0084's 250 ms of the real
+  clock (`clockDue`, a live real-time run only) for ROTATE_IDLE_MS = 3 s
+  without a break, counted only from the moment the phone is ready (a
+  moment of slack right after adb, before the restored phone's burst, does
+  not count);
+- at ROTATE_CAP_MS = 90 s after the phone is ready at the latest (a
+  visitor who keeps the phone busy);
+- at once when the page itself opens or installs an app (the Apps panel's
+  Open or install, a dropped APK, an embed's `vetro:open-app`: the Worker's
+  `install` and `open` operations), and when adb is ready with `?app=`.
+Once started it stays on for the session (a new adb connection restarts it
+at once). When and why it started is in the stats (`rotationStarted`:
+source, why, ms from the start, its first line).
+
+**The visible consequence.** An app that turns the screen and is opened
+by hand on the phone's own screen before the source starts stays sideways
+until it starts (at most the cap); the first line of the source then turns
+the page. A phone saved turned is shown turned at once from its metadata;
+if the visitor goes Home before the source starts, the page stays turned
+until then.
+
+**Measured** (build VM, Chrome 154, WebGL2/SwiftShader, phones from the
+mirror):
+- When it starts (one core online, `browser-rotation.mjs`,
+  `browser-rotation-pages.mjs`, `rotation-cost.sh`; job 00085 and 00100):
+  always by the idle rule, never the cap: 66-143 s after the page's start
+  (`startedMs`; this includes the download and the restore), its first
+  line 10-19 s later (the log source's own start on a guest that is just
+  idle); the watcher (`rotate=watch`) 35 s later.
+- Running cost (`tools/aosp/rotation-cost.sh`, job 00085, light, one core,
+  5 minutes with five rotations forced through `wm user-rotation`, guest
+  clock ticks of 10 ms):
+
+  | | guest s | guest busy | system_server | logcat | watcher | surfaceflinger |
+  |---|---|---|---|---|---|---|
+  | `rotate=0` | 367 | 3349 | 498 | 0 | 0 | 291 |
+  | default (log) | 404 | 3518 | 514 | 57 | 0 | 285 |
+  | `rotate=watch` | 367 | 3436 | 497 | 0 | 1 | 289 |
+
+  The log source costs 0.57 s of guest CPU in logcat over the 5 minutes
+  (five rotations: the line is formatted and filtered once per change);
+  system_server's 514 against 498 is 1.27 against 1.36 ticks per guest
+  second, within its noise; the whole guest's busy share is 8.7 % against
+  9.1 %. The watcher costs nothing measurable after its start. The page
+  turned each time (rotations 1, 0, 1, 0 read back after each step).
+- The first seconds (`tools/aosp/rotation-first.sh`, timing job 00104:
+  the published light phone, four cores (`cpus=4`), from the VM's mirror,
+  two rounds of each variant in alternating order, a fresh Chrome profile
+  per visit; seconds after the phone showed):
+
+  | | default (log source) | `rotate=0` |
+  |---|---|---|
+  | Settings opened at +1 s: tap to Settings' window | 47.7 / 42.5 (45.1) | 43.7 / 44.3 (44.0) |
+  | the source started during that action | no (0 of 2) | - |
+  | restored phone left alone: busy until | 69.1 / 80.3 | 55.4 / 56.2 |
+  | the source started (idle rule) / its first line | 57.4 / 65.6, line 66.0 / 75.7 | - |
+  | adb ready | 16.5 / 19.5 | 18.0 / 17.7 |
+
+  The first action is not slowed: the source does not run in its window
+  (it ended before the guest's first idle), and the difference (1.1 s of
+  medians) is within the rounds' spread. Left alone, the restored phone is
+  done with its own work about 55 s after it showed; the source starts
+  2-10 s after that and keeps the guest busy until its first line, 9-10 s
+  later (the 1.5 s of guest CPU of its start, on a host whose code for it
+  is still cold): the phone is busy 14-24 s longer. A visitor's action in
+  those seconds competes with it, as with any other work after the
+  restore. The cap (90 s after the phone is ready, about 107 s after it
+  showed) was never reached: the idle rule came first in every run
+  (00085, 00100, 00104), 40-50 s before it.
+
+## Turning with the frame (2026-12-06)
+
+The guest reports a rotation as soon as WindowManager changes it, before
+its compositor has drawn the turned frame. Turning the page at once showed
+the old frame turned, sideways, until the new one came: seen in job 00100
+in a 360 x 680 embedded frame on phone-light (still the old frame 8 s
+after the turn, on a guest starved after its restore) and at the first
+frame of a phone saved 5 s after a turn (the saved frame was the old one,
+the saved rotation the new one).
+
+So the page turns with the frame (`TurnOnFrame` in rotation.mjs, used by
+the Worker): a reported rotation waits, and is posted to the page right
+before the first frame the guest presents after the report (both frame
+paths: the WebGL2 executor's `frame3d` and the 2D scanout's dirty
+rectangle), in the same message order, so the page turns as it draws that
+frame. The scanout cannot tell the turned frame by its shape (it stays
+physical: "What the guest does"), so the rule is the next frame presented.
+A cap turns the page anyway after TURN_CAP_GUEST_MS = 3 s of guest time
+with no frame at all (the screen off): guest time, because a starved guest
+draws late in real time but not in its own, and the compositor presents
+the turned frame within a few vsyncs of its own time after the change; in
+real time it is well under a second once the guest is not starved. A
+newer report replaces a pending one, a report of what is shown cancels it
+(turned and back before a frame). The snapshot saves the rotation shown,
+which matches the frame saved with it, so a phone saved mid-turn restores
+upright with its upright frame, and turns with its next frame once the
+source runs; the saved rotation and the saved frame cannot disagree.
+Unit-tested (event before frame, frame before event, no frame until the
+cap, two turns in a row, turned and back); `browser-rotation-pages.mjs`
+fails if the frame from before a turn is still shown turned 500 ms after
+the page turned, in an embedded frame, both ways.
+
+**Measured: not enough** (job 00112, 2026-12-06). The page turned on the
+guest's next frame, 21 guest ms after the report, and that frame was still
+drawn in the old orientation: Android 15 rotates through a display
+transition and its compositor presents old-orientation frames until the
+transition ends; the turned frame comes seconds later. The embedded frame
+showed Settings sideways at the turn and still 2 s later; a phone saved
+after such a turn restored sideways and was upright only when the guest
+redrew, 29.5 s after its first frame. The test's check (the frame from
+before the turn still on the screen) passed because those frames are new,
+only drawn the old way. Going back to upright looks right (the upright
+frame is the one already shown). The candidate next rule: turn with the
+first frame after the guest logs the end of the rotation's transition
+(WindowManager's WM_DEBUG_WINDOW_TRANSITIONS group), to be probed on the
+VM first.
+
 ## Consequences
-- With `?rotate=1` a portrait app on the landscape profile is shown
+- By default (and with `?rotate=1`) a portrait app on the landscape profile is shown
   upright in a portrait box, and turns back at Home; taps land where the
   visitor sees them (`tests/web/browser-rotation.mjs`).
 - Each session pays the source's start once: about 1.5 s of guest CPU for
-  the log (above), 6.4 s with `rotate=watch`.
+  the log (above), 6.4 s with `rotate=watch`, when the guest is first idle
+  ("The default").
 - A visitor sees the phone turn with the app; on the light profile the
   turned screen keeps an empty 54-pixel column on its left (the system's
   bar, empty on this image: "Navigation keys"), and the page keeps its own

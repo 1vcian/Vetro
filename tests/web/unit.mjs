@@ -55,8 +55,8 @@ import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/vi
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
-import { normRotation, parseRotationLine, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
-import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_WATCH, rotationDex } from '../../web/node/rotation-watch.mjs';
+import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateSource, RotationGate, rotationStart, parseTurnLine, SHOWN_GRACE_GUEST_MS, TURN_CAP_GUEST_MS, TurnOnFrame, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
+import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
@@ -3377,6 +3377,14 @@ test('screen rotation: the guest watcher (dex and command)', () => {
   eq(new TextDecoder().decode(dex.subarray(0, 4)), 'dex\n', 'a dex file');
   eq(createHash('sha256').update(dex).digest('hex'), ROTATION_DEX_SHA256, 'the dex build.sh wrote');
   check(dex.length < 4096, `small: ${dex.length} bytes`);
+  // The default source's watcher (RotationTurn): its dex as build.sh wrote it, its command, its lines.
+  const turnDex = rotationTurnDex();
+  eq(new TextDecoder().decode(turnDex.subarray(0, 4)), 'dex\n', 'the turn watcher: a dex file');
+  eq(createHash('sha256').update(turnDex).digest('hex'), ROTATION_TURN_DEX_SHA256, 'the turn watcher: the dex build.sh wrote');
+  check(turnDex.length < 8192, `the turn watcher: small: ${turnDex.length} bytes`);
+  check(ROTATION_TURN.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_TURN.includes(`CLASSPATH=${ROTATION_TURN_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationTurn`), ROTATION_TURN);
+  const turnSrc = readFileSync(join(root, 'web/node/rotation-watch/RotationTurn.java'), 'utf8');
+  check(/out\("rotation " \+/.test(turnSrc) && /out\("shown " \+/.test(turnSrc) && /WindowInfosListener/.test(turnSrc) && /listener = null;/.test(turnSrc), 'RotationTurn prints rotation and shown, and drops its listener after a turn');
   // An old watcher (a restored phone's) stopped by name, not the shell running this.
   check(ROTATION_WATCH.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_WATCH.includes(`CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`), ROTATION_WATCH);
   // The default source (rotate=1): an old logcat of this kind stopped first, WindowManager's text log
@@ -3415,6 +3423,145 @@ test('screen rotation: the watcher\'s lines', () => {
   eq(['rotation 0', 'rotation 3', 'rotation 3\r', 'rotation 4', 'x rotation 1', ''].map(parseRotationLine), [0, 3, 3, null, null, null], 'lines');
   eq(['V/WindowManager(  608): Display id=0 rotation changed to 3 from 0, lastOrientation=1', 'Display id=2 rotation changed to 1 from 0, lastOrientation=1',
     'Display id=0 selected orientation SCREEN_ORIENTATION_PORTRAIT (1), got rotation ROTATION_270 (3)'].map(parseRotationLine), [3, null, null], 'WindowManager\'s text log');
+});
+
+test('screen rotation: on by default, ?rotate=0 off, the named sources (ADR 0081)', () => {
+  eq([null, '', '1', 'log', 'watch', 'turn', '0', 'yes'].map(rotateSource), ['turn', 'turn', 'log', 'log', 'watch', 'turn', null, 'turn'], 'rotate= values');
+  // The page reads it through rotateSource, and nothing else turns it on or off.
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(/const ROTATE_SOURCE = rotateSource\(new URLSearchParams\(location\.search\)\.get\('rotate'\)\);/.test(main) && /const ROTATE = !!ROTATE_SOURCE;/.test(main), 'main.mjs: ROTATE from rotateSource');
+  // The live page passes its own rotate= to the phone, and only a plain word.
+  const live = readFileSync(join(root, 'web/site/live/index.html'), 'utf8');
+  check(/rotate && \/\^\\w\+\$\/\.test\(rotate\) \? '&rotate=' \+ rotate : ''/.test(live), 'the live page passes rotate= through');
+});
+
+test('screen rotation: when the source starts (idle, cap, an app opened; ADR 0081)', () => {
+  // The bare rule.
+  eq(rotationStart({ adb: false, asked: true }), null, 'never before adb');
+  eq(rotationStart({ adb: true, readyMs: null, asked: true }), 'app', 'an app opened: at once, even before the home screen');
+  eq(rotationStart({ adb: true, readyMs: null, caughtUpMs: 1e6 }), null, 'idle before the phone is ready does not count');
+  eq(rotationStart({ adb: true, readyMs: 1000, caughtUpMs: ROTATE_IDLE_MS - 1 }), null, 'idle, but not long enough');
+  eq(rotationStart({ adb: true, readyMs: 1000, caughtUpMs: ROTATE_IDLE_MS }), 'idle', 'idle long enough');
+  eq(rotationStart({ adb: true, readyMs: ROTATE_CAP_MS - 1 }), null, 'busy, before the cap');
+  eq(rotationStart({ adb: true, readyMs: ROTATE_CAP_MS }), 'cap', 'busy until the cap');
+  check(ROTATE_IDLE_MS >= 1000 && ROTATE_CAP_MS >= 45_000 && ROTATE_CAP_MS <= 180_000, 'idle hold and cap in range');
+
+  // Over time: a restored phone, adb ready at 1 s, home already (restored at home).
+  const run = (ticks, opts) => {
+    const g = new RotationGate(opts);
+    let at = null;
+    for (const t of ticks) {
+      if (t.ask) g.ask();
+      const why = g.tick(t);
+      if (why && at === null) at = { now: t.now, why };
+    }
+    return at;
+  };
+  const every = (from, to, f) => Array.from({ length: Math.floor((to - from) / 250) + 1 }, (_, i) => ({ now: from + i * 250, ...f(from + i * 250) }));
+  // Caught up for a moment right after adb (before the flood), busy until 40 s, then idle.
+  const restored = every(0, 120_000, (t) => ({ adb: t >= 1000, home: true, caughtUp: (t >= 1000 && t < 2000) || t >= 40_000 }));
+  eq(run(restored), { now: 40_000 + ROTATE_IDLE_MS, why: 'idle' }, 'a restore: the first idle that lasts, not the blip after adb');
+  // Never idle (a visitor who keeps the phone busy): the cap, from when the phone was ready.
+  eq(run(every(0, 200_000, (t) => ({ adb: t >= 1000, home: true, caughtUp: false }))), { now: 1000 + ROTATE_CAP_MS, why: 'cap' }, 'never idle: the cap');
+  // An app opened by the page at 10 s: at once.
+  eq(run(every(0, 60_000, (t) => ({ adb: t >= 1000, home: true, caughtUp: false, ask: t === 10_000 }))), { now: 10_000, why: 'app' }, 'an app opened');
+  // `?app=`: at once when adb is ready.
+  eq(run(every(0, 60_000, (t) => ({ adb: t >= 1000, home: false, caughtUp: false })), { asked: true }), { now: 1000, why: 'app' }, '?app=');
+  // A cold boot: idle before the home screen does not count; the cap runs from the home screen.
+  eq(run(every(0, 300_000, (t) => ({ adb: t >= 5000, home: t >= 100_000, caughtUp: t < 100_000 }))), { now: 100_000 + ROTATE_CAP_MS, why: 'cap' }, 'a cold boot');
+  // Once given, kept (a new adb connection restarts the source without waiting again).
+  const g = new RotationGate({ asked: true });
+  g.tick({ now: 0, adb: true });
+  eq(g.tick({ now: 1, adb: false }), 'app', 'kept');
+
+  // The Worker: the source starts only through the gate; the page's install and open ask for it.
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/if \(cfg\.rotate && a\.adbReady && a\.rotationGate\.why && !a\.rotationWatch/.test(worker), 'the Worker starts the source behind the gate');
+  check(/if \(msg\.op === 'install' \|\| msg\.op === 'open'\) a\.rotationGate\.ask\(\);/.test(worker), 'install and open ask for it');
+  check(/caughtUp: realtime && clockDue\(\{ aheadMs: aheadMs\(\), now, deadline: Infinity \}\)/.test(worker), 'idle is ADR 0084\'s rule, in a live real-time run');
+  check(/rotateAtOnce: !!plan\.app,/.test(readFileSync(join(root, 'web/app/main.mjs'), 'utf8')), '?app= starts it at once');
+});
+
+test('screen rotation: the page turns with the guest\'s next frame (ADR 0081)', () => {
+  // Event before frame: nothing until the frame, then the turn with it.
+  let t = new TurnOnFrame(0);
+  t.report(1, 1000);
+  eq([t.shown, t.tick(1500)], [0, null], 'reported, no frame yet: still the old rotation');
+  eq(t.frame(1800), { rotation: 1, why: 'frame', waitedMs: 800 }, 'the next frame turns it');
+  eq([t.shown, t.frame(1900)], [1, null], 'later frames change nothing');
+  // Frame before event: a frame drawn before the report does not turn anything.
+  t = new TurnOnFrame(0);
+  eq(t.frame(500), null, 'a frame with nothing reported');
+  t.report(3, 600);
+  eq(t.shown, 0, 'the report alone does not turn');
+  eq(t.frame(700)?.rotation, 3, 'the frame after it does');
+  // No frame until the cap: turned at the cap (guest time), not before.
+  t = new TurnOnFrame(0);
+  t.report(1, 10_000);
+  eq(t.tick(10_000 + TURN_CAP_GUEST_MS - 1), null, 'before the cap');
+  eq(t.tick(10_000 + TURN_CAP_GUEST_MS), { rotation: 1, why: 'cap', waitedMs: TURN_CAP_GUEST_MS }, 'at the cap');
+  check(TURN_CAP_GUEST_MS >= 4000 && TURN_CAP_GUEST_MS <= 10_000, 'the cap is a few times the measured 1.7-2.0 guest s');
+  // Two turns in a row before a frame: the last one wins, timed from the first.
+  t = new TurnOnFrame(0);
+  t.report(1, 100);
+  t.report(3, 200);
+  eq(t.frame(300), { rotation: 3, why: 'frame', waitedMs: 200 }, 'the newer report replaces the older');
+  // Turned and back before any frame: nothing to show.
+  t = new TurnOnFrame(0);
+  t.report(1, 100);
+  t.report(0, 150);
+  eq([t.frame(200), t.tick(100_000), t.shown], [null, null, 0], 'turned and back before a frame');
+  // The same rotation again keeps its first time (the cap is not pushed back).
+  t = new TurnOnFrame(0);
+  t.report(1, 0);
+  t.report(1, 2000);
+  eq(t.tick(TURN_CAP_GUEST_MS)?.why, 'cap', 'a repeated report does not restart the wait');
+  // Restored turned: shown from the start (the saved rotation matches the saved frame).
+  eq(new TurnOnFrame(3).shown, 3, 'restored turned');
+
+  // The turn source (waitShown): the frames before `shown` are the old
+  // orientation (job 00112), so only a frame after it turns the page.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 1000);
+  eq([t.frame(1100), t.frame(2000), t.tick(2500), t.shown], [null, null, null, 0], 'frames before shown: still the old rotation');
+  t.composed(1, 2700);
+  eq(t.frame(2750), { rotation: 1, why: 'frame', waitedMs: 1750 }, 'the first frame after shown turns it');
+  // shown, and the turned frame already came before the line: turned at the grace.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 0);
+  t.composed(1, 1800);
+  eq(t.tick(1800 + SHOWN_GRACE_GUEST_MS - 1), null, 'shown, waiting for a frame');
+  eq(t.tick(1800 + SHOWN_GRACE_GUEST_MS), { rotation: 1, why: 'shown', waitedMs: 1800 + SHOWN_GRACE_GUEST_MS }, 'shown and no frame: turned after the grace');
+  check(SHOWN_GRACE_GUEST_MS > 0 && SHOWN_GRACE_GUEST_MS < 1000, 'the grace is a fraction of a second');
+  // shown never comes: the cap, in guest time.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(3, 500);
+  eq([t.frame(600), t.tick(500 + TURN_CAP_GUEST_MS - 1)], [null, null], 'no shown: frames do not turn it');
+  eq(t.tick(500 + TURN_CAP_GUEST_MS)?.why, 'cap', 'no shown: turned at the cap');
+  // Retarget: turned to 1, then to 3 before shown; a shown for 1 does not turn the page.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 0);
+  t.report(3, 100);
+  t.composed(1, 900);
+  eq([t.frame(950), t.shown], [null, 0], 'shown for a rotation no longer wanted');
+  t.composed(3, 1500);
+  eq(t.frame(1600)?.rotation, 3, 'shown for the newer one turns it');
+  // Turned and back before shown: nothing; and a shown whose report was lost counts as both.
+  t = new TurnOnFrame(0, { waitShown: true });
+  t.report(1, 0);
+  t.report(0, 100);
+  t.composed(0, 300);
+  eq([t.frame(400), t.shown], [null, 0], 'turned and back before shown');
+  t.composed(2, 500);
+  eq(t.frame(600)?.rotation, 2, 'a shown without its report');
+  // The source's lines.
+  eq(['rotation 1', 'shown 3', 'shown 1 1766085', 'calls 7 1766086', 'rotation 4', 'shown'].map(parseTurnLine),
+    [{ kind: 'rotation', rotation: 1 }, { kind: 'shown', rotation: 3 }, { kind: 'shown', rotation: 1 }, null, null, null], 'turn source lines');
+  // The Worker posts the turn right before a frame and at the cap; the snapshot saves what is shown.
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check((worker.match(/turnWithFrame\('frame'\);\n\s+(post\(\{ type: 'frame3d'|const pixels = m\.displayCopy)/g) ?? []).length === 2, 'turnWithFrame before both frame paths');
+  check(/a\.turn\.report\(r, /.test(worker) && /a\.turn\.composed\(r, /.test(worker) && !/post\(\{ type: 'rotation', rotation: r,/.test(worker), 'a reported rotation is never posted directly');
+  check(/new TurnOnFrame\(0, \{ waitShown: c\.rotate === 'turn' \}\)/.test(worker), 'the turn source waits for shown');
 });
 
 run(async () => {
