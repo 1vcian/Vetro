@@ -25,8 +25,10 @@ pub mod deferred;
 pub mod lz;
 pub mod lzh;
 pub mod overlay;
+pub mod pull;
 
 pub use blocks::Level;
+pub use pull::{Input, PullReader};
 
 use core::fmt;
 
@@ -435,6 +437,11 @@ pub struct Reader<'a> {
 impl<'a> Reader<'a> {
     pub fn new(buf: &'a [u8]) -> Self {
         Reader { buf, pos: 0, tag: *b"    " }
+    }
+
+    /// Bytes read so far.
+    pub fn position(&self) -> usize {
+        self.pos
     }
 
     /// Bytes not yet read.
