@@ -157,7 +157,7 @@ for it.
   also warns phones and small computers before the download.
 - Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs
   as many cores as the full page would on that computer (`auto`: 4 with 8
-  threads or more, 2 with 4 to 7:
+  threads or more, 2 with 6 or 7, otherwise 1:
   [Speed and cores](speed-and-cores.md#one-core-or-more)), whatever your
   page sends: the frame makes itself
   cross-origin isolated with Document-Isolation-Policy. On its first visit

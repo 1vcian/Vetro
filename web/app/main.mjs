@@ -75,7 +75,7 @@ import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
-import { blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
@@ -1177,17 +1177,8 @@ $('adb-shell').addEventListener('submit', async (e) => {
  */
 const isolated = () => globalThis.crossOriginIsolated === true;
 
-/**
- * Guest cores for `auto`, the default (ADR 0042, amended 2026-12-03): half
- * the host's logical cores rounded down to an even number, at most 4 (2
- * from 4 threads, 4 from 8), and 1 below 4. Measured in Chrome with WebGL on 8 threads (the build VM): a cold
- * boot reached the home screen 1.64 times sooner with 2 cores than with 1
- * and 2.1 times sooner with 4; on 4-thread hosts 4 cores were slower than 2.
- * With Android every count restores the same ready-made phone (ADR 0074).
- */
-export function autoCpus(logical = navigator.hardwareConcurrency ?? 1) {
-  return Math.max(1, Math.min(4, Math.floor(logical / 4) * 2));
-}
+// `autoCpus`, the guest cores for `auto`, lives in launch.mjs (unit-tested).
+export { autoCpus };
 
 /**
  * `auto` for this start: autoCpus(), but one core where the page is not

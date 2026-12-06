@@ -59,7 +59,7 @@ does the emulation.
 |---|---|---|---|
 | Who computes | The visitor's processor, in WebAssembly with a JIT | Your computer, in QEMU | The visitor's processor, as in the tab |
 | What you need | Desktop Chrome or Edge, 8 GB of memory | [Vetro Connect](docs/user/internet.md) 0.1.1-rc.6 (rc.4 or later runs the phone) and QEMU 8.1 or later | One `<iframe>` on your page |
-| Cores | The same four-core phone for everyone; half the computer's threads run (at most 4), 1 where the page is not isolated | Half the computer's cores, 2 to 4 | As in the tab in Chrome and Edge 137+ (the frame isolates itself); 1 in older browsers |
+| Cores | The same four-core phone for everyone; 4 run with 8 threads or more, 2 with 6 or 7, 1 with fewer or where the page is not isolated | Half the computer's cores, 2 to 4 | As in the tab in Chrome and Edge 137+ (the frame isolates itself); 1 in older browsers |
 | Speed | Slower than a real phone ([measured](#speed-and-cores)) | ARM64 hosts run the guest on the processor itself (KVM, HVF or WHPX; a Raspberry Pi 4 included); x64 hosts emulate it with QEMU's TCG, slower. Not measured through Connect yet | As in the tab |
 | Choose it to | Try the phone or an app, nothing installed | Run the phone with an ARM64 machine's hardware virtualization | Show an app to your site's visitors |
 
@@ -81,7 +81,7 @@ restores it. Later visits resume the phone saved in the browser.
 
 Everyone gets the same phone, with **four cores**: the page runs as many
 as the computer can in parallel (`auto`, the default: 4 with 8 threads or
-more, 2 with 4 to 7, otherwise 1; `?cpus=1|2|4` chooses), each in its own
+more, 2 with 6 or 7, otherwise 1; `?cpus=1|2|4` chooses), each in its own
 Web Worker, sharing the code the JIT compiles, and leaves the others
 parked inside the phone's system. The ready-made phones are made with
 three cores parked; the page switches the extra ones on a few seconds

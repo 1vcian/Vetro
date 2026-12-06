@@ -56,9 +56,9 @@ run(async () => {
     console.log(`request after Start: ${JSON.stringify(got)}`);
     check(got.r.app === 'flowit', `the request kept until the phone took it: ${JSON.stringify(got.r)}`);
     check(got.ready?.type === 'vetro:ready' && got.readies === 1, `the app posted vetro:ready once: ${JSON.stringify(got)}`);
-    // Chrome 137+ with auto asking for cores (4+ threads): isolated, after one reload.
+    // Chrome 137+ with auto asking for cores (6+ threads): isolated, after one reload.
     const { product } = await cdp.send('Browser.getVersion');
-    if (Number(/Chrome\/(\d+)/.exec(product)?.[1] ?? 0) >= 137 && got.iso.threads >= 4) {
+    if (Number(/Chrome\/(\d+)/.exec(product)?.[1] ?? 0) >= 137 && got.iso.threads >= 6) {
       check(got.iso.coi && got.iso.nav === 'reload', `the phone's frame isolated after one reload: ${JSON.stringify(got.iso)}`);
     }
     // Once ready, a request goes straight through.

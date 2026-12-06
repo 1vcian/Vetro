@@ -3,7 +3,8 @@
 // in a cross-site frame (`localhost`) on a host page (`127.0.0.1`) that sends
 // no isolation headers, the app's server without COOP/COEP (as GitHub Pages).
 //
-//   1. `?os=linux&embed=1` (the default `cpus=auto`): the app's service worker
+//   1. `?os=linux&embed=1` (the default `cpus=auto`; `&cpus=2` on a host
+//      with fewer than 6 threads, where auto runs one core unisolated): the app's service worker
 //      adds Document-Isolation-Policy to the frame's navigation, the frame
 //      reloads once before the app starts (main.mjs loaded once, by the
 //      reloaded page: nothing heavy fetched, no machine started before), it is cross-origin isolated, auto picks
@@ -27,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import os from 'node:os';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { autoCpus } from '../../web/app/launch.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openFramed, openPage, serveHost } from './chrome.mjs';
 
@@ -124,15 +126,16 @@ run(async () => {
       await closeChrome(proc, cdp, profile);
     }
   };
-  // auto's rule (main.mjs autoCpus): half the threads, even, at most 4.
+  // auto's rule (launch.mjs autoCpus): 4 from 8 threads, 2 from 6, else 1
+  // (unisolated, as cpus=1): below 6 threads the test asks for 2 cores.
   const threads = os.availableParallelism();
-  const auto = Math.max(1, Math.min(4, Math.floor(threads / 4) * 2));
-  check(auto > 1, `${threads} threads: auto picks one core here, the test needs at least 4`);
+  const auto = autoCpus(threads) > 1 ? autoCpus(threads) : 2;
+  const ask = autoCpus(threads) > 1 ? '' : '&cpus=2';
   try {
     appLoads = 0;
-    const emb = await fresh((cdp) => phoneRun(cdp, hostUrl, frameUrl(''), auto));
+    const emb = await fresh((cdp) => phoneRun(cdp, hostUrl, frameUrl(ask), auto));
     const product = emb.product;
-    console.log(`${product}, embedded, default: isolated ${emb.coi}, controlled ${emb.ctrl}, navigation "${emb.nav}", ${emb.parallel} cores in parallel (auto, ${emb.threads} threads), app loaded ${appLoads}x, prompt in ${emb.prompt.toFixed(1)} s, two busy shells ${emb.busy.toFixed(1)} s`);
+    console.log(`${product}, embedded, default: isolated ${emb.coi}, controlled ${emb.ctrl}, navigation "${emb.nav}", ${emb.parallel} cores in parallel (${ask ? 'cpus=2' : 'auto'}, ${emb.threads} threads), app loaded ${appLoads}x, prompt in ${emb.prompt.toFixed(1)} s, two busy shells ${emb.busy.toFixed(1)} s`);
     check(emb.coi && emb.ctrl, 'the embedded phone is not cross-origin isolated by the service worker');
     check(emb.nav === 'reload', `the embedded phone was not reloaded once (navigation "${emb.nav}")`);
     check(appLoads === 1, `the app was loaded ${appLoads} times: it started before the isolation reload`);
@@ -146,7 +149,7 @@ run(async () => {
     const iso = await serve({ mounts: appMounts() });
     let top;
     try {
-      const tq = new URLSearchParams({ os: 'linux', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
+      const tq = new URLSearchParams({ os: 'linux', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1', ...(ask ? { cpus: '2' } : {}) });
       top = await fresh((cdp) => phoneRun(cdp, null, `${iso.url}/app/?${tq}`, auto));
     } finally {
       await iso.close();
