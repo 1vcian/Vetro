@@ -22,8 +22,10 @@ after the system has booted.
 ## Choosing the folders
 
 **Roots** lists the folders shown in the tree, separated by commas. For the
-phone the default is `/data/local/tmp, /sdcard/Download`. Some useful
-places:
+phone the default is `/data/data, /data/local/tmp, /sdcard/Download`. Under
+`/data/data`, folders belonging to apps you installed are pinned at the top
+and highlighted in green with the app's name so you can jump straight to their
+databases and preferences. Some useful places:
 
 | Folder | What is there |
 |---|---|

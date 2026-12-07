@@ -38,10 +38,11 @@ Connect, a small program on your computer
 
 ## Looking inside
 
+- [Memory scanner and VM pause](memory-scanner.md): freeze the entire phone at any instruction, search and refine any process's RAM out-of-band, edit or freeze values live, and inspect hex dumps.
 - [Network inspector and timeline](network-and-timeline.md): the requests
   apps make, and which of your actions caused them.
 - [File manager](file-manager.md): browse, view and edit the files in the
-  guest while it runs.
+  guest while it runs (including `/data/data`, SQLite and SharedPreferences).
 - [Record and replay](record-and-replay.md): record a session, replay it
   exactly, and jump back to any instruction.
 
@@ -65,10 +66,11 @@ Connect, a small program on your computer
 ## Status
 
 Vetro is under active development, and the current work is on the phone
-itself: speed, stability and the apps it runs. The phone system, the app
-catalog, drag and drop installation, embedded phones, the network
-inspector, the file manager and record and replay all work in the browser
-today. Reading HTTPS in clear text in the page, and reporting every access
-to sensitive data, are still in progress; those pieces are marked as such
-in these pages. The project plan and its progress are in the repository:
-[github.com/1vcian/Vetro](https://github.com/1vcian/Vetro).
+itself: speed, stability and the apps it runs. The phone system, the F-Droid
+and Featured app catalogs, installed app management, drag and drop
+installation, embedded phones, the out-of-band memory scanner with full VM
+pause/play, the network inspector, the file manager and record and replay all
+work in the browser today. Reading HTTPS in clear text in the page, and
+reporting every access to sensitive data, are still in progress; those pieces
+are marked as such in these pages. The project plan and its progress are in
+the repository: [github.com/1vcian/Vetro](https://github.com/1vcian/Vetro).

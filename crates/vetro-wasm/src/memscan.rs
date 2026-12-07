@@ -716,7 +716,7 @@ mod tests {
     fn value_matching_and_ordering() {
         assert!(matches_target(ValType::I32, &42i32.to_le_bytes(), &42i32.to_le_bytes()));
         assert!(!matches_target(ValType::I32, &41i32.to_le_bytes(), &42i32.to_le_bytes()));
-        assert!(matches_target(ValType::F32, &3.1415f32.to_le_bytes(), &3.14f32.to_le_bytes()));
+        assert!(matches_target(ValType::F32, &2.501f32.to_le_bytes(), &2.5f32.to_le_bytes()));
         assert_eq!(
             cmp_numeric(ValType::I32, &100i32.to_le_bytes(), &50i32.to_le_bytes()),
             Some(std::cmp::Ordering::Greater)

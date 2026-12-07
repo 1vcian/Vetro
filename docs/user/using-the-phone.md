@@ -81,11 +81,24 @@ key stays stuck.
 Vetro keeps the screen on while the tab is open, so you normally do not need
 it.
 
-## Installing an app (APK)
+## Installing apps from F-Droid, Featured, or your own APK
 
-Drag an `.apk` file from your computer and drop it **on the phone screen**
-or on the dashed box in the Apps panel next to it. You can also click
-**choose it** and pick the file.
+The **Apps** panel next to the phone screen has three tabs:
+
+- **F-Droid**: browse and search **4,100+ hardware-compatible open-source
+  Android apps** (automatically filtered to exclude apps requiring camera,
+  Bluetooth, NFC, telephony, or biometrics, and refreshed every 12 hours).
+  Filter by category, expand **Preview** to view screenshots, and install any
+  app in one click (every APK is verified against its SHA-256 checksum).
+- **Installed**: lists all user-installed apps on the phone together with
+  their Android package name (useful for finding them in the
+  [memory scanner](memory-scanner.md) or `/data/data` in the
+  [file manager](file-manager.md)), with **Open** and **Uninstall** buttons.
+- **Featured**: curated quick-start apps ready to try in one click.
+
+You can also drag any `.apk` file from your computer and drop it **on the phone screen**
+or on the dashed box in the Apps panel next to it, or click **choose it** and
+pick the file.
 
 Vetro then:
 

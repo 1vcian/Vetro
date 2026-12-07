@@ -8,7 +8,67 @@
 // Exports: Blob + <a download>, which in the app (also on GitHub Pages)
 // downloads the file. The state can be read from `window.vetroAnalysis` (tests).
 
-import { encodeMemValue } from '../node/vetro.mjs';
+const utf8Enc = new TextEncoder();
+
+/** Encodes a user string value for `type` ('u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
+function encodeMemValue(type, text) {
+  const s = String(text ?? '').trim();
+  if (type === 'utf8') {
+    const b = utf8Enc.encode(String(text ?? ''));
+    if (!b.length) throw new Error('value is empty');
+    return b;
+  }
+  if (type === 'hex') {
+    const clean = s.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '');
+    if (!clean.length || clean.length % 2 !== 0) throw new Error('hex value must have an even number of hex digits');
+    const out = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+  if (!s.length) throw new Error('value is empty');
+  const buf = new ArrayBuffer(8);
+  const dv = new DataView(buf);
+  switch (type) {
+    case 'u8': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < 0 || n > 255) throw new Error('Byte must be 0..255');
+      dv.setUint8(0, n);
+      return new Uint8Array(buf, 0, 1);
+    }
+    case 'i16': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < -32768 || n > 32767) throw new Error('Int16 must be -32768..32767');
+      dv.setInt16(0, n, true);
+      return new Uint8Array(buf, 0, 2);
+    }
+    case 'i32': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < -2147483648 || n > 2147483647) throw new Error('Int32 out of range');
+      dv.setInt32(0, n, true);
+      return new Uint8Array(buf, 0, 4);
+    }
+    case 'i64': {
+      const n = BigInt(s);
+      if (n < -(1n << 63n) || n > (1n << 63n) - 1n) throw new Error('Int64 out of range');
+      dv.setBigInt64(0, n, true);
+      return new Uint8Array(buf, 0, 8);
+    }
+    case 'f32': {
+      const n = Number(s);
+      if (!Number.isFinite(n)) throw new Error('Invalid float');
+      dv.setFloat32(0, n, true);
+      return new Uint8Array(buf, 0, 4);
+    }
+    case 'f64': {
+      const n = Number(s);
+      if (!Number.isFinite(n)) throw new Error('Invalid double');
+      dv.setFloat64(0, n, true);
+      return new Uint8Array(buf, 0, 8);
+    }
+    default:
+      throw new Error(`unknown value type ${type}`);
+  }
+}
 
 const $ = (id) => document.getElementById(id);
 
