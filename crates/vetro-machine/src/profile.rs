@@ -22,13 +22,14 @@ use vetro_platform::virtio::GpuConfig;
 pub const PROFILE_VERSION: u64 = 1;
 
 /// The starter profiles, in menu order: (id, JSON).
-pub const STARTERS: [(&str, &str); 6] = [
+pub const STARTERS: [(&str, &str); 7] = [
     ("light", include_str!("../../../web/app/profiles/light.json")),
     ("default", include_str!("../../../web/app/profiles/default.json")),
     ("phone", include_str!("../../../web/app/profiles/phone.json")),
     ("phone-light", include_str!("../../../web/app/profiles/phone-light.json")),
     ("small-phone", include_str!("../../../web/app/profiles/small-phone.json")),
     ("tablet", include_str!("../../../web/app/profiles/tablet.json")),
+    ("tablet-light", include_str!("../../../web/app/profiles/tablet-light.json")),
 ];
 
 /// The image's own values (vendor_boot bootconfig and product locale).
@@ -382,7 +383,7 @@ mod tests {
 
     /// The boot parameters each starter profile gives. The same strings are
     /// checked for the browser in tests/web/unit.mjs ("device profiles").
-    const EXPECTED: [(&str, &str); 6] = [
+    const EXPECTED: [(&str, &str); 7] = [
         ("light", "androidboot.lcd_density=180"),
         ("default", ""),
         (
@@ -394,6 +395,10 @@ mod tests {
         (
             "tablet",
             "androidboot.lcd_density=213 androidboot.serialno=VETROTABLET1 androidboot.hardware.sku=tablet",
+        ),
+        (
+            "tablet-light",
+            "androidboot.lcd_density=160 androidboot.serialno=VETROTABLET1 androidboot.hardware.sku=tablet",
         ),
     ];
 

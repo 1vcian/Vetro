@@ -1212,6 +1212,43 @@ button.quiet,
   background: rgba(106, 168, 255, 0.14);
 }
 
+#form-switch {
+  display: inline-flex;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+#form-switch[hidden] {
+  display: none;
+}
+
+#form-switch .form-btn {
+  display: inline-flex;
+  align-items: center;
+  padding: 9px 14px;
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 0.9em;
+  border-right: 1px solid var(--line);
+}
+
+#form-switch .form-btn:last-child {
+  border-right: 0;
+}
+
+#form-switch .form-btn:hover {
+  color: var(--text);
+  background: rgba(106, 168, 255, 0.14);
+}
+
+#form-switch .form-btn[aria-current='page'] {
+  color: var(--text);
+  background: rgba(106, 168, 255, 0.22);
+}
+
 #nav svg,
 #power svg {
   width: 14px;

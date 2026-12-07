@@ -11,12 +11,39 @@
 // both modes.
 
 import { APP_ID } from '../node/catalog.mjs';
+import { DEFAULT_PROFILE } from '../node/profiles.mjs';
 
 /** The Linux demo's kernel command line: no autotest, straight to the shell. */
 export const LINUX_DEMO_CMDLINE = 'console=ttyAMA0 vetro.noautotest';
 
 /** The device profile of an embedded phone (ADR 0052) when the URL names none. */
 export const EMBED_PROFILE = 'phone-light';
+
+/**
+ * Resolves the `?form=tablet|phone` shorthand into a device profile id.
+ * `phone` selects the vertical `phone-light` profile; `tablet` selects the
+ * app's landscape default (today `light`; `tablet-light` once its snapshot is
+ * published on the next image). Returns null for unknown values.
+ */
+export function formProfile(form, defaultProfile = DEFAULT_PROFILE) {
+  if (form === 'phone') return EMBED_PROFILE;
+  if (form === 'tablet') return defaultProfile;
+  return null;
+}
+
+/**
+ * Builds the relative query string (`?…` or `./`) for the Tablet / Phone
+ * switcher in the main app, preserving other URL options while clearing
+ * redundant `profile=` / `form=` when switching back to `defaultProfile`.
+ */
+export function formSwitchHref(search, targetProfile, defaultProfile = DEFAULT_PROFILE) {
+  const q = new URLSearchParams(search instanceof URLSearchParams ? search : (search ?? ''));
+  q.delete('form');
+  if (!targetProfile || targetProfile === defaultProfile) q.delete('profile');
+  else q.set('profile', targetProfile);
+  const s = q.toString();
+  return s ? `?${s}` : './';
+}
 
 /**
  * The launch plan from the page's query string: `{ advanced, os, autostart,
@@ -39,6 +66,7 @@ export function launchPlan(search) {
   const os = q.get('os') === 'linux' ? 'linux' : 'android';
   const embed = !advanced && q.get('embed') === '1';
   const app = os === 'android' && APP_ID.test(q.get('app') ?? '') ? q.get('app') : null;
+  const form = os === 'android' ? formProfile(q.get('form')) : null;
   return {
     advanced,
     os,
@@ -47,7 +75,7 @@ export function launchPlan(search) {
     embed,
     app,
     demo: os === 'android' && q.get('demo') === '1',
-    profile: q.get('profile') ?? (embed && os === 'android' ? EMBED_PROFILE : null),
+    profile: q.get('profile') ?? form ?? (embed && os === 'android' ? EMBED_PROFILE : null),
   };
 }
 

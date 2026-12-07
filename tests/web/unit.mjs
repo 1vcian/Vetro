@@ -44,7 +44,7 @@ import {
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
@@ -1737,6 +1737,7 @@ test('device profiles: starters, boot parameters, adb commands, rejections (ADR 
     'phone-light': 'androidboot.serialno=VETROPHONE01 androidboot.hardware.sku=phone',
     'small-phone': 'androidboot.serialno=VETROSMALL01 androidboot.hardware.sku=small-phone',
     tablet: 'androidboot.lcd_density=213 androidboot.serialno=VETROTABLET1 androidboot.hardware.sku=tablet',
+    'tablet-light': 'androidboot.lcd_density=160 androidboot.serialno=VETROTABLET1 androidboot.hardware.sku=tablet',
   };
   eq(STARTER_PROFILES, Object.keys(expected), 'starter list');
   eq(DEFAULT_PROFILE, 'light', 'the app\'s default profile (ADR 0039)');
@@ -1760,6 +1761,18 @@ test('device profiles: starters, boot parameters, adb commands, rejections (ADR 
   eq(profileMachine(load('small-phone')).ramMiB, 1536, 'small phone RAM');
   eq(profileMachine(load('phone-light')), { ...ANDROID_MACHINE, width: 540, height: 960 }, 'light phone machine (ADR 0052)');
   eq(profileAdbCommands(load('phone-light')), profileAdbCommands(phone), 'light phone: the phone\'s identity');
+  const tlight = load('tablet-light');
+  eq(profileMachine(tlight), { ...ANDROID_MACHINE, width: 960, height: 600 }, 'tablet-light machine: 960x600');
+  eq(systemNavBar(tlight.screen.width, tlight.screen.height, tlight.screen.density, 0), true, 'tablet-light at 160 dpi is native sw600dp (rotation 0)');
+  eq(systemNavBar(tlight.screen.width, tlight.screen.height, tlight.screen.density, 1), true, 'tablet-light at 160 dpi is native sw600dp (rotation 1)');
+  eq(formProfile('phone'), 'phone-light', '?form=phone selects phone-light');
+  eq(formProfile('tablet', 'tablet-light'), 'tablet-light', '?form=tablet selects tablet default');
+  eq(formProfile('unknown'), null, 'unknown ?form= ignored');
+  eq(launchPlan('?embed=1&form=tablet').profile, DEFAULT_PROFILE, 'embed ?form=tablet overrides phone-light default');
+  eq(launchPlan('?embed=1&form=tablet&profile=phone-light').profile, 'phone-light', 'explicit ?profile= overrides ?form=');
+  eq(formSwitchHref('?cpus=4&profile=phone-light', 'light', 'light'), '?cpus=4', 'switching back to default drops profile= and keeps cpus=');
+  eq(formSwitchHref('?cpus=4', 'phone-light', 'light'), '?cpus=4&profile=phone-light', 'switching to phone adds profile=phone-light');
+  eq(formSwitchHref('?form=phone', 'light', 'light'), './', 'clearing only form= gives clean ./');
   // What the guest reports, read back.
   const report = parseProfileReport('size=720x1280\ndensity=320\nserial=VETROPHONE01\nsku=phone\ntimezone=UTC\ndeviceName=Vetro Phone\n');
   eq(profileMismatches(phone, report), [], 'matching report');

@@ -75,7 +75,7 @@ import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
@@ -1438,6 +1438,26 @@ async function start() {
   $('files-box').hidden = !config.files;
   $('android-box').hidden = !android;
   $('nav').hidden = !android;
+  const switcher = $('form-switch');
+  if (switcher) {
+    const showSwitch = android && !plan.embed;
+    switcher.hidden = !showSwitch;
+    if (showSwitch) {
+      const curId = selectedProfile()?.id ?? DEFAULT_PROFILE;
+      const isPhone = curId === EMBED_PROFILE || curId === 'phone' || curId === 'small-phone';
+      const tabLink = $('form-tablet');
+      const phoneLink = $('form-phone');
+      tabLink.href = formSwitchHref(location.search, DEFAULT_PROFILE, DEFAULT_PROFILE);
+      phoneLink.href = formSwitchHref(location.search, EMBED_PROFILE, DEFAULT_PROFILE);
+      if (isPhone) {
+        phoneLink.setAttribute('aria-current', 'page');
+        tabLink.removeAttribute('aria-current');
+      } else {
+        tabLink.setAttribute('aria-current', 'page');
+        phoneLink.removeAttribute('aria-current');
+      }
+    }
+  }
   // Android without a gateway is offline (the sinkhole): one line says how to
   // get internet (Vetro Connect, ADR 0050), unless offline was asked for.
   $('net-hint').hidden = !(android && !config.gateway && q.get('net') !== 'offline');

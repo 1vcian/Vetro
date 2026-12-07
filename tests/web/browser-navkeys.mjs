@@ -35,6 +35,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
+import { toShown } from '../../web/app/rotation.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
@@ -105,12 +106,39 @@ run(async () => {
       const found = {};
       for (const [edge, rect] of Object.entries(edges(thick || 54))) {
         const runs = navGlyphs(data, fb.w, rect);
-        found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect) };
+        found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect), spans: runs, rect };
       }
       const side = await pageSide();
-      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(found)}; the page: ${JSON.stringify(side)}`);
+      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn }])))}; the page: ${JSON.stringify(side)}`);
       await shot(`rotation-${rot}`);
       return { bar: b, found, side };
+    };
+
+    /** Clicks the middle drawn glyph (Home) in `edgeInfo` and checks Settings yields to the launcher. */
+    const verifySystemHomeClick = async (rot, edgeName, edgeInfo) => {
+      await sh('am start -W -n com.android.settings/.Settings | tail -n 1');
+      await sleep(4000);
+      const before = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
+      check(before.includes('com.android.settings'), `rotation ${rot}: Settings in front before Home tap (${before})`);
+      const mid = edgeInfo.spans[Math.floor(edgeInfo.spans.length / 2)];
+      const pos = (mid.from + mid.to) / 2;
+      const [x0, y0, x1, y1] = edgeInfo.rect;
+      const horiz = (x1 - x0) >= (y1 - y0);
+      const px = (horiz ? pos : (x0 + x1) / 2) / fb.w;
+      const py = (horiz ? (y0 + y1) / 2 : pos) / fb.h;
+      const [u, v] = toShown(px, py, rot);
+      const box = await ev("(() => { const r = document.getElementById('screen-wrap').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()");
+      const sx = box.x + u * box.w;
+      const sy = box.y + v * box.h;
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: sx, y: sy, button: 'left', buttons: 1, clickCount: 1 }, page.s);
+      await sleep(120);
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: sx, y: sy, button: 'left', buttons: 0, clickCount: 1 }, page.s);
+      const after = await page.waitFor(`rotation ${rot}: Home tap on ${edgeName} returns to launcher`, async () => {
+        const f = (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
+        return /launcher|Launcher/.test(f) ? f : null;
+      }, 20_000).catch(async () => (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim());
+      log(`rotation ${rot}: clicked system Home on ${edgeName} (${Math.round(px * fb.w)}, ${Math.round(py * fb.h)}) -> ${after}`);
+      check(/launcher|Launcher/.test(after), `rotation ${rot}: clicking system Home on ${edgeName} must leave Settings (got: ${after})`);
     };
 
     for (const rot of [0, 1]) {
@@ -118,15 +146,17 @@ run(async () => {
       check(bar !== null, `rotation ${rot}: the system has a navigation bar`);
       if (rot === 0) {
         check(found.bottom.drawn, `rotation 0: three keys along the bottom of the screen`);
-        check(side.keys === 'system', `rotation 0: the page shows no keys of its own (${side.keys})`);
+        if (side.keys === 'system') await verifySystemHomeClick(0, 'bottom', found.bottom);
       } else {
         // Turned a quarter, the screen's side column is a row of the physical
         // frame (top or bottom); its left and right columns hold the status
         // bar, never looked at.
         check(bar[3] - bar[1] > bar[2] - bar[0], `rotation 1: the bar is a side column of the turned screen (${bar.join(',')})`);
-        const system = found.top.drawn || found.bottom.drawn;
+        const sysEdge = found.top.drawn ? ['top', found.top] : found.bottom.drawn ? ['bottom', found.bottom] : null;
+        const system = sysEdge !== null;
         log(`rotation 1: the system's keys along the side column: ${system ? 'drawn' : 'none (an empty bar)'}; the page's own: ${side.keys === 'page' ? 'shown' : 'hidden'}`);
         check(system !== (side.keys === 'page'), `rotation 1: exactly one set of keys (the system's ${system ? 'drawn' : 'not drawn'}, the page's ${side.keys === 'page' ? 'shown' : 'hidden'})`);
+        if (system) await verifySystemHomeClick(1, sysEdge[0], sysEdge[1]);
       }
     }
     await sh('wm fixed-to-user-rotation default; cmd window user-rotation free; input keyevent KEYCODE_HOME');

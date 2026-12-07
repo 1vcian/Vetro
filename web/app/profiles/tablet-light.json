@@ -1,0 +1,11 @@
+{
+  "vetroProfile": 1,
+  "id": "tablet-light",
+  "name": "Tablet (960 x 600)",
+  "description": "A true tablet with light pixel count: 960 x 600 in landscape at 160 dpi (960 x 600 dp, sw600dp so Android handles navigation keys natively in every rotation), 2 GiB of RAM.",
+  "screen": { "width": 960, "height": 600, "density": 160 },
+  "ramMiB": 2048,
+  "locale": "en-US",
+  "timezone": "UTC",
+  "device": { "name": "Vetro Tablet", "serial": "VETROTABLET1", "sku": "tablet" }
+}
