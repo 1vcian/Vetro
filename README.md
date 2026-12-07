@@ -69,8 +69,10 @@ does the emulation.
 | Choose it to | Try the phone or an app, nothing installed | Run the phone with an ARM64 machine's hardware virtualization | Show an app to your site's visitors |
 
 With Vetro Connect the Vetro page stays the screen, the app catalog, the
-APK drop box and the tools; record and replay and the analysis hooks need
-the emulator in the tab. A **gateway** (Vetro Connect, or the same gateway
+APK drop box, the file manager and the network inspector; the **memory
+scanner & VM pause, record and replay, and the analysis hooks** need the
+emulator in the tab (not yet available when running natively on your computer
+via Vetro Connect). A **gateway** (Vetro Connect, or the same gateway
 on a server with `?gateway=URL`) only carries the phone's network traffic,
 since a web page cannot open connections by itself: it does not run the
 phone and does not make it faster. Details:

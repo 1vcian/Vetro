@@ -2,6 +2,8 @@
 
 The **Memory** tab, under **Tools** → analysis panels, is an out-of-band process memory scanner, live value editor, freezer, and hex viewer (GameGuardian / Cheat Engine style). It runs entirely in the emulator outside the guest: nothing is injected into Android, no root agent runs inside the app, and apps cannot detect it.
 
+> **Browser emulator only:** the Memory Scanner and VM Pause/Play inspect and freeze guest RAM directly inside Vetro's WebAssembly emulator, so they are **not yet available** when running Android natively on your computer through [Vetro Connect](where-it-runs.md#on-your-computer-with-vetro-connect).
+
 ## Pausing and resuming the phone
 
 Click **⏸ Pause** (next to the screen controls or inside the **Memory** tab) to freeze the entire virtual machine at the exact instruction: all virtual CPU cores stop and the guest clock stops advancing. Click **▶ Play** to resume from the exact same state.

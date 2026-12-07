@@ -122,9 +122,11 @@ const inspector = new NetPanel({
 });
 $('tab-timeline').replaceChildren(document.createTextNode('Android event log'), document.createElement('pre'));
 $('tab-replay').textContent = 'Instruction recording and replay require the browser emulator.';
+if ($('tab-mem')) $('tab-mem').textContent = 'Process memory scanning and VM pause require the browser emulator.';
+if ($('vm-pause')) $('vm-pause').hidden = true;
 const browserTools = document.createElement('a');
 browserTools.href = 'https://1vcian.me/Vetro/app/?gateway=' + encodeURIComponent(base.origin);
-browserTools.textContent = 'Open the browser emulator for Binder/TLS inspection, SQLite editing and instruction replay (separate Android session)';
+browserTools.textContent = 'Open the browser emulator for Memory Scanner, Binder/TLS inspection, SQLite editing and instruction replay (separate Android session)';
 browserTools.target = '_blank';
 browserTools.rel = 'noopener noreferrer';
 $('tools-body').append(browserTools);

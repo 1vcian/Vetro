@@ -63,8 +63,9 @@ build machine took 1016 s to bring up the launcher of this image
 The Vetro page in your browser stays the screen, the app catalog, the APK
 drop box and the adb line; it drives the phone over Vetro Connect instead
 of starting its own emulator. That phone has its own apps and data,
-separate from the one in the browser. Some tools are browser-only: record
-and replay, the Binder and TLS hooks and the full inspector need the
+separate from the one in the browser. Some tools are browser-only and not yet available when running natively on
+your computer with Vetro Connect: the **memory scanner & VM pause**, record
+and replay, the Binder and TLS hooks, and the input→effects timeline need the
 emulator in the tab ([details](internet.md#run-android-on-this-computer)).
 
 A computer without a screen (a Raspberry Pi, a server with KVM) can run the
