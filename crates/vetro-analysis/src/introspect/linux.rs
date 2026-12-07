@@ -368,21 +368,20 @@ impl<'a, M: PhysMem + ?Sized> Linux<'a, M> {
         let mut lo = min;
         for i in 0..n {
             let piv = if i + 1 < n { self.u64(node.wrapping_add(pivot + 8 * i)).unwrap_or(0) } else { max };
-            if i > 0 && piv == 0 {
-                break;
-            }
+            let last_slot = i > 0 && piv == 0;
+            let hi = if last_slot { max } else { piv };
             let e = self.u64(node.wrapping_add(slot + 8 * i)).unwrap_or(0);
             if e != 0 {
                 if ty == leaf {
                     out.push(e);
-                } else if e & 3 == 2 && e > 4096 {
-                    self.maple_walk(e, lo, piv, depth + 1, out);
+                } else if e > 4096 {
+                    self.maple_walk(e, lo, hi, depth + 1, out);
                 }
             }
-            if piv >= max {
+            if last_slot || hi >= max {
                 break;
             }
-            lo = piv.wrapping_add(1);
+            lo = hi.wrapping_add(1);
         }
     }
 

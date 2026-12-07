@@ -376,8 +376,11 @@
           <div id="tab-mem" class="tab" role="tabpanel" hidden>
             <div class="toolbar mem-bar">
               <button id="mem-pause" type="button" aria-pressed="false" title="Pause or resume the entire machine">⏸ Pause</button>
-              <input id="mem-proc-filter" type="search" placeholder="filter processes…" autocomplete="off" aria-label="Filter processes">
-              <select id="mem-proc" aria-label="Target process"></select>
+              <div class="mem-combo" id="mem-proc-combo">
+                <input id="mem-proc-input" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="mem-proc-list" placeholder="Search or select a process…" autocomplete="off" spellcheck="false">
+                <button id="mem-proc-toggle" type="button" class="mem-combo-btn" tabindex="-1" aria-label="Toggle process list">▾</button>
+                <ul id="mem-proc-list" class="mem-combo-list" role="listbox" hidden></ul>
+              </div>
               <button id="mem-proc-refresh" type="button">Refresh processes</button>
             </div>
             <div class="toolbar mem-bar">

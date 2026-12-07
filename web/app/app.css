@@ -885,13 +885,152 @@ main {
   margin-bottom: 6px;
 }
 
-#mem-proc {
-  max-width: 300px;
-  min-width: 190px;
+.mem-combo {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 260px;
+  max-width: 380px;
+  flex: 1 1 260px;
 }
 
-#mem-proc-filter {
-  width: 140px;
+#mem-proc-input {
+  width: 100%;
+  padding-right: 28px;
+}
+
+.mem-combo-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  color: var(--dim);
+  padding: 2px 6px !important;
+  min-height: 0 !important;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.mem-combo-btn:hover {
+  color: var(--fg);
+}
+
+.mem-combo-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 40;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  max-height: 260px;
+  overflow: auto;
+  background: #0b1530;
+  border: 1px solid rgba(110, 210, 255, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.55);
+}
+
+.mem-combo-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--fg);
+}
+
+.mem-combo-item:hover,
+.mem-combo-item.active {
+  background: rgba(56, 189, 248, 0.22);
+}
+
+.mem-combo-item.selected {
+  background: rgba(139, 92, 246, 0.28);
+}
+
+.mem-combo-tag {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.fnode.user-app {
+  background: rgba(16, 185, 129, 0.14);
+  border-left: 2px solid #34d399;
+}
+
+.fnode.user-app .fname {
+  color: #6ee7b7;
+  font-weight: 600;
+}
+
+.fuser-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.24);
+  color: #6ee7b7;
+  margin-left: 6px;
+  flex-shrink: 0;
+}
+
+.mem-combo-item.user-app {
+  background: rgba(16, 185, 129, 0.14);
+  border-left: 2px solid #34d399;
+}
+
+.mem-combo-item.user-app:hover,
+.mem-combo-item.user-app.active {
+  background: rgba(16, 185, 129, 0.28);
+}
+
+.mem-combo-tag.user {
+  background: rgba(16, 185, 129, 0.26);
+  color: #6ee7b7;
+}
+
+.mem-combo-tag.app {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.mem-combo-tag.sys {
+  background: rgba(148, 163, 184, 0.18);
+  color: #94a3b8;
+}
+
+.mem-combo-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mem-combo-pid {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--dim);
+  flex-shrink: 0;
+}
+
+.mem-combo-empty {
+  padding: 8px;
+  font-size: 12px;
+  color: var(--dim);
+  text-align: center;
 }
 
 #mem-val {

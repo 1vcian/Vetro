@@ -239,18 +239,19 @@ fn cmp_numeric(ty: ValType, cur: &[u8], prev: &[u8]) -> Option<std::cmp::Orderin
 }
 
 /// Locates the running ARM64 kernel `Image` inside guest physical RAM and loads
-/// its `kallsyms` + `BTF` metadata once.
+/// its `kallsyms` + `BTF` metadata once (fallback when `vetro_mem_load_kernel`
+/// has not been called with `boot.img`).
 fn ensure_kernel(vm: &mut Vm) -> Result<(), String> {
     if vm.memscan.kernel.is_some() {
         return Ok(());
     }
     let mut header = [0u8; 64];
     let mut found = None;
-    for off in [0x20_0000u64, 0x0, 0x8_0000, 0x40_0000, 0x80_0000] {
+    for off in [0x20_0000u64, 0x0, 0x8_0000, 0x40_0000, 0x80_0000, 0x200_0000] {
         let base = RAM_BASE + off;
         if vm.m.read_phys(base, &mut header) && &header[56..60] == b"ARM\x64" {
             let img_size = u64::from_le_bytes(header[16..24].try_into().unwrap());
-            let len = if img_size == 0 { 48 << 20 } else { (img_size as usize).clamp(4 << 20, 64 << 20) };
+            let len = if img_size == 0 { 48 << 20 } else { (img_size as usize).clamp(4 << 20, 96 << 20) };
             found = Some((base, len));
             break;
         }
@@ -263,6 +264,31 @@ fn ensure_kernel(vm: &mut Vm) -> Result<(), String> {
     let kernel = Kernel::load(Some(&buf), None, None)?;
     vm.memscan.kernel = Some(kernel);
     Ok(())
+}
+
+/// Returns 1 if the kernel profile (`kallsyms` + `BTF`) is already loaded, 0 otherwise.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_mem_has_kernel(vm: *const Vm) -> u32 {
+    u32::from(unsafe { &*vm }.memscan.kernel.is_some())
+}
+
+/// Loads the kernel profile (`kallsyms` + `BTF`) from raw `boot.img` (Android GKI)
+/// or uncompressed ARM64 `Image` bytes. Returns JSON in the result buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_mem_load_kernel(vm: *mut Vm, ptr: *const u8, len: usize) -> usize {
+    let vm = unsafe { &mut *vm };
+    if ptr.is_null() || len == 0 {
+        return vm.set_result(err_json("empty kernel image"));
+    }
+    let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
+    match vetro_machine::analysis::kernel_profile(bytes, None, None) {
+        Ok(kernel) => {
+            let count = kernel.syms.len();
+            vm.memscan.kernel = Some(kernel);
+            vm.set_result(format!("{{\"ok\":true,\"symbols\":{count}}}").into_bytes())
+        }
+        Err(e) => vm.set_result(err_json(&e)),
+    }
 }
 
 fn process_name(

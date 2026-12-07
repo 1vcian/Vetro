@@ -537,6 +537,11 @@ class MemoryPanel {
   constructor(app) {
     this.app = app;
     this.processes = [];
+    this.filteredProcesses = [];
+    this.installedApps = new Map();
+    this.selectedProc = null;
+    this.comboOpen = false;
+    this.highlightIdx = -1;
     this.paused = false;
     this.hasScan = false;
     this.activePid = 0;
@@ -550,7 +555,57 @@ class MemoryPanel {
     $('mem-pause').addEventListener('click', togglePause);
     $('vm-pause')?.addEventListener('click', togglePause);
     $('mem-proc-refresh').addEventListener('click', () => this.loadProcesses());
-    $('mem-proc-filter').addEventListener('input', () => this.renderProcessOptions());
+    const procInput = $('mem-proc-input');
+    const procToggle = $('mem-proc-toggle');
+    procInput.addEventListener('focus', () => {
+      procInput.select();
+      this.openCombo('');
+    });
+    procInput.addEventListener('click', () => {
+      if (!this.comboOpen) {
+        procInput.select();
+        this.openCombo('');
+      }
+    });
+    procInput.addEventListener('input', () => {
+      this.openCombo(procInput.value);
+    });
+    procInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!this.comboOpen) this.openCombo('');
+        if (this.filteredProcesses.length) {
+          this.highlightIdx = (this.highlightIdx + 1) % this.filteredProcesses.length;
+          this.syncComboHighlight();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!this.comboOpen) this.openCombo('');
+        if (this.filteredProcesses.length) {
+          this.highlightIdx = (this.highlightIdx - 1 + this.filteredProcesses.length) % this.filteredProcesses.length;
+          this.syncComboHighlight();
+        }
+      } else if (e.key === 'Enter' && this.comboOpen) {
+        e.preventDefault();
+        const pick = this.filteredProcesses[Math.max(0, this.highlightIdx)];
+        if (pick) this.selectProcess(pick);
+      } else if (e.key === 'Escape' && this.comboOpen) {
+        e.preventDefault();
+        this.closeCombo(true);
+      }
+    });
+    procToggle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      if (this.comboOpen) this.closeCombo(true);
+      else {
+        procInput.focus();
+        procInput.select();
+        this.openCombo('');
+      }
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (this.comboOpen && !$('mem-proc-combo')?.contains(e.target)) this.closeCombo(true);
+    });
     $('mem-new').addEventListener('click', () => this.scan('new'));
     $('mem-exact').addEventListener('click', () => this.scan('exact'));
     $('mem-changed').addEventListener('click', () => this.scan('changed'));
@@ -566,6 +621,133 @@ class MemoryPanel {
         this.scan(this.hasScan ? 'exact' : 'new');
       }
     });
+  }
+
+  installedLabel(p) {
+    const base = p.name.split(':')[0];
+    return this.installedApps.get(p.name) ?? this.installedApps.get(base) ?? null;
+  }
+
+  isInstalledProc(p) {
+    return this.installedLabel(p) !== null;
+  }
+
+  sortProcesses() {
+    this.processes.sort((a, b) => {
+      const ua = this.isInstalledProc(a) ? 1 : 0;
+      const ub = this.isInstalledProc(b) ? 1 : 0;
+      if (ub !== ua) return ub - ua;
+      const aa = a.uid >= 10000 ? 1 : 0;
+      const ab = b.uid >= 10000 ? 1 : 0;
+      if (ab !== aa) return ab - aa;
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || (a.pid - b.pid);
+    });
+  }
+
+  setInstalledApps(map) {
+    this.installedApps = new Map(map ?? []);
+    if (this.processes.length) {
+      this.sortProcesses();
+      this.renderProcessOptions();
+    }
+  }
+
+  formatProcLabel(p) {
+    const friendly = this.installedLabel(p);
+    return friendly && !p.name.toLowerCase().includes(friendly.toLowerCase())
+      ? `[${p.pid}] ${friendly} (${p.name})`
+      : `[${p.pid}] ${p.name}`;
+  }
+
+  selectProcess(p) {
+    this.selectedProc = p;
+    $('mem-proc-input').value = this.formatProcLabel(p);
+    this.closeCombo(false);
+  }
+
+  openCombo(query) {
+    const listEl = $('mem-proc-list');
+    if (!listEl) return;
+    this.comboOpen = true;
+    $('mem-proc-input')?.setAttribute('aria-expanded', 'true');
+    const q = String(query ?? '').trim().toLowerCase();
+    this.filteredProcesses = q
+      ? this.processes.filter((p) => {
+        const friendly = this.installedLabel(p);
+        const tag = friendly ? 'installed' : (p.uid >= 10000 ? 'app' : 'sys');
+        return p.name.toLowerCase().includes(q)
+          || p.comm.toLowerCase().includes(q)
+          || (friendly && friendly.toLowerCase().includes(q))
+          || String(p.pid).includes(q)
+          || tag.includes(q);
+      })
+      : this.processes;
+    this.highlightIdx = this.filteredProcesses.length ? 0 : -1;
+    this.renderProcessList();
+    listEl.hidden = false;
+  }
+
+  closeCombo(restoreLabel) {
+    this.comboOpen = false;
+    $('mem-proc-input')?.setAttribute('aria-expanded', 'false');
+    const listEl = $('mem-proc-list');
+    if (listEl) listEl.hidden = true;
+    if (restoreLabel && $('mem-proc-input')) {
+      $('mem-proc-input').value = this.selectedProc ? this.formatProcLabel(this.selectedProc) : '';
+    }
+  }
+
+  renderProcessList() {
+    const listEl = $('mem-proc-list');
+    if (!listEl) return;
+    listEl.textContent = '';
+    if (!this.filteredProcesses.length) {
+      const empty = el('li', {
+        class: 'mem-combo-empty',
+        text: this.processes.length ? 'No matching process' : 'Click "Refresh processes" to load running processes',
+      });
+      listEl.append(empty);
+      return;
+    }
+    for (let i = 0; i < this.filteredProcesses.length; i++) {
+      const p = this.filteredProcesses[i];
+      const friendly = this.installedLabel(p);
+      const isUser = friendly !== null;
+      const tag = isUser ? 'user' : (p.uid >= 10000 ? 'app' : 'sys');
+      const tagText = isUser ? 'installed' : tag;
+      const displayName = friendly && !p.name.toLowerCase().includes(friendly.toLowerCase())
+        ? `${friendly} · ${p.name}`
+        : p.name;
+      const cls = [
+        'mem-combo-item',
+        isUser ? 'user-app' : '',
+        i === this.highlightIdx ? 'active' : '',
+        this.selectedProc?.pid === p.pid ? 'selected' : '',
+      ].filter(Boolean).join(' ');
+      const li = el('li', { class: cls, role: 'option', 'data-idx': i },
+        el('span', { class: `mem-combo-tag ${tag}`, text: tagText }),
+        el('span', { class: 'mem-combo-name', text: displayName, title: p.name }),
+        el('span', { class: 'mem-combo-pid', text: `#${p.pid}` }),
+      );
+      li.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this.selectProcess(p);
+      });
+      li.addEventListener('mouseenter', () => {
+        this.highlightIdx = i;
+        this.syncComboHighlight(false);
+      });
+      listEl.append(li);
+    }
+  }
+
+  syncComboHighlight(scroll = true) {
+    const items = $('mem-proc-list')?.querySelectorAll('.mem-combo-item');
+    if (!items) return;
+    items.forEach((elItem, i) => elItem.classList.toggle('active', i === this.highlightIdx));
+    if (scroll && this.highlightIdx >= 0 && items[this.highlightIdx]) {
+      items[this.highlightIdx].scrollIntoView({ block: 'nearest' });
+    }
   }
 
   onVmPaused(msg) {
@@ -590,8 +772,9 @@ class MemoryPanel {
   }
 
   async loadProcesses() {
-    if (!$('mem-status')) return;
-    $('mem-status').textContent = 'Reading kernel task list from guest RAM…';
+    if (!$('mem-status') || this.loadingProcs) return;
+    this.loadingProcs = true;
+    $('mem-status').textContent = 'Loading kernel symbols & running processes…';
     try {
       const r = await this.app.call('mem-processes');
       if (!r?.ok) {
@@ -599,31 +782,33 @@ class MemoryPanel {
         return;
       }
       this.processes = r.processes ?? [];
+      this.sortProcesses();
       this.renderProcessOptions();
       $('mem-status').textContent = `${this.processes.length} running processes loaded.`;
     } catch (e) {
       $('mem-status').textContent = `Error: ${e.message}`;
+    } finally {
+      this.loadingProcs = false;
     }
   }
 
   renderProcessOptions() {
-    const sel = $('mem-proc');
-    const prev = sel.value;
-    const q = ($('mem-proc-filter')?.value ?? '').trim().toLowerCase();
-    const list = q ? this.processes.filter((p) => p.name.toLowerCase().includes(q) || p.comm.toLowerCase().includes(q) || String(p.pid).includes(q)) : this.processes;
-    sel.textContent = '';
-    for (const p of list) {
-      const opt = document.createElement('option');
-      opt.value = String(p.pid);
-      const tag = p.uid >= 10000 ? 'app' : 'sys';
-      opt.textContent = `[${p.pid}] ${p.name} (${tag})`;
-      sel.append(opt);
+    if (this.selectedProc) {
+      const still = this.processes.find((p) => p.pid === this.selectedProc.pid);
+      this.selectedProc = still ?? null;
     }
-    if (prev && list.some((p) => String(p.pid) === prev)) sel.value = prev;
+    if (!this.selectedProc && this.processes.length) {
+      this.selectedProc = this.processes[0];
+    }
+    const inp = $('mem-proc-input');
+    if (inp && !this.comboOpen) {
+      inp.value = this.selectedProc ? this.formatProcLabel(this.selectedProc) : '';
+    }
+    if (this.comboOpen) this.openCombo(inp?.value ?? '');
   }
 
   async scan(mode) {
-    const pid = Number($('mem-proc').value);
+    const pid = this.selectedProc?.pid ?? 0;
     if (!pid) {
       $('mem-status').textContent = 'Select a process first (click Refresh processes if the list is empty).';
       return;
@@ -677,7 +862,9 @@ class MemoryPanel {
       tdEdit.className = 'mem-edit-cell';
       const inp = document.createElement('input');
       inp.type = 'text';
+      inp.name = 'mem-edit';
       inp.className = 'mem-edit-input';
+      inp.setAttribute('aria-label', `New value for ${h.va}`);
       inp.value = h.cur;
       const setBtn = el('button', { type: 'button', class: 'fsmall', text: 'Set' });
       setBtn.addEventListener('click', async () => {
@@ -701,6 +888,8 @@ class MemoryPanel {
       const tdFreeze = document.createElement('td');
       const fchk = document.createElement('input');
       fchk.type = 'checkbox';
+      fchk.name = 'mem-freeze';
+      fchk.setAttribute('aria-label', `Freeze ${h.va}`);
       fchk.checked = !!h.frozen;
       fchk.title = 'Keep writing this value while the phone runs';
       fchk.addEventListener('change', async () => {

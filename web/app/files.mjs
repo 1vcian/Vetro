@@ -417,6 +417,7 @@ export class FilePanel {
     this.els = els;
     this.rpc = rpc;
     this.roots = [];
+    this.installedApps = new Map();
     /** Open folders: path → { wd, entries }. */
     this.open = new Map();
     /** wd → path. */
@@ -547,19 +548,35 @@ export class FilePanel {
     this.#renderTree();
   }
 
+  setInstalledApps(map) {
+    this.installedApps = new Map(map ?? []);
+    this.#renderTree();
+  }
+
+  #installedLabel(parentPath, name) {
+    if (!this.installedApps.size) return null;
+    if (parentPath !== '/data/data' && parentPath !== '/data/user/0' && !parentPath.endsWith('/Android/data')) return null;
+    return this.installedApps.get(name) ?? null;
+  }
+
   #renderTree() {
     const tree = this.els.tree;
     tree.textContent = '';
     // stat null: a root (a folder, whose metadata is not shown).
-    const node = (path, name, stat, depth) => {
+    const node = (path, name, stat, depth, parentPath = '') => {
       const isDir = !stat || stat.kind === 'dir';
       const isOpen = this.open.has(path);
       const isLoading = !isOpen && this.loading.has(path);
-      const row = el('div', { className: `fnode${this.current?.path === path ? ' sel' : ''}` });
+      const appLabel = isDir ? this.#installedLabel(parentPath, name) : null;
+      const cls = ['fnode', this.current?.path === path ? 'sel' : '', appLabel !== null ? 'user-app' : ''].filter(Boolean).join(' ');
+      const row = el('div', { className: cls });
       row.dataset.path = path;
       row.style.paddingLeft = `${depth * 14 + 4}px`;
       row.append(el('span', { className: 'twisty', textContent: isDir ? (isOpen || isLoading ? '▾' : '▸') : ' ' }));
       row.append(el('span', { className: `fname ${stat?.kind ?? 'dir'}`, textContent: displayName(name) }));
+      if (appLabel !== null) {
+        row.append(el('span', { className: 'fuser-badge', textContent: appLabel || 'installed' }));
+      }
       if (stat) {
         row.append(el('span', { className: 'fmeta', textContent: `${modeString(stat.kind, stat.mode)} ${stat.uid}:${stat.gid}${isDir ? '' : ` ${sizeString(stat.size)}`}` }));
         row.title = `${displayName(path)}\n${modeString(stat.kind, stat.mode)} uid ${stat.uid} gid ${stat.gid}, ${stat.size} bytes, ` +
@@ -580,10 +597,11 @@ export class FilePanel {
       if (isOpen) {
         const d = this.open.get(path);
         if (d.error) tree.append(el('div', { className: 'ferr', textContent: d.error }));
-        // Folders first, then files, in name order.
+        // Installed user apps first (in /data/data), then folders, then files, in name order.
         const dirFirst = (e) => (e.stat.kind === 'dir' ? 0 : 1);
-        const sorted = [...d.entries].sort((a, b) => dirFirst(a) - dirFirst(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-        for (const e of sorted) node(join(path, e.name), e.name, e.stat, depth + 1);
+        const appFirst = (e) => (e.stat.kind === 'dir' && this.#installedLabel(path, e.name) !== null ? 0 : 1);
+        const sorted = [...d.entries].sort((a, b) => appFirst(a) - appFirst(b) || dirFirst(a) - dirFirst(b) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        for (const e of sorted) node(join(path, e.name), e.name, e.stat, depth + 1, path);
         if (!sorted.length && !d.error) note('(empty)');
       }
     };

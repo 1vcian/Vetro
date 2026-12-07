@@ -1391,6 +1391,21 @@ export class Machine {
 
   // ---- Out-of-band process memory scanner & value patcher --------------------
 
+  /** Whether the kernel profile (kallsyms + BTF) is already loaded for memory scanning. */
+  memHasKernel() {
+    return this.#x.vetro_mem_has_kernel ? this.#x.vetro_mem_has_kernel(this.#vm) === 1 : false;
+  }
+
+  /** Loads the kernel profile from Android boot.img or raw ARM64 kernel Image bytes. */
+  memLoadKernel(bytes) {
+    const x = this.#x;
+    if (!x.vetro_mem_load_kernel) return { ok: false, error: 'memory scanner not in this WASM build' };
+    const [p, n] = copyIn(x, bytes);
+    const len = x.vetro_mem_load_kernel(this.#vm, p, n);
+    if (n) x.vetro_free(p, n);
+    return this.#json(len) ?? { ok: false, error: 'empty response' };
+  }
+
   /** Lists user-space processes from guest RAM: { ok, processes | error }. */
   memProcesses() {
     if (!this.#x.vetro_mem_processes) return { ok: false, error: 'memory scanner not in this WASM build' };
