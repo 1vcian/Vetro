@@ -157,45 +157,45 @@ export function page({ title, body, home = '../', nav = true }) {
   <title>${escapeHtml(title.includes('user guide') ? title : `${title} - Vetro user guide`)}</title>
   <link rel="icon" type="image/png" sizes="32x32" href="${home}app/icons/icon-32.png">
   <style>
-    :root { color-scheme: dark; --bg: #0a0e14; --panel: #121923; --line: #223042; --fg: #e3eaf3; --dim: #a4b2c4; --code: #151e2b; --accent: #6aa8ff; --cyan: #7fe3ff; --violet: #a58bff; }
+    :root { color-scheme: dark; --bg: #070d20; --panel: #0e1938; --ink: #050d24; --line: #1f3361; --fg: #eef5ff; --dim: #a9bcde; --code: #060e24; --accent: #6bc8ff; --cyan: #4de9f5; --violet: #a87bff; }
     * { box-sizing: border-box; }
-    html { scroll-padding-top: 4.5rem; }
-    body { margin: 0; font: 16px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif; color: var(--fg); background: radial-gradient(70% 40% at 90% -10%, rgba(165, 139, 255, .09), transparent 60%), radial-gradient(60% 40% at 5% -10%, rgba(127, 227, 255, .08), transparent 60%), var(--bg); background-attachment: fixed; }
+    html { scroll-padding-top: 5rem; }
+    body { margin: 0; font: 16px/1.65 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif; color: var(--fg); background-color: var(--bg); background-image: radial-gradient(70% 40% at 90% -10%, rgba(230, 114, 239, .10), transparent 60%), radial-gradient(60% 40% at 5% -10%, rgba(77, 233, 245, .10), transparent 60%), radial-gradient(rgba(107, 200, 255, .09) 1px, transparent 1.1px); background-size: auto, auto, 22px 22px; background-attachment: fixed; }
     a { color: var(--accent); text-underline-offset: 2px; }
     a:hover { color: var(--cyan); }
-    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
-    nav { position: sticky; top: 0; z-index: 2; border-bottom: 1px solid var(--line); background: rgba(10, 14, 20, .86); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
-    nav > div { max-width: 62rem; margin: 0 auto; padding: .65rem 1rem; display: flex; align-items: center; gap: .5rem; }
+    :focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; border-radius: 6px; }
+    nav { position: sticky; top: 8px; z-index: 2; padding: 8px 14px 0; }
+    nav > div { max-width: 62rem; margin: 0 auto; padding: .55rem .9rem; display: flex; align-items: center; gap: .5rem; background: rgba(11, 21, 50, .86); border: 1.5px solid var(--line); border-radius: 15px; box-shadow: inset 0 1px 0 rgba(127, 227, 255, .20), 4px 4px 0 rgba(77, 233, 245, .18); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
     nav a { text-decoration: none; white-space: nowrap; }
-    nav .brand { display: inline-flex; align-items: center; gap: .55rem; color: var(--fg); font-weight: 750; font-size: 1.05rem; }
-    nav .brand img { width: 26px; height: 26px; border: 0; border-radius: 7px; }
-    nav .crumb { color: var(--dim); font-size: .93rem; margin-right: auto; padding-left: .7rem; border-left: 1px solid var(--line); margin-left: .4rem; }
+    nav .brand { display: inline-flex; align-items: center; gap: .55rem; color: var(--fg); font-weight: 800; font-size: 1.05rem; }
+    nav .brand img { width: 28px; height: 28px; border: 0; border-radius: 7px; }
+    nav .crumb { color: var(--dim); font-size: .92rem; font-weight: 550; margin-right: auto; padding-left: .7rem; border-left: 1px solid var(--line); margin-left: .4rem; }
     nav .crumb:hover { color: var(--fg); }
-    nav .link { color: var(--fg); font-size: .9rem; font-weight: 600; padding: .38rem .8rem; border: 1px solid var(--line); border-radius: .6rem; background: rgba(22, 31, 43, .7); }
-    nav .link:hover { border-color: var(--accent); color: var(--fg); }
-    nav .launch { color: #06121f; font-size: .9rem; font-weight: 700; padding: .42rem .95rem; border-radius: .6rem; background: linear-gradient(95deg, var(--cyan), var(--accent), var(--violet)); }
-    nav .launch:hover { color: #06121f; filter: brightness(1.08); }
-    main { max-width: 46rem; margin: 0 auto; padding: 1.6rem 1rem 3rem; }
-    h1 { font-size: 2.1rem; line-height: 1.2; letter-spacing: -.015em; margin: 1rem 0 1.2rem; }
-    h2 { font-size: 1.4rem; line-height: 1.3; margin: 2.4rem 0 .8rem; }
-    h3 { font-size: 1.08rem; margin: 1.8rem 0 .5rem; }
+    nav .link { color: var(--fg); font-size: .88rem; font-weight: 650; padding: .38rem .8rem; border: 1.5px solid var(--line); border-radius: .6rem; background: rgba(18, 33, 73, .72); }
+    nav .link:hover { border-color: rgba(77, 233, 245, .5); color: var(--cyan); }
+    nav .launch { color: var(--ink); font-size: .88rem; font-weight: 760; padding: .42rem .95rem; border: 1.5px solid rgba(5, 13, 36, .65); border-radius: .6rem; background: linear-gradient(100deg, var(--cyan), #3a86ff 52%, var(--violet)); box-shadow: inset 0 1px 0 rgba(255,255,255,.4), 2px 2px 0 rgba(5, 13, 36, .75); }
+    nav .launch:hover { color: var(--ink); filter: brightness(1.06); }
+    main { max-width: 48rem; margin: 0 auto; padding: 1.8rem 1rem 3rem; }
+    h1 { font-size: 2.1rem; font-weight: 840; line-height: 1.18; letter-spacing: -.02em; margin: 1rem 0 1.2rem; }
+    h2 { font-size: 1.42rem; font-weight: 780; line-height: 1.28; margin: 2.4rem 0 .8rem; }
+    h3 { font-size: 1.08rem; font-weight: 740; margin: 1.8rem 0 .5rem; }
     li { margin: .25rem 0; }
-    code { background: var(--code); border: 1px solid var(--line); padding: .08em .35em; border-radius: .3em; font: .9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
-    pre { background: var(--code); border: 1px solid var(--line); padding: .85rem 1rem; overflow-x: auto; border-radius: .6rem; }
-    pre code { background: none; border: 0; padding: 0; }
-    blockquote { margin: 1.2rem 0; padding: .5rem 1rem; border: 1px solid var(--line); border-left: .2rem solid var(--accent); border-radius: .5rem; background: rgba(18, 25, 35, .7); color: var(--dim); }
+    code { background: var(--code); border: 1px solid var(--line); color: var(--cyan); padding: .08em .36em; border-radius: .35em; font: .88em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    pre { background: var(--code); border: 1.5px solid var(--line); box-shadow: 4px 4px 0 rgba(5, 13, 36, .65); padding: .9rem 1.05rem; overflow-x: auto; border-radius: .75rem; }
+    pre code { background: none; border: 0; padding: 0; color: var(--fg); }
+    blockquote { margin: 1.2rem 0; padding: .6rem 1.05rem; border: 1px solid var(--line); border-left: 4px solid var(--cyan); border-radius: .65rem; background: rgba(14, 25, 56, .75); color: var(--dim); }
     .table { overflow-x: auto; }
     table { border-collapse: collapse; margin: 1rem 0; }
-    th, td { border: 1px solid var(--line); padding: .4rem .7rem; text-align: left; vertical-align: top; }
-    th { background: var(--panel); }
-    img { max-width: 100%; border: 1px solid var(--line); border-radius: .6rem; }
+    th, td { border: 1px solid var(--line); padding: .45rem .75rem; text-align: left; vertical-align: top; }
+    th { background: var(--panel); color: var(--cyan); font-weight: 700; }
+    img { max-width: 100%; border: 1.5px solid var(--line); border-radius: .75rem; }
     h1 img { border: 0; }
     hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
-    footer { border-top: 1px solid var(--line); color: var(--dim); font-size: .88rem; }
-    footer > div { max-width: 46rem; margin: 0 auto; padding: 1.2rem 1rem 2rem; display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; }
+    footer { border-top: 1px solid var(--line); background: rgba(10, 18, 44, .7); color: var(--dim); font-size: .88rem; }
+    footer > div { max-width: 48rem; margin: 0 auto; padding: 1.2rem 1rem 2rem; display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; }
     footer span { margin-right: auto; }
-    footer a { color: var(--dim); }
-    footer a:hover { color: var(--fg); }
+    footer a { color: var(--dim); font-weight: 550; }
+    footer a:hover { color: var(--cyan); }
     @media (max-width: 560px) { nav .link { display: none; } h1 { font-size: 1.7rem; } }
   </style>
 </head>

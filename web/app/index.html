@@ -10,7 +10,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="app.css?v=2">
   <!-- ADR 0042: cross-origin isolation where the host cannot send COOP/COEP
        (GitHub Pages), only when the threads build or more than one core is
        asked for (?threads=1, ?cpus=2|4|auto): the service worker adds the
@@ -30,7 +30,7 @@
        essential controls; the developer panels are under "Tools".
        `?advanced=1` shows the setup form below, `?os=linux` the Linux demo. -->
   <header>
-    <a class="brand" href="../" title="About Vetro"><img src="icons/icon-64.png" alt="" width="28" height="28"><h1>Vetro</h1></a>
+    <a class="brand" href="../" title="About Vetro"><img class="brand-icon" src="icons/icon-64.png" alt="" width="30" height="30"><h1><img class="brand-word" src="icons/wordmark.png" alt="Vetro" width="68" height="22" style="width:auto;height:22px"></h1></a>
     <div id="progress-line" role="status" aria-live="polite">
       <span id="progress-text">Starting Vetro…</span>
       <progress id="progress-bar" max="1" hidden></progress>

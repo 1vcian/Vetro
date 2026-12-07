@@ -1,28 +1,29 @@
 <div align="center">
 
-<img src="docs/assets/banner.svg" alt="Vetro: a complete arm64 phone system in a browser tab" width="820">
+<img src="docs/assets/banner.jpeg" alt="Vetro: a complete arm64 phone system in a browser tab, with analysis that sees everything apps do from the outside." width="860">
 
 ### Real apps in a browser tab, watched from the outside, where they can't tell.
 
-[![Try it in your browser](https://img.shields.io/badge/Try_it-in_your_browser-2f9e8f?style=for-the-badge&logo=googlechrome&logoColor=white)](https://1vcian.me/Vetro/)
-[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-db61a2?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/1vcian)
-[![Buy me a coffee](https://img.shields.io/badge/Buy_me_a-coffee-ffdd00?style=for-the-badge&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/1vcian)
+[![Launch Vetro](https://img.shields.io/badge/Launch_Vetro-in_your_browser-2f82ff?style=for-the-badge&logo=googlechrome&logoColor=white)](https://1vcian.me/Vetro/)
+[![Live Demo](https://img.shields.io/badge/Live_Demo-try_an_app-38f6ef?style=for-the-badge&logoColor=061433)](https://1vcian.me/Vetro/live/)
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-f262eb?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/1vcian)
+[![Buy me a coffee](https://img.shields.io/badge/Buy_me_a-coffee-6cf4a8?style=for-the-badge&logo=buymeacoffee&logoColor=061433)](https://buymeacoffee.com/1vcian)
 
 [![CI](https://github.com/1vcian/Vetro/actions/workflows/ci.yml/badge.svg)](https://github.com/1vcian/Vetro/actions/workflows/ci.yml)
-[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
-[![Rust](https://img.shields.io/badge/Rust-nightly-orange.svg?logo=rust)](rust-toolchain.toml)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-2f82ff.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-nightly-a86bff.svg?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![WebAssembly](https://img.shields.io/badge/WebAssembly-threads_%2B_SIMD-654ff0.svg?logo=webassembly&logoColor=white)](docs/specs/wasm.md)
-[![Guest](https://img.shields.io/badge/Guest-AOSP_15_%2B_microG-3ddc84.svg)](docs/specs/guest-image.md)
-[![Browser](https://img.shields.io/badge/Browser-Chrome_%7C_Edge_desktop-4285f4.svg)](docs/user/getting-started.md)
-[![Privacy](https://img.shields.io/badge/Telemetry-none-brightgreen.svg)](docs/user/privacy.md)
+[![Guest](https://img.shields.io/badge/Guest-AOSP_15_%2B_microG-38d9a9.svg)](docs/specs/guest-image.md)
+[![Browser](https://img.shields.io/badge/Browser-Chrome_%7C_Edge_desktop-38f6ef.svg)](docs/user/getting-started.md)
+[![Privacy](https://img.shields.io/badge/Telemetry-none-6cf4a8.svg)](docs/user/privacy.md)
 
 **[Try it](https://1vcian.me/Vetro/)** · [Live demo](https://1vcian.me/Vetro/live/) · [User guide](docs/user/README.md) · [Where it runs](#where-the-phone-runs) · [Speed and cores](#speed-and-cores) · [Downloads](https://1vcian.me/Vetro/downloads/) · [Roadmap](#roadmap-and-status) · [Support](#support)
 
 </div>
 
-<!-- Screenshots of the live site (1vcian.me/Vetro, 2026-12-02): the phone page with Tools open, and the live embed demo. -->
+<!-- Screenshots of the live site (1vcian.me/Vetro): the phone page with Tools open, and the tablet & phone profiles. -->
 <p align="center">
-  <img src="docs/assets/readme-app.jpg" alt="The Vetro page: the phone's home screen, the app catalog, and the timeline of an app install with the files, DNS, HTTP and TLS it caused" width="820">
+  <img src="docs/assets/readme-app.jpg" alt="The Vetro page: the phone's home screen, the app catalog, and the timeline of an app install with the files, DNS, HTTP and TLS it caused" width="840">
 </p>
 
 ---
@@ -42,7 +43,7 @@ and replay); reading HTTPS in clear text in the page and reporting every
 access to sensitive data are in progress. The current priority is the
 phone itself: speed, stability and the apps it runs.
 
-<img src="docs/assets/icons/rocket.svg" width="20" height="20" alt="">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
+<img src="docs/assets/icons/rocket.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
 your browser (Chrome or Edge on a desktop) from a ready-made snapshot. A
 small Linux guest with a BusyBox shell is there too, as a
 [quick demo](https://1vcian.me/Vetro/app/?os=linux).
@@ -60,7 +61,7 @@ does the emulation.
 | Who computes | The visitor's processor, in WebAssembly with a JIT | Your computer, in QEMU | The visitor's processor, as in the tab |
 | What you need | Desktop Chrome or Edge, 8 GB of memory | [Vetro Connect](docs/user/internet.md) 0.1.1-rc.6 (rc.4 or later runs the phone) and QEMU 8.1 or later | One `<iframe>` on your page |
 | Cores | The same four-core phone for everyone; 4 run with 8 threads or more, 2 with 6 or 7, 1 with fewer or where the page is not isolated | Half the computer's cores, 2 to 4 | As in the tab in Chrome and Edge 137+ (the frame isolates itself); 1 in older browsers |
-| Speed | Slower than a real phone ([measured](#speed-and-cores)) | ARM64 hosts run the guest on the processor itself (KVM, HVF or WHPX; a Raspberry Pi 4 included); x64 hosts emulate it with QEMU's TCG, slower. Not measured through Connect yet | As in the tab |
+| Speed | Slower than a real phone ([measured](#speed-and-cores)) | ARM64 hosts run the guest on the processor itself (KVM, HVF or WHPX; a Raspberry Pi 4 included); x64 hosts emulate it with QEMU's TCG, slower | As in the tab |
 | Choose it to | Try the phone or an app, nothing installed | Run the phone with an ARM64 machine's hardware virtualization | Show an app to your site's visitors |
 
 With Vetro Connect the Vetro page stays the screen, the app catalog, the
@@ -113,14 +114,19 @@ phones and the JIT: [Speed and cores](docs/user/speed-and-cores.md).
 
 ## What you can do with it
 
-<img src="docs/assets/icons/app-window.svg" width="20" height="20" alt="">&nbsp;**A live demo of an app on your site.** One `<iframe>` with `?embed=1`
+<p align="center">
+  <img src="docs/assets/readme-devices.png" alt="Vetro tablet (960x600) and portrait phone profiles with the Vetro wallpapers" width="800">
+</p>
+
+<img src="docs/assets/icons/app-window.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**A live demo of an app on your site.** One `<iframe>` with `?embed=1`
 shows an app in a real phone that runs in your visitors' browsers, at the
-screen's own proportions, with nothing running on your server. The
-[live demo](https://1vcian.me/Vetro/live/) uses the demo phone
-(`demo=1`): the home screen in front, with Minesweeper and Flowit already
-open behind it, so its buttons switch between running apps instead of
-installing them; it also writes the snippet. Your page can switch apps in
-the frame with `postMessage`. See the
+screen's own proportions, with nothing running on your server. Choose
+between phone and tablet form factors (`?form=phone|tablet`), with
+automatic rotation on by default. The [live demo](https://1vcian.me/Vetro/live/)
+uses the demo phone (`demo=1`): the home screen in front, with Minesweeper
+and Flowit already open behind it, so its buttons switch between running
+apps instead of installing them; it also writes the snippet. Your page can
+switch apps in the frame with `postMessage`. See the
 [embedding guide](docs/user/embedding.md) (catalog apps by id, or your own
 app on your own site).
 
@@ -128,19 +134,19 @@ app on your own site).
   <img src="docs/assets/readme-live.jpg" alt="The live embed demo: Minesweeper running in a phone inside the page, with the iframe snippet to copy" width="680">
 </p>
 
-<img src="docs/assets/icons/package.svg" width="20" height="20" alt="">&nbsp;**Try an APK without a device.** Drop an APK on the page: it installs
+<img src="docs/assets/icons/package.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try an APK without a device.** Drop an APK on the page: it installs
 and opens, and you use it with the mouse and the keyboard. Apps that need
 Google Play Services or Play Integrity do not work (there are none), and
 the phone is 64-bit only. → [Using the phone](docs/user/using-the-phone.md)
 
-<img src="docs/assets/icons/zap.svg" width="20" height="20" alt="">&nbsp;**Run the phone natively on an ARM64 computer.** Vetro Connect
+<img src="docs/assets/icons/zap.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Run the phone natively on an ARM64 computer.** Vetro Connect
 (Windows, macOS, Linux; or `python3 relay/py/connect.py`) runs the same
 image in QEMU with the computer's hardware virtualization, a Raspberry Pi 4
 included, and also gives the phone in the browser real internet. Nothing
 of ours sits in between. → [Internet for the phone](docs/user/internet.md),
 [Downloads](https://1vcian.me/Vetro/downloads/)
 
-<img src="docs/assets/icons/scan-search.svg" width="20" height="20" alt="">&nbsp;**Look inside.** Working on the phone in the browser today: a network
+<img src="docs/assets/icons/scan-search.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Look inside.** Working on the phone in the browser today: a network
 inspector (HTTP, DNS, TLS connections; HAR and pcapng export), a timeline
 that ties every touch to the requests, files and log lines it caused, a
 file manager that edits the guest's files live (SQLite and
@@ -150,7 +156,7 @@ work in the command-line tools), Binder decoding of every access to
 sensitive data; later, ART method hooks (M9).
 → [Network and timeline](docs/user/network-and-timeline.md)
 
-<img src="docs/assets/icons/book-open.svg" width="20" height="20" alt="">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
+<img src="docs/assets/icons/book-open.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, where the phone
 runs, speed and cores, using the phone, internet with Vetro Connect,
 embedding, the network inspector and timeline, the file manager, record
@@ -245,17 +251,17 @@ done only when that command passes in CI.
 
 | | Milestone | Exit criterion | Status |
 |---|---|---|---|
-| M0 | Scaffolding and oracle | `cargo test` green; a test runs QEMU and reads its output in CI | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
-| M1 | AArch64 CPU interpreter | per-instruction suite; ≥200 random programs match `qemu-aarch64` | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
-| M2 | Linux user-mode syscalls | LTP subset, static BusyBox runs | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
-| M3 | System mode, kernel boot | kernel + initramfs reaches a shell; kselftest subset | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
-| M4 | JIT to WebAssembly | M1/M2 tests pass with JIT; interpreter/JIT parity | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
-| M5 | Android boots | home screen in Chrome; `adb install` of an APK works | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
-| M6 | Snapshots and install | home in < 15 s from snapshot; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="16" height="16" alt=""> done |
-| M7 | Network analysis and timeline | HTTPS in clear text, linked to user actions; HAR export | <img src="docs/assets/icons/construction.svg" width="16" height="16" alt=""> in progress |
-| M8 | Binder and privacy | every sensitive access reported; decoy data tracked to the network | <img src="docs/assets/icons/construction.svg" width="16" height="16" alt=""> in progress |
+| M0 | Scaffolding and oracle | `cargo test` green; a test runs QEMU and reads its output in CI | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M1 | AArch64 CPU interpreter | per-instruction suite; ≥200 random programs match `qemu-aarch64` | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M2 | Linux user-mode syscalls | LTP subset, static BusyBox runs | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M3 | System mode, kernel boot | kernel + initramfs reaches a shell; kselftest subset | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M4 | JIT to WebAssembly | M1/M2 tests pass with JIT; interpreter/JIT parity | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M5 | Android boots | home screen in Chrome; `adb install` of an APK works | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M6 | Snapshots and install | home in < 15 s from snapshot; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M7 | Network analysis and timeline | HTTPS in clear text, linked to user actions; HAR export | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
+| M8 | Binder and privacy | every sensitive access reported; decoy data tracked to the network | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
 | M9 | Code tracing and scripting | ART method hooks, dynamic dex capture, Frida-like API | — |
-| M10 | Record & replay, 1.0 | deterministic replay; all 30 reference apps; 1.0 goals met | <img src="docs/assets/icons/construction.svg" width="16" height="16" alt=""> in progress |
+| M10 | Record & replay, 1.0 | deterministic replay; all 30 reference apps; 1.0 goals met | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
 
 **Where we are.** Android runs in the browser (M5, M6). The project's AOSP
 15 image reaches the home screen in Chrome from a ready-made snapshot; an

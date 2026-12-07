@@ -1057,59 +1057,87 @@ a.tl-label {
 /* ---- The site's look (web/site/index.html): its palette, shapes and links.
    Kept as a last layer over the rules above. ---- */
 :root {
-  --bg: #0a0e14;
-  --panel: #121923;
-  --line: #223042;
-  --line-soft: #1a2433;
-  --text: #e3eaf3;
-  --dim: #8e9bad;
-  --accent: #6aa8ff;
-  --cyan: #7fe3ff;
-  --violet: #a58bff;
+  --bg: #070d20;
+  --panel: #0e1938;
+  --panel2: #122149;
+  --ink: #050d24;
+  --rim: rgba(127, 227, 255, 0.2);
+  --line: #1f3361;
+  --line-soft: #152447;
+  --text: #eef5ff;
+  --muted: #a9bcde;
+  --dim: #7b90b8;
+  --accent: #3a86ff;
+  --sky: #6bc8ff;
+  --cyan: #4de9f5;
+  --violet: #a87bff;
+  --mint: #6be8ad;
+  --grad: linear-gradient(100deg, var(--cyan) 0%, var(--accent) 52%, var(--violet) 100%);
   font: 14px/1.45 -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, system-ui, sans-serif;
 }
 
 body {
-  padding: 0 20px 20px;
+  padding: 12px 20px 24px;
   min-height: 100vh;
-  background:
-    radial-gradient(80% 50% at 88% -12%, rgba(165, 139, 255, 0.1), transparent 60%),
-    radial-gradient(70% 45% at 4% -12%, rgba(127, 227, 255, 0.09), transparent 60%),
-    var(--bg);
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(60% 45% at 88% -8%, rgba(230, 114, 239, 0.13), transparent 60%),
+    radial-gradient(55% 42% at 6% -8%, rgba(77, 233, 245, 0.12), transparent 60%),
+    radial-gradient(rgba(107, 200, 255, 0.1) 1px, transparent 1.1px);
+  background-size: auto, auto, 22px 22px;
   background-attachment: fixed;
 }
 
 a {
-  color: var(--accent);
+  color: var(--sky);
+}
+
+a:hover {
+  color: var(--cyan);
 }
 
 :focus-visible {
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
+  border-radius: 6px;
 }
 
 header {
-  padding: 14px 0;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--line-soft);
+  padding: 8px 12px 8px 14px;
+  margin-bottom: 12px;
+  background: rgba(11, 21, 50, 0.86);
+  border: 1.5px solid var(--line);
+  border-radius: 15px;
+  box-shadow: inset 0 1px 0 var(--rim), 4px 4px 0 rgba(77, 233, 245, 0.18), 0 14px 32px -20px rgba(0, 0, 0, 0.85);
+  backdrop-filter: saturate(150%) blur(12px);
+  -webkit-backdrop-filter: saturate(150%) blur(12px);
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   flex: none;
   color: var(--text);
   text-decoration: none;
 }
 
-.brand img {
-  width: 28px;
-  height: 28px;
+.brand .brand-icon {
+  width: 30px;
+  height: 30px;
   border-radius: 8px;
 }
 
+.brand .brand-word {
+  height: 22px;
+  width: auto;
+  display: block;
+}
+
 h1 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
   font-size: 18px;
   font-weight: 750;
   letter-spacing: 0.01em;
@@ -1117,54 +1145,75 @@ h1 {
 
 .header-links {
   display: flex;
-  gap: 6px;
+  gap: 7px;
   flex: none;
   margin-left: auto;
 }
 
 .header-links a {
   padding: 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(22, 31, 43, 0.7);
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: rgba(18, 33, 73, 0.72);
+  box-shadow: inset 0 1px 0 rgba(127, 227, 255, 0.14), 2px 2px 0 rgba(5, 13, 36, 0.65);
   color: var(--text);
   text-decoration: none;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 650;
+  transition: transform 0.14s, border-color 0.15s, box-shadow 0.15s;
 }
 
 .header-links a:hover {
-  border-color: var(--accent);
+  border-color: rgba(77, 233, 245, 0.5);
+  color: var(--cyan);
+  transform: translate(-1px, -1px);
+  box-shadow: inset 0 1px 0 rgba(127, 227, 255, 0.24), 3px 3px 0 rgba(77, 233, 245, 0.22);
 }
 
 button {
-  border-radius: 9px;
+  border-radius: 10px;
   padding: 7px 14px;
   font: inherit;
-  font-weight: 650;
-  color: #06121f;
-  transition: filter 0.15s, border-color 0.15s, background 0.15s;
+  font-weight: 700;
+  background: var(--grad);
+  color: var(--ink);
+  border: 1px solid rgba(5, 13, 36, 0.65);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 2px 2px 0 rgba(5, 13, 36, 0.75);
+  transition: transform 0.14s, filter 0.15s, border-color 0.15s, background 0.15s, box-shadow 0.15s;
 }
 
 button:hover:not(:disabled) {
-  filter: brightness(1.1);
+  filter: brightness(1.06);
+  transform: translate(-1px, -1px);
 }
 
 button.quiet,
 .file-button,
 #save,
 #forget {
-  border-radius: 9px;
-  border: 1px solid var(--line);
-  background: rgba(22, 31, 43, 0.7);
+  border-radius: 10px;
+  border: 1.5px solid var(--line);
+  background: rgba(18, 33, 73, 0.75);
+  box-shadow: inset 0 1px 0 rgba(127, 227, 255, 0.12), 2px 2px 0 rgba(5, 13, 36, 0.6);
   color: var(--text);
 }
 
+button.quiet:hover:not(:disabled),
+.file-button:hover,
+#save:hover:not(:disabled),
+#forget:hover:not(:disabled) {
+  border-color: rgba(77, 233, 245, 0.45);
+  color: var(--cyan);
+}
+
 #screen-wrap {
-  border: 1px solid var(--line);
+  border: 1.5px solid var(--line);
   border-radius: 14px;
   overflow: hidden;
-  box-shadow: 0 30px 70px -40px rgba(0, 0, 0, 0.9), 0 26px 64px -48px rgba(106, 168, 255, 0.55);
+  box-shadow:
+    inset 0 1px 0 var(--rim),
+    5px 5px 0 rgba(77, 233, 245, 0.2),
+    0 30px 70px -40px rgba(0, 0, 0, 0.92);
 }
 
 #screen:focus {
@@ -1173,7 +1222,7 @@ button.quiet,
 
 #controls {
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding-top: 12px;
 }
 
@@ -1181,10 +1230,11 @@ button.quiet,
 #nav,
 #vol {
   gap: 0;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  border-radius: 11px;
   overflow: hidden;
-  background: var(--panel);
+  background: linear-gradient(180deg, var(--panel2), var(--panel));
+  box-shadow: inset 0 1px 0 var(--rim), 3px 3px 0 rgba(5, 13, 36, 0.65);
 }
 
 #vol {
@@ -1203,18 +1253,20 @@ button.quiet,
   gap: 8px;
   background: transparent;
   color: var(--text);
-  font-weight: 600;
+  font-weight: 650;
+  border: 0;
+  box-shadow: none;
 }
 
 #nav button,
 #vol button {
   border-radius: 0;
-  padding: 9px 14px;
+  padding: 8px 14px;
   border-right: 1px solid var(--line);
 }
 
 #nav button {
-  padding: 9px 18px;
+  padding: 8px 16px;
 }
 
 #nav button:last-child,
@@ -1230,15 +1282,18 @@ button.quiet,
 #vol button:hover,
 #power:hover {
   filter: none;
-  background: rgba(106, 168, 255, 0.14);
+  transform: none;
+  background: rgba(77, 233, 245, 0.12);
+  color: var(--cyan);
 }
 
 #form-switch {
   display: inline-flex;
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 1.5px solid var(--line);
+  border-radius: 11px;
   overflow: hidden;
-  background: var(--panel);
+  background: linear-gradient(180deg, var(--panel2), var(--panel));
+  box-shadow: inset 0 1px 0 var(--rim), 3px 3px 0 rgba(5, 13, 36, 0.65);
 }
 
 #form-switch[hidden] {
@@ -1248,10 +1303,10 @@ button.quiet,
 #form-switch .form-btn {
   display: inline-flex;
   align-items: center;
-  padding: 9px 14px;
+  padding: 8px 14px;
   color: var(--muted);
   text-decoration: none;
-  font-weight: 600;
+  font-weight: 650;
   font-size: 0.9em;
   border-right: 1px solid var(--line);
 }
@@ -1262,12 +1317,12 @@ button.quiet,
 
 #form-switch .form-btn:hover {
   color: var(--text);
-  background: rgba(106, 168, 255, 0.14);
+  background: rgba(77, 233, 245, 0.1);
 }
 
 #form-switch .form-btn[aria-current='page'] {
-  color: var(--text);
-  background: rgba(106, 168, 255, 0.22);
+  color: var(--cyan);
+  background: rgba(77, 233, 245, 0.16);
 }
 
 #nav svg,
@@ -1279,17 +1334,20 @@ button.quiet,
 
 #power {
   margin-left: auto;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  padding: 9px 16px;
+  border: 1.5px solid var(--line);
+  border-radius: 11px;
+  background: linear-gradient(180deg, var(--panel2), var(--panel));
+  box-shadow: inset 0 1px 0 var(--rim), 3px 3px 0 rgba(5, 13, 36, 0.65);
+  padding: 8px 15px;
 }
 
 #net-hint {
   margin: 12px 0 0;
-  padding: 9px 14px;
-  border: 1px solid rgba(127, 227, 255, 0.24);
-  border-radius: 10px;
-  background: rgba(127, 227, 255, 0.06);
+  padding: 10px 14px;
+  border: 1.5px solid rgba(77, 233, 245, 0.28);
+  border-left: 4px solid var(--cyan);
+  border-radius: 11px;
+  background: rgba(14, 25, 56, 0.78);
   color: var(--text);
   font-size: 13px;
 }
@@ -1300,31 +1358,34 @@ button.quiet,
 }
 
 #apk-drop {
-  border: 1px dashed #33475f;
+  border: 1.5px dashed var(--line);
   border-radius: 14px;
   padding: 18px;
-  background: rgba(18, 25, 35, 0.6);
-  color: var(--dim);
+  background: rgba(14, 25, 56, 0.68);
+  color: var(--muted);
 }
 
 #console {
   border-radius: 12px;
   padding: 10px 12px;
+  border: 1.5px solid var(--line);
+  background: #060e24;
 }
 
 #tools {
-  margin-top: 8px;
+  margin-top: 10px;
   padding-top: 12px;
   border-top-color: var(--line-soft);
 }
 
 #tools > summary {
-  padding: 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(22, 31, 43, 0.7);
+  padding: 7px 14px;
+  border: 1.5px solid var(--line);
+  border-radius: 10px;
+  background: rgba(18, 33, 73, 0.75);
+  box-shadow: inset 0 1px 0 rgba(127, 227, 255, 0.14), 2px 2px 0 rgba(5, 13, 36, 0.6);
   color: var(--text);
-  font-weight: 600;
+  font-weight: 650;
 }
 
 .app-foot {
@@ -1347,7 +1408,7 @@ button.quiet,
 }
 
 .app-foot a:hover {
-  color: var(--text);
+  color: var(--cyan);
 }
 
 @media (max-width: 640px) {
@@ -1356,10 +1417,17 @@ button.quiet,
   }
 }
 
-
-#connect-guide { margin: .75rem 0; color: var(--text); }
-#connect-guide summary { cursor: pointer; color: var(--accent); }
-#connect-guide li { margin: .35rem 0; }
+#connect-guide {
+  margin: 0 0 12px;
+  padding: 9px 14px;
+  border: 1.5px solid var(--line);
+  border-radius: 12px;
+  background: rgba(14, 25, 56, 0.72);
+  color: var(--text);
+}
+#connect-guide summary { cursor: pointer; color: var(--sky); font-weight: 600; }
+#connect-guide summary:hover { color: var(--cyan); }
+#connect-guide li { margin: .35rem 0; color: var(--muted); }
 /* ---- The local Android (Vetro Connect, relay/py/vetro_connect/viewer) -----
    Laid out like the embedded phone (below): the whole screen at its own
    aspect ratio (--screen-ratio, from the display's size; portrait until it is

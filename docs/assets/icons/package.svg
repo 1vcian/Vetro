@@ -1,18 +1,21 @@
-<!-- @license lucide-static v0.460.0 - ISC -->
-<svg
-  class="lucide lucide-package"
-  xmlns="http://www.w3.org/2000/svg"
-  width="24"
-  height="24"
-  viewBox="0 0 24 24"
-  fill="none"
-  stroke="#2f9e8f"
-  stroke-width="2"
-  stroke-linecap="round"
-  stroke-linejoin="round"
->
-  <path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z" />
-  <path d="M12 22V12" />
-  <path d="m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7" />
-  <path d="m7.5 4.27 9 5.15" />
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="24" height="24">
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7ef9b2"/>
+      <stop offset="100%" stop-color="#38f6ef"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#4ae7ff"/>
+      <stop offset="100%" stop-color="#2c86ff"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9e6dff"/>
+      <stop offset="100%" stop-color="#f262eb"/>
+    </linearGradient>
+  </defs>
+  <polygon points="16,4 27,10 16,16 5,10" fill="url(#top)" stroke="#061433" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="5,10 16,16 16,28 5,22" fill="url(#left)" stroke="#061433" stroke-width="2" stroke-linejoin="round"/>
+  <polygon points="27,10 16,16 16,28 27,22" fill="url(#right)" stroke="#061433" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M10.5 7l11 6" stroke="#061433" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M8.5 14l4.5 2.5" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".75"/>
 </svg>
