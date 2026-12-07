@@ -5,7 +5,7 @@ use vetro_cpu::{Cpu, SysConfig};
 use vetro_jit::{Next, SysJitDyn, SysJitStats};
 use vetro_mmu::{Mmu, MmuBus};
 use vetro_platform::virtio::{
-    GpuConfig, InputConfig, MemDisplay, VirtioGpu, VirtioInput, VirtioNet, VirtioVsock,
+    GpuConfig, InputConfig, MemDisplay, RingAudio, VirtioGpu, VirtioInput, VirtioNet, VirtioSnd, VirtioVsock,
 };
 use vetro_platform::{VirtDtbConfig, VirtioDevice, map, virt_dtb};
 
@@ -80,6 +80,8 @@ pub struct Devices {
     pub net: Option<NetSetup>,
     /// Guest CID, if there is virtio-vsock.
     pub vsock_cid: Option<u64>,
+    /// virtio-snd stereo playback device (OASIS virtio 1.2 §5.14).
+    pub snd: bool,
 }
 
 impl Default for Devices {
@@ -90,6 +92,7 @@ impl Default for Devices {
             pointer: Some(Pointer::Tablet),
             net: Some(NetSetup::default()),
             vsock_cid: None,
+            snd: false,
         }
     }
 }
@@ -97,7 +100,7 @@ impl Default for Devices {
 impl Devices {
     /// No virtio devices (the M3 machine).
     pub fn none() -> Self {
-        Devices { gpu: None, keyboard: false, pointer: None, net: None, vsock_cid: None }
+        Devices { gpu: None, keyboard: false, pointer: None, net: None, vsock_cid: None, snd: false }
     }
 }
 
@@ -109,6 +112,7 @@ pub struct Slots {
     pub pointer: Option<u32>,
     pub net: Option<u32>,
     pub vsock: Option<u32>,
+    pub snd: Option<u32>,
 }
 
 /// Why [`Machine::run`] stopped.
@@ -148,6 +152,8 @@ pub struct Machine {
     timer_deadline: Option<u64>,
     /// Next CNTPCT at which to call `poll` on the network stack.
     net_deadline: Option<u64>,
+    /// Next CNTPCT at which a pending virtio-snd playback period completes.
+    snd_deadline: Option<u64>,
     slots: Slots,
     /// The JIT, if active ([`Machine::set_jit`]).
     jit: Option<Box<dyn SysJitDyn>>,
@@ -370,6 +376,12 @@ impl Machine {
         if let Some(cid) = devices.vsock_cid {
             slots.vsock = attach(Box::new(VirtioVsock::new(cid)));
         }
+        if devices.snd {
+            slots.snd = attach(Box::new(VirtioSnd::new(Box::new(RingAudio::new()))));
+            if let Some(slot) = slots.snd {
+                board.host_slots |= 1 << slot;
+            }
+        }
         Machine {
             cpu,
             mmu: Mmu::new(PA_BITS),
@@ -377,6 +389,7 @@ impl Machine {
             steps: 0,
             timer_deadline: None,
             net_deadline: None,
+            snd_deadline: None,
             seed: cfg.seed,
             slots,
             jit: None,
@@ -850,6 +863,57 @@ impl Machine {
         self.device(self.slots.vsock, f)
     }
 
+    /// virtio-snd, if present.
+    pub fn snd<R>(&mut self, f: impl FnOnce(&mut VirtioSnd) -> R) -> Option<R> {
+        self.device(self.slots.snd, f)
+    }
+
+    /// Drains interleaved stereo `f32` audio samples from virtio-snd's
+    /// [`RingAudio`] backend without marking virtio dirty: returns
+    /// `(samples_written, sample_rate_hz)`.
+    pub fn audio_take(&mut self, out: &mut [f32]) -> (usize, u32) {
+        let Some(slot) = self.slots.snd else { return (0, 0) };
+        let mut b = self.board.borrow_mut();
+        b.virt
+            .virtio_mut(slot)
+            .and_then(|t| t.device_as_mut::<VirtioSnd>())
+            .and_then(|d| d.backend_as_mut::<RingAudio>())
+            .map(|r| r.take(out))
+            .unwrap_or((0, 0))
+    }
+
+    /// Current virtio-snd playback sample rate in Hz (0 if no sound device).
+    pub fn audio_rate(&self) -> u32 {
+        let Some(slot) = self.slots.snd else { return 0 };
+        let mut b = self.board.borrow_mut();
+        b.virt
+            .virtio_mut(slot)
+            .and_then(|t| t.device_as_mut::<VirtioSnd>())
+            .and_then(|d| d.backend_as_mut::<RingAudio>())
+            .map(|r| r.sample_rate())
+            .unwrap_or(0)
+    }
+
+    pub(super) fn refresh_snd_deadline(&mut self) {
+        let Some(slot) = self.slots.snd else {
+            self.snd_deadline = None;
+            return;
+        };
+        let b = self.board.borrow();
+        let next_ns =
+            b.virt.virtio(slot).and_then(|t| t.device_as::<VirtioSnd>()).and_then(|d| d.next_deadline_ns());
+        self.snd_deadline = next_ns.map(|ns| Self::cnt_at_ns(ns).max(b.cntpct + 1));
+    }
+
+    fn ns_at_cnt(cnt: u64) -> u64 {
+        (u128::from(cnt) * 1_000_000_000 / u128::from(map::CNTFRQ_HZ)) as u64
+    }
+
+    fn cnt_at_ns(ns: u64) -> u64 {
+        let c = (u128::from(ns) * u128::from(map::CNTFRQ_HZ)).div_ceil(1_000_000_000);
+        c.min(u128::from(u64::MAX)) as u64
+    }
+
     /// Loads an arm64 Linux kernel (`Image`) with initramfs and command line,
     /// like QEMU's `-kernel/-initrd/-append`: copies the pieces into RAM,
     /// generates the device tree and prepares the entry registers.
@@ -941,6 +1005,7 @@ impl Machine {
         let mut b = self.board.borrow_mut();
         b.cntpct = now;
         let net_due = self.net_deadline.is_some_and(|d| b.cntpct >= d);
+        let snd_due = self.snd_deadline.is_some_and(|d| b.cntpct >= d);
         if let Some(slot) = self.slots.net
             && (net_due || b.virtio_dirty)
         {
@@ -957,6 +1022,17 @@ impl Machine {
                 if link.stack.pending_frames() > 0 {
                     b.virtio_dirty = true;
                 }
+            }
+        }
+        if let Some(slot) = self.slots.snd
+            && (snd_due || b.virtio_dirty)
+        {
+            let now_ns = Self::ns_at_cnt(b.cntpct);
+            if let Some(snd) = b.virt.virtio_mut(slot).and_then(|t| t.device_as_mut::<VirtioSnd>()) {
+                snd.set_now_ns(now_ns);
+            }
+            if snd_due {
+                b.virtio_dirty = true;
             }
         }
         let serviced = b.virtio_dirty;
@@ -977,12 +1053,23 @@ impl Machine {
             // next counter tick.
             self.net_deadline = link.stack.next_deadline().map(|t| net::counter_at(t).max(b.cntpct + 1));
         }
+        if let Some(slot) = self.slots.snd
+            && (snd_due || serviced)
+        {
+            let next_ns = b
+                .virt
+                .virtio(slot)
+                .and_then(|t| t.device_as::<VirtioSnd>())
+                .and_then(|d| d.next_deadline_ns());
+            self.snd_deadline = next_ns.map(|ns| Self::cnt_at_ns(ns).max(b.cntpct + 1));
+        }
         b.update_irqs();
         let timer = b.virt.timer().next_deadline(b.cntpct);
-        self.timer_deadline = match (timer, self.net_deadline) {
-            (Some(a), Some(n)) => Some(a.min(n)),
-            (a, n) => a.or(n),
+        let min_opt = |a: Option<u64>, c: Option<u64>| match (a, c) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, y) => x.or(y),
         };
+        self.timer_deadline = min_opt(min_opt(timer, self.net_deadline), self.snd_deadline);
     }
 
     /// Steps the JIT can execute now without changing anything compared to
@@ -1885,7 +1972,14 @@ mod tests {
         let m = Machine::new(&cfg);
         assert_eq!(
             m.slots(),
-            Slots { gpu: Some(31), keyboard: Some(30), pointer: Some(29), net: Some(28), vsock: None }
+            Slots {
+                gpu: Some(31),
+                keyboard: Some(30),
+                pointer: Some(29),
+                net: Some(28),
+                vsock: None,
+                snd: None
+            }
         );
         assert_eq!(m.net_view(|s| s.config().guest_ip), Some(std::net::Ipv4Addr::new(10, 0, 2, 15)));
         let devices =

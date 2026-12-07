@@ -27,6 +27,7 @@ pub mod input;
 pub mod mmio;
 pub mod net;
 pub mod queue;
+pub mod snd;
 pub mod vsock;
 
 #[cfg(test)]
@@ -41,6 +42,7 @@ pub use input::{AbsInfo, InputConfig, InputEvent, VirtioInput};
 pub use mmio::VirtioMmio;
 pub use net::{NetBackend, QueueNet, VirtioNet};
 pub use queue::{Buf, DescChain, QueueError, Virtqueue};
+pub use snd::{AudioBackend, PcmFormat, RingAudio, VirtioSnd};
 pub use vsock::{VirtioVsock, VsockConn, VsockError, VsockState};
 
 use core::any::Any;
@@ -117,6 +119,7 @@ pub const ID_CONSOLE: u32 = 3;
 pub const ID_GPU: u32 = 16;
 pub const ID_INPUT: u32 = 18;
 pub const ID_VSOCK: u32 = 19;
+pub const ID_SND: u32 = 25;
 
 // ---- Guest memory ----------------------------------------------------------
 

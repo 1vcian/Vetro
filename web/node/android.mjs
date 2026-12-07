@@ -64,6 +64,15 @@ export function landscapeNavKeys(manifest) {
 }
 
 /**
+ * Whether the image of `manifest` enables virtio-snd audio playback by default
+ * (ABI 28). Older published images keep `false` so their ready-made snapshot
+ * keys do not change; `?audio=1` still enables audio on any image.
+ */
+export function imageHasAudio(manifest) {
+  return !!imageOf(manifest)?.audio;
+}
+
+/**
  * The entry of ANDROID_VERSIONS a manifest URL is of: the published one, or
  * a copy of it served elsewhere under the version's own directory name (a
  * mirror of the bucket, as the build VM's tests use: the same image, so the
@@ -206,6 +215,15 @@ export const ANDROID_PARAMS = 'nokaslr';
 export const GFXSTREAM_PARAMS = 'androidboot.hardware.egl=emulation androidboot.hardware.gltransport=virtio-gpu-pipe androidboot.hardware.hwcomposer.mode=client androidboot.hardware.hwcomposer.display_framebuffer_format=rgba androidboot.opengles.version=196608';
 
 /**
+ * Boot parameters that turn on Cuttlefish's tinyalsa PCM output over
+ * virtio-snd (card 0, device 0) when `DEV.SND` is attached (ABI 28).
+ * `snd_aloop.index=1` keeps Cuttlefish's ALSA loopback module off card 0 so
+ * `virtio_snd` reliably claims card 0 (`pcmC0D0p`) regardless of module load
+ * order.
+ */
+export const AUDIO_PARAMS = 'androidboot.audio.tinyalsa.ignore_output=false snd_aloop.index=1';
+
+/**
  * The guest's graphics without `&gpu=`: 'webgl' (gfxstream on WebGL2, the
  * Worker falls back to SwiftShader where WebGL2 is missing) or null
  * (SwiftShader on the emulated CPU). ADR 0047: the browser's GPU by default.
@@ -305,6 +323,7 @@ export function machineDevices(DEV, c) {
   if (c.net) devices |= DEV.NET;
   if (c.files) devices |= DEV.VSOCK;
   if (c.gpu === 'webgl') devices |= DEV.GPU_3D;
+  if (c.snd) devices |= DEV.SND;
   return devices;
 }
 

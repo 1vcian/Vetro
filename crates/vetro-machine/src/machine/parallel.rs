@@ -1037,9 +1037,13 @@ impl Machine {
             self.steps = self.steps_of(clock);
             self.par_sync(counter(clock / self.rate()));
             let mut core0 = self.par.take().expect("parallel");
-            // The network's deadline is on the clock: in core 0's steps, its
-            // share of the distance.
-            let step = match self.net_deadline {
+            // The network and sound deadlines are on the clock: in core 0's
+            // steps, its share of the earliest distance.
+            let next_deadline = match (self.net_deadline, self.snd_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let step = match next_deadline {
                 Some(d) => left.min(
                     core_steps(cores, steps_for(d).saturating_mul(self.rate()).saturating_sub(clock)).max(1),
                 ),
@@ -1070,7 +1074,22 @@ impl Machine {
         }
         let now = b.cntpct;
         let net_due = self.net_deadline.is_some_and(|d| now >= d);
+        let snd_due = self.snd_deadline.is_some_and(|d| now >= d);
         let touched = core::mem::take(&mut b.serviced);
+        if let Some(slot) = self.slots.snd
+            && (snd_due || b.virtio_dirty || touched)
+        {
+            let now_ns = Self::ns_at_cnt(now);
+            if let Some(snd) =
+                b.virt.virtio_mut(slot).and_then(|t| t.device_as_mut::<vetro_platform::virtio::VirtioSnd>())
+            {
+                snd.set_now_ns(now_ns);
+            }
+            if snd_due {
+                b.virtio_dirty = true;
+            }
+        }
+        let mut serviced = false;
         if let Some(slot) = self.slots.net
             && (net_due || b.virtio_dirty || touched)
         {
@@ -1088,7 +1107,7 @@ impl Machine {
                     b.virtio_dirty = true;
                 }
             }
-            let serviced = b.virtio_dirty;
+            serviced = b.virtio_dirty;
             if serviced {
                 b.service_virtio();
             }
@@ -1100,10 +1119,25 @@ impl Machine {
                 .expect("virtio-net with NetLink in the network slot");
             self.net_deadline = link.stack.next_deadline().map(|t| crate::net::counter_at(t).max(now + 1));
         } else if b.virtio_dirty {
+            serviced = true;
             b.service_virtio();
         }
+        if let Some(slot) = self.slots.snd
+            && (snd_due || serviced || touched)
+        {
+            let next_ns = b
+                .virt
+                .virtio(slot)
+                .and_then(|t| t.device_as::<vetro_platform::virtio::VirtioSnd>())
+                .and_then(|d| d.next_deadline_ns());
+            self.snd_deadline = next_ns.map(|ns| Self::cnt_at_ns(ns).max(now + 1));
+        }
         b.update_irqs();
-        let nd = self.net_deadline.map_or(u64::MAX, |d| steps_for(d).saturating_mul(self.rate()));
+        let next_deadline = match (self.net_deadline, self.snd_deadline) {
+            (Some(a), Some(c)) => Some(a.min(c)),
+            (a, c) => a.or(c),
+        };
+        let nd = next_deadline.map_or(u64::MAX, |d| steps_for(d).saturating_mul(self.rate()));
         b.cores.net_deadline.store(nd, Ordering::SeqCst);
     }
 }

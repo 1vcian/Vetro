@@ -63,14 +63,15 @@
 // mode is DEFAULT_GPU (web/node/android.mjs). `window.vetroState.gpu` holds the
 // mode and the counters.
 
-import { absAxis, BUTTONS, evdevCode, NAV_KEYS } from './keymap.mjs';
+import { absAxis, BUTTONS, evdevCode, NAV_KEYS, VOLUME_KEYS } from './keymap.mjs';
+import { AudioPlayer } from './audio.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
 import { normRotation, rotateSource, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
 import { keyToBytes, Terminal } from './terminal.mjs';
 import { Canvas2DRenderer, WebGpuRenderer } from './display.mjs';
 import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
-import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
+import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, imageHasAudio, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -87,6 +88,7 @@ const consoleEl = $('console');
 const statusEl = $('status');
 let worker = null;
 let renderer = null;
+let audio = null;
 let fb = { width: 0, height: 0 };
 let cursor = null;
 let pointerKind = 'tablet';
@@ -553,6 +555,7 @@ function slotFor(id) {
 }
 
 screen.addEventListener('pointerdown', (e) => {
+  audio?.unlock();
   endWheelTouch();
   screen.focus({ preventScroll: true });
   screen.setPointerCapture(e.pointerId);
@@ -643,10 +646,36 @@ for (const [name, codes] of Object.entries(NAV_KEYS)) {
   // The keyboard focus stays on the screen.
   b.addEventListener('mousedown', (e) => e.preventDefault());
   b.addEventListener('click', () => {
+    audio?.unlock();
     for (const code of codes) send({ type: 'key', code, down: true });
     setTimeout(() => {
       for (const code of [...codes].reverse()) send({ type: 'key', code, down: false });
     }, NAV_HOLD_MS);
+  });
+}
+
+for (const [name, codes] of Object.entries(VOLUME_KEYS)) {
+  const b = $(`vol-${name}`);
+  if (!b) continue;
+  b.addEventListener('mousedown', (e) => e.preventDefault());
+  b.addEventListener('click', () => {
+    audio?.unlock();
+    for (const code of codes) send({ type: 'key', code, down: true });
+    setTimeout(() => {
+      for (const code of [...codes].reverse()) send({ type: 'key', code, down: false });
+    }, NAV_HOLD_MS);
+  });
+}
+
+const muteBtn = $('mute');
+if (muteBtn) {
+  muteBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  muteBtn.addEventListener('click', () => {
+    if (!audio) return;
+    audio.unlock();
+    const muted = audio.toggleMute();
+    muteBtn.setAttribute('aria-pressed', String(muted));
+    muteBtn.textContent = muted ? 'Muted' : 'Sound';
   });
 }
 
@@ -1430,8 +1459,16 @@ async function start() {
       screenDensity = p.screen.density;
     }
     imageNavKeys = landscapeNavKeys(config.android.manifest);
+    config.snd = q.get('audio') === '1' || (q.get('audio') !== '0' && imageHasAudio(config.android.manifest));
   }
   pointerKind = config.pointer;
+  if (config.snd) {
+    audio?.close();
+    audio = new AudioPlayer({
+      onState: (s) => { vetroState.audio = { ...(vetroState.audio ?? {}), ...s }; },
+    });
+    vetroState.audio = { enabled: true, receivedFrames: 0, nonZeroFrames: 0, peakSample: 0, ...audio.state() };
+  }
   renderer = (el.webgpu.checked && (await WebGpuRenderer.create(screen).catch(() => null))) || new Canvas2DRenderer(screen);
   form.hidden = true;
   $('machine').hidden = false;
@@ -1458,6 +1495,8 @@ async function start() {
       }
     }
   }
+  if ($('vol')) $('vol').hidden = !android || plan.embed;
+  if ($('mute')) $('mute').hidden = !config.snd;
   // Android without a gateway is offline (the sinkhole): one line says how to
   // get internet (Vetro Connect, ADR 0050), unless offline was asked for.
   $('net-hint').hidden = !(android && !config.gateway && q.get('net') !== 'offline');
@@ -1563,6 +1602,27 @@ async function start() {
         break;
       case 'cursor':
         onCursor(msg);
+        break;
+      case 'audio':
+        if (audio && msg.samples) {
+          let peak = vetroState.audio?.peakSample ?? 0;
+          let nz = 0;
+          const s = msg.samples;
+          for (let i = 0; i + 1 < s.length; i += 2) {
+            const a = Math.max(Math.abs(s[i]), Math.abs(s[i + 1]));
+            if (a > 0) nz++;
+            if (a > peak) peak = a;
+          }
+          vetroState.audio = {
+            ...(vetroState.audio ?? {}),
+            enabled: true,
+            receivedFrames: (vetroState.audio?.receivedFrames ?? 0) + (s.length >> 1),
+            nonZeroFrames: (vetroState.audio?.nonZeroFrames ?? 0) + nz,
+            peakSample: peak,
+            sampleRate: msg.sampleRate,
+          };
+          audio.push(s, msg.sampleRate);
+        }
         break;
       case 'rotation':
         // ADR 0081: a turn posted with the guest's frame (or at the cap): how long it waited.

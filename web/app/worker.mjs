@@ -126,7 +126,7 @@ import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_DEX_PATH,
 import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { afterRestoreShells, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -1196,7 +1196,7 @@ async function prepareAndroid(c, sources) {
     manifest,
     manifestUrl: url,
     images,
-    params: [c.android.params ?? ANDROID_PARAMS, c.gpu === 'webgl' ? GFXSTREAM_PARAMS : ''].filter(Boolean).join(' '),
+    params: [c.android.params ?? ANDROID_PARAMS, c.gpu === 'webgl' ? GFXSTREAM_PARAMS : '', c.snd ? AUDIO_PARAMS : ''].filter(Boolean).join(' '),
     progress: new BootProgress(),
     bootedNs: null,
     homeNs: null,
@@ -1985,6 +1985,13 @@ function pumpRelay() {
   return frames.length > 0;
 }
 
+/** Drains virtio-snd PCM output and transfers it to the page's AudioPlayer. */
+function pumpAudio() {
+  if (!cfg?.snd || mode !== 'live') return;
+  const chunk = m.audioTake();
+  if (chunk) post({ type: 'audio', samples: chunk.samples, sampleRate: chunk.sampleRate }, [chunk.samples.buffer]);
+}
+
 /** Set when the cores may go parallel again (after a replay). */
 let wantCores = false;
 
@@ -2226,6 +2233,7 @@ async function loop() {
     adjustSpeed(performance.now());
     if (flush()) activity();
     if (pumpRelay()) activity();
+    pumpAudio();
     pumpFiles();
     if (android) androidTick();
     if (android?.turn.pending) turnWithFrame('cap');

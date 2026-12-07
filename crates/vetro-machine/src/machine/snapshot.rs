@@ -38,7 +38,7 @@ fn config_bytes(m: &Machine, cpus: u32) -> Vec<u8> {
         w.str("cpus");
         w.u32(cpus);
     }
-    let Devices { gpu, keyboard, pointer, net, vsock_cid } = &m.devices;
+    let Devices { gpu, keyboard, pointer, net, vsock_cid, snd } = &m.devices;
     // The nested configurations (EDID monitor, network, sinkhole) in their
     // `Debug` form: stable (sorted tables) and complete.
     w.opt(gpu.as_ref(), |w, g| w.str(&format!("{g:?}")));
@@ -51,6 +51,9 @@ fn config_bytes(m: &Machine, cpus: u32) -> Vec<u8> {
     });
     w.opt(net.as_ref(), |w, n| w.str(&format!("{n:?}")));
     w.opt(*vsock_cid, Writer::u64);
+    // Sound device is reflected in the virtio slot occupancy below; keep
+    // config_bytes identical when `snd == false` so existing snapshots match.
+    let _ = snd;
     // Every virtio slot: type, offered features, queues. Also covers the
     // devices attached by the host after construction (disks); the disk
     // content is checked by the device itself.
@@ -293,10 +296,13 @@ impl Machine {
     /// The sections before the RAM.
     fn load_head(&mut self, r: &mut Reader<'_>) -> Result<(), Error> {
         self.load_before_plat(r)?;
-        let mut b = self.board.borrow_mut();
-        let mut s = r.section(b"PLAT")?;
-        b.virt.restore(&mut s)?;
-        s.finish()?;
+        {
+            let mut b = self.board.borrow_mut();
+            let mut s = r.section(b"PLAT")?;
+            b.virt.restore(&mut s)?;
+            s.finish()?;
+        }
+        self.refresh_snd_deadline();
         Ok(())
     }
 
@@ -449,6 +455,7 @@ impl Machine {
             let mut b = self.board.borrow_mut();
             pr.section(b"PLAT", |pr, _| b.virt.restore_pulled(pr))?;
         }
+        self.refresh_snd_deadline();
         let b = self.board.borrow_mut();
         pr.section(b"RAM ", |pr, _| b.ram.restore_from(pr))
     }

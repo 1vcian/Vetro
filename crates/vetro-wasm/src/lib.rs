@@ -116,7 +116,9 @@ use display::WebDisplay;
 /// `vetro_lazy_trace`, `vetro_lazy_sums`, `vetro_lazy_ram`,
 /// `vetro_lazy_ram_give`, `vetro_lazy_ram_drop`; import
 /// `vetro_host.lazy_fetch`.
-pub const ABI_VERSION: u32 = 27;
+/// 28: virtio-snd audio playback: device bit `SND`, `vetro_audio_take`,
+/// `vetro_audio_rate`.
+pub const ABI_VERSION: u32 = 28;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -150,6 +152,8 @@ pub mod dev {
     /// The GPU offers 3D with the gfxstream decoder (ADR 0037); with
     /// `GPU` only.
     pub const GPU_3D: u32 = 64;
+    /// virtio-snd stereo playback device (OASIS virtio 1.2 §5.14, ABI 28).
+    pub const SND: u32 = 128;
     /// Those of `Devices::default` (the machine of the boot test).
     pub const DEFAULT: u32 = GPU | KEYBOARD | TABLET | NET;
 }
@@ -1115,6 +1119,34 @@ pub unsafe extern "C" fn vetro_unimplemented_raw(vm: *const Vm) -> u32 {
     unsafe { &*vm }.unimpl.1
 }
 
+/// Drains up to `max_samples` interleaved stereo `f32` audio samples from
+/// virtio-snd into the result buffer as `[sample_rate: u32][f32...]` (LE),
+/// returning the byte length in the result buffer (0 = no samples ready).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_audio_take(vm: *mut Vm, max_samples: usize) -> usize {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    let cap = max_samples.clamp(2, 96_000) & !1;
+    let mut pcm = vec![0.0f32; cap];
+    let (n, rate) = vm.m.audio_take(&mut pcm);
+    if n == 0 {
+        return 0;
+    }
+    let mut out = Vec::with_capacity(4 + n * 4);
+    out.extend_from_slice(&rate.to_le_bytes());
+    for &s in &pcm[..n] {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    vm.set_result(out)
+}
+
+/// Current virtio-snd playback sample rate in Hz (0 if no sound device).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_audio_rate(vm: *const Vm) -> u32 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    unsafe { &*vm }.m.audio_rate()
+}
+
 // ---- Devices (ABI 3) ---------------------------------------------------------
 
 /// `Devices` from the bits of [`dev`] and from the initial GPU resolution (0 =
@@ -1140,6 +1172,7 @@ pub fn devices_from(bits: u32, width: u32, height: u32) -> Devices {
         pointer,
         net: (bits & dev::NET != 0).then(NetSetup::default),
         vsock_cid: (bits & dev::VSOCK != 0).then_some(3),
+        snd: bits & dev::SND != 0,
     }
 }
 
@@ -3124,6 +3157,40 @@ mod tests {
             for vm in [a, b, c, d, e, ro] {
                 vetro_machine_free(vm);
             }
+        }
+    }
+
+    #[test]
+    fn audio_device_abi_round_trip() {
+        let no_snd = vetro_machine_new_with(64 << 20, 0, 0, dev::DEFAULT, 0, 0);
+        let with_snd = vetro_machine_new_with(64 << 20, 0, 0, dev::DEFAULT | dev::SND, 0, 0);
+        unsafe {
+            assert_eq!(vetro_abi_version(), ABI_VERSION);
+            assert_eq!(vetro_audio_rate(no_snd), 0);
+            assert_eq!(vetro_audio_take(no_snd, 1024), 0);
+            assert_eq!(vetro_audio_rate(with_snd), 48_000);
+            assert_eq!(vetro_audio_take(with_snd, 1024), 0);
+            // Push two stereo S16 frames into the RingAudio backend and drain through C API.
+            let vm = &mut *with_snd;
+            vm.m.snd(|s| {
+                let mut pcm = [0u8; 8];
+                pcm[0..2].copy_from_slice(&16384i16.to_le_bytes());
+                pcm[2..4].copy_from_slice(&(-16384i16).to_le_bytes());
+                pcm[4..6].copy_from_slice(&8192i16.to_le_bytes());
+                pcm[6..8].copy_from_slice(&(-8192i16).to_le_bytes());
+                s.backend_mut().pcm_write(44_100, 2, vetro_platform::virtio::PcmFormat::S16, &pcm);
+            });
+            assert_eq!(vetro_audio_rate(with_snd), 44_100);
+            let n = vetro_audio_take(with_snd, 1024);
+            assert_eq!(n, 4 + 4 * 4);
+            let buf = core::slice::from_raw_parts(analysis::vetro_result_ptr(with_snd), n);
+            assert_eq!(u32::from_le_bytes(buf[0..4].try_into().unwrap()), 44_100);
+            let l0 = f32::from_le_bytes(buf[4..8].try_into().unwrap());
+            let r0 = f32::from_le_bytes(buf[8..12].try_into().unwrap());
+            assert!((l0 - 0.5).abs() < 1e-4 && (r0 + 0.5).abs() < 1e-4);
+            assert_eq!(vetro_audio_take(with_snd, 1024), 0);
+            vetro_machine_free(no_snd);
+            vetro_machine_free(with_snd);
         }
     }
 }

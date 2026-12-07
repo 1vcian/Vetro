@@ -50,6 +50,13 @@ export const BUTTONS = Object.freeze({ 0: 0x110, 1: 0x112, 2: 0x111, 3: 0x113, 4
  */
 export const NAV_KEYS = Object.freeze({ back: [158], home: [172], recents: [125, 15] });
 
+/**
+ * Android's hardware volume keys on the virtio keyboard: KEY_VOLUMEDOWN (114)
+ * and KEY_VOLUMEUP (115), both already advertised by `KEYBOARD_KEY_RANGES` in
+ * vetro-platform (0x71..=0x75) so snapshots do not change.
+ */
+export const VOLUME_KEYS = Object.freeze({ down: [114], up: [115] });
+
 /** Absolute virtio-input coordinate (0..32767) from a fraction 0..1. */
 export function absAxis(fraction) {
   return Math.max(0, Math.min(0x7fff, Math.round(fraction * 0x7fff)));

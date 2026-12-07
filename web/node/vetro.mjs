@@ -4,13 +4,14 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 27;
+export const ABI_VERSION = 28;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
 /** Device bits of vetro_machine_new_with. */
 /** GPU_3D: gfxstream GLES over virtio-gpu 3D, drawn by WebGL2 (ADR 0037). */
-export const DEV = { GPU: 1, KEYBOARD: 2, TABLET: 4, MULTITOUCH: 8, NET: 16, VSOCK: 32, GPU_3D: 64, DEFAULT: 1 | 2 | 4 | 16 };
+/** SND: virtio-snd stereo playback device (ABI 28). */
+export const DEV = { GPU: 1, KEYBOARD: 2, TABLET: 4, MULTITOUCH: 8, NET: 16, VSOCK: 32, GPU_3D: 64, SND: 128, DEFAULT: 1 | 2 | 4 | 16 };
 /** Disk bits. */
 export const DISK = { READ_ONLY: 1 };
 /** Devices of vetro_input_events. */
@@ -1075,6 +1076,29 @@ export class Machine {
       at += 4 + n;
     }
     return out;
+  }
+
+  // ---- Audio playback (ABI 28, virtio-snd) ---------------------------------
+
+  /**
+   * Drains interleaved stereo f32 PCM samples produced by virtio-snd since the
+   * last call: `{ sampleRate, samples }` (standalone Float32Array safe to
+   * transfer across Workers), or null when no samples are queued.
+   */
+  audioTake(maxSamples = 16384) {
+    if (!this.#x.vetro_audio_take) return null;
+    const n = this.#x.vetro_audio_take(this.#vm, maxSamples);
+    if (n < 8) return null;
+    const raw = this.#result(n);
+    const sampleRate = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0, true);
+    const samples = new Float32Array((n - 4) >> 2);
+    new Uint8Array(samples.buffer).set(raw.subarray(4));
+    return { sampleRate, samples };
+  }
+
+  /** Current virtio-snd sample rate in Hz (0 if no sound device). */
+  audioRate() {
+    return this.#x.vetro_audio_rate ? this.#x.vetro_audio_rate(this.#vm) : 0;
   }
 
   /**

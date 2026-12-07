@@ -98,6 +98,10 @@ incompatible change to the signatures or codes below; the JS loader
   of the cores in parallel is shared between their Workers (ADR 0068).
 - 23 (M4): `vetro_time_cores` and `vetro_snapshot_config_hash_cpus`: one
   ready-made phone for every core count (ADR 0074).
+- 24–27: memory-checked/streamed saves and pulled restores (ADR 0088), lazy
+  restore (ADR 0078).
+- 28: virtio-snd stereo playback (`DEV.SND = 128`, `vetro_audio_take`,
+  `vetro_audio_rate`).
 
 ### Memory
 

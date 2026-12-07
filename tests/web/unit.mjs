@@ -23,7 +23,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages } from '../../web/node/android.mjs';
+import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
+import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
+import { VOLUME_KEYS } from '../../web/app/keymap.mjs';
+import { DEV } from '../../web/node/vetro.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
@@ -4025,6 +4028,34 @@ test('soak verdicts (B5 repeated installs, B7 30-minute session: tools/aosp/soak
   check(!sessionVerdict([ticks[0], { ...ticks[1], tapAnswered: false }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'unanswered tap fails B7');
   check(!sessionVerdict([ticks[0], { ...ticks[1], guestSecs: ticks[0].guestSecs }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'stalled clock fails B7');
   check(!sessionVerdict([ticks[0], { ...ticks[1], adbOk: false }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'dead adb fails B7');
+});
+
+test('virtio-snd audio playback and volume keys (ABI 28: web/app/audio.mjs, keymap.mjs, android.mjs)', () => {
+  eq(VOLUME_KEYS, { down: [114], up: [115] }, 'hardware volume keys match Linux KEY_VOLUMEDOWN/UP');
+  eq(AUDIO_PARAMS, 'androidboot.audio.tinyalsa.ignore_output=false snd_aloop.index=1', 'tinyalsa output boot param');
+  eq(imageHasAudio(DEFAULT_MANIFEST), false, 'c60d1ad keeps existing snapshot key without DEV.SND by default');
+  check((machineDevices(DEV, { pointer: 'multitouch', net: true, files: true, gpu: 'webgl', snd: false }) & DEV.SND) === 0, 'snd off omits DEV.SND');
+  check((machineDevices(DEV, { pointer: 'multitouch', net: true, files: true, gpu: 'webgl', snd: true }) & DEV.SND) === DEV.SND, 'snd on adds DEV.SND');
+
+  // Same sample rate returns the input untouched.
+  const same = new Float32Array([0.25, -0.25, 0.5, -0.5]);
+  check(resampleStereo(same, 48000, 48000) === same, 'same-rate stereo resample is zero-copy');
+  // 24 kHz -> 48 kHz doubles frame count and interpolates smoothly.
+  const up = resampleStereo(new Float32Array([0, 1, 1, 0]), 24000, 48000);
+  eq(up.length, 8, '2x upsample doubles interleaved stereo length');
+  check(Math.abs(up[0] - 0) < 1e-6 && Math.abs(up[1] - 1) < 1e-6, 'first frame preserved');
+  check(Math.abs(up[2] - 0.5) < 1e-6 && Math.abs(up[3] - 0.5) < 1e-6, 'midpoint linearly interpolated');
+
+  // Ring buffer preserves order, pads silence on underrun, and caps latency.
+  const ring = new AudioRing(8, 6);
+  ring.push(new Float32Array([0.1, -0.1, 0.2, -0.2, 0.3, -0.3]));
+  const l = new Float32Array(4);
+  const r = new Float32Array(4);
+  ring.pull(l, r);
+  check(Math.abs(l[0] - 0.1) < 1e-6 && Math.abs(l[2] - 0.3) < 1e-6 && l[3] === 0 && r[3] === 0, 'pull drains in order and zero-pads underrun');
+  ring.push(new Float32Array(20)); // 10 frames > trimFrames (6)
+  eq(ring.len, 6, 'ring trims excess frames to cap latency');
+  check(ring.droppedFrames === 4, `dropped excess frames (${ring.droppedFrames})`);
 });
 
 run(async () => {

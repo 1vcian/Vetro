@@ -1178,7 +1178,8 @@ button.quiet,
 }
 
 /* Back, Home, Recents: one bar, as on the phone. */
-#nav {
+#nav,
+#vol {
   gap: 0;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1186,7 +1187,16 @@ button.quiet,
   background: var(--panel);
 }
 
+#vol {
+  display: inline-flex;
+}
+
+#vol[hidden] {
+  display: none;
+}
+
 #nav button,
+#vol button,
 #power {
   display: inline-flex;
   align-items: center;
@@ -1196,17 +1206,28 @@ button.quiet,
   font-weight: 600;
 }
 
-#nav button {
+#nav button,
+#vol button {
   border-radius: 0;
-  padding: 9px 18px;
+  padding: 9px 14px;
   border-right: 1px solid var(--line);
 }
 
-#nav button:last-child {
+#nav button {
+  padding: 9px 18px;
+}
+
+#nav button:last-child,
+#vol button:last-child {
   border-right: 0;
 }
 
+#vol button[aria-pressed='true'] {
+  color: var(--muted);
+}
+
 #nav button:hover,
+#vol button:hover,
 #power:hover {
   filter: none;
   background: rgba(106, 168, 255, 0.14);

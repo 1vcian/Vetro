@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEV, instantiate, Machine } from '../../web/node/vetro.mjs';
 import { DiskFeeder } from '../../web/node/disk.mjs';
-import { ANDROID_DISK, DEFAULT_GPU, DEFAULT_MANIFEST, GFXSTREAM_PARAMS, machineDevices } from '../../web/node/android.mjs';
+import { ANDROID_DISK, AUDIO_PARAMS, DEFAULT_GPU, DEFAULT_MANIFEST, GFXSTREAM_PARAMS, imageHasAudio, machineDevices } from '../../web/node/android.mjs';
 import { DEFAULT_PROFILE, parseProfile, profileBootParams, profileMachine, STARTER_PROFILES } from '../../web/node/profiles.mjs';
 import { androidSnapshotKey, findPrebuilt, prebuiltSnapUrl } from '../../web/node/prebuilt.mjs';
 
@@ -53,8 +53,9 @@ const profile = parseProfile(readFileSync(STARTER_PROFILES.includes(profileArg) 
  * { key, parts }.
  */
 export async function prebuiltKey(wasm, manifestUrl, f = fetch, p = profile, gpu = gpuMode) {
-  const machine = { ...profileMachine(p), gpu };
-  const params = [profileBootParams(p), gpu === 'webgl' ? GFXSTREAM_PARAMS : ''].filter(Boolean).join(' ');
+  const snd = imageHasAudio(manifestUrl);
+  const machine = { ...profileMachine(p), gpu, snd };
+  const params = [profileBootParams(p), gpu === 'webgl' ? GFXSTREAM_PARAMS : '', snd ? AUDIO_PARAMS : ''].filter(Boolean).join(' ');
   const manifest = await (await f(manifestUrl)).json();
   const images = ['boot.img', 'vendor_boot.img', 'init_boot.img'].map((p) => {
     const x = manifest.files.find((y) => y.path === p);
