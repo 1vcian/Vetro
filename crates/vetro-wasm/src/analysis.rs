@@ -121,7 +121,7 @@ impl Describer {
             let (x, y) = (touch_pos.0.unwrap_or(0), touch_pos.1.unwrap_or(0));
             return Some((
                 InputKind::Touch,
-                format!("tocco {} ({}%, {}%)", self.slot, pct(x), pct(y)),
+                format!("touch {} ({}%, {}%)", self.slot, pct(x), pct(y)),
                 false,
             ));
         }
@@ -371,7 +371,7 @@ mod tests {
         assert_eq!(d.describe(&p(Input::key_events(0x110, false))), None);
         assert_eq!(
             d.describe(&p(Input::touch_events(1, Some((0, 32767))))),
-            Some((InputKind::Touch, "tocco 1 (0%, 100%)".into(), false))
+            Some((InputKind::Touch, "touch 1 (0%, 100%)".into(), false))
         );
         assert_eq!(d.describe(&p(Input::touch_events(1, Some((10, 10))))), None, "drag");
         assert_eq!(d.describe(&p(Input::touch_events(1, None))), None);

@@ -53,6 +53,9 @@ window.coi = {
     return cpus !== '1';
   },
   quiet: true,
+  // Allow cross-origin <img> assets (e.g. F-Droid icons & screenshots) directly
+  // without CORP headers while keeping full crossOriginIsolated / SharedArrayBuffer.
+  coepCredentialless: () => true,
   // coi-serviceworker's reload, noted so that the app is not started for it.
   doReload() {
     vetroReloading = true;

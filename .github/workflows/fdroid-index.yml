@@ -1,0 +1,42 @@
+name: Sync F-Droid catalog index
+
+on:
+  schedule:
+    # Refresh the compact arm64/universal F-Droid index every 12 hours.
+    - cron: '0 */12 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fdroid-index
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build compact F-Droid index
+        run: |
+          python3 tools/catalog/build-fdroid-index.py \
+            --cache /tmp/index-v2.json \
+            --out /tmp/fdroid-index.json
+          ls -lh /tmp/fdroid-index.json /tmp/fdroid-index.json.gz
+
+      - name: Upload gzipped index to R2
+        if: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          aws s3 cp /tmp/fdroid-index.json.gz "s3://${R2_BUCKET}/catalog/fdroid-index.json" \
+            --endpoint-url "${R2_ENDPOINT}" \
+            --content-type "application/json; charset=utf-8" \
+            --content-encoding "gzip" \
+            --cache-control "public, max-age=3600"

@@ -475,6 +475,210 @@ main {
   margin: 4px 0;
 }
 
+/* Featured / F-Droid catalog tabs & browser */
+.catalog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.catalog-head h3 {
+  margin: 0;
+}
+
+.catalog-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(10, 22, 48, 0.55);
+}
+
+.catalog-tab {
+  border: 0;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.catalog-tab[aria-selected="true"] {
+  background: linear-gradient(135deg, #2b8dff, #1b63e8);
+  color: #fff;
+  box-shadow: 0 2px 10px rgba(43, 141, 255, 0.35);
+}
+
+.fdroid-toolbar {
+  margin-bottom: 8px;
+}
+
+#fdroid-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: rgba(8, 18, 40, 0.72);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+#fdroid-search:focus {
+  outline: none;
+  border-color: #46a6ff;
+  box-shadow: 0 0 0 2px rgba(70, 166, 255, 0.2);
+}
+
+.fdroid-cats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.fdroid-cat {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  background: rgba(10, 22, 48, 0.45);
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.fdroid-cat[aria-pressed="true"] {
+  border-color: rgba(85, 185, 255, 0.65);
+  background: rgba(43, 141, 255, 0.22);
+  color: #dff3ff;
+}
+
+.fdroid-meta {
+  margin: 0 0 8px;
+  font-size: 12px;
+}
+
+#fdroid-list,
+#installed-list {
+  max-height: 430px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+}
+
+.fdroid-uninstall-btn {
+  border: 1px solid rgba(255, 123, 114, 0.45);
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: rgba(255, 123, 114, 0.1);
+  color: #ff9b93;
+  cursor: pointer;
+}
+
+.fdroid-uninstall-btn:hover:not(:disabled) {
+  border-color: #ff7b72;
+  background: rgba(255, 123, 114, 0.22);
+  color: #fff;
+}
+
+.fdroid-uninstall-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.fdroid-card {
+  padding: 7px 8px;
+}
+
+.fdroid-card .app-desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12.5px;
+}
+
+.fdroid-icon-wrap {
+  position: relative;
+  flex: 0 0 48px;
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, rgba(43, 141, 255, 0.28), rgba(155, 114, 255, 0.24));
+  border: 1px solid rgba(110, 180, 255, 0.22);
+}
+
+.fdroid-icon-wrap .app-icon {
+  position: absolute;
+  inset: 0;
+  width: 48px;
+  height: 48px;
+  border-radius: 0;
+}
+
+.fdroid-monogram {
+  font-weight: 700;
+  font-size: 18px;
+  color: #cfe8ff;
+  user-select: none;
+}
+
+.fdroid-preview-btn {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 9px;
+  font-size: 12px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.fdroid-preview-btn[aria-expanded="true"] {
+  border-color: rgba(85, 185, 255, 0.6);
+  color: #dff3ff;
+}
+
+.fdroid-previews {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.fdroid-shot {
+  height: 150px;
+  width: auto;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(5, 12, 28, 0.6);
+}
+
+.fdroid-more {
+  width: 100%;
+  margin-top: 8px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: rgba(15, 32, 68, 0.55);
+  color: var(--fg);
+  cursor: pointer;
+}
+
+.fdroid-more:hover {
+  border-color: rgba(85, 185, 255, 0.6);
+}
+
 #adb-shell {
   display: flex;
   gap: 6px;

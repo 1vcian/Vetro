@@ -73,7 +73,9 @@ import { FilePanel } from './files.mjs';
 import { AnalysisPanels, download } from './analysis.mjs';
 import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, imageHasAudio, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
+import { FdroidPanel } from './fdroid.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
+import { FDROID_APK_BASE, FDROID_INDEX_URL, FDROID_REPO } from '../node/fdroid.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
@@ -893,13 +895,7 @@ function adbRequest(op, args = {}, transfer = [], onProgress = null) {
 
 // ---- App catalog (ADR 0033) -------------------------------------------------------
 
-const catalog = new CatalogPanel({
-  box: $('catalog-box'),
-  list: $('catalog-list'),
-  advancedBox: $('catalog-advanced'),
-  advancedList: $('catalog-advanced-list'),
-  note: $('catalog-note'),
-}, {
+const catalogDeps = {
   // The same Worker path as a dropped APK, without opening it (the card offers Open).
   install: async (bytes, name, onProgress) => {
     const buf = bytes.buffer.byteLength === bytes.byteLength ? bytes.buffer : bytes.slice().buffer;
@@ -910,12 +906,73 @@ const catalog = new CatalogPanel({
   },
   open: (pkg, launcher) => adbRequest('open', { package: pkg, launcher }),
   shell: (cmd) => adbRequest('shell', { cmd }),
-});
+};
+const catalog = new CatalogPanel({
+  box: $('catalog-box'),
+  list: $('catalog-list'),
+  advancedBox: $('catalog-advanced'),
+  advancedList: $('catalog-advanced-list'),
+  note: $('catalog-note'),
+}, catalogDeps);
+
+// F-Droid catalog + Installed apps tabs: on localhost uses the local dev proxy
+// if available, otherwise defaults to Vetro's R2 index + Cloudflare Worker APK
+// proxy (overridable with ?fdroid= and ?fdroidApk=; disable with ?fdroid=0).
+const fdroidUrlParam = new URLSearchParams(location.search);
+const fdroidDisabled = fdroidUrlParam.get('fdroid') === '0';
+const isLocalHost = location.hostname === '127.0.0.1' || location.hostname === 'localhost';
+const fdroidIndexUrl = fdroidDisabled ? null : (fdroidUrlParam.get('fdroid') || (isLocalHost ? new URL('/fdroid/fdroid-index.json', location.href).href : FDROID_INDEX_URL));
+const fdroidApkBase = fdroidDisabled ? null : (fdroidUrlParam.get('fdroidApk') || (isLocalHost ? new URL('/fdroid/apk', location.href).href : FDROID_APK_BASE));
+const fdroidRepoBase = fdroidUrlParam.get('fdroidRepo') || FDROID_REPO;
+let fdroid = null;
+if (fdroidIndexUrl && fdroidApkBase && $('fdroid-pane')) {
+  fdroid = new FdroidPanel({
+    box: $('fdroid-pane'),
+    search: $('fdroid-search'),
+    cats: $('fdroid-cats'),
+    meta: $('fdroid-meta'),
+    list: $('fdroid-list'),
+    more: $('fdroid-more'),
+    note: $('fdroid-note'),
+    installedList: $('installed-list'),
+    installedMeta: $('installed-meta'),
+    installedCount: $('installed-count'),
+  }, catalogDeps, {
+    indexUrl: fdroidIndexUrl,
+    apkBase: fdroidApkBase,
+    repoBase: fdroidRepoBase,
+    fallbackCatalog: catalog,
+    onChanged: () => catalog.refresh(),
+  });
+  const setCatalogTab = (which) => {
+    $('tab-fdroid').setAttribute('aria-selected', String(which === 'fdroid'));
+    $('tab-installed').setAttribute('aria-selected', String(which === 'installed'));
+    $('tab-featured').setAttribute('aria-selected', String(which === 'featured'));
+    $('fdroid-pane').hidden = which !== 'fdroid';
+    $('installed-pane').hidden = which !== 'installed';
+    $('catalog-featured-pane').hidden = which !== 'featured';
+    if (which === 'installed') fdroid.refresh();
+    else if (which === 'fdroid') fdroid.ensureLoaded();
+  };
+  $('tab-fdroid').addEventListener('click', () => setCatalogTab('fdroid'));
+  $('tab-installed').addEventListener('click', () => setCatalogTab('installed'));
+  $('tab-featured').addEventListener('click', () => setCatalogTab('featured'));
+  // Activate F-Droid | Installed | Featured tabs when the index endpoint is available.
+  fetch(fdroidIndexUrl, { method: 'HEAD' }).then((r) => {
+    if (r.ok) {
+      $('catalog-tabs').hidden = false;
+      $('catalog-box').hidden = false;
+      setCatalogTab('fdroid');
+    }
+  }).catch(() => {});
+}
+
 window.vetroCatalog = {
   state: () => catalog.snapshot(),
   install: (id) => catalog.install(id),
   open: (id) => catalog.open(id),
   refresh: () => catalog.refresh(),
+  fdroid: () => fdroid,
 };
 
 /** The catalog for the running image (its version from the image manifest). */
@@ -933,6 +990,7 @@ async function loadCatalogPanel(manifestUrl, catalogUrl) {
 /** Reads the phone's installed apps again, then opens the URL's app (`app=`) if it is the moment. */
 async function refreshCatalog() {
   await catalog.refresh();
+  await fdroid?.refresh();
   await launchApp?.();
 }
 
@@ -947,6 +1005,7 @@ async function installApk(bytes, name = 'app.apk') {
     const entry = { name, ...r, ms: performance.now() - t0 };
     androidState.installs.push(entry);
     $('apk-status').textContent = `${r.info.package} installed (${(r.installMs / 1000).toFixed(1)} s) and opened (${(r.openMs / 1000).toFixed(1)} s): ${r.component ?? 'no main activity'}`;
+    refreshCatalog();
     screen.focus({ preventScroll: true });
     return entry;
   } catch (e) {
