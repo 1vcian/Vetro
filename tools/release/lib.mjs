@@ -55,6 +55,7 @@ export const sourcesAssetName = (version) => `gpl-sources-${imageShort(version)}
 /** Human names of the profiles that have ready-made phones (docs/user/device-profiles.md). */
 export const PROFILE_NAMES = {
   light: 'Light (landscape)',
+  'tablet-light': 'Light tablet (landscape)',
   default: 'Full resolution (landscape)',
   'phone-light': 'Light phone (portrait)',
 };
@@ -101,6 +102,7 @@ export function phoneUrl(phone, { app = SITE_APP, extra = {} } = {}) {
   const q = new URLSearchParams(extra);
   if (phone.variant === 'demo') q.set('demo', '1');
   if (phone.profile !== 'light' || phone.variant === 'demo') q.set('profile', phone.profile);
+  if (phone.audio && !q.has('audio')) q.set('audio', '1');
   // A phone made with cores parked (ADR 0074) is every core count's: the page's own choice.
   if (phone.cores > 1 && !phone.parked && !q.has('cpus')) q.set('cpus', String(phone.cores));
   const s = q.toString();
@@ -120,7 +122,7 @@ export function checkUrl(phone, run, { app, manifest, catalog = null }) {
   // (`embed=1&app=<id>`, docs/user/embedding.md): found from the app's folder.
   // `catalog`: the catalog served by the checker (the bucket's CORS answers
   // only the live site and port 8080).
-  if (run?.app) return `${app}?${new URLSearchParams({ manifest, embed: '1', profile: phone.profile, app: run.app, ...(catalog ? { catalog } : {}) })}`;
+  if (run?.app) return `${app}?${new URLSearchParams({ manifest, embed: '1', profile: phone.profile, app: run.app, ...(phone.audio ? { audio: '1' } : {}), ...(catalog ? { catalog } : {}) })}`;
   const extra = { manifest };
   if (run?.cpus) extra.cpus = String(run.cpus);
   if (run?.embed) Object.assign(extra, { embed: '1', profile: phone.profile });
@@ -188,6 +190,7 @@ export function planRelease(def, manifest, infos, { diskJsonSha = null, diskHead
     const dir = `${p.folder.replace(/\/$/, '')}/`;
     const phone = {
       id: base.replace(/^ready-/, '').replace(/-[0-9a-f]{8}$/, ''), name: base, profile, profileName: PROFILE_NAMES[profile] ?? profile, cores, parked,
+      ...(m.audio ? { audio: true } : {}),
       variant: p.variant ?? null, apps, front: info.meta?.front ?? info.meta?.app ?? null, key: p.key, width: info.parts.width, height: info.parts.height,
       what: p.what ?? phoneWhat({ profile, cores, variant: p.variant, width: info.parts.width, height: info.parts.height, apps, parked }),
       bucketPath: `${dir}${p.key}`, size: info.size, sha256: info.sha256, savedAt: info.meta?.savedAt ?? null,

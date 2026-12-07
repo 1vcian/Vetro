@@ -32,8 +32,8 @@ export function conditions(canvas = "document.getElementById('screen')") {
   const px = (fx, fy) => `(() => { const c = ${canvas}; return c.getContext('2d').getImageData(Math.round(c.width * ${fx}), Math.round(c.height * ${fy}), 1, 1).data; })()`;
   // The light background of the app drawer (or of an app) below the middle.
   const LIGHT = `(() => { const d = ${px(0.5, 0.75)}; return (d[0] + d[1] + d[2]) / 3 > 180; })()`;
-  // The home screen's dark teal wallpaper below the middle (Launcher3, the image's wallpaper).
-  const DARK = `(() => { const d = ${px(0.5, 0.75)}; return (d[0] + d[1] + d[2]) / 3 < 130 && d[1] > d[0] + 20 && Math.abs(d[1] - d[2]) < 40; })()`;
+  // The home screen's dark wallpaper below the middle (Launcher3, old dark teal or new cobalt blue).
+  const DARK = `(() => { const d = ${px(0.5, 0.75)}; return (d[0] + d[1] + d[2]) / 3 < 130 && d[2] > d[0] + 20 && (d[1] > d[0] + 20 || d[2] > d[1] + 40); })()`;
   /** The darkest pixel (mean of RGB) in a 9x9 box around (fx, fy). */
   const darkest = (fx, fy) => `(() => { const c = ${canvas}; const x = Math.round(c.width * ${fx}) - 4, y = Math.round(c.height * ${fy}) - 4;
     const d = c.getContext('2d').getImageData(x, y, 9, 9).data; let m = 255; for (let i = 0; i < d.length; i += 4) m = Math.min(m, (d[i] + d[i + 1] + d[i + 2]) / 3); return m; })()`;

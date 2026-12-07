@@ -22,6 +22,12 @@ prebuilt_etc {
     vendor: true,
 }
 
+sh_binary {
+    name: "vetro-wallpaper",
+    src: "vetro-wallpaper.sh",
+    vendor: true,
+}
+
 prebuilt_etc {
     // Like Cuttlefish's fstab.cf.*.vendor_ramdisk (shared/config/Android.bp).
     name: "fstab.vetro.vendor_ramdisk",

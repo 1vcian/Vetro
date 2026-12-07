@@ -600,7 +600,7 @@ async function guestLoad(label) {
 // below the middle (Launcher3, the image's wallpaper), Settings covering most
 // of the drawer.
 const LIGHT = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 > 180; })()`;
-const DARK = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 < 130 && d[1] > d[0] + 20 && Math.abs(d[1] - d[2]) < 40; })()`;
+const DARK = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 < 130 && d[2] > d[0] + 20 && (d[1] > d[0] + 20 || d[2] > d[1] + 40); })()`;
 const LONG = 240_000;
 /** The darkest pixel (mean of RGB) in a 9x9 box around (fx, fy), fractions of the screen. */
 const darkest = (fx, fy) => `(() => { const c = document.getElementById('screen'); const x = Math.round(c.width * ${fx}) - 4, y = Math.round(c.height * ${fy}) - 4;

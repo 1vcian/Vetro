@@ -1,6 +1,7 @@
 # File contexts of the Vetro arm64 board (ADR 0022).
 
-/vendor/bin/vetro-files  u:object_r:vetro_files_exec:s0
+/vendor/bin/vetro-files      u:object_r:vetro_files_exec:s0
+/vendor/bin/vetro-wallpaper  u:object_r:vetro_wallpaper_exec:s0
 
 # sysfs of the virt's virtio-mmio devices (0x0a000000 + k*0x200): the
 # same types that Cuttlefish gives to the virtio-pci paths (shared/sepolicy/vendor).
