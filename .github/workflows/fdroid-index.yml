@@ -27,7 +27,6 @@ jobs:
           ls -lh /tmp/fdroid-index.json /tmp/fdroid-index.json.gz
 
       - name: Upload gzipped index to R2
-        if: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
         env:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
@@ -35,6 +34,10 @@ jobs:
           R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
         run: |
+          if [ -z "${AWS_ACCESS_KEY_ID}" ] || [ -z "${R2_BUCKET}" ] || [ -z "${R2_ENDPOINT}" ]; then
+            echo "R2 secrets not configured; skipping upload."
+            exit 0
+          fi
           aws s3 cp /tmp/fdroid-index.json.gz "s3://${R2_BUCKET}/catalog/fdroid-index.json" \
             --endpoint-url "${R2_ENDPOINT}" \
             --content-type "application/json; charset=utf-8" \
