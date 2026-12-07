@@ -71,7 +71,10 @@ run(async () => {
     check(boot.mode === 'snapshot', `restored (${boot.mode})`);
     await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'", 10 * 60_000);
     const fb = await ev("(() => { const c = document.getElementById('screen'); return { w: c.width, h: c.height }; })()");
-    log(`adb ready; the frame is ${fb.w}x${fb.h}`);
+    const density = Number((await sh('getprop ro.sf.lcd_density')).trim()) || 240;
+    const swDp = Math.min(fb.w, fb.h) * 160 / density;
+    const isTablet = swDp >= 600;
+    log(`adb ready; the frame is ${fb.w}x${fb.h} (${Math.round(swDp)} dp, ${isTablet ? 'tablet' : 'phone'})`);
     log(`navigation mode ${(await sh('settings get secure navigation_mode')).trim()}`);
     // The page trusts the image's keys once its rotation source has spoken (the default, ADR 0081).
     await until('the rotation source', 'window.vetroState?.rotationWatch === true', 6 * 60_000);
@@ -92,7 +95,10 @@ run(async () => {
     const look = async (rot) => {
       // The launcher keeps its own orientation, so the turned case is
       // Settings with the display fixed to the user rotation (ADR 0081's way).
-      if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; input keyevent KEYCODE_HOME');
+      // On sw600dp tablets, also open Settings in rotation 0 so the taskbar has
+      // a solid background behind its right-aligned nav glyphs.
+      if (rot === 0 && !isTablet) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; input keyevent KEYCODE_HOME');
+      else if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; am start -W -n com.android.settings/.Settings | tail -n 1');
       else await sh(`wm fixed-to-user-rotation enabled; cmd window user-rotation lock ${rot}; am start -W -n com.android.settings/.Settings | tail -n 1`);
       await until(`the page at rotation ${rot}`, `(window.vetroState.rotation ?? 0) === ${rot}`, 4 * 60_000);
       await sleep(15_000);
@@ -104,9 +110,10 @@ run(async () => {
       const thick = b ? Math.min(b[2] - b[0], b[3] - b[1]) : 0;
       const data = await frame();
       const found = {};
+      const opts = isTablet ? { minSpread: 0.12 } : {};
       for (const [edge, rect] of Object.entries(edges(thick || 54))) {
         const runs = navGlyphs(data, fb.w, rect);
-        found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect), spans: runs, rect };
+        found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect, opts), spans: runs, rect };
       }
       const side = await pageSide();
       log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn }])))}; the page: ${JSON.stringify(side)}`);
@@ -148,13 +155,19 @@ run(async () => {
         check(found.bottom.drawn, `rotation 0: three keys along the bottom of the screen`);
         if (side.keys === 'system') await verifySystemHomeClick(0, 'bottom', found.bottom);
       } else {
-        // Turned a quarter, the screen's side column is a row of the physical
-        // frame (top or bottom); its left and right columns hold the status
-        // bar, never looked at.
-        check(bar[3] - bar[1] > bar[2] - bar[0], `rotation 1: the bar is a side column of the turned screen (${bar.join(',')})`);
-        const sysEdge = found.top.drawn ? ['top', found.top] : found.bottom.drawn ? ['bottom', found.bottom] : null;
+        // Turned a quarter: on phones the bar is a side column of the turned
+        // screen (top/bottom of physical frame); on sw600dp tablets Taskbar
+        // stays along the bottom of the turned screen (left/right of physical frame).
+        const sysEdge = isTablet
+          ? (found.left.drawn ? ['left', found.left] : found.right.drawn ? ['right', found.right] : null)
+          : (found.top.drawn ? ['top', found.top] : found.bottom.drawn ? ['bottom', found.bottom] : null);
+        if (!isTablet) {
+          check(bar[3] - bar[1] > bar[2] - bar[0], `rotation 1: the bar is a side column of the turned screen (${bar.join(',')})`);
+        } else {
+          check(bar[2] - bar[0] > bar[3] - bar[1], `rotation 1: tablet taskbar stays along the bottom of the turned screen (${bar.join(',')})`);
+        }
         const system = sysEdge !== null;
-        log(`rotation 1: the system's keys along the side column: ${system ? 'drawn' : 'none (an empty bar)'}; the page's own: ${side.keys === 'page' ? 'shown' : 'hidden'}`);
+        log(`rotation 1: the system's keys: ${system ? `drawn (${sysEdge[0]})` : 'none (an empty bar)'}; the page's own: ${side.keys === 'page' ? 'shown' : 'hidden'}`);
         check(system !== (side.keys === 'page'), `rotation 1: exactly one set of keys (the system's ${system ? 'drawn' : 'not drawn'}, the page's ${side.keys === 'page' ? 'shown' : 'hidden'})`);
         if (system) await verifySystemHomeClick(1, sysEdge[0], sysEdge[1]);
       }

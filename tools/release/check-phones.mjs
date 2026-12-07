@@ -127,7 +127,6 @@ const onlineList = (n) => (n === 1 ? '0' : `0-${n - 1}`);
 async function checkPhone(phone, version, run = null) {
   const s = run?.embed ? plain : srv;
   const url = checkUrl(phone, run, { app: `${s.url}/app/`, manifest: run?.embed ? plainManifest : manifest, catalog: `${s.url}/catalog/v1.json` });
-  const online = run ? (run.embed ? 1 : run.cpus) : phone.cores;
   const label = run ? (run.app ? `embed app=${run.app}` : run.embed ? 'embed' : `${run.cpus} online`) : null;
   const r = { name: phone.name, run: label, key: phone.key, sha256: phone.sha256, url: url.replace(s.url, ''), pass: false, why: null };
   const profileDir = mkdtempSync(join(tmpdir(), 'vetro-check-phone-'));
@@ -196,6 +195,8 @@ async function checkPhone(phone, version, run = null) {
     log(`${phone.name}: restored in ${r.restoreSecs.toFixed(0)} s, adb after ${r.readySecs.toFixed(0)} s`);
     const gpu = await ev('window.vetroState.gpu?.mode ?? null');
     if (gpu !== 'webgl') throw new Error(`graphics ${gpu}, not webgl`);
+    const iso = await ev('globalThis.crossOriginIsolated === true');
+    const online = run ? (run.embed ? (iso ? phone.cores : 1) : run.cpus) : phone.cores;
     if (run) {
       // ADR 0074: the page's own step after adb, then the guest's view.
       const step = await until('the cores set online', 'window.vetroState.stats?.coresOnline ?? null');

@@ -22,12 +22,11 @@ on init
     # fences"): 75 onVsync binder calls a second on one emulated CPU.
     setprop debug.sf.vsync_reactor_ignore_present_fences false
 
-on post-fs
+on boot
     # Bind the portrait Vetro wallpaper onto vetro.png on phone profiles before
     # system_server / WallpaperManager reads ro.config.wallpaper.
     exec - root root -- /vendor/bin/vetro-wallpaper
 
-on boot
     # No proactive memory compaction and no watermark boosting: on one
     # emulated CPU kcompactd took ~23% of the idle home screen's CPU
     # (ADR 0037). Compaction still runs when an allocation needs it.

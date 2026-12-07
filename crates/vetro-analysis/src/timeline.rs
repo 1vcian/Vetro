@@ -328,6 +328,8 @@ pub fn key_name(code: u16) -> String {
         109 => "PgDn",
         110 => "Ins",
         111 => "Del",
+        114 => "Vol Down",
+        115 => "Vol Up",
         116 => "Power",
         125 => "Meta",
         158 => "Back",
