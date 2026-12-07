@@ -79,34 +79,45 @@ async function sh(cmd, ms = 60_000) {
   );
 }
 
-async function tapCenter() {
-  const pt = await ev(`(() => {
+async function nudgeHome() {
+  const box = await ev(`(() => {
     const r = document.getElementById('screen').getBoundingClientRect();
-    return { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
+    return { x0: r.left + r.width * 0.35, x1: r.left + r.width * 0.55, y: r.top + r.height * 0.5 };
   })()`);
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: pt.x, y: pt.y, button: 'left', buttons: 1, clickCount: 1 }, page.s);
-  await sleep(100);
-  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: pt.x, y: pt.y, button: 'left', buttons: 0, clickCount: 1 }, page.s);
+  // A short drag right on page 0 pulls Launcher3's left overscroll edge and
+  // snaps straight back to the home screen, guaranteeing a real guest frame.
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x0, y: box.y, button: 'left', buttons: 1, clickCount: 1 }, page.s);
+  for (let i = 1; i <= 4; i++) {
+    await sleep(30);
+    const x = box.x0 + ((box.x1 - box.x0) * i) / 4;
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y: box.y, buttons: 1 }, page.s);
+  }
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x1, y: box.y, button: 'left', buttons: 0, clickCount: 1 }, page.s);
 }
 
 async function sample(doTap) {
   const tick = { atS: Number(((Date.now() - t0) / 1000).toFixed(1)) };
   try {
     if (doTap) {
-      const n0 = await ev('window.vetroState?.perf?.taps?.length ?? 0');
-      await tapCenter();
-      const got = await waitFor('tap recorded', async () => {
-        const n = await ev('window.vetroState?.perf?.taps?.length ?? 0');
-        return n > n0 ? n : null;
+      const prevTapT = await ev('window.vetroState?.perf?.taps?.at(-1)?.t ?? -1');
+      await nudgeHome();
+      const frameMs = await waitFor('tap frame answered', async () => {
+        const ms = await ev(`(() => {
+          const taps = window.vetroState?.perf?.taps ?? [];
+          const hit = taps.find((x) => x.t > ${prevTapT});
+          return hit && typeof hit.frameMs === 'number' ? hit.frameMs : null;
+        })()`);
+        return ms !== null ? ms : null;
       }, 30_000).catch(() => null);
-      tick.tapAnswered = got !== null;
+      tick.tapFrameMs = frameMs !== null ? Number(frameMs.toFixed(1)) : null;
+      tick.tapAnswered = frameMs !== null;
     } else {
       tick.tapAnswered = true;
     }
     const echo = (await sh('echo ok')).trim();
     tick.adbOk = echo === 'ok';
     const st = await ev('({ stats: window.vetroState?.stats ?? null, stopped: window.vetroState?.stopped ?? null })');
-    tick.guestNs = st.stats?.guestNs ?? null;
+    tick.guestSecs = st.stats?.guestSecs ?? null;
     tick.parallelCores = st.stats?.parallelCores ?? null;
     tick.memory = st.stats?.memory ?? null;
     tick.stopped = st.stopped;
@@ -117,7 +128,7 @@ async function sample(doTap) {
   }
   result.ticks.push(tick);
   save();
-  log(`tick ${result.ticks.length}: tap=${tick.tapAnswered}, adb=${tick.adbOk}, cores=${tick.parallelCores}, guest=${((tick.guestNs ?? 0) / 1e9).toFixed(1)} s, mem=${((tick.memory ?? 0) / 1048576).toFixed(0)} MiB${tick.error ? `, ERROR=${tick.error}` : ''}`);
+  log(`tick ${result.ticks.length}: tap=${tick.tapAnswered}${tick.tapFrameMs != null ? ` (${tick.tapFrameMs} ms)` : ''}, adb=${tick.adbOk}, cores=${tick.parallelCores}, guest=${(tick.guestSecs ?? 0).toFixed(1)} s, mem=${((tick.memory ?? 0) / 1048576).toFixed(0)} MiB${tick.error ? `, ERROR=${tick.error}` : ''}`);
   return tick;
 }
 

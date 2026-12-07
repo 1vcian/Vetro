@@ -153,15 +153,15 @@ try {
         await sh('input keyevent KEYCODE_HOME');
         await sleep(3000);
         const st = await ev('({ stats: window.vetroState?.stats ?? null, stopped: window.vetroState?.stopped ?? null })');
-        step.guestNs = st.stats?.guestNs ?? null;
+        step.guestSecs = st.stats?.guestSecs ?? null;
         step.parallelCores = st.stats?.parallelCores ?? null;
         step.memory = st.stats?.memory ?? null;
         step.stopped = st.stopped;
-        log(`round ${round} ${id}: opened=${step.opened} (${step.openS} s), cores=${step.parallelCores}, guest=${((step.guestNs ?? 0) / 1e9).toFixed(1)} s, mem=${((step.memory ?? 0) / 1048576).toFixed(0)} MiB`);
+        log(`round ${round} ${id}: opened=${step.opened} (${step.openS} s), cores=${step.parallelCores}, guest=${(step.guestSecs ?? 0).toFixed(1)} s, mem=${((step.memory ?? 0) / 1048576).toFixed(0)} MiB`);
       } catch (e) {
         step.error = String(e.message ?? e);
         const st = await ev('({ stats: window.vetroState?.stats ?? null, stopped: window.vetroState?.stopped ?? null })').catch(() => ({}));
-        step.guestNs = st.stats?.guestNs ?? null;
+        step.guestSecs = st.stats?.guestSecs ?? null;
         step.parallelCores = st.stats?.parallelCores ?? null;
         step.stopped = st.stopped ?? null;
         log(`round ${round} ${id}: ERROR ${step.error}`);

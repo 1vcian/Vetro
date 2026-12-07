@@ -3981,24 +3981,29 @@ test('screen rotation: the page turns with the guest\'s next frame (ADR 0081)', 
 });
 
 test('soak verdicts (B5 repeated installs, B7 30-minute session: tools/aosp/soak-verdict.mjs)', () => {
-  const step = (i, over = {}) => ({ round: Math.floor(i / 3) + 1, app: ['minesweeper', 'flowit', 'chromium'][i % 3], installed: true, opened: true, guestNs: (i + 1) * 1e9, parallelCores: 4, stopped: null, ...over });
+  // Contract check: worker.mjs publishes guestSecs (not guestNs) in stats.
+  const workerSrc = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/\bguestSecs\s*:/.test(workerSrc), 'worker.mjs stats payload emits guestSecs');
+
+  const step = (i, over = {}) => ({ round: Math.floor(i / 3) + 1, app: ['minesweeper', 'flowit', 'chromium'][i % 3], installed: true, opened: true, guestSecs: (i + 1) * 10, parallelCores: 4, stopped: null, ...over });
   const nine = Array.from({ length: 9 }, (_, i) => step(i));
   check(installsVerdict(nine, { expected: 9, minCores: 4 }).ok, '9 clean 4-core installs pass');
   check(!installsVerdict(nine.slice(0, 8), { expected: 9, minCores: 4 }).ok, 'fewer than 9 installs fail');
-  check(!installsVerdict([step(0), step(1, { guestNs: 1e9 })], { expected: 2, minCores: 4 }).ok, 'stalled guest clock fails B5');
+  check(!installsVerdict([step(0), step(1, { guestSecs: 10 })], { expected: 2, minCores: 4 }).ok, 'stalled guest clock fails B5');
+  check(!installsVerdict([step(0), step(1, { guestSecs: null })], { expected: 2, minCores: 4 }).ok, 'missing guest clock fails B5');
   check(!installsVerdict([step(0), step(1, { opened: false })], { expected: 2, minCores: 4 }).ok, 'unopened app fails B5');
   check(!installsVerdict([step(0), step(1, { stopped: { reason: 'StorageFull' } })], { expected: 2, minCores: 4 }).ok, 'stopped machine fails B5');
   check(!installsVerdict([step(0, { parallelCores: 1 })], { expected: 1, minCores: 4 }).ok, 'too few cores fails B5');
 
   const ticks = [
-    { atS: 0, adbOk: true, tapAnswered: true, guestNs: 10e9, parallelCores: 4, stopped: null },
-    { atS: 900, adbOk: true, tapAnswered: true, guestNs: 910e9, parallelCores: 4, stopped: null },
-    { atS: 1800, adbOk: true, tapAnswered: true, guestNs: 1810e9, parallelCores: 4, stopped: null },
+    { atS: 0, adbOk: true, tapAnswered: true, guestSecs: 10, parallelCores: 4, stopped: null },
+    { atS: 900, adbOk: true, tapAnswered: true, guestSecs: 910, parallelCores: 4, stopped: null },
+    { atS: 1800, adbOk: true, tapAnswered: true, guestSecs: 1810, parallelCores: 4, stopped: null },
   ];
   check(sessionVerdict(ticks, { minDurationS: 1770, minCores: 4 }).ok, '30-minute session with moving clock and answered taps passes');
   check(!sessionVerdict(ticks.slice(0, 2), { minDurationS: 1770, minCores: 4 }).ok, 'short session fails B7');
   check(!sessionVerdict([ticks[0], { ...ticks[1], tapAnswered: false }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'unanswered tap fails B7');
-  check(!sessionVerdict([ticks[0], { ...ticks[1], guestNs: ticks[0].guestNs }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'stalled clock fails B7');
+  check(!sessionVerdict([ticks[0], { ...ticks[1], guestSecs: ticks[0].guestSecs }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'stalled clock fails B7');
   check(!sessionVerdict([ticks[0], { ...ticks[1], adbOk: false }, ticks[2]], { minDurationS: 1770, minCores: 4 }).ok, 'dead adb fails B7');
 });
 

@@ -16,7 +16,7 @@ export function installsVerdict(steps, { expected, minCores = 1 } = {}) {
   if (expected != null && steps.length !== expected) {
     reasons.push(`completed ${steps.length} of ${expected} installs`);
   }
-  let prevGuestNs = null;
+  let prevGuestSecs = null;
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
     const tag = `step ${i + 1} (${s.app ?? '?'} round ${s.round ?? '?'})`;
@@ -24,12 +24,12 @@ export function installsVerdict(steps, { expected, minCores = 1 } = {}) {
     if (s.stopped) reasons.push(`${tag}: machine stopped (${s.stopped.reason ?? 'stopped'})`);
     if (!s.installed) reasons.push(`${tag}: install did not finish`);
     if (!s.opened) reasons.push(`${tag}: app did not open in front (${s.focus ?? 'no focus'})`);
-    if (typeof s.guestNs !== 'number' || !Number.isFinite(s.guestNs)) {
+    if (typeof s.guestSecs !== 'number' || !Number.isFinite(s.guestSecs)) {
       reasons.push(`${tag}: missing guest clock`);
-    } else if (prevGuestNs !== null && !(s.guestNs > prevGuestNs)) {
-      reasons.push(`${tag}: guest clock stalled (${s.guestNs} <= ${prevGuestNs})`);
+    } else if (prevGuestSecs !== null && !(s.guestSecs > prevGuestSecs)) {
+      reasons.push(`${tag}: guest clock stalled (${s.guestSecs} <= ${prevGuestSecs})`);
     } else {
-      prevGuestNs = s.guestNs;
+      prevGuestSecs = s.guestSecs;
     }
     if (minCores > 1 && (s.parallelCores ?? 0) < minCores) {
       reasons.push(`${tag}: parallelCores ${s.parallelCores ?? 0} < ${minCores}`);
@@ -53,7 +53,7 @@ export function sessionVerdict(ticks, { minDurationS = 0, minCores = 1 } = {}) {
   if (minDurationS > 0 && spanS < minDurationS) {
     reasons.push(`session lasted ${spanS.toFixed(1)} s, below ${minDurationS} s`);
   }
-  let prevGuestNs = null;
+  let prevGuestSecs = null;
   for (let i = 0; i < ticks.length; i++) {
     const t = ticks[i];
     const tag = `tick ${i + 1} (${(t.atS ?? 0).toFixed(1)} s)`;
@@ -61,12 +61,12 @@ export function sessionVerdict(ticks, { minDurationS = 0, minCores = 1 } = {}) {
     if (t.stopped) reasons.push(`${tag}: machine stopped (${t.stopped.reason ?? 'stopped'})`);
     if (!t.adbOk) reasons.push(`${tag}: adb did not answer`);
     if (i > 0 && !t.tapAnswered) reasons.push(`${tag}: tap was not answered`);
-    if (typeof t.guestNs !== 'number' || !Number.isFinite(t.guestNs)) {
+    if (typeof t.guestSecs !== 'number' || !Number.isFinite(t.guestSecs)) {
       reasons.push(`${tag}: missing guest clock`);
-    } else if (prevGuestNs !== null && !(t.guestNs > prevGuestNs)) {
-      reasons.push(`${tag}: guest clock stalled (${t.guestNs} <= ${prevGuestNs})`);
+    } else if (prevGuestSecs !== null && !(t.guestSecs > prevGuestSecs)) {
+      reasons.push(`${tag}: guest clock stalled (${t.guestSecs} <= ${prevGuestSecs})`);
     } else {
-      prevGuestNs = t.guestNs;
+      prevGuestSecs = t.guestSecs;
     }
     if (minCores > 1 && (t.parallelCores ?? 0) < minCores) {
       reasons.push(`${tag}: parallelCores ${t.parallelCores ?? 0} < ${minCores}`);
