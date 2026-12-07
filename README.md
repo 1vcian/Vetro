@@ -38,10 +38,14 @@ real phone, and the numbers below say by how much.
 
 The second part of the project is analysis: watching what apps do from
 outside the phone, in the emulator, where nothing is injected into them.
-Parts of it work today (network inspector, timeline, file manager, record
-and replay); reading HTTPS in clear text in the page and reporting every
-access to sensitive data are in progress. The current priority is the
-phone itself: speed, stability and the apps it runs.
+Working in the browser today: an **out-of-band process memory scanner and
+live RAM patcher** with full VM **Pause / Play** (GameGuardian / Cheat Engine
+style, invisible to apps), a **network inspector** (HTTP/DNS/TLS, HAR and
+pcapng export), an **input → effects timeline**, a live **guest file manager**
+(`/data/data`, SQLite and SharedPreferences editing), and **record and
+replay** down to a single instruction. Reading HTTPS in clear text in the page
+and reporting every access to sensitive data are in progress. The current
+priority is the phone itself: speed, stability and the apps it runs.
 
 <img src="docs/assets/icons/rocket.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
 your browser (Chrome or Edge on a desktop) from a ready-made snapshot. A
@@ -134,10 +138,13 @@ app on your own site).
   <img src="docs/assets/readme-live.jpg" alt="The live embed demo: Minesweeper running in a phone inside the page, with the iframe snippet to copy" width="680">
 </p>
 
-<img src="docs/assets/icons/package.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try an APK without a device.** Drop an APK on the page: it installs
-and opens, and you use it with the mouse and the keyboard. Apps that need
-Google Play Services or Play Integrity do not work (there are none), and
-the phone is 64-bit only. → [Using the phone](docs/user/using-the-phone.md)
+<img src="docs/assets/icons/package.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Browse 4,100+ F-Droid apps or drop any APK.** The built-in Apps panel
+ships a searchable **F-Droid catalog** (4,160+ hardware-compatible open-source
+apps refreshed every 12 hours, with categories, screenshot previews, and
+one-click SHA-256 verified installs), an **Installed** tab with package IDs
+and one-click **Open / Uninstall**, and **Featured** apps — or drop any arm64
+`.apk` directly onto the phone. Apps that need Google Play Services or Play
+Integrity do not work (there are none), and the phone is 64-bit only. → [Using the phone](docs/user/using-the-phone.md)
 
 <img src="docs/assets/icons/zap.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Run the phone natively on an ARM64 computer.** Vetro Connect
 (Windows, macOS, Linux; or `python3 relay/py/connect.py`) runs the same
@@ -146,21 +153,33 @@ included, and also gives the phone in the browser real internet. Nothing
 of ours sits in between. → [Internet for the phone](docs/user/internet.md),
 [Downloads](https://1vcian.me/Vetro/downloads/)
 
-<img src="docs/assets/icons/scan-search.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Look inside.** Working on the phone in the browser today: a network
-inspector (HTTP, DNS, TLS connections; HAR and pcapng export), a timeline
-that ties every touch to the requests, files and log lines it caused, a
-file manager that edits the guest's files live (SQLite and
-SharedPreferences included), and record and replay down to a single
-instruction. In progress: HTTPS in clear text in the page (the TLS hooks
-work in the command-line tools), Binder decoding of every access to
-sensitive data; later, ART method hooks (M9).
-→ [Network and timeline](docs/user/network-and-timeline.md)
+<img src="docs/assets/icons/scan-search.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Look inside — and patch live RAM invisibly.** Working on the phone in the
+browser today:
+- **Out-of-band Memory Scanner & VM Pause/Play** (GameGuardian / Cheat Engine
+  style): freeze all cores at any instruction, pick any running process from a
+  searchable combobox (user-installed apps pinned and highlighted in green),
+  walk Linux 6.6 `maple_tree` VMAs and ARM64 page tables via kernel
+  `kallsyms` + `BTF`, scan and refine (`Exact`, `Changed`, `Unchanged`,
+  `Increased`, `Decreased`) across `u8`/`i16`/`i32`/`i64`/`f32`/`f64`/`utf8`/`hex`,
+  modify or freeze values live in guest RAM, and inspect live hex dumps — all
+  invisible to the app. → [Memory scanner](docs/user/memory-scanner.md)
+- **Network inspector & timeline**: HTTP, DNS, TLS connections with HAR and
+  pcapng export, tied to every touch, file write, and log line. → [Network and timeline](docs/user/network-and-timeline.md)
+- **Live Guest File Manager**: browse and edit `/data/data` (with installed
+  apps pinned and highlighted), SQLite databases, and SharedPreferences live.
+  → [File manager](docs/user/file-manager.md)
+- **Record and replay**: deterministic replay down to a single instruction.
+  → [Record and replay](docs/user/record-and-replay.md)
+
+In progress: HTTPS in clear text in the page (the TLS hooks work in the
+command-line tools), Binder decoding of every access to sensitive data; later,
+ART method hooks (M9).
 
 <img src="docs/assets/icons/book-open.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, where the phone
 runs, speed and cores, using the phone, internet with Vetro Connect,
-embedding, the network inspector and timeline, the file manager, record
-and replay, snapshots, device profiles, every
+embedding, the memory scanner, the network inspector and timeline, the file
+manager, record and replay, snapshots, device profiles, every
 [address option](docs/user/url-parameters.md), troubleshooting, privacy and
 FAQ.
 
@@ -257,7 +276,8 @@ done only when that command passes in CI.
 | M3 | System mode, kernel boot | kernel + initramfs reaches a shell; kselftest subset | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M4 | JIT to WebAssembly | M1/M2 tests pass with JIT; interpreter/JIT parity | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M5 | Android boots | home screen in Chrome; `adb install` of an APK works | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
-| M6 | Snapshots and install | home in < 15 s from snapshot; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M6 | Snapshots, F-Droid & install | home in < 15 s from snapshot; 4,160+ F-Droid catalog + Installed management; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M6.5 | Out-of-band Memory Scanner & VM Pause | pause/resume VM at any instruction; kernel `kallsyms`/`BTF` + `maple_tree` process scan, refine, live RAM edit, value freeze & hex viewer; `/data/data` live file manager | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M7 | Network analysis and timeline | HTTPS in clear text, linked to user actions; HAR export | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
 | M8 | Binder and privacy | every sensitive access reported; decoy data tracked to the network | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
 | M9 | Code tracing and scripting | ART method hooks, dynamic dex capture, Frida-like API | — |

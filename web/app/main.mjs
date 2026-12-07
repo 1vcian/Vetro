@@ -138,7 +138,7 @@ const absNow = () => performance.timeOrigin + performance.now();
 // ---- File manager ------------------------------------------------------------
 
 const DEFAULT_ROOTS = ['/tmp', '/root', '/etc'];
-const ANDROID_ROOTS = ['/data/local/tmp', '/sdcard/Download'];
+const ANDROID_ROOTS = ['/data/data', '/data/local/tmp', '/sdcard/Download'];
 let rpcId = 0;
 const rpcPending = new Map();
 /** A file manager operation in the Worker: a Promise of the result. */
@@ -943,6 +943,10 @@ if (fdroidIndexUrl && fdroidApkBase && $('fdroid-pane')) {
     repoBase: fdroidRepoBase,
     fallbackCatalog: catalog,
     onChanged: () => catalog.refresh(),
+    onInstalledChange: (apps) => {
+      panels.mem.setInstalledApps(apps);
+      filePanel.setInstalledApps(apps);
+    },
   });
   const setCatalogTab = (which) => {
     $('tab-fdroid').setAttribute('aria-selected', String(which === 'fdroid'));
@@ -1555,6 +1559,7 @@ async function start() {
     }
   }
   if ($('vol')) $('vol').hidden = !android || plan.embed;
+  if ($('vm-pause')) $('vm-pause').hidden = plan.embed;
   if ($('mute')) $('mute').hidden = !config.snd;
   // Android without a gateway is offline (the sinkhole): one line says how to
   // get internet (Vetro Connect, ADR 0050), unless offline was asked for.

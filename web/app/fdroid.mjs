@@ -191,6 +191,12 @@ export class FdroidPanel {
   }
 
   #renderInstalled() {
+    const installedNames = new Map();
+    for (const pkg of this.#userPackages.keys()) {
+      const meta = this.#lookupMeta(pkg);
+      installedNames.set(pkg, meta?.name ?? pkg.split('.').pop());
+    }
+    this.#cfg.onInstalledChange?.(installedNames);
     if (!this.#el.installedList) return;
     const pkgs = [...this.#userPackages.entries()].sort((a, b) => a[0].localeCompare(b[0]));
     if (this.#el.installedCount) {
@@ -222,9 +228,14 @@ export class FdroidPanel {
       ver.textContent = meta?.version ? ` ${meta.version}` : (vc !== null ? ` v${vc}` : '');
       title.append(strong, ver);
 
+      const pkgLine = document.createElement('p');
+      pkgLine.className = 'app-meta mono dim';
+      pkgLine.textContent = pkg;
+
       const desc = document.createElement('p');
       desc.className = 'app-desc dim';
-      desc.textContent = meta?.description ? `${meta.description}` : pkg;
+      desc.textContent = meta?.description ? `${meta.description}` : '';
+      if (!desc.textContent) desc.hidden = true;
 
       const row = document.createElement('div');
       row.className = 'app-actions';
@@ -251,7 +262,7 @@ export class FdroidPanel {
       });
 
       row.append(openBtn, unBtn, status);
-      body.append(title, desc, row);
+      body.append(title, pkgLine, desc, row);
       li.append(iconWrap, body);
       this.#el.installedList.append(li);
     }

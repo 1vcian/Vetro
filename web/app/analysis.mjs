@@ -8,6 +8,68 @@
 // Exports: Blob + <a download>, which in the app (also on GitHub Pages)
 // downloads the file. The state can be read from `window.vetroAnalysis` (tests).
 
+const utf8Enc = new TextEncoder();
+
+/** Encodes a user string value for `type` ('u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
+function encodeMemValue(type, text) {
+  const s = String(text ?? '').trim();
+  if (type === 'utf8') {
+    const b = utf8Enc.encode(String(text ?? ''));
+    if (!b.length) throw new Error('value is empty');
+    return b;
+  }
+  if (type === 'hex') {
+    const clean = s.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '');
+    if (!clean.length || clean.length % 2 !== 0) throw new Error('hex value must have an even number of hex digits');
+    const out = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+  if (!s.length) throw new Error('value is empty');
+  const buf = new ArrayBuffer(8);
+  const dv = new DataView(buf);
+  switch (type) {
+    case 'u8': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < 0 || n > 255) throw new Error('Byte must be 0..255');
+      dv.setUint8(0, n);
+      return new Uint8Array(buf, 0, 1);
+    }
+    case 'i16': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < -32768 || n > 32767) throw new Error('Int16 must be -32768..32767');
+      dv.setInt16(0, n, true);
+      return new Uint8Array(buf, 0, 2);
+    }
+    case 'i32': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < -2147483648 || n > 2147483647) throw new Error('Int32 out of range');
+      dv.setInt32(0, n, true);
+      return new Uint8Array(buf, 0, 4);
+    }
+    case 'i64': {
+      const n = BigInt(s);
+      if (n < -(1n << 63n) || n > (1n << 63n) - 1n) throw new Error('Int64 out of range');
+      dv.setBigInt64(0, n, true);
+      return new Uint8Array(buf, 0, 8);
+    }
+    case 'f32': {
+      const n = Number(s);
+      if (!Number.isFinite(n)) throw new Error('Invalid float');
+      dv.setFloat32(0, n, true);
+      return new Uint8Array(buf, 0, 4);
+    }
+    case 'f64': {
+      const n = Number(s);
+      if (!Number.isFinite(n)) throw new Error('Invalid double');
+      dv.setFloat64(0, n, true);
+      return new Uint8Array(buf, 0, 8);
+    }
+    default:
+      throw new Error(`unknown value type ${type}`);
+  }
+}
+
 const $ = (id) => document.getElementById(id);
 
 /** Guest time (µs) as seconds with milliseconds. */
@@ -529,6 +591,424 @@ class ReplayPanel {
   }
 }
 
+// ---- Out-of-band Memory Scanner (GameGuardian / Cheat Engine style) ----------
+
+class MemoryPanel {
+  constructor(app) {
+    this.app = app;
+    this.processes = [];
+    this.filteredProcesses = [];
+    this.installedApps = new Map();
+    this.selectedProc = null;
+    this.comboOpen = false;
+    this.highlightIdx = -1;
+    this.paused = false;
+    this.hasScan = false;
+    this.activePid = 0;
+    this.activeType = 'i32';
+    this.hits = [];
+    if (!$('tab-mem')) return;
+
+    const togglePause = () => {
+      app.command(this.paused ? 'vm-resume' : 'vm-pause');
+    };
+    $('mem-pause').addEventListener('click', togglePause);
+    $('vm-pause')?.addEventListener('click', togglePause);
+    $('mem-proc-refresh').addEventListener('click', () => this.loadProcesses());
+    const procInput = $('mem-proc-input');
+    const procToggle = $('mem-proc-toggle');
+    procInput.addEventListener('focus', () => {
+      procInput.select();
+      this.openCombo('');
+    });
+    procInput.addEventListener('click', () => {
+      if (!this.comboOpen) {
+        procInput.select();
+        this.openCombo('');
+      }
+    });
+    procInput.addEventListener('input', () => {
+      this.openCombo(procInput.value);
+    });
+    procInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!this.comboOpen) this.openCombo('');
+        if (this.filteredProcesses.length) {
+          this.highlightIdx = (this.highlightIdx + 1) % this.filteredProcesses.length;
+          this.syncComboHighlight();
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!this.comboOpen) this.openCombo('');
+        if (this.filteredProcesses.length) {
+          this.highlightIdx = (this.highlightIdx - 1 + this.filteredProcesses.length) % this.filteredProcesses.length;
+          this.syncComboHighlight();
+        }
+      } else if (e.key === 'Enter' && this.comboOpen) {
+        e.preventDefault();
+        const pick = this.filteredProcesses[Math.max(0, this.highlightIdx)];
+        if (pick) this.selectProcess(pick);
+      } else if (e.key === 'Escape' && this.comboOpen) {
+        e.preventDefault();
+        this.closeCombo(true);
+      }
+    });
+    procToggle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      if (this.comboOpen) this.closeCombo(true);
+      else {
+        procInput.focus();
+        procInput.select();
+        this.openCombo('');
+      }
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (this.comboOpen && !$('mem-proc-combo')?.contains(e.target)) this.closeCombo(true);
+    });
+    $('mem-new').addEventListener('click', () => this.scan('new'));
+    $('mem-exact').addEventListener('click', () => this.scan('exact'));
+    $('mem-changed').addEventListener('click', () => this.scan('changed'));
+    $('mem-unchanged').addEventListener('click', () => this.scan('unchanged'));
+    $('mem-inc').addEventListener('click', () => this.scan('increased'));
+    $('mem-dec').addEventListener('click', () => this.scan('decreased'));
+    $('mem-refresh').addEventListener('click', () => this.scan('refresh'));
+    $('mem-clear').addEventListener('click', () => this.reset());
+    $('mem-hex-close').addEventListener('click', () => { $('mem-hex-box').hidden = true; });
+    $('mem-val').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.scan(this.hasScan ? 'exact' : 'new');
+      }
+    });
+  }
+
+  installedLabel(p) {
+    const base = p.name.split(':')[0];
+    return this.installedApps.get(p.name) ?? this.installedApps.get(base) ?? null;
+  }
+
+  isInstalledProc(p) {
+    return this.installedLabel(p) !== null;
+  }
+
+  sortProcesses() {
+    this.processes.sort((a, b) => {
+      const ua = this.isInstalledProc(a) ? 1 : 0;
+      const ub = this.isInstalledProc(b) ? 1 : 0;
+      if (ub !== ua) return ub - ua;
+      const aa = a.uid >= 10000 ? 1 : 0;
+      const ab = b.uid >= 10000 ? 1 : 0;
+      if (ab !== aa) return ab - aa;
+      return a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || (a.pid - b.pid);
+    });
+  }
+
+  setInstalledApps(map) {
+    this.installedApps = new Map(map ?? []);
+    if (this.processes.length) {
+      this.sortProcesses();
+      this.renderProcessOptions();
+    }
+  }
+
+  formatProcLabel(p) {
+    const friendly = this.installedLabel(p);
+    return friendly && !p.name.toLowerCase().includes(friendly.toLowerCase())
+      ? `[${p.pid}] ${friendly} (${p.name})`
+      : `[${p.pid}] ${p.name}`;
+  }
+
+  selectProcess(p) {
+    this.selectedProc = p;
+    $('mem-proc-input').value = this.formatProcLabel(p);
+    this.closeCombo(false);
+  }
+
+  openCombo(query) {
+    const listEl = $('mem-proc-list');
+    if (!listEl) return;
+    this.comboOpen = true;
+    $('mem-proc-input')?.setAttribute('aria-expanded', 'true');
+    const q = String(query ?? '').trim().toLowerCase();
+    this.filteredProcesses = q
+      ? this.processes.filter((p) => {
+        const friendly = this.installedLabel(p);
+        const tag = friendly ? 'installed' : (p.uid >= 10000 ? 'app' : 'sys');
+        return p.name.toLowerCase().includes(q)
+          || p.comm.toLowerCase().includes(q)
+          || (friendly && friendly.toLowerCase().includes(q))
+          || String(p.pid).includes(q)
+          || tag.includes(q);
+      })
+      : this.processes;
+    this.highlightIdx = this.filteredProcesses.length ? 0 : -1;
+    this.renderProcessList();
+    listEl.hidden = false;
+  }
+
+  closeCombo(restoreLabel) {
+    this.comboOpen = false;
+    $('mem-proc-input')?.setAttribute('aria-expanded', 'false');
+    const listEl = $('mem-proc-list');
+    if (listEl) listEl.hidden = true;
+    if (restoreLabel && $('mem-proc-input')) {
+      $('mem-proc-input').value = this.selectedProc ? this.formatProcLabel(this.selectedProc) : '';
+    }
+  }
+
+  renderProcessList() {
+    const listEl = $('mem-proc-list');
+    if (!listEl) return;
+    listEl.textContent = '';
+    if (!this.filteredProcesses.length) {
+      const empty = el('li', {
+        class: 'mem-combo-empty',
+        text: this.processes.length ? 'No matching process' : 'Click "Refresh processes" to load running processes',
+      });
+      listEl.append(empty);
+      return;
+    }
+    for (let i = 0; i < this.filteredProcesses.length; i++) {
+      const p = this.filteredProcesses[i];
+      const friendly = this.installedLabel(p);
+      const isUser = friendly !== null;
+      const tag = isUser ? 'user' : (p.uid >= 10000 ? 'app' : 'sys');
+      const tagText = isUser ? 'installed' : tag;
+      const displayName = friendly && !p.name.toLowerCase().includes(friendly.toLowerCase())
+        ? `${friendly} · ${p.name}`
+        : p.name;
+      const cls = [
+        'mem-combo-item',
+        isUser ? 'user-app' : '',
+        i === this.highlightIdx ? 'active' : '',
+        this.selectedProc?.pid === p.pid ? 'selected' : '',
+      ].filter(Boolean).join(' ');
+      const li = el('li', { class: cls, role: 'option', 'data-idx': i },
+        el('span', { class: `mem-combo-tag ${tag}`, text: tagText }),
+        el('span', { class: 'mem-combo-name', text: displayName, title: p.name }),
+        el('span', { class: 'mem-combo-pid', text: `#${p.pid}` }),
+      );
+      li.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        this.selectProcess(p);
+      });
+      li.addEventListener('mouseenter', () => {
+        this.highlightIdx = i;
+        this.syncComboHighlight(false);
+      });
+      listEl.append(li);
+    }
+  }
+
+  syncComboHighlight(scroll = true) {
+    const items = $('mem-proc-list')?.querySelectorAll('.mem-combo-item');
+    if (!items) return;
+    items.forEach((elItem, i) => elItem.classList.toggle('active', i === this.highlightIdx));
+    if (scroll && this.highlightIdx >= 0 && items[this.highlightIdx]) {
+      items[this.highlightIdx].scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  onVmPaused(msg) {
+    this.paused = !!msg.paused;
+    for (const id of ['vm-pause', 'mem-pause']) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.setAttribute('aria-pressed', String(this.paused));
+      btn.textContent = this.paused ? '▶ Play' : '⏸ Pause';
+    }
+    if ($('mem-status')) {
+      const note = this.paused ? `Phone paused at instruction ${msg.steps.toLocaleString()}.` : 'Phone resumed.';
+      if (!this.hasScan) $('mem-status').textContent = note;
+    }
+  }
+
+  setRefineEnabled(on) {
+    for (const id of ['mem-exact', 'mem-changed', 'mem-unchanged', 'mem-inc', 'mem-dec', 'mem-refresh']) {
+      const b = $(id);
+      if (b) b.disabled = !on;
+    }
+  }
+
+  async loadProcesses() {
+    if (!$('mem-status') || this.loadingProcs) return;
+    this.loadingProcs = true;
+    $('mem-status').textContent = 'Loading kernel symbols & running processes…';
+    try {
+      const r = await this.app.call('mem-processes');
+      if (!r?.ok) {
+        $('mem-status').textContent = `Could not read processes: ${r?.error ?? 'unknown error'}`;
+        return;
+      }
+      this.processes = r.processes ?? [];
+      this.sortProcesses();
+      this.renderProcessOptions();
+      $('mem-status').textContent = `${this.processes.length} running processes loaded.`;
+    } catch (e) {
+      $('mem-status').textContent = `Error: ${e.message}`;
+    } finally {
+      this.loadingProcs = false;
+    }
+  }
+
+  renderProcessOptions() {
+    if (this.selectedProc) {
+      const still = this.processes.find((p) => p.pid === this.selectedProc.pid);
+      this.selectedProc = still ?? null;
+    }
+    if (!this.selectedProc && this.processes.length) {
+      this.selectedProc = this.processes[0];
+    }
+    const inp = $('mem-proc-input');
+    if (inp && !this.comboOpen) {
+      inp.value = this.selectedProc ? this.formatProcLabel(this.selectedProc) : '';
+    }
+    if (this.comboOpen) this.openCombo(inp?.value ?? '');
+  }
+
+  async scan(mode) {
+    const pid = this.selectedProc?.pid ?? 0;
+    if (!pid) {
+      $('mem-status').textContent = 'Select a process first (click Refresh processes if the list is empty).';
+      return;
+    }
+    const valType = $('mem-type').value;
+    const writableOnly = $('mem-writable').checked;
+    let bytes = null;
+    if (mode === 'new' || mode === 'exact') {
+      try {
+        bytes = Array.from(encodeMemValue(valType, $('mem-val').value));
+      } catch (e) {
+        $('mem-status').textContent = `Invalid value: ${e.message}`;
+        return;
+      }
+    }
+    const t0 = performance.now();
+    $('mem-status').textContent = mode === 'new' ? `Scanning PID ${pid}…` : `Refining (${mode})…`;
+    try {
+      const r = await this.app.call('mem-scan', { pid, valType, mode, writableOnly, bytes });
+      if (!r?.ok) {
+        $('mem-status').textContent = `Scan failed: ${r?.error ?? 'unknown error'}`;
+        return;
+      }
+      this.hasScan = true;
+      this.activePid = pid;
+      this.activeType = valType;
+      this.hits = r.hits ?? [];
+      this.setRefineEnabled(this.hits.length > 0);
+      const ms = (performance.now() - t0).toFixed(0);
+      const scanned = r.scannedBytes ? ` · scanned ${(r.scannedBytes / 2 ** 20).toFixed(1)} MiB` : '';
+      const trunc = r.truncated ? ' (capped at 200,000)' : '';
+      const shown = r.total > this.hits.length ? ` (showing first ${this.hits.length})` : '';
+      $('mem-status').textContent = `${r.total.toLocaleString()} match${r.total === 1 ? '' : 'es'}${trunc}${shown}${scanned} in ${ms} ms`;
+      this.renderHits();
+    } catch (e) {
+      $('mem-status').textContent = `Scan error: ${e.message}`;
+    }
+  }
+
+  renderHits() {
+    const tbody = $('mem-tbody');
+    tbody.textContent = '';
+    for (const h of this.hits) {
+      const tr = document.createElement('tr');
+      const tdAddr = el('td', { class: 'mono', text: h.va });
+      const tdReg = el('td', { class: 'dim mem-region', text: h.region, title: h.region });
+      const tdPrev = el('td', { class: 'mono dim', text: h.prev });
+      const tdCur = el('td', { class: 'mono', text: h.cur });
+
+      const tdEdit = document.createElement('td');
+      tdEdit.className = 'mem-edit-cell';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.name = 'mem-edit';
+      inp.className = 'mem-edit-input';
+      inp.setAttribute('aria-label', `New value for ${h.va}`);
+      inp.value = h.cur;
+      const setBtn = el('button', { type: 'button', class: 'fsmall', text: 'Set' });
+      setBtn.addEventListener('click', async () => {
+        try {
+          const bytes = Array.from(encodeMemValue(this.activeType, inp.value));
+          const r = await this.app.call('mem-write', { pid: this.activePid, va: h.va, bytes });
+          if (!r?.ok) {
+            $('mem-status').textContent = `Write failed at ${h.va} (page unmapped?)`;
+            return;
+          }
+          tdPrev.textContent = tdCur.textContent;
+          tdCur.textContent = inp.value.trim();
+          h.cur = inp.value.trim();
+          $('mem-status').textContent = `Wrote ${h.cur} to ${h.va} in PID ${this.activePid}`;
+        } catch (e) {
+          $('mem-status').textContent = `Invalid value: ${e.message}`;
+        }
+      });
+      tdEdit.append(inp, setBtn);
+
+      const tdFreeze = document.createElement('td');
+      const fchk = document.createElement('input');
+      fchk.type = 'checkbox';
+      fchk.name = 'mem-freeze';
+      fchk.setAttribute('aria-label', `Freeze ${h.va}`);
+      fchk.checked = !!h.frozen;
+      fchk.title = 'Keep writing this value while the phone runs';
+      fchk.addEventListener('change', async () => {
+        try {
+          const bytes = fchk.checked ? Array.from(encodeMemValue(this.activeType, inp.value)) : null;
+          const r = await this.app.call('mem-freeze', { pid: this.activePid, va: h.va, bytes, enable: fchk.checked });
+          h.frozen = fchk.checked;
+          $('mem-status').textContent = fchk.checked ? `Frozen ${h.va} = ${inp.value.trim()} (${r.count} active)` : `Unfrozen ${h.va} (${r.count} active)`;
+        } catch (e) {
+          fchk.checked = false;
+          $('mem-status').textContent = `Freeze failed: ${e.message}`;
+        }
+      });
+      tdFreeze.append(fchk);
+
+      const tdView = document.createElement('td');
+      const hexBtn = el('button', { type: 'button', class: 'fsmall', text: 'Hex' });
+      hexBtn.addEventListener('click', () => this.showHex(h.va));
+      tdView.append(hexBtn);
+
+      tr.append(tdAddr, tdReg, tdPrev, tdCur, tdEdit, tdFreeze, tdView);
+      tbody.append(tr);
+    }
+  }
+
+  async showHex(vaHex) {
+    const base = (BigInt(vaHex) & ~15n) - 32n;
+    const va = base > 0n ? base : 0n;
+    const r = await this.app.call('mem-read', { pid: this.activePid, va: `0x${va.toString(16)}`, length: 128 });
+    if (!r?.ok) {
+      $('mem-status').textContent = `Hex read failed: ${r?.error ?? 'unreadable'}`;
+      return;
+    }
+    const bytes = [];
+    for (let i = 0; i < r.hex.length; i += 2) bytes.push(parseInt(r.hex.slice(i, i + 2), 16));
+    const lines = [];
+    for (let off = 0; off < bytes.length; off += 16) {
+      const row = bytes.slice(off, off + 16);
+      const addr = `0x${(va + BigInt(off)).toString(16).padStart(12, '0')}`;
+      const hex = row.map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(47, ' ');
+      const asc = row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+      lines.push(`${addr}  ${hex}  |${asc}|`);
+    }
+    $('mem-hex-title').textContent = `Hex viewer · PID ${this.activePid} around ${vaHex}`;
+    $('mem-hex').textContent = lines.join('\n');
+    $('mem-hex-box').hidden = false;
+  }
+
+  async reset() {
+    await this.app.call('mem-clear', { clearFreezes: true }).catch(() => {});
+    this.hasScan = false;
+    this.hits = [];
+    this.setRefineEnabled(false);
+    $('mem-tbody').textContent = '';
+    $('mem-hex-box').hidden = true;
+    $('mem-status').textContent = 'Scan results and freezes cleared.';
+  }
+}
+
 // ---- Together ----------------------------------------------------------------------
 
 export class AnalysisPanels {
@@ -541,15 +1021,17 @@ export class AnalysisPanels {
     this.setStatus = setStatus;
     this.pending = new Map();
     this.id = 0;
-    this.state = { requests: null, timeline: null, capture: null, rr: null, downloads: [], replayStarted: null, replayEnded: null };
+    this.state = { requests: null, timeline: null, capture: null, rr: null, downloads: [], replayStarted: null, replayEnded: null, vmPaused: false };
     this.net = new NetPanel(this);
     this.replay = new ReplayPanel(this);
     this.timeline = new TimelinePanel(this);
+    this.mem = new MemoryPanel(this);
     for (const b of document.querySelectorAll('#tabs [data-tab]')) b.addEventListener('click', () => this.showTab(b.dataset.tab));
     window.vetroAnalysis = {
       state: () => this.state,
       detail: () => this.net.detail,
       select: (i) => this.net.select(i),
+      mem: () => this.mem,
     };
   }
 
@@ -557,6 +1039,7 @@ export class AnalysisPanels {
     for (const b of document.querySelectorAll('#tabs [data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
     for (const t of document.querySelectorAll('#analysis-box .tab')) t.hidden = t.id !== `tab-${name}`;
     if (name === 'timeline') this.timeline.render();
+    if (name === 'mem' && this.mem.processes.length === 0) this.mem.loadProcesses();
   }
 
   /** A read in the Worker: a Promise of the result. */
@@ -594,6 +1077,10 @@ export class AnalysisPanels {
         return true;
       case 'paused':
         this.replay.onPaused(msg);
+        return true;
+      case 'vm-paused':
+        this.state.vmPaused = !!msg.paused;
+        this.mem.onVmPaused(msg);
         return true;
       case 'replay-started':
         this.state.replayStarted = msg;

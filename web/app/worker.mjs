@@ -303,10 +303,18 @@ let filesKey = '';
 const watchPaths = new Map();
 /** 'live', 'replay' (replays the log), 'paused' (stopped at the requested point). */
 let mode = 'live';
+/** Timestamp (performance.now) when the user paused the VM manually, or 0. */
+let vmPauseAt = 0;
+/** Last timestamp frozen memory values were re-applied. */
+let lastFreezeAt = 0;
 /** Instruction to stop at during the replay (BigInt) or null. */
 let target = null;
 /** Recording and replay commands, run between one slice and the next. */
 const control = [];
+/** Out-of-band memory scanner operations, run between slices (also while paused). */
+const memQueue = [];
+/** Non-Android kernel bytes (kept so Memory Scanner can parse kallsyms/BTF on demand). */
+let bootKernelBytes = null;
 let recording = null;
 /** Attribution window of the timeline (µs, 0 = vetro-analysis's default). */
 let windowUs = 0;
@@ -803,6 +811,7 @@ async function start(c) {
   const sources = [];
   if (c.android) android = await prepareAndroid(c, sources);
   const kernel = android ? null : await bytesOf(c.kernel, 'the kernel');
+  bootKernelBytes = kernel;
   const initrd = android ? null : await bytesOf(c.initrd, 'the initramfs');
   times.files = performance.now() - t0 - times.wasm;
   await build(c, sources);
@@ -1369,45 +1378,88 @@ function prebuiltHintUrl() {
   return prebuiltJitUrl(prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl, snapKey);
 }
 
-/** The three boot images: from OPFS if there, otherwise downloaded and checked. */
-async function androidImages(a) {
+/** Reads one Android boot image from OPFS cache or downloads, verifies, and caches it. */
+async function loadAndroidImageFile(f, { reportStatus = false } = {}) {
   const dir = cfg.opfs ? await navigator.storage.getDirectory().then((r) => r.getDirectoryHandle('vetro-images', { create: true })).catch(() => null) : null;
-  const out = [];
-  for (const f of a.images) {
-    let bytes = null;
+  let bytes = null;
+  if (dir) {
+    try {
+      const h = await (await dir.getFileHandle(`${f.sha256}.img`)).createSyncAccessHandle();
+      try {
+        if (h.getSize() === f.size) {
+          bytes = new Uint8Array(f.size);
+          h.read(bytes, { at: 0 });
+        }
+      } finally {
+        h.close();
+      }
+    } catch {}
+  }
+  if (!bytes) {
+    if (reportStatus) status(`downloading ${f.path} (${(f.size / 2 ** 20).toFixed(0)} MiB)`);
+    const res = await fetch(f.url);
+    if (!res.ok) throw new Error(`${f.url}: status ${res.status}`);
+    bytes = new Uint8Array(await res.arrayBuffer());
+    const got = await sha256Hex(bytes);
+    if (got !== f.sha256) throw new Error(`${f.path}: sha256 ${got}, the manifest says ${f.sha256}`);
     if (dir) {
       try {
-        const h = await (await dir.getFileHandle(`${f.sha256}.img`)).createSyncAccessHandle();
-        try {
-          if (h.getSize() === f.size) {
-            bytes = new Uint8Array(f.size);
-            h.read(bytes, { at: 0 });
-          }
-        } finally {
-          h.close();
-        }
+        const h = await (await dir.getFileHandle(`${f.sha256}.img`, { create: true })).createSyncAccessHandle();
+        h.truncate(0);
+        h.write(bytes, { at: 0 });
+        h.flush();
+        h.close();
       } catch {}
     }
-    if (!bytes) {
-      status(`downloading ${f.path} (${(f.size / 2 ** 20).toFixed(0)} MiB)`);
-      const res = await fetch(f.url);
-      if (!res.ok) throw new Error(`${f.url}: status ${res.status}`);
-      bytes = new Uint8Array(await res.arrayBuffer());
-      const got = await sha256Hex(bytes);
-      if (got !== f.sha256) throw new Error(`${f.path}: sha256 ${got}, the manifest says ${f.sha256}`);
-      if (dir) {
-        try {
-          const h = await (await dir.getFileHandle(`${f.sha256}.img`, { create: true })).createSyncAccessHandle();
-          h.truncate(0);
-          h.write(bytes, { at: 0 });
-          h.flush();
-          h.close();
-        } catch {}
-      }
-    }
-    out.push(bytes);
   }
+  return bytes;
+}
+
+/** The three boot images: from OPFS if there, otherwise downloaded and checked. */
+async function androidImages(a) {
+  const out = [];
+  for (const f of a.images) out.push(await loadAndroidImageFile(f, { reportStatus: true }));
   return out;
+}
+
+/** Loads the kernel kallsyms + BTF profile once from boot.img (Android) or kernel bytes. */
+async function ensureMemKernel() {
+  if (m.memHasKernel()) return;
+  if (android?.images?.[0]) {
+    const bootBytes = await loadAndroidImageFile(android.images[0]);
+    const r = m.memLoadKernel(bootBytes);
+    if (!r?.ok) throw new Error(r?.error ?? 'failed to load Android kernel profile');
+    return;
+  }
+  if (bootKernelBytes) {
+    const r = m.memLoadKernel(bootKernelBytes);
+    if (!r?.ok) throw new Error(r?.error ?? 'failed to load kernel profile');
+  }
+}
+
+/** Runs one queued memory scanner operation safely between execution slices. */
+async function handleMemOp(msg) {
+  try {
+    if (msg.op !== 'mem-clear' && msg.op !== 'mem-freeze' && !m.memHasKernel()) {
+      await ensureMemKernel();
+    }
+    const wasParallel = !!m.parallel;
+    if (wasParallel) await pauseCores();
+    try {
+      let res;
+      if (msg.op === 'mem-processes') res = m.memProcesses();
+      else if (msg.op === 'mem-scan') res = m.memScan({ pid: msg.pid, type: msg.valType, mode: msg.mode, writableOnly: msg.writableOnly, bytes: msg.bytes ? new Uint8Array(msg.bytes) : null });
+      else if (msg.op === 'mem-read') res = m.memRead(msg.pid, msg.va, msg.length ?? 128);
+      else if (msg.op === 'mem-write') res = { ok: m.memWrite(msg.pid, msg.va, new Uint8Array(msg.bytes)) };
+      else if (msg.op === 'mem-freeze') res = { ok: true, count: m.memFreeze(msg.pid, msg.va, msg.bytes ? new Uint8Array(msg.bytes) : null, !!msg.enable) };
+      else { m.memClear(!!msg.clearFreezes); res = { ok: true }; }
+      post({ type: 'inspect-reply', id: msg.id, ok: true, result: res });
+    } finally {
+      if (wasParallel && mode === 'live') wantCores = true;
+    }
+  } catch (err) {
+    post({ type: 'inspect-reply', id: msg.id, ok: false, error: String(err.message ?? err) });
+  }
 }
 
 const latin1 = new TextDecoder('latin1');
@@ -2053,6 +2105,23 @@ async function rr(cmd) {
           target = cmd.step !== undefined ? BigInt(cmd.step) : null;
         }
         break;
+      case 'vm-pause':
+        if (mode === 'live') {
+          mode = 'paused';
+          vmPauseAt = performance.now();
+          status('paused');
+          post({ type: 'vm-paused', paused: true, steps: Number(m.steps) });
+        }
+        break;
+      case 'vm-resume':
+        if (mode === 'paused' && vmPauseAt) {
+          clock.paused += performance.now() - vmPauseAt;
+          vmPauseAt = 0;
+          mode = 'live';
+          status('running');
+          post({ type: 'vm-paused', paused: false, steps: Number(m.steps) });
+        }
+        break;
     }
   } catch (e) {
     status(`${cmd.op}: ${e.message ?? e}`);
@@ -2145,15 +2214,24 @@ async function loop() {
   let wall0 = performance.now();
   for (;;) {
     while (control.length) await rr(control.shift());
+    while (memQueue.length) await handleMemOp(memQueue.shift());
     if (wantCores) {
       wantCores = false;
       await resumeCores();
     }
     if (mode === 'paused') {
-      while (inbox.length) apply(inbox.shift());
-      if (!control.length) await new Promise((ok) => (wake = ok));
+      if (vmPauseAt) inbox.length = 0;
+      else while (inbox.length) apply(inbox.shift());
+      if (!control.length && !memQueue.length) await new Promise((ok) => (wake = ok));
       wake = null;
       continue;
+    }
+    if (mode === 'live' && m.memFreezeCount() > 0) {
+      const nowF = performance.now();
+      if (nowF - lastFreezeAt >= 80) {
+        m.memApplyFreezes();
+        lastFreezeAt = nowF;
+      }
     }
     // ?holdinput=S (ADR 0084, a measurement option): the visitor's inputs
     // wait, at most S s from the start of the loop, until the guest cores
@@ -2359,7 +2437,7 @@ async function loop() {
       status('the guest is waiting for input');
       // A deferred snapshot is saved once the inputs pause (SAVE_QUIET_MS); a
       // save in progress goes on when the saver answers (it wakes the loop).
-      if (!inbox.length && !control.length) await rest(saveRequested || bgSave ? SAVE_QUIET_MS : Infinity);
+      if (!inbox.length && !control.length && !memQueue.length) await rest(saveRequested || bgSave ? SAVE_QUIET_MS : Infinity);
       continue;
     }
     if (stop !== 'Budget') {
@@ -2440,6 +2518,11 @@ onmessage = (e) => {
     return;
   }
   if (msg.type === 'inspect') {
+    if (msg.op?.startsWith('mem-')) {
+      memQueue.push(msg);
+      wake?.();
+      return;
+    }
     // Reads that do not touch the guest: at once, between one slice and the next.
     inspect(msg).then(
       ({ result, transfer = [] }) => post({ type: 'inspect-reply', id: msg.id, ok: true, result }, transfer),

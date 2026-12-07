@@ -25,6 +25,70 @@ export const OVERLAY = ['Loaded', 'New', 'Mismatch', 'Corrupt', 'NoDisk'];
 export const NET_REASON = [null, 'Normal', 'GuestReset', 'RemoteReset', 'Refused', 'Timeout'];
 /** Operations of vetro_files_request (file manager, ABI 7; SQL with ABI 9). */
 export const FILES_OP = { STAT: 1, LIST: 2, READ: 3, WRITE: 4, MKDIR: 5, CREATE: 6, DELETE: 7, RENAME: 8, WATCH: 9, UNWATCH: 10, SQL: 11, CPU: 12 };
+/** Memory scanner value types (crates/vetro-wasm/src/memscan.rs). */
+export const MEM_TYPE = Object.freeze({ u8: 0, i16: 1, i32: 2, i64: 3, f32: 4, f64: 5, utf8: 6, hex: 7 });
+/** Memory scanner scan/refinement modes. */
+export const MEM_MODE = Object.freeze({ new: 0, exact: 1, changed: 2, unchanged: 3, increased: 4, decreased: 5, refresh: 6 });
+
+/** Encodes a user string value for `type` ('u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
+export function encodeMemValue(type, text) {
+  const s = String(text ?? '').trim();
+  if (type === 'utf8') {
+    const b = utf8.encode(String(text ?? ''));
+    if (!b.length) throw new Error('value is empty');
+    return b;
+  }
+  if (type === 'hex') {
+    const clean = s.replace(/0x/gi, '').replace(/[^0-9a-fA-F]/g, '');
+    if (!clean.length || clean.length % 2 !== 0) throw new Error('hex value must have an even number of hex digits');
+    const out = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  }
+  if (!s.length) throw new Error('value is empty');
+  const buf = new ArrayBuffer(8);
+  const dv = new DataView(buf);
+  switch (type) {
+    case 'u8': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < 0 || n > 255) throw new Error('Byte must be 0..255');
+      dv.setUint8(0, n);
+      return new Uint8Array(buf, 0, 1);
+    }
+    case 'i16': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < -32768 || n > 65535) throw new Error('Int16 out of range');
+      dv.setInt16(0, n, true);
+      return new Uint8Array(buf, 0, 2);
+    }
+    case 'i32': {
+      const n = Number(s);
+      if (!Number.isInteger(n) || n < -2147483648 || n > 4294967295) throw new Error('Int32 out of range');
+      dv.setInt32(0, n, true);
+      return new Uint8Array(buf, 0, 4);
+    }
+    case 'i64': {
+      const n = BigInt(s);
+      dv.setBigInt64(0, BigInt.asIntN(64, n), true);
+      return new Uint8Array(buf, 0, 8);
+    }
+    case 'f32': {
+      const n = Number(s);
+      if (!Number.isFinite(n)) throw new Error('Float is not a finite number');
+      dv.setFloat32(0, n, true);
+      return new Uint8Array(buf, 0, 4);
+    }
+    case 'f64': {
+      const n = Number(s);
+      if (!Number.isFinite(n)) throw new Error('Double is not a finite number');
+      dv.setFloat64(0, n, true);
+      return new Uint8Array(buf, 0, 8);
+    }
+    default:
+      throw new Error(`unknown value type ${type}`);
+  }
+}
+
 /** Timeline input kinds (vetro_timeline_input, InputKind of vetro-analysis). */
 export const TIMELINE_INPUT = { KEY: 0, POINTER: 1, TOUCH: 2, CONSOLE: 3, FILES: 4, POWER: 5, DISPLAY: 6, OTHER: 7 };
 /** Timeline effect kinds (vetro_timeline_effect, EffectKind). */
@@ -1323,6 +1387,82 @@ export class Machine {
   translate(va) {
     const pa = this.#x.vetro_translate(this.#vm, BigInt(va));
     return pa === 0xffffffffffffffffn ? null : pa;
+  }
+
+  // ---- Out-of-band process memory scanner & value patcher --------------------
+
+  /** Whether the kernel profile (kallsyms + BTF) is already loaded for memory scanning. */
+  memHasKernel() {
+    return this.#x.vetro_mem_has_kernel ? this.#x.vetro_mem_has_kernel(this.#vm) === 1 : false;
+  }
+
+  /** Loads the kernel profile from Android boot.img or raw ARM64 kernel Image bytes. */
+  memLoadKernel(bytes) {
+    const x = this.#x;
+    if (!x.vetro_mem_load_kernel) return { ok: false, error: 'memory scanner not in this WASM build' };
+    const [p, n] = copyIn(x, bytes);
+    const len = x.vetro_mem_load_kernel(this.#vm, p, n);
+    if (n) x.vetro_free(p, n);
+    return this.#json(len) ?? { ok: false, error: 'empty response' };
+  }
+
+  /** Lists user-space processes from guest RAM: { ok, processes | error }. */
+  memProcesses() {
+    if (!this.#x.vetro_mem_processes) return { ok: false, error: 'memory scanner not in this WASM build' };
+    return this.#json(this.#x.vetro_mem_processes(this.#vm)) ?? { ok: false, error: 'empty response' };
+  }
+
+  /** Scans or refines process memory: { ok, pid, total, truncated, scannedBytes, hits | error }. */
+  memScan({ pid, type, mode, writableOnly = true, bytes = null }) {
+    const x = this.#x;
+    if (!x.vetro_mem_scan) return { ok: false, error: 'memory scanner not in this WASM build' };
+    const typeCode = typeof type === 'number' ? type : MEM_TYPE[type];
+    const modeCode = typeof mode === 'number' ? mode : MEM_MODE[mode];
+    const [p, n] = bytes && bytes.length ? copyIn(x, bytes) : [0, 0];
+    const len = x.vetro_mem_scan(this.#vm, pid | 0, typeCode, modeCode, writableOnly ? 1 : 0, p, n);
+    if (n) x.vetro_free(p, n);
+    return this.#json(len) ?? { ok: false, error: 'empty response' };
+  }
+
+  /** Reads up to 4096 bytes at virtual address `va` of `pid`: { ok, va, hex | error }. */
+  memRead(pid, va, len = 128) {
+    if (!this.#x.vetro_mem_read) return { ok: false, error: 'memory scanner not in this WASM build' };
+    return this.#json(this.#x.vetro_mem_read(this.#vm, pid | 0, BigInt(va), len)) ?? { ok: false, error: 'empty response' };
+  }
+
+  /** Writes `bytes` directly to virtual address `va` of `pid` in guest RAM. */
+  memWrite(pid, va, bytes) {
+    const x = this.#x;
+    if (!x.vetro_mem_write) return false;
+    const [p, n] = copyIn(x, bytes);
+    const ok = x.vetro_mem_write(this.#vm, pid | 0, BigInt(va), p, n) === 1;
+    if (n) x.vetro_free(p, n);
+    return ok;
+  }
+
+  /** Pins or unpins a frozen value at `(pid, va)`. Returns count of active freezes. */
+  memFreeze(pid, va, bytes, enable) {
+    const x = this.#x;
+    if (!x.vetro_mem_freeze) return 0;
+    const [p, n] = enable && bytes && bytes.length ? copyIn(x, bytes) : [0, 0];
+    const count = x.vetro_mem_freeze(this.#vm, pid | 0, BigInt(va), p, n, enable ? 1 : 0);
+    if (n) x.vetro_free(p, n);
+    return count;
+  }
+
+  /** Re-applies all active frozen values to guest RAM. */
+  memApplyFreezes() {
+    return this.#x.vetro_mem_apply_freezes ? this.#x.vetro_mem_apply_freezes(this.#vm) : 0;
+  }
+
+  /** Number of active frozen values. */
+  memFreezeCount() {
+    return this.#x.vetro_mem_freeze_count ? this.#x.vetro_mem_freeze_count(this.#vm) : 0;
+  }
+
+  /** Clears stored scan hits (and freezes when `clearFreezes` is true). */
+  memClear(clearFreezes = false) {
+    this.#x.vetro_mem_clear?.(this.#vm, clearFreezes ? 1 : 0);
   }
 
   /**
