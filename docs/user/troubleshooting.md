@@ -12,16 +12,21 @@ shows a detailed status line. Start from those.
 | Google Chrome, desktop | supported |
 | Microsoft Edge, desktop | supported |
 | Other Chromium-based browsers (Brave, Opera, Vivaldi) | usually work; not tested |
-| Firefox | not supported yet |
-| Safari, and any browser on iPhone or iPad | not supported |
-| Browsers on Android phones and tablets | not supported |
+| Firefox | not supported in the tab (works with Vetro Connect) |
+| Safari, and any browser on iPhone or iPad | not supported in the tab (works with Vetro Connect) |
+| Browsers on Android phones and tablets | not supported in the tab (works with Vetro Connect) |
 
-Use a recent version: Vetro needs WebAssembly with SIMD, Web Workers and
-the Origin Private File System, all present in current Chrome and Edge.
-When something is missing the page shows a notice above the screen: **This
-browser cannot run Vetro** (the phone is not started) or **This browser may
-not run Vetro well** (another browser, a phone or tablet, or less memory
-than the phone needs: the phone starts anyway).
+Use a recent version: running the emulator in the browser tab needs WebAssembly
+with SIMD, Web Workers and the Origin Private File System, all present in
+current desktop Chrome and Edge. With [Vetro Connect](internet.md#run-android-on-this-computer)
+running Android locally on a computer (QEMU), the browser only displays the
+screen and works on Firefox, Safari, and mobile browsers too (on Safari, open
+Connect's local `http://127.0.0.1:<port>/machine/app/#<key>` address directly
+if HTTPS-to-localhost is blocked). When something is missing in the browser tab
+the page shows a notice above the screen: **This browser cannot run Vetro** (the
+phone is not started) or **This browser may not run Vetro well** (another
+browser, a phone or tablet, or less memory than the phone needs: the phone
+starts anyway).
 
 Private (incognito) windows are not recommended: browsers give them much
 less storage, which may not fit the saved phone, and they forget everything

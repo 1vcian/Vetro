@@ -38,3 +38,14 @@ export function takeLocalKey(env = browserEnv()) {
   env.history.replaceState(env.history.state, '', env.location.pathname + env.location.search);
   return match[1];
 }
+
+/**
+ * Direct same-origin workspace URL served by Vetro Connect itself
+ * (`http://127.0.0.1:<port>/machine/app/#<key>`), used as a fallback when a
+ * browser (such as Safari) blocks HTTPS-to-loopback fetches from the site.
+ */
+export function connectLocalUrl(gateway, key) {
+  if (!/^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(gateway ?? '')) return null;
+  if (!/^[\w-]{16,}$/.test(key ?? '')) return null;
+  return `${gateway.replace(/\/+$/, '')}/machine/app/#${key}`;
+}

@@ -55,7 +55,7 @@ import { KNOWN_CRASHES, mergeEntries, plainTitle, settingsEntries, settingsVerdi
 import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
-import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
+import { connectLocalUrl, LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
@@ -3827,12 +3827,19 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
   eq([0, 1, 3].map((r) => systemNavBar(...P['phone-light'], r, { landscapeKeys: true })), [true, true, true], 'phone-light, patched image: as before');
   eq(screenLayout(960, 600, 0, { systemBar: systemNavBar(...P.light, 0, { landscapeKeys: true }) }).pageKeys, false, 'light, patched image: no page keys on the home screen');
   eq(screenLayout(960, 600, 1, { systemBar: systemNavBar(...P.light, 1, { landscapeKeys: true }) }).pageKeys, true, 'light, patched image, turned by an app: the page keys');
-  eq(landscapeNavKeys(DEFAULT_MANIFEST), true, 'the current image (c60d1ad) draws its keys in landscape');
+  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, 'c60d1ad draws glyphs on 533 dp landscape light but Launcher3 ignores touches on them (VM jobs 00216/00217): keep page keys until the native tablet image');
   eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-fc198d7')).manifest), false, 'the previous image (fc198d7) does not: the page keeps its keys for a phone saved on it');
   eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
-  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}/manifest.json`), true, 'the same image from a mirror (the version\'s directory): the same answer');
+  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}/manifest.json`), false, 'the same image from a mirror (the version\'s directory): the same answer');
   eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[1].version}/manifest.json`), false, 'the previous image from a mirror');
   eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}-x/manifest.json`), false, 'another directory is another image');
+
+  // Connect local-viewer fallback URL for browsers (such as Safari) that block HTTPS-to-loopback.
+  eq(connectLocalUrl('http://127.0.0.1:42951', 'abcdefghijklmnop'), 'http://127.0.0.1:42951/machine/app/#abcdefghijklmnop', 'connectLocalUrl builds same-origin loopback URL');
+  eq(connectLocalUrl('http://127.0.0.1:42951/', 'abcdefghijklmnop'), 'http://127.0.0.1:42951/machine/app/#abcdefghijklmnop', 'connectLocalUrl trims trailing slash');
+  eq(connectLocalUrl('https://evil.example:42951', 'abcdefghijklmnop'), null, 'connectLocalUrl rejects non-loopback gateway');
+  eq(connectLocalUrl('http://127.0.0.1:42951', 'short'), null, 'connectLocalUrl rejects short/missing key');
+  check(/Vetro Connect/.test(browserIssues({ wasm: true, simd: true, tailCall: true, worker: true, bigint: true, opfs: true, memoryGB: 8, brands: null, mobile: false })[0]?.text ?? ''), 'non-Chromium desktop notice mentions Vetro Connect');
 });
 
 test('screen rotation: the watcher\'s lines', () => {
