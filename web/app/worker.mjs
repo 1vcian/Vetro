@@ -303,6 +303,10 @@ let filesKey = '';
 const watchPaths = new Map();
 /** 'live', 'replay' (replays the log), 'paused' (stopped at the requested point). */
 let mode = 'live';
+/** Timestamp (performance.now) when the user paused the VM manually, or 0. */
+let vmPauseAt = 0;
+/** Last timestamp frozen memory values were re-applied. */
+let lastFreezeAt = 0;
 /** Instruction to stop at during the replay (BigInt) or null. */
 let target = null;
 /** Recording and replay commands, run between one slice and the next. */
@@ -2053,6 +2057,23 @@ async function rr(cmd) {
           target = cmd.step !== undefined ? BigInt(cmd.step) : null;
         }
         break;
+      case 'vm-pause':
+        if (mode === 'live') {
+          mode = 'paused';
+          vmPauseAt = performance.now();
+          status('paused');
+          post({ type: 'vm-paused', paused: true, steps: Number(m.steps) });
+        }
+        break;
+      case 'vm-resume':
+        if (mode === 'paused' && vmPauseAt) {
+          clock.paused += performance.now() - vmPauseAt;
+          vmPauseAt = 0;
+          mode = 'live';
+          status('running');
+          post({ type: 'vm-paused', paused: false, steps: Number(m.steps) });
+        }
+        break;
     }
   } catch (e) {
     status(`${cmd.op}: ${e.message ?? e}`);
@@ -2150,10 +2171,18 @@ async function loop() {
       await resumeCores();
     }
     if (mode === 'paused') {
-      while (inbox.length) apply(inbox.shift());
+      if (vmPauseAt) inbox.length = 0;
+      else while (inbox.length) apply(inbox.shift());
       if (!control.length) await new Promise((ok) => (wake = ok));
       wake = null;
       continue;
+    }
+    if (mode === 'live' && m.memFreezeCount() > 0) {
+      const nowF = performance.now();
+      if (nowF - lastFreezeAt >= 80) {
+        m.memApplyFreezes();
+        lastFreezeAt = nowF;
+      }
     }
     // ?holdinput=S (ADR 0084, a measurement option): the visitor's inputs
     // wait, at most S s from the start of the loop, until the guest cores
@@ -2421,6 +2450,27 @@ async function inspect(msg) {
       m.timelineClear();
       postAnalysis(true);
       return { result: true };
+    case 'mem-processes':
+    case 'mem-scan':
+    case 'mem-read':
+    case 'mem-write':
+    case 'mem-freeze':
+    case 'mem-clear': {
+      const wasParallel = !!m.parallel;
+      if (wasParallel) await pauseCores();
+      try {
+        let res;
+        if (msg.op === 'mem-processes') res = m.memProcesses();
+        else if (msg.op === 'mem-scan') res = m.memScan({ pid: msg.pid, type: msg.valType, mode: msg.mode, writableOnly: msg.writableOnly, bytes: msg.bytes ? new Uint8Array(msg.bytes) : null });
+        else if (msg.op === 'mem-read') res = m.memRead(msg.pid, msg.va, msg.length ?? 128);
+        else if (msg.op === 'mem-write') res = { ok: m.memWrite(msg.pid, msg.va, new Uint8Array(msg.bytes)) };
+        else if (msg.op === 'mem-freeze') res = { ok: true, count: m.memFreeze(msg.pid, msg.va, msg.bytes ? new Uint8Array(msg.bytes) : null, !!msg.enable) };
+        else { m.memClear(!!msg.clearFreezes); res = { ok: true }; }
+        return { result: res };
+      } finally {
+        if (wasParallel && mode === 'live') wantCores = true;
+      }
+    }
     default:
       throw new Error(`unknown read ${msg.op}`);
   }

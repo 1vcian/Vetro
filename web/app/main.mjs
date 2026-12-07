@@ -1555,6 +1555,7 @@ async function start() {
     }
   }
   if ($('vol')) $('vol').hidden = !android || plan.embed;
+  if ($('vm-pause')) $('vm-pause').hidden = plan.embed;
   if ($('mute')) $('mute').hidden = !config.snd;
   // Android without a gateway is offline (the sinkhole): one line says how to
   // get internet (Vetro Connect, ADR 0050), unless offline was asked for.

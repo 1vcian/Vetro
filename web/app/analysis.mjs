@@ -8,6 +8,8 @@
 // Exports: Blob + <a download>, which in the app (also on GitHub Pages)
 // downloads the file. The state can be read from `window.vetroAnalysis` (tests).
 
+import { encodeMemValue } from '../node/vetro.mjs';
+
 const $ = (id) => document.getElementById(id);
 
 /** Guest time (µs) as seconds with milliseconds. */
@@ -529,6 +531,235 @@ class ReplayPanel {
   }
 }
 
+// ---- Out-of-band Memory Scanner (GameGuardian / Cheat Engine style) ----------
+
+class MemoryPanel {
+  constructor(app) {
+    this.app = app;
+    this.processes = [];
+    this.paused = false;
+    this.hasScan = false;
+    this.activePid = 0;
+    this.activeType = 'i32';
+    this.hits = [];
+    if (!$('tab-mem')) return;
+
+    const togglePause = () => {
+      app.command(this.paused ? 'vm-resume' : 'vm-pause');
+    };
+    $('mem-pause').addEventListener('click', togglePause);
+    $('vm-pause')?.addEventListener('click', togglePause);
+    $('mem-proc-refresh').addEventListener('click', () => this.loadProcesses());
+    $('mem-proc-filter').addEventListener('input', () => this.renderProcessOptions());
+    $('mem-new').addEventListener('click', () => this.scan('new'));
+    $('mem-exact').addEventListener('click', () => this.scan('exact'));
+    $('mem-changed').addEventListener('click', () => this.scan('changed'));
+    $('mem-unchanged').addEventListener('click', () => this.scan('unchanged'));
+    $('mem-inc').addEventListener('click', () => this.scan('increased'));
+    $('mem-dec').addEventListener('click', () => this.scan('decreased'));
+    $('mem-refresh').addEventListener('click', () => this.scan('refresh'));
+    $('mem-clear').addEventListener('click', () => this.reset());
+    $('mem-hex-close').addEventListener('click', () => { $('mem-hex-box').hidden = true; });
+    $('mem-val').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        this.scan(this.hasScan ? 'exact' : 'new');
+      }
+    });
+  }
+
+  onVmPaused(msg) {
+    this.paused = !!msg.paused;
+    for (const id of ['vm-pause', 'mem-pause']) {
+      const btn = $(id);
+      if (!btn) continue;
+      btn.setAttribute('aria-pressed', String(this.paused));
+      btn.textContent = this.paused ? '▶ Play' : '⏸ Pause';
+    }
+    if ($('mem-status')) {
+      const note = this.paused ? `Phone paused at instruction ${msg.steps.toLocaleString()}.` : 'Phone resumed.';
+      if (!this.hasScan) $('mem-status').textContent = note;
+    }
+  }
+
+  setRefineEnabled(on) {
+    for (const id of ['mem-exact', 'mem-changed', 'mem-unchanged', 'mem-inc', 'mem-dec', 'mem-refresh']) {
+      const b = $(id);
+      if (b) b.disabled = !on;
+    }
+  }
+
+  async loadProcesses() {
+    if (!$('mem-status')) return;
+    $('mem-status').textContent = 'Reading kernel task list from guest RAM…';
+    try {
+      const r = await this.app.call('mem-processes');
+      if (!r?.ok) {
+        $('mem-status').textContent = `Could not read processes: ${r?.error ?? 'unknown error'}`;
+        return;
+      }
+      this.processes = r.processes ?? [];
+      this.renderProcessOptions();
+      $('mem-status').textContent = `${this.processes.length} running processes loaded.`;
+    } catch (e) {
+      $('mem-status').textContent = `Error: ${e.message}`;
+    }
+  }
+
+  renderProcessOptions() {
+    const sel = $('mem-proc');
+    const prev = sel.value;
+    const q = ($('mem-proc-filter')?.value ?? '').trim().toLowerCase();
+    const list = q ? this.processes.filter((p) => p.name.toLowerCase().includes(q) || p.comm.toLowerCase().includes(q) || String(p.pid).includes(q)) : this.processes;
+    sel.textContent = '';
+    for (const p of list) {
+      const opt = document.createElement('option');
+      opt.value = String(p.pid);
+      const tag = p.uid >= 10000 ? 'app' : 'sys';
+      opt.textContent = `[${p.pid}] ${p.name} (${tag})`;
+      sel.append(opt);
+    }
+    if (prev && list.some((p) => String(p.pid) === prev)) sel.value = prev;
+  }
+
+  async scan(mode) {
+    const pid = Number($('mem-proc').value);
+    if (!pid) {
+      $('mem-status').textContent = 'Select a process first (click Refresh processes if the list is empty).';
+      return;
+    }
+    const valType = $('mem-type').value;
+    const writableOnly = $('mem-writable').checked;
+    let bytes = null;
+    if (mode === 'new' || mode === 'exact') {
+      try {
+        bytes = Array.from(encodeMemValue(valType, $('mem-val').value));
+      } catch (e) {
+        $('mem-status').textContent = `Invalid value: ${e.message}`;
+        return;
+      }
+    }
+    const t0 = performance.now();
+    $('mem-status').textContent = mode === 'new' ? `Scanning PID ${pid}…` : `Refining (${mode})…`;
+    try {
+      const r = await this.app.call('mem-scan', { pid, valType, mode, writableOnly, bytes });
+      if (!r?.ok) {
+        $('mem-status').textContent = `Scan failed: ${r?.error ?? 'unknown error'}`;
+        return;
+      }
+      this.hasScan = true;
+      this.activePid = pid;
+      this.activeType = valType;
+      this.hits = r.hits ?? [];
+      this.setRefineEnabled(this.hits.length > 0);
+      const ms = (performance.now() - t0).toFixed(0);
+      const scanned = r.scannedBytes ? ` · scanned ${(r.scannedBytes / 2 ** 20).toFixed(1)} MiB` : '';
+      const trunc = r.truncated ? ' (capped at 200,000)' : '';
+      const shown = r.total > this.hits.length ? ` (showing first ${this.hits.length})` : '';
+      $('mem-status').textContent = `${r.total.toLocaleString()} match${r.total === 1 ? '' : 'es'}${trunc}${shown}${scanned} in ${ms} ms`;
+      this.renderHits();
+    } catch (e) {
+      $('mem-status').textContent = `Scan error: ${e.message}`;
+    }
+  }
+
+  renderHits() {
+    const tbody = $('mem-tbody');
+    tbody.textContent = '';
+    for (const h of this.hits) {
+      const tr = document.createElement('tr');
+      const tdAddr = el('td', { class: 'mono', text: h.va });
+      const tdReg = el('td', { class: 'dim mem-region', text: h.region, title: h.region });
+      const tdPrev = el('td', { class: 'mono dim', text: h.prev });
+      const tdCur = el('td', { class: 'mono', text: h.cur });
+
+      const tdEdit = document.createElement('td');
+      tdEdit.className = 'mem-edit-cell';
+      const inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'mem-edit-input';
+      inp.value = h.cur;
+      const setBtn = el('button', { type: 'button', class: 'fsmall', text: 'Set' });
+      setBtn.addEventListener('click', async () => {
+        try {
+          const bytes = Array.from(encodeMemValue(this.activeType, inp.value));
+          const r = await this.app.call('mem-write', { pid: this.activePid, va: h.va, bytes });
+          if (!r?.ok) {
+            $('mem-status').textContent = `Write failed at ${h.va} (page unmapped?)`;
+            return;
+          }
+          tdPrev.textContent = tdCur.textContent;
+          tdCur.textContent = inp.value.trim();
+          h.cur = inp.value.trim();
+          $('mem-status').textContent = `Wrote ${h.cur} to ${h.va} in PID ${this.activePid}`;
+        } catch (e) {
+          $('mem-status').textContent = `Invalid value: ${e.message}`;
+        }
+      });
+      tdEdit.append(inp, setBtn);
+
+      const tdFreeze = document.createElement('td');
+      const fchk = document.createElement('input');
+      fchk.type = 'checkbox';
+      fchk.checked = !!h.frozen;
+      fchk.title = 'Keep writing this value while the phone runs';
+      fchk.addEventListener('change', async () => {
+        try {
+          const bytes = fchk.checked ? Array.from(encodeMemValue(this.activeType, inp.value)) : null;
+          const r = await this.app.call('mem-freeze', { pid: this.activePid, va: h.va, bytes, enable: fchk.checked });
+          h.frozen = fchk.checked;
+          $('mem-status').textContent = fchk.checked ? `Frozen ${h.va} = ${inp.value.trim()} (${r.count} active)` : `Unfrozen ${h.va} (${r.count} active)`;
+        } catch (e) {
+          fchk.checked = false;
+          $('mem-status').textContent = `Freeze failed: ${e.message}`;
+        }
+      });
+      tdFreeze.append(fchk);
+
+      const tdView = document.createElement('td');
+      const hexBtn = el('button', { type: 'button', class: 'fsmall', text: 'Hex' });
+      hexBtn.addEventListener('click', () => this.showHex(h.va));
+      tdView.append(hexBtn);
+
+      tr.append(tdAddr, tdReg, tdPrev, tdCur, tdEdit, tdFreeze, tdView);
+      tbody.append(tr);
+    }
+  }
+
+  async showHex(vaHex) {
+    const base = (BigInt(vaHex) & ~15n) - 32n;
+    const va = base > 0n ? base : 0n;
+    const r = await this.app.call('mem-read', { pid: this.activePid, va: `0x${va.toString(16)}`, length: 128 });
+    if (!r?.ok) {
+      $('mem-status').textContent = `Hex read failed: ${r?.error ?? 'unreadable'}`;
+      return;
+    }
+    const bytes = [];
+    for (let i = 0; i < r.hex.length; i += 2) bytes.push(parseInt(r.hex.slice(i, i + 2), 16));
+    const lines = [];
+    for (let off = 0; off < bytes.length; off += 16) {
+      const row = bytes.slice(off, off + 16);
+      const addr = `0x${(va + BigInt(off)).toString(16).padStart(12, '0')}`;
+      const hex = row.map((b) => b.toString(16).padStart(2, '0')).join(' ').padEnd(47, ' ');
+      const asc = row.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('');
+      lines.push(`${addr}  ${hex}  |${asc}|`);
+    }
+    $('mem-hex-title').textContent = `Hex viewer · PID ${this.activePid} around ${vaHex}`;
+    $('mem-hex').textContent = lines.join('\n');
+    $('mem-hex-box').hidden = false;
+  }
+
+  async reset() {
+    await this.app.call('mem-clear', { clearFreezes: true }).catch(() => {});
+    this.hasScan = false;
+    this.hits = [];
+    this.setRefineEnabled(false);
+    $('mem-tbody').textContent = '';
+    $('mem-hex-box').hidden = true;
+    $('mem-status').textContent = 'Scan results and freezes cleared.';
+  }
+}
+
 // ---- Together ----------------------------------------------------------------------
 
 export class AnalysisPanels {
@@ -541,15 +772,17 @@ export class AnalysisPanels {
     this.setStatus = setStatus;
     this.pending = new Map();
     this.id = 0;
-    this.state = { requests: null, timeline: null, capture: null, rr: null, downloads: [], replayStarted: null, replayEnded: null };
+    this.state = { requests: null, timeline: null, capture: null, rr: null, downloads: [], replayStarted: null, replayEnded: null, vmPaused: false };
     this.net = new NetPanel(this);
     this.replay = new ReplayPanel(this);
     this.timeline = new TimelinePanel(this);
+    this.mem = new MemoryPanel(this);
     for (const b of document.querySelectorAll('#tabs [data-tab]')) b.addEventListener('click', () => this.showTab(b.dataset.tab));
     window.vetroAnalysis = {
       state: () => this.state,
       detail: () => this.net.detail,
       select: (i) => this.net.select(i),
+      mem: () => this.mem,
     };
   }
 
@@ -557,6 +790,7 @@ export class AnalysisPanels {
     for (const b of document.querySelectorAll('#tabs [data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
     for (const t of document.querySelectorAll('#analysis-box .tab')) t.hidden = t.id !== `tab-${name}`;
     if (name === 'timeline') this.timeline.render();
+    if (name === 'mem' && this.mem.processes.length === 0) this.mem.loadProcesses();
   }
 
   /** A read in the Worker: a Promise of the result. */
@@ -594,6 +828,10 @@ export class AnalysisPanels {
         return true;
       case 'paused':
         this.replay.onPaused(msg);
+        return true;
+      case 'vm-paused':
+        this.state.vmPaused = !!msg.paused;
+        this.mem.onVmPaused(msg);
         return true;
       case 'replay-started':
         this.state.replayStarted = msg;

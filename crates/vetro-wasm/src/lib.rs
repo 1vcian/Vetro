@@ -40,6 +40,7 @@ pub mod display;
 pub mod files;
 pub mod gl;
 pub mod jit;
+pub mod memscan;
 pub mod net;
 pub mod parallel;
 pub mod relay;
@@ -242,6 +243,8 @@ pub struct Vm {
     /// A replay started from `vetro_replay_start` (and no new recording
     /// has arrived).
     replay_active: bool,
+    /// Out-of-band process memory scanner & value freezer (`memscan`).
+    memscan: memscan::MemScanner,
 }
 
 /// The persistent overlay of a disk on the Rust side: where every
@@ -331,6 +334,7 @@ impl Vm {
             snapshot_level: vetro_machine::vetro_snapshot::Level::Fast,
             kf_sizes: Vec::new(),
             replay_active: false,
+            memscan: memscan::MemScanner::default(),
         };
         // Without `Machine::gpu`: changing backend must not make the GPU be serviced.
         vm.with_gpu(|g| g.set_backend(Box::new(WebDisplay::default())));

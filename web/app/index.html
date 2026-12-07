@@ -10,7 +10,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="app.css?v=5">
+  <link rel="stylesheet" href="app.css?v=6">
   <!-- ADR 0042: cross-origin isolation where the host cannot send COOP/COEP
        (GitHub Pages), only when the threads build or more than one core is
        asked for (?threads=1, ?cpus=2|4|auto): the service worker adds the
@@ -175,6 +175,7 @@
           <button id="mute" type="button" title="Mute or unmute sound" aria-pressed="false" hidden>Sound</button>
         </span>
         <button id="power" type="button" title="Power button: hold it down to turn the screen off or on"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8v6M4.4 4.2a5.2 5.2 0 107.2 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>Power</button>
+        <button id="vm-pause" type="button" title="Pause or resume the phone completely (freezes all cores and guest time)" aria-pressed="false" hidden>⏸ Pause</button>
         <span id="form-switch" role="group" aria-label="Device form factor" hidden>
           <a id="form-tablet" class="form-btn" href="./" title="Landscape tablet layout">Tablet</a>
           <a id="form-phone" class="form-btn" href="?profile=phone-light" title="Portrait phone layout">Phone</a>
@@ -287,6 +288,7 @@
             <button type="button" role="tab" data-tab="net" aria-selected="true">Network <span id="tab-count-net"></span></button>
             <button type="button" role="tab" data-tab="timeline" aria-selected="false">Timeline</button>
             <button type="button" role="tab" data-tab="replay" aria-selected="false">Recording</button>
+            <button type="button" role="tab" data-tab="mem" aria-selected="false">Memory</button>
           </nav>
           <div id="tab-net" class="tab" role="tabpanel">
             <div class="toolbar">
@@ -370,6 +372,52 @@
             </div>
             <h4>Recorded inputs <span id="rr-events-count" class="dim"></span></h4>
             <div id="rr-events"></div>
+          </div>
+          <div id="tab-mem" class="tab" role="tabpanel" hidden>
+            <div class="toolbar mem-bar">
+              <button id="mem-pause" type="button" aria-pressed="false" title="Pause or resume the entire machine">⏸ Pause</button>
+              <input id="mem-proc-filter" type="search" placeholder="filter processes…" autocomplete="off" aria-label="Filter processes">
+              <select id="mem-proc" aria-label="Target process"></select>
+              <button id="mem-proc-refresh" type="button">Refresh processes</button>
+            </div>
+            <div class="toolbar mem-bar">
+              <select id="mem-type" aria-label="Value type">
+                <option value="i32" selected>Int32 (Dword)</option>
+                <option value="i64">Int64 (Qword)</option>
+                <option value="i16">Int16 (Word)</option>
+                <option value="u8">Byte (U8)</option>
+                <option value="f32">Float (F32)</option>
+                <option value="f64">Double (F64)</option>
+                <option value="utf8">Text (UTF-8)</option>
+                <option value="hex">Hex bytes</option>
+              </select>
+              <input id="mem-val" type="text" placeholder="value (e.g. 100, 3.14, de ad)" spellcheck="false" autocomplete="off">
+              <label title="Scan only writable memory regions (heap, stack, Dalvik/ART spaces — faster)"><input id="mem-writable" type="checkbox" checked> writable only</label>
+              <button id="mem-new" type="button">New scan</button>
+              <button id="mem-exact" type="button" disabled>Exact</button>
+              <button id="mem-changed" type="button" disabled>Changed</button>
+              <button id="mem-unchanged" type="button" disabled>Unchanged</button>
+              <button id="mem-inc" type="button" disabled>Increased</button>
+              <button id="mem-dec" type="button" disabled>Decreased</button>
+              <button id="mem-refresh" type="button" disabled>Refresh</button>
+              <button id="mem-clear" type="button" class="quiet">Reset</button>
+            </div>
+            <p id="mem-status" class="dim mem-status">Select a running process and run a New scan (you can pause the phone at any time).</p>
+            <div class="mem-results-wrap">
+              <table id="mem-table">
+                <thead>
+                  <tr><th>Address</th><th>Region</th><th>Prev</th><th>Current</th><th>Modify</th><th>Freeze</th><th>View</th></tr>
+                </thead>
+                <tbody id="mem-tbody"></tbody>
+              </table>
+            </div>
+            <div id="mem-hex-box" hidden>
+              <div class="toolbar">
+                <strong id="mem-hex-title">Hex viewer</strong>
+                <button id="mem-hex-close" type="button" class="quiet">Close</button>
+              </div>
+              <pre id="mem-hex" class="mono-box"></pre>
+            </div>
           </div>
         </section>
       </div>
