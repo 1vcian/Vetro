@@ -57,6 +57,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
+import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateSource, RotationGate, rotationStart, parseTurnLine, SHOWN_GRACE_GUEST_MS, TURN_CAP_GUEST_MS, TurnOnFrame, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
@@ -1318,7 +1319,7 @@ test('the published JIT hint is asked for where one is published: the 4-core pho
     [true, true, false, false, true], 'one core: yes; two in parallel (?hotplug=0): no; off: no; an explicit URL: yes');
   // ADR 0074: the 4-core machine's one phone has its hint, with any number online.
   eq([1, 2, 4].map((n) => wants({ jitPrebuiltHint: true, cpus: 4, hotplug: true, onlineCores: n })), [true, true, true], 'the 4-core phone: yes, 1, 2 or 4 online');
-  check((w.match(/wantsPrebuiltHint\((c|cfg)\)/g) ?? []).length === 3 && !/cfg\.jitHot && cfg\.jitPrebuiltHint\)/.test(w), 'both the fetch and the restore ask it');
+  check((w.match(/wantsPrebuiltHint\((c|cfg)\)/g) ?? []).length === 4 && !/cfg\.jitHot && cfg\.jitPrebuiltHint\)/.test(w), 'the fetches (whole or lazy, ADR 0078) and the restore ask it');
 });
 
 test('opening an app: the launcher resolved and started in one shell, then remembered (web/node/android.mjs, worker.mjs)', () => {
@@ -1703,6 +1704,17 @@ test('browser check: notice instead of a silent failure (web/app/launch.mjs)', (
   eq(ua('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0'), ['Chromium'], 'Edge by its UA');
   eq(ua('Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'), null, 'Firefox by its UA');
   eq(ua('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15'), null, 'Safari by its UA');
+  // Every mobile/tablet row of docs/user/troubleshooting.md (B10): iPad
+  // desktop-class Safari (touch points on Macintosh) and Android tablets
+  // (`userAgentData.mobile === false`, still Android in UA).
+  const full = { WebAssembly: { instantiate() {}, validate: () => true }, Worker() {}, BigInt64Array };
+  const probe = (nav) => probeBrowser({ ...full, navigator: { storage: { getDirectory() {} }, deviceMemory: 8, ...nav } });
+  const SAFARI_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+  eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 5 })), ['mobile'], 'iPad desktop-class Safari: mobile warning');
+  eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 0 })), ['browser'], 'Mac Safari: browser warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', userAgentData: { brands: [{ brand: 'Google Chrome' }], mobile: true } })), ['mobile'], 'Android phone Chrome: mobile warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', userAgentData: { brands: [{ brand: 'Google Chrome' }], mobile: false } })), ['mobile'], 'Android tablet Chrome (userAgentData.mobile=false): mobile warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', maxTouchPoints: 0 })), ['browser'], 'desktop Firefox: browser warning');
 
   // The default page: no setup form, the developer panels behind a closed Tools toggle.
   const html = readFileSync(join(root, 'web/app/index.html'), 'utf8');
@@ -3400,6 +3412,326 @@ test('the Downloads page renders from its data, links on this site only for the 
     check(data.image.phones.length === 4 && data.image.phones.every((p) => p.cores === 4 && p.parked === 3 && p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: four phones, cores parked, release links');
     check(new Set(data.image.phones.map((p) => p.name)).size === 4, 'phone names unique');
   }
+});
+
+test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, background download (web/node/lazy.mjs, ADR 0078)', async () => {
+  const r = new Ranges();
+  r.add(10, 20);
+  r.add(30, 40);
+  r.add(20, 25);
+  eq(r.list, [[10, 25], [30, 40]], 'merged');
+  check(r.has(12, 25) && !r.has(24, 31), 'has');
+  eq(r.gaps(0, 50), [[0, 10], [25, 30], [40, 50]], 'gaps');
+  r.add(0, 50);
+  eq(r.gaps(0, 50), [], 'no gaps');
+  eq(groupPieces([{ piece: 3, at: 100, len: 10 }, { piece: 4, at: 110, len: 10 }, { piece: 9, at: 500, len: 5 }, { piece: 5, at: 120, len: 10 }], 25).map((g) => [g.at, g.len, g.pieces.length]),
+    [[100, 20, 2], [500, 5, 1], [120, 10, 1]], 'contiguous pieces in order, at most 25 bytes');
+
+  // A file of 3 chunks of 16 MiB + a tail: head = the first 20 MiB + 7 bytes,
+  // then pieces of 1 MiB to the end.
+  const size = 3 * PREBUILT_CHUNK + 12345;
+  const snap = new Uint8Array(size);
+  for (let i = 0; i < size; i += 4096) snap[i] = (i / 4096) & 255;
+  const headLen = 20 * 2 ** 20 + 7;
+  const side = new Uint8Array(60);
+  side.set(new TextEncoder().encode('VETROLZY'));
+  const dv = new DataView(side.buffer);
+  dv.setUint32(8, 1, true);
+  dv.setBigUint64(12, BigInt(size), true);
+  dv.setBigUint64(36, BigInt(headLen), true);
+  eq(lazyIndexHead(side), { snapLen: size, headLen }, 'side file head');
+  let bad = false;
+  try {
+    lazyIndexHead(new Uint8Array(60));
+  } catch {
+    bad = true;
+  }
+  check(bad, 'not a side file');
+  const chunks = [];
+  for (let a = 0; a < size; a += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(snap.subarray(a, Math.min(size, a + PREBUILT_CHUNK))).digest('hex'));
+  const info = { size, chunks };
+  const pieces = [];
+  for (let at = headLen + 16, i = 0; at < size; at += 2 ** 20, i++) pieces.push({ piece: i, at, len: Math.min(2 ** 20, size - at) });
+  // The module, as far as the download sees it: pieces in an order of first
+  // use (backwards), each given once with the right bytes.
+  const given = new Map();
+  let restored = null;
+  const m = {
+    snapshotRestoreLazy: (head, index) => (restored = { head: head.slice(), index }),
+    lazyNext: (max) => pieces.slice().reverse().filter((p) => !given.has(p.piece)).slice(0, max),
+    lazyGive: (piece, bytes) => {
+      const p = pieces[piece];
+      // The module refuses a piece whose bytes are not its own.
+      if (Buffer.compare(Buffer.from(bytes), Buffer.from(snap.subarray(p.at, p.at + p.len))) !== 0) throw new Error(`piece ${piece}: SHA-256 differs`);
+      check(!given.has(piece), `piece ${piece} given twice`);
+      given.set(piece, true);
+      return 1;
+    },
+  };
+  const requests = [];
+  const fetchRange = async (url, { headers }) => {
+    const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range);
+    requests.push([+a, +b + 1]);
+    return { status: 206, arrayBuffer: async () => snap.slice(+a, +b + 1).buffer };
+  };
+  const file = new MemFile();
+  const lp = new LazyPhone({ m, info, url: 'https://example.invalid/x.snap', index: side, file, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex') });
+  await lp.restore();
+  check(restored && restored.head.length === headLen && Buffer.compare(Buffer.from(restored.head), Buffer.from(snap.subarray(0, headLen))) === 0, 'restored from the head');
+  eq(requests, [[0, PREBUILT_CHUNK], [PREBUILT_CHUNK, 2 * PREBUILT_CHUNK]], 'whole checked chunks for the head');
+  // A fault on the machine's thread: a blocking fetch, kept in the target.
+  class FakeXhr {
+    open(_m, _u, async) {
+      check(async === false, 'synchronous');
+    }
+    setRequestHeader(_n, v) {
+      [, this.a, this.b] = /bytes=(\d+)-(\d+)/.exec(v).map(Number);
+    }
+    send() {
+      this.status = 206;
+      this.response = snap.slice(this.a, this.b + 1).buffer;
+    }
+  }
+  const src = lp.source(FakeXhr);
+  check(given.has(0) && pieces.filter((p) => p.at + p.len <= 2 * PREBUILT_CHUNK).every((p) => given.has(p.piece)), 'pieces inside the head\'s chunks given at once');
+  const p0 = pieces.find((p) => p.at >= 2 * PREBUILT_CHUNK);
+  const view = new Uint8Array(p0.len);
+  check(src(p0.piece, p0.at, view) && view[4096 - ((p0.at) % 4096)] === snap[p0.at + 4096 - (p0.at % 4096)], 'blocking fetch');
+  given.set(p0.piece, true); // the module filled it from those bytes
+  eq(lp.stats.waits, 1, 'one wait');
+  requests.length = 0;
+  await lp.run();
+  check(lp.done && given.size === pieces.length, 'every piece given');
+  check(requests.length && requests[0][0] === pieces[pieces.length - 1].at, 'in the order of first use');
+  check(!requests.some(([a, b]) => a < p0.at + p0.len && b > p0.at && a >= p0.at), 'the faulted piece not fetched again');
+  check(Buffer.compare(Buffer.from(file.bytes()), Buffer.from(snap)) === 0, 'the whole file kept, checked');
+  // A reload half-way: what was kept is used again (the head's chunks
+  // checked, not fetched), the rest arrives as before.
+  {
+    let saved = null;
+    const half = new MemFile();
+    const given2 = new Map();
+    const m2 = { ...m, snapshotRestoreLazy: () => {}, lazyNext: (max) => pieces.filter((p) => !given2.has(p.piece)).slice(0, max), lazyGive: (piece) => given2.set(piece, true) };
+    const a = new LazyPhone({ m: m2, info, url: 'x', index: side, file: half, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), saveResume: async (st) => (saved = st) });
+    await a.restore();
+    check(saved?.lazy && saved.sha256 === undefined, 'resume state saved (no sha256 in this info)');
+    requests.length = 0;
+    given2.clear();
+    const b2 = new LazyPhone({ m: m2, info, url: 'x', index: side, file: half, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), resume: saved });
+    await b2.restore();
+    eq(requests, [], 'the head not fetched again after a reload');
+    check(b2.resumed >= 2 * PREBUILT_CHUNK, `kept bytes used: ${b2.resumed}`);
+  }
+  // The background download in a fetcher "Worker" (here in-process) through
+  // the shared pool: every piece given once, in the order of first use, the
+  // whole file kept; a fault takes its piece from the pool. Three ways
+  // (ADR 0078, the cost on a fast line): the module checks and the machine's
+  // thread gives; the fetcher checks (WebCrypto) and the machine's thread
+  // gives the piece as checked; the fetcher checks and gives it itself. A
+  // piece damaged on the way is refused by the fetcher's check, then
+  // fetched again and checked by the module.
+  for (const mode of ['module checks', 'host checks', 'fetcher gives']) {
+    given.clear();
+    requests.length = 0;
+    const file2 = new MemFile();
+    const checkedGives = [];
+    const sums = new Uint8Array(32 * pieces.length);
+    for (const p of pieces) sums.set(createHash('sha256').update(snap.subarray(p.at, p.at + p.len)).digest(), 32 * p.piece);
+    const mm = { ...m,
+      lazySums: () => sums,
+      lazyGive: (piece, bytes, checked) => {
+        if (checked) checkedGives.push(piece);
+        return m.lazyGive(piece, bytes);
+      },
+      lazyGiver: mode === 'fetcher gives' ? () => ({ fake: true }) : () => null,
+      lazyGiverFree: () => {},
+    };
+    // One piece arrives damaged the first time it is asked for.
+    const damaged = pieces[pieces.length - 3];
+    let spoiled = false;
+    const spoiling = async (url, opts) => {
+      const r = await fetchRange(url, opts);
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(opts.headers.Range).map(Number);
+      if (spoiled || a > damaged.at || b < damaged.at) return r;
+      spoiled = true;
+      const body = new Uint8Array(await r.arrayBuffer());
+      body[damaged.at - a] ^= 1;
+      return { status: 206, arrayBuffer: async () => body.buffer };
+    };
+    let workerStats = null;
+    const fakeWorker = () => {
+      const w = {
+        terminate() {},
+        postMessage(msg) {
+          const store = attachStore(msg.shared, msg.lens);
+          // The giver: the fake module's give from the fetcher's side.
+          const give = msg.giver ? (piece, bytes) => m.lazyGive(piece, bytes) : null;
+          const stats = {};
+          fetchPieces({ url: msg.url, store, order: msg.order, inFlight: 2, fetch: spoiling, sums: msg.sums, give, stats,
+            onArrived: (pieces, how) => w.onmessage({ data: { type: 'arrived', pieces, how } }) })
+            .then(() => {
+              workerStats = stats;
+              w.onmessage({ data: { type: 'done', stats } });
+            });
+        },
+      };
+      return w;
+    };
+    const lp2 = new LazyPhone({ m: mm, info, url: 'x', index: side, file: file2, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), fetcher: fakeWorker,
+      hostCheck: mode !== 'module checks', giver: mode === 'fetcher gives' });
+    await lp2.restore();
+    check(lp2.store && lp2.coreSource.shared, 'a shared pool for the core Workers');
+    const pf = pieces.find((p) => p.at >= 2 * PREBUILT_CHUNK && !given.has(p.piece));
+    const running = lp2.run();
+    // A fault while the fetcher runs: the pool, a wait for it, or its own fetch.
+    const v = new Uint8Array(pf.len);
+    check(lp2.source(FakeXhr)(pf.piece, pf.at, v) && Buffer.compare(Buffer.from(v), Buffer.from(snap.subarray(pf.at, pf.at + pf.len))) === 0, 'a fault gets its piece');
+    given.set(pf.piece, true);
+    await running;
+    check(lp2.done && given.size === pieces.length, `${mode}: every piece given once`);
+    check(lp2.stats.background > 0, `${mode}: pieces from the fetcher`);
+    eq(lp2.stats.mode, mode, 'the mode');
+    check(Buffer.compare(Buffer.from(file2.bytes()), Buffer.from(snap)) === 0, `${mode}: the whole file kept, checked`);
+    check(spoiled, `${mode}: a piece arrived damaged`);
+    if (mode === 'module checks') check(!checkedGives.length && workerStats.hashRefused === 0 && lp2.stats.refused === 1, 'nothing given as checked; the damaged piece refused by the module');
+    else check(workerStats.hashRefused === 1 && !checkedGives.includes(damaged.piece), `${mode}: the damaged piece refused by the fetcher, given later unchecked`);
+    if (mode === 'host checks') check(checkedGives.length > 0, 'pieces given as checked by the machine\'s thread');
+    if (mode === 'fetcher gives') check(!checkedGives.length, 'the machine\'s thread gave none as checked: the fetcher gave them');
+    check(lp2.stats.ramDoneMs > 0 && lp2.stats.ramDoneMs <= lp2.stats.completeMs, `${mode}: the RAM complete before the file's check`);
+  }
+  // A trap while giving (out of memory, a panic: the instance and maybe the
+  // lazy lock in an unknown state): never called into again, and the
+  // background download stops with the reason, on the fetcher's side and on
+  // the machine's.
+  {
+    const store = PieceStore.create(pieces.length, 64, Math.max(...pieces.map((p) => p.len)));
+    store.lens = pieces.map((p) => p.len);
+    let calls = 0;
+    let err = null;
+    try {
+      await fetchPieces({ url: 'x', store, order: pieces, inFlight: 1, fetch: fetchRange, onArrived: (ps) => ps.forEach((q) => store.take(q)),
+        give: () => {
+          calls++;
+          throw new WebAssembly.RuntimeError('unreachable');
+        } });
+    } catch (e) {
+      err = e;
+    }
+    check(/lazy giver trapped/.test(err?.message) && calls === 1, `the fetcher stops at a trap of its giver (${calls} calls, ${err?.message})`);
+    let trapNow = false;
+    let trapCalls = 0;
+    const trapping = { ...m, lazySums: () => null, lazyGive: (piece, bytes) => {
+      if (trapNow) {
+        trapCalls++;
+        throw new WebAssembly.RuntimeError('unreachable');
+      }
+      return m.lazyGive(piece, bytes);
+    } };
+    const fakeWorker = () => {
+      const w = {
+        terminate() {},
+        postMessage(msg) {
+          const st = attachStore(msg.shared, msg.lens);
+          fetchPieces({ url: msg.url, store: st, order: msg.order, inFlight: 1, fetch: fetchRange, onArrived: (ps, how) => w.onmessage({ data: { type: 'arrived', pieces: ps, how } }) })
+            .then(() => w.onmessage({ data: { type: 'done' } }), () => {});
+        },
+      };
+      return w;
+    };
+    given.clear();
+    const lp5 = new LazyPhone({ m: trapping, info, url: 'x', index: side, file: new MemFile(), fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), fetcher: fakeWorker, hostCheck: false });
+    await lp5.restore();
+    trapNow = true;
+    let runErr = null;
+    await lp5.run().catch((e) => (runErr = e));
+    check(runErr instanceof WebAssembly.RuntimeError && trapCalls === 1, `the machine's side stops at the first trap while giving: ${runErr}, ${trapCalls} calls`);
+  }
+  // The machine stopped while the memory was still arriving (a blocking
+  // fetch gave up): the page says why in words, not "unreachable".
+  {
+    const trap = new WebAssembly.RuntimeError('unreachable');
+    check(/could not be downloaded \(no network for 10 minutes\); reload the page/.test(lazyStopText(trap, { done: false })), 'a trap while arriving: said in words');
+    check(/could not be downloaded/.test(lazyStopText(new Error('core 2 stopped: RuntimeError: unreachable'), { done: false })), 'a core Worker\'s stop too');
+    check(lazyStopText(trap, { done: true }) === null && lazyStopText(trap, null) === null && lazyStopText(new Error('other'), { done: false }) === null, 'otherwise the error as it is');
+    const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/const lazyText = lazyStopText\(e, lazyPhone\);\n\s*if \(lazyText\) \{\n\s*post\(\{ type: 'stopped', reason: lazyText/.test(w), 'the machine\'s stop uses it');
+  }
+  // A side file the module refuses (another snapshot's) is marked so the
+  // page downloads the whole phone instead; one for another length is
+  // refused before anything is downloaded.
+  {
+    const refusing = { ...m, snapshotRestoreLazy: () => {
+      throw Object.assign(new Error('vetro_snapshot_restore_lazy: Corrupt: the side file is not this snapshot\'s'), { code: 'Corrupt' });
+    } };
+    const lp4 = new LazyPhone({ m: refusing, info, url: 'x', index: side, file: new MemFile(), fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex') });
+    let err = null;
+    try {
+      await lp4.restore();
+    } catch (e) {
+      err = e;
+    }
+    check(err?.sideFile === true, `a refused side file is marked: ${err}`);
+    let sized = null;
+    try {
+      new LazyPhone({ m, info: { ...info, size: info.size + 1 }, url: 'x', index: side, file: new MemFile() });
+    } catch (e) {
+      sized = e;
+    }
+    check(/side file for/.test(sized?.message), 'a side file for another length refused at once');
+    const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/if \(e\.sideFile\) \{\n\s*status\([^\n]*\n\s*return null;/.test(w), 'the page downloads the whole phone after a refused side file');
+  }
+  // A save while pieces are still missing (no background download): the
+  // download stops being kept (its file closed: the save writes that file),
+  // and a fault still gets its piece through the blocking fetch.
+  {
+    given.clear();
+    const file3 = new MemFile();
+    let closed = 0;
+    const f3 = { getSize: () => file3.getSize(), read: (d, o) => file3.read(d, o), write: (b, o) => file3.write(b, o), truncate: (n) => file3.truncate(n), flush: () => {}, close: () => closed++ };
+    const lp3 = new LazyPhone({ m, info, url: 'x', index: side, file: f3, fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex') });
+    await lp3.restore();
+    lp3.abandon();
+    lp3.abandon();
+    eq(closed, 1, 'the kept file closed once');
+    const size = file3.getSize();
+    const p3 = pieces.find((p) => p.at >= 2 * PREBUILT_CHUNK);
+    const v3 = new Uint8Array(p3.len);
+    check(lp3.source(FakeXhr)(p3.piece, p3.at, v3) && Buffer.compare(Buffer.from(v3), Buffer.from(snap.subarray(p3.at, p3.at + p3.len))) === 0, 'a fault after the abandon gets its piece');
+    eq(file3.getSize(), size, 'nothing written after the abandon');
+    const workerJs = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/lazyPhone\.abandon\(\)/.test(workerJs) && /if \(!lp\.abandoned\) await lp\.target\.finish/.test(workerJs), 'a save before the whole phone arrived gives up keeping the download');
+  }
+  // A broken connection for a blocking fetch: retried, then given up.
+  let calls = 0;
+  class DeadXhr extends FakeXhr {
+    send() {
+      calls++;
+      throw new Error('offline');
+    }
+  }
+  const dead = syncRangeFetcher({ url: 'x', xhr: DeadXhr, giveUpMs: 300 });
+  check(!dead(0, new Uint8Array(8)) && calls >= 2, `given up after ${calls} attempts`);
+  // Each attempt has a timeout (a connection that stops answering), and the
+  // page says it waits for the network when the machine's Worker is blocked.
+  let timeout = null;
+  class TimedXhr extends FakeXhr {
+    send() {
+      timeout = this.timeout;
+      super.send();
+    }
+  }
+  check(syncRangeFetcher({ url: 'x', xhr: TimedXhr, attemptMs: 1234 })(0, new Uint8Array(8)) && timeout === 1234, 'a timeout per attempt');
+  const mainJs = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  // Where the disk prefetch starts with a lazy restore: once the RAM is
+  // complete by default, at once with `?prefetchat=restore` (measurements).
+  {
+    const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/prefetchAt: q\.get\('prefetchat'\) === 'restore' \? 'restore' : 'ram'/.test(mainJs), '?prefetchat parsed, ram the default');
+    check(/if \(lazyPhone && c\.prefetchAt === 'restore'\) \{[^]*?startPrefetch\(sources\[0\]\);\n\s*\} else if \(lazyDone\) \{\n\s*lazyPhone\.ramDone\.then/.test(w), 'restore: at once; otherwise when the RAM is complete');
+  }
+  check(/msg\.lazy\s*\?\s*`Downloaded and verified the first \$\{mibText\(msg\.bytes\)\}/.test(mainJs), 'a lazy restore does not say the whole phone was downloaded');
+  check(/performance\.now\(\) - lastStatsAt < LAZY_STALL_MS/.test(mainJs) && /progressNote\('lazy', 'Waiting for the network/.test(mainJs), 'the page says it waits for the network');
 });
 
 test('screen rotation: the turned canvas and the touch mapping agree in all four rotations (ADR 0081)', () => {

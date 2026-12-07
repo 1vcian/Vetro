@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 26;
+export const ABI_VERSION = 27;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
@@ -70,6 +70,21 @@ export function setGlExecutor(e) {
 }
 /** Where those of vetro_snapshot_restore_stream come from (import vetro_host.snapshot_read). */
 let snapshotSource = null;
+/**
+ * Lazy restore (ADR 0078): `(piece, at, view) => boolean`, fills `view` with
+ * the snapshot's bytes at offset `at`, synchronously (import
+ * vetro_host.lazy_fetch, called inside a guest memory access). Null: none.
+ */
+let lazySource = null;
+/** Told of every wait of a core Worker for a piece of a lazy restore: `(ms, bytes)`. */
+let lazyWaitHook = null;
+export function setLazyWaitHook(f) {
+  lazyWaitHook = f;
+}
+/** Sets the blocking source of a lazy restore's pieces (see `lazySource`). */
+export function setLazySource(f) {
+  lazySource = f;
+}
 /**
  * The file of the SnapshotAssembler at work (imports vetro_host.file_write and
  * file_read): an object with the FileSystemSyncAccessHandle interface.
@@ -247,6 +262,10 @@ export async function instantiate(wasmBytes, { jitBudget } = {}) {
         if (!assemblerFile) throw new Error('vetro_host.file_read outside SnapshotAssembler');
         const view = new Uint8Array(exports.memory.buffer, ptr >>> 0, len >>> 0);
         return assemblerFile.read(view, { at: Number(at) }) === view.length ? 0 : 1;
+      },
+      lazy_fetch: (piece, at, len, ptr) => {
+        if (!lazySource) return 0;
+        return lazySource(piece >>> 0, Number(at), new Uint8Array(exports.memory.buffer, ptr >>> 0, len >>> 0)) ? 1 : 0;
       },
       gl_execute: (wp, wn, bp, bn, op, on) => {
         if (!glExecutor) return;
@@ -842,6 +861,136 @@ export class Machine {
    * an Error with `code` ('BadMagic', 'Version', 'Config', 'Corrupt') and the
    * reason; with the first three the machine has not changed.
    */
+  /**
+   * Lazy restore (ABI 27, ADR 0078): `head` = the snapshot up to and including
+   * the `RAM ` section's header, `index` = its side file. The RAM's pages are
+   * fetched when first needed through `setLazySource`'s function, or given
+   * with `lazyGive`. Errors as `snapshotRestore`.
+   */
+  snapshotRestoreLazy(head, index) {
+    const x = this.#x;
+    const [hp, hn] = copyIn(x, head);
+    const [ip, il] = copyIn(x, index);
+    let r;
+    try {
+      r = x.vetro_snapshot_restore_lazy(this.#vm, hp, hn, ip, il);
+    } finally {
+      if (hn) x.vetro_free(hp, hn);
+      if (il) x.vetro_free(ip, il);
+    }
+    if (r !== 0) {
+      const e = new Error(`vetro_snapshot_restore_lazy: ${RESTORE[r] ?? r}: ${this.#message()}`);
+      e.code = RESTORE[r] ?? String(r);
+      throw e;
+    }
+  }
+
+  /** The next pieces of a lazy restore to fetch, in the side file's order: [{ piece, at, len }]. */
+  lazyNext(max = 64) {
+    const x = this.#x;
+    const n = 16 * max;
+    const p = x.vetro_alloc(n) >>> 0;
+    try {
+      const k = x.vetro_lazy_next(this.#vm, p, max) >>> 0;
+      const dv = new DataView(x.memory.buffer, p, n);
+      const out = [];
+      for (let i = 0; i < k; i++) {
+        out.push({ piece: dv.getUint32(16 * i, true), len: dv.getUint32(16 * i + 4, true), at: Number(dv.getBigUint64(16 * i + 8, true)) });
+      }
+      return out;
+    } finally {
+      x.vetro_free(p, n);
+    }
+  }
+
+  /**
+   * Gives piece `piece`'s bytes; the pages written. Throws if refused. The
+   * module checks their SHA-256 unless `checked` (the host compared them with
+   * `lazySums()`).
+   */
+  lazyGive(piece, bytes, checked = false) {
+    const x = this.#x;
+    const [p, n] = copyIn(x, bytes);
+    let r;
+    try {
+      r = x.vetro_lazy_give(this.#vm, piece, p, n, checked ? 1 : 0);
+    } finally {
+      if (n) x.vetro_free(p, n);
+    }
+    if (r < 0n) throw new Error(`vetro_lazy_give: ${this.#message()}`);
+    return Number(r);
+  }
+
+  /** The SHA-256 of every piece of the lazy restore, 32 bytes each in piece order (empty without one). */
+  lazySums() {
+    const x = this.#x;
+    const n = x.vetro_lazy_sums(this.#vm, 0, 0) >>> 0;
+    if (!n) return new Uint8Array(0);
+    const p = x.vetro_alloc(32 * n) >>> 0;
+    try {
+      x.vetro_lazy_sums(this.#vm, p, n);
+      return new Uint8Array(x.memory.buffer, p, 32 * n).slice();
+    } finally {
+      x.vetro_free(p, 32 * n);
+    }
+  }
+
+  /**
+   * What another Worker needs to give a lazy restore's pieces itself
+   * (threads build only, else null): the module, the shared memory, the RAM
+   * (`vetro_lazy_ram`) and a stack and thread-local storage for its thread.
+   * `lazyGiverFree(g)` once that Worker has finished.
+   */
+  lazyGiver() {
+    const x = this.#x;
+    if (!x.module || typeof SharedArrayBuffer === 'undefined' || !(x.memory.buffer instanceof SharedArrayBuffer) || !x.vetro_lazy_ram) return null;
+    const tlsSize = Math.max(x.__tls_size.value, 16);
+    const stack = x.vetro_alloc(GIVER_STACK) >>> 0;
+    const tls = x.vetro_alloc(tlsSize) >>> 0;
+    if (!stack || !tls) {
+      if (stack) x.vetro_free(stack, GIVER_STACK);
+      if (tls) x.vetro_free(tls, tlsSize);
+      return null;
+    }
+    const ram = x.vetro_lazy_ram(this.#vm) >>> 0;
+    return { module: x.module, memory: x.memory, ram, stackTop: stack + GIVER_STACK, tls, allocs: [[stack, GIVER_STACK], [tls, tlsSize]] };
+  }
+
+  /** Releases what `lazyGiver()` gave, once its Worker no longer runs. */
+  lazyGiverFree(g) {
+    const x = this.#x;
+    x.vetro_lazy_ram_drop(g.ram);
+    for (const [p, n] of g.allocs) x.vetro_free(p, n);
+  }
+
+  /** The pieces the guest waited for since the lazy restore, in order (the order of first use). */
+  lazyTrace() {
+    const x = this.#x;
+    const n = x.vetro_lazy_trace(this.#vm, 0, 0) >>> 0;
+    if (!n) return [];
+    const p = x.vetro_alloc(4 * n) >>> 0;
+    try {
+      const k = Math.min(n, x.vetro_lazy_trace(this.#vm, p, n) >>> 0);
+      return Array.from(new Uint32Array(x.memory.buffer, p, k));
+    } finally {
+      x.vetro_free(p, 4 * n);
+    }
+  }
+
+  /** Counters of the lazy restore: { pagesLeft, piecesLeft, faults, fetched, fetchedBytes, keptBytes }. */
+  lazyStats() {
+    const x = this.#x;
+    const p = x.vetro_alloc(48) >>> 0;
+    try {
+      x.vetro_lazy_stats(this.#vm, p);
+      const v = new BigUint64Array(x.memory.buffer, p, 6);
+      const [pagesLeft, piecesLeft, faults, fetched, fetchedBytes, keptBytes] = Array.from(v, Number);
+      return { pagesLeft, piecesLeft, faults, fetched, fetchedBytes, keptBytes };
+    } finally {
+      x.vetro_free(p, 48);
+    }
+  }
+
   snapshotRestore(bytes) {
     const x = this.#x;
     const [p, n] = copyIn(x, bytes);
@@ -1422,7 +1571,7 @@ export class Machine {
    * rejects if one does not start within `readyMs` (it is terminated and
    * the cores are back in turns).
    */
-  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000 } = {}) {
+  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, lazy = null } = {}) {
     const x = this.#x;
     if (this.#lost) throw this.#lost;
     if (this.#par) throw new Error('the cores already run in parallel');
@@ -1469,7 +1618,7 @@ export class Machine {
         if (stack) par.allocs.push([stack, CORE_STACK]);
         if (tls) par.allocs.push([tls, Math.max(tlsSize, 16)]);
         if (!stack || !tls) throw new Error('vetro_alloc failed for a core Worker');
-        par.workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget, peers: peers[i] }, peers[i], (e) => lost(i, e)));
+        par.workers.push(await spawnCore(workerUrl, { module: x.module, memory: x.memory, core, stackTop: stack + CORE_STACK, tls, jit, jitBudget, budget, peers: peers[i], lazy }, peers[i], (e) => lost(i, e)));
       }
       let timer;
       const late = new Promise((_, ko) => {
@@ -1554,6 +1703,8 @@ const FREED = new Proxy({}, {
 
 /** Stack of a core Worker's thread (bytes). */
 const CORE_STACK = 2 << 20;
+/** The stack of a Worker that gives a lazy restore's pieces (lazyGiver). */
+const GIVER_STACK = 1 << 20;
 
 /**
  * Starts a core Worker: { ready, done, started, ping, kill, terminate },
@@ -1593,6 +1744,7 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
       finished = true;
       done(m);
     } else if (m.type === 'error') failed(m.error);
+    else if (m.type === 'lazy-wait') lazyWaitHook?.(m.ms, m.bytes);
   };
   let w, ping, terminate;
   if (typeof Worker === 'function' && typeof process === 'undefined') {

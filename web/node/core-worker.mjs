@@ -4,10 +4,11 @@
 // one agent), running `vetro_core_run` until the cores stop. A browser module
 // Worker or a Node `worker_threads` Worker.
 //
-// Protocol: in { module, memory, core, stackTop, tls, jit, jitBudget, budget, peers }
+// Protocol: in { module, memory, core, stackTop, tls, jit, jitBudget, budget, peers, lazy }
 // (jit: { threshold, batch } or null; jitBudget: its engine's code budget;
 // peers: MessagePorts to the other cores' JIT engines, ADR 0068, possibly
-// none) -> out { type: 'ready' }, then once the cores
+// none; lazy: { url } of a snapshot restored lazily, ADR 0078, or null)
+// -> out { type: 'ready' }, then once the cores
 // stop (`vetro_parallel_request_stop` or the machine powered off)
 // { type: 'done', stop, executed, jit } or { type: 'error', error } (after
 // `ready`: the core is lost, `vetro_core_fail`, and the machine stops). In
@@ -21,6 +22,7 @@
 // Allocation failed" (Node, four cores, after a few minutes of Android).
 
 import { JitEngine } from './jit-engine.mjs';
+import { attachStore, syncRangeFetcher } from './lazy.mjs';
 
 const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 const YIELD_MS = 50;
@@ -37,7 +39,23 @@ function turn() {
   });
 }
 
-async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget, peers = [] }, post) {
+async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget, peers = [], lazy = null }, post) {
+  // Each wait is told to the machine's Worker (the visitor's stalls, ADR 0078).
+  const lazySync = lazy ? syncRangeFetcher({ url: lazy.url, onWait: (ms, bytes) => post({ type: 'lazy-wait', ms, bytes }) }) : null;
+  // The pool the fetcher Worker fills (with SharedArrayBuffer): a piece on
+  // its way is waited for, one there is copied, before fetching it here.
+  const lazyStore = lazy?.shared ? attachStore(lazy.shared, lazy.lens) : null;
+  const lazyFetch = lazySync ? (piece, at, view) => {
+    const t = performance.now();
+    if (lazyStore?.read(piece, view)) {
+      const ms = performance.now() - t;
+      if (ms > 1) post({ type: 'lazy-wait', ms, bytes: view.length });
+      return true;
+    }
+    const ok = lazySync(at, view);
+    if (ok) lazyStore?.fetched(piece);
+    return ok;
+  } : null;
   const engine = new JitEngine(jitBudget ? { budget: jitBudget } : {});
   for (const p of peers) engine.connect(p);
   let x = null;
@@ -68,6 +86,10 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
       // here wait in Rust for that thread. Not called; a no-op all the same
       // (a throw here would leave the board's lock poisoned).
       gl_execute: () => {},
+      // Lazy restore (ADR 0078): a core whose access needs an absent page
+      // fetches its piece on this thread (`lazy` in the start message: the
+      // snapshot's URL). Without one the machine stops (no throw: see above).
+      lazy_fetch: (piece, at, len, ptr) => (lazyFetch ? (lazyFetch(piece >>> 0, Number(at), new Uint8Array(memory.buffer, ptr >>> 0, len >>> 0)) ? 1 : 0) : 0),
     },
     vetro_jit: engine.imports(),
   };

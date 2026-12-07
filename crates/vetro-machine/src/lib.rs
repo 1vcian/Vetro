@@ -49,7 +49,7 @@ mod psci;
 pub mod record;
 pub mod tls;
 
-pub use board::Board;
+pub use board::{Board, LazyFetch, LazyIndex, LazyPiece, LazyStats, Ram};
 pub use files::FilesClient;
 pub use hooks::{Breakpoint, Event, GuestView, SyscallEntry, Tracer};
 pub use machine::{

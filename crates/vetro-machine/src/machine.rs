@@ -16,6 +16,7 @@ use crate::net::{self, NetLink, NetSetup, NetStack, TappedFrame};
 use crate::psci::{self, Call};
 
 pub mod kstats;
+mod lazy;
 mod parallel;
 mod record;
 pub mod smp;

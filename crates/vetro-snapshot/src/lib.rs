@@ -22,10 +22,12 @@
 
 pub mod blocks;
 pub mod deferred;
+pub mod lazy;
 pub mod lz;
 pub mod lzh;
 pub mod overlay;
 pub mod pull;
+pub mod sha256;
 
 pub use blocks::Level;
 pub use pull::{Input, PullReader};

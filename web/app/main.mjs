@@ -174,6 +174,10 @@ window.vetroFiles = {
 const setStatus = (t) => {
   statusEl.textContent = t;
   statusEl.title = t;
+  // The last status lines, for the tests and measurements (vetroState).
+  const log = (vetroState.statusLog ??= []);
+  log.push(`${(performance.now() / 1000).toFixed(1)} ${t}`);
+  if (log.length > 100) log.shift();
 };
 
 /**
@@ -210,6 +214,34 @@ function progressNote(kind, text) {
   n.textContent = all;
   n.hidden = !all;
   vetroState.progressNote = all || null;
+}
+
+/** The pages a lazily restored phone lacked at first (ADR 0078). */
+let lazyPages = 0;
+/** When the machine's Worker last sent its stats (every 500 ms while it runs). */
+let lastStatsAt = 0;
+/**
+ * A lazily restored phone whose machine's Worker stops sending stats is
+ * blocked in a fetch of a piece of its memory (ADR 0078): the network is
+ * slow or gone. The page says so; the note goes with the next stats.
+ */
+const LAZY_STALL_MS = 4000;
+setInterval(() => {
+  const l = vetroState.stats?.lazy;
+  if (!l || l.done || vetroState.stopped || !lastStatsAt || performance.now() - lastStatsAt < LAZY_STALL_MS) return;
+  progressNote('lazy', 'Waiting for the network: the phone needs a part of its memory that has not arrived yet. It goes on by itself when the connection is back; reloading the page keeps what has arrived.');
+}, 1000);
+/**
+ * A lazily restored phone (`?lazy=1`, ADR 0078) says, under the progress
+ * line, that it is still arriving and how much of its memory is here; the
+ * note goes once all of it is.
+ */
+function lazyNote(l) {
+  lazyPages = Math.max(lazyPages, l.pagesLeft ?? 0);
+  if (l.failed) return progressNote('lazy', 'The rest of the phone could not be downloaded: reload the page.');
+  if (l.done || !l.pagesLeft || !lazyPages) return progressNote('lazy', null);
+  const pct = Math.floor(100 * (1 - l.pagesLeft / lazyPages));
+  progressNote('lazy', `The phone is still arriving (${pct}% of its memory here): a screen it has not shown yet may pause for a moment.`);
 }
 
 // ADR 0088 (and its amendment): what the visitor is told when the phone
@@ -1052,7 +1084,10 @@ function onPrebuilt(msg) {
     case 'done':
       keepStorage();
       bar.value = 1;
-      text.textContent = `Downloaded and verified: ${mibText(msg.size)} in ${(msg.ms / 1000).toFixed(0)} s${msg.retries ? ` (${msg.retries} retries)` : ''}. Restoring…`;
+      // A lazy restore (ADR 0078) has only the part before the RAM so far.
+      text.textContent = msg.lazy
+        ? `Downloaded and verified the first ${mibText(msg.bytes)} of ${mibText(msg.size)} in ${(msg.ms / 1000).toFixed(0)} s; the rest arrives while the phone runs. Restoring…`
+        : `Downloaded and verified: ${mibText(msg.size)} in ${(msg.ms / 1000).toFixed(0)} s${msg.retries ? ` (${msg.retries} retries)` : ''}. Restoring…`;
       setStatus(text.textContent);
       progress('Downloaded. Starting the phone…', null);
       break;
@@ -1262,6 +1297,25 @@ async function start() {
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
+    // ADR 0078 (prototype, off by default): a ready-made phone starts before
+    // its RAM has arrived; the rest comes on demand and in the background.
+    lazy: q.get('lazy') === '1',
+    // Measurements only: `?lazybg=0` no background download (what the phone
+    // touches, and the order of first use, `stats.lazy.trace`).
+    lazyBackground: q.get('lazybg') !== '0',
+    // Measurements only: where the disk prefetch list (ADR 0044) starts with
+    // a lazy restore: `?prefetchat=restore` at once (it shares the line with
+    // the RAM's download), else once the RAM is complete.
+    prefetchAt: q.get('prefetchat') === 'restore' ? 'restore' : 'ram',
+    // Measurements only: who takes the arriving pieces in (ADR 0078, the
+    // cost on a fast line). `?lazygive=main`: the machine's Worker gives
+    // them to the module (not the fetcher Worker); `?lazycheck=module`: the
+    // module checks their SHA-256 (not the fetcher, with WebCrypto).
+    lazyGiver: q.get('lazygive') !== 'main',
+    // Tests only: `?lazybgfail=N`, the background download fails once N
+    // pieces arrived (a save after a download that failed part-way).
+    lazyBgFail: Number(q.get('lazybgfail')) > 0 ? Number(q.get('lazybgfail')) : 0,
+    lazyHostCheck: q.get('lazycheck') !== 'module',
     // A measurement and test knob: `?bgsave=0` refuses every deferred save
     // (ADR 0046), so snapshots take the foreground path, as when the
     // machine has no memory for one (tests/web/android-dip-embed.mjs --save).
@@ -1500,6 +1554,8 @@ async function start() {
         vetroState.disks = msg.disks;
         vetroState.memory = Math.max(vetroState.memory ?? 0, msg.memory ?? 0);
         vetroState.stats = msg;
+        lastStatsAt = performance.now();
+        if (msg.lazy) lazyNote(msg.lazy);
         if (msg.jitProfile) vetroState.jitProfile = { at: performance.now(), text: msg.jitProfile };
         if (msg.input) perf.input = msg.input;
         break;

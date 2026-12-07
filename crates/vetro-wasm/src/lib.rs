@@ -111,7 +111,12 @@ use display::WebDisplay;
 /// 26: `vetro_snapshot_restore_stream` takes any prefix of the file as its
 /// head, empty included, and pulls the rest: the part before the RAM is no
 /// longer copied into the module first (ADR 0088 step 3).
-pub const ABI_VERSION: u32 = 26;
+/// 27: lazy restore (ADR 0078): `vetro_snapshot_restore_lazy`,
+/// `vetro_lazy_next`, `vetro_lazy_give`, `vetro_lazy_stats`,
+/// `vetro_lazy_trace`, `vetro_lazy_sums`, `vetro_lazy_ram`,
+/// `vetro_lazy_ram_give`, `vetro_lazy_ram_drop`; import
+/// `vetro_host.lazy_fetch`.
+pub const ABI_VERSION: u32 = 27;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -705,6 +710,11 @@ mod host {
         pub fn file_write(at: u64, ptr: *const u8, len: usize) -> u32;
         /// Reads `len` bytes at offset `at` of that file; 0 if done.
         pub fn file_read(at: u64, ptr: *mut u8, len: usize) -> u32;
+        /// Lazy restore (ADR 0078): fills `ptr` with the `len` bytes of the
+        /// snapshot at offset `at` (piece `piece` of its `RAM ` section),
+        /// blocking; 1 if done, 0 if given up (the machine then stops). Called
+        /// on the thread of the core whose access needs the piece.
+        pub fn lazy_fetch(piece: u32, at: u64, len: usize, ptr: *mut u8) -> u32;
         /// The host clock in ms (`performance.now()`), for the research
         /// counters only (`vetro_kstats_enable`); never machine state.
         pub fn now_ms() -> f64;
@@ -2129,6 +2139,210 @@ pub unsafe extern "C" fn vetro_snapshot_restore_stream(vm: *mut Vm, head: *const
     }
 }
 
+/// Lazy restore (ABI 27, ADR 0078): like [`vetro_snapshot_restore_stream`]
+/// without the RAM content. `head`: the snapshot up to and including the
+/// header of the `RAM ` section; `index`: its side file (`<key>.lazy`). The
+/// RAM's pages arrive when they are first needed, through the import
+/// `vetro_host.lazy_fetch` (blocking), or from the host with
+/// [`vetro_lazy_give`]. Same codes as `vetro_snapshot_restore`; a side file
+/// that is not this snapshot's (or damaged) is `CORRUPT` with the machine
+/// untouched (checked before it changes).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_restore_lazy(
+    vm: *mut Vm,
+    head: *const u8,
+    head_len: usize,
+    index: *const u8,
+    index_len: usize,
+) -> u32 {
+    use vetro_machine::vetro_snapshot::Error;
+    use vetro_machine::{LazyFetch, LazyIndex, LazyPiece};
+    // SAFETY: `vm` comes from `vetro_machine_new`, the buffers are valid for their lengths.
+    let vm = unsafe { &mut *vm };
+    let head = unsafe { bytes(head, head_len) };
+    let index = unsafe { bytes(index, index_len) };
+    reserve_heap(head_len);
+    #[cfg(target_arch = "wasm32")]
+    let fetch: LazyFetch = std::sync::Arc::new(|piece: u32, p: &LazyPiece| {
+        let mut buf = vec![0u8; p.len as usize];
+        // SAFETY: `vetro_host` import: writes `buf.len()` bytes into `buf`.
+        let ok = unsafe { host::lazy_fetch(piece, p.at, buf.len(), buf.as_mut_ptr()) } == 1;
+        if ok { Ok(buf) } else { Err(format!("piece {piece} (at {}) not fetched", p.at)) }
+    });
+    // Natively (tests of the API): no network, every fetch fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    let fetch: LazyFetch = std::sync::Arc::new(|piece: u32, p: &LazyPiece| {
+        Err(format!("piece {piece} (at {}) not fetched", p.at))
+    });
+    let r = LazyIndex::decode(index).and_then(|ix| {
+        vm.m.load_state_lazy(head, ix, fetch)?;
+        vm.after_state_change();
+        Ok(())
+    });
+    match r {
+        Ok(()) => restore::OK,
+        Err(e) => {
+            vm.message = e.to_string();
+            match e {
+                Error::BadMagic => restore::BAD_MAGIC,
+                Error::Version { .. } => restore::VERSION,
+                Error::Config { .. } => restore::CONFIG,
+                _ => restore::CORRUPT,
+            }
+        }
+    }
+}
+
+/// The next pieces to fetch of a lazy restore (ABI 27), in the side file's
+/// order: at most `max`, 16 bytes each into `out` (u32 piece, u32 length, u64
+/// offset in the snapshot); returns how many (0: nothing left).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_next(vm: *mut Vm, out: *mut u8, max: usize) -> usize {
+    // SAFETY: `vm` from `vetro_machine_new`, `out` valid for `16 * max` bytes.
+    let vm = unsafe { &mut *vm };
+    let next = vm.m.board.ram().lazy_next(max);
+    for (i, (p, at, len)) in next.iter().enumerate() {
+        let mut e = [0u8; 16];
+        e[..4].copy_from_slice(&p.to_le_bytes());
+        e[4..8].copy_from_slice(&len.to_le_bytes());
+        e[8..].copy_from_slice(&at.to_le_bytes());
+        // SAFETY: as above.
+        unsafe { core::ptr::copy_nonoverlapping(e.as_ptr(), out.add(16 * i), 16) };
+    }
+    next.len()
+}
+
+/// Gives piece `piece` of a lazy restore (ABI 27), fetched by the host in the
+/// background: checked against its SHA-256 (unless `checked` is 1: the host
+/// compared the bytes with the sum `vetro_lazy_sums` gave), then its absent
+/// pages written. Returns the pages written (0 if it was there already), or
+/// -1 if refused (`vetro_message` says why).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_give(
+    vm: *mut Vm,
+    piece: u32,
+    data: *const u8,
+    len: usize,
+    checked: u32,
+) -> i64 {
+    // SAFETY: `vm` from `vetro_machine_new`, `data` valid for `len` bytes.
+    let vm = unsafe { &mut *vm };
+    let data = unsafe { bytes(data, len) }.to_vec();
+    match vm.m.board.ram().lazy_give(piece, data, checked == 1) {
+        Ok(n) => n as i64,
+        Err(e) => {
+            vm.message = e;
+            -1
+        }
+    }
+}
+
+/// The SHA-256 of every piece of the lazy restore in progress (ABI 27), in
+/// piece order: at most `max` sums of 32 bytes into `out`; returns how many
+/// pieces there are (0: no lazy restore).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_sums(vm: *mut Vm, out: *mut u8, max: usize) -> usize {
+    // SAFETY: `vm` from `vetro_machine_new`, `out` valid for `32 * max` bytes.
+    let vm = unsafe { &mut *vm };
+    let sums = vm.m.board.ram().lazy_sums();
+    for (i, s) in sums.iter().take(max).enumerate() {
+        // SAFETY: as above.
+        unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), out.add(32 * i), 32) };
+    }
+    sums.len()
+}
+
+/// The machine's RAM for another thread of the threads build (ABI 27): a
+/// Worker that gives a lazy restore's pieces itself
+/// (`vetro_lazy_ram_give`), so that the machine's own thread does not
+/// spend its time on them. Released with `vetro_lazy_ram_drop`.
+///
+/// # Safety
+/// `vm` comes from `vetro_machine_new*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_ram(vm: *mut Vm) -> *const vetro_machine::Ram {
+    // SAFETY: see above.
+    let vm = unsafe { &*vm };
+    std::sync::Arc::into_raw(vm.m.board.ram_shared())
+}
+
+/// `vetro_lazy_give` on a RAM from `vetro_lazy_ram`, from any thread: the
+/// pages written, or -1 if refused.
+///
+/// # Safety
+/// `ram` comes from `vetro_lazy_ram` and was not dropped; `data` is valid for
+/// `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_ram_give(
+    ram: *const vetro_machine::Ram,
+    piece: u32,
+    data: *const u8,
+    len: usize,
+    checked: u32,
+) -> i64 {
+    // SAFETY: see above.
+    let ram = unsafe { &*ram };
+    let data = unsafe { bytes(data, len) }.to_vec();
+    ram.lazy_give(piece, data, checked == 1).map_or(-1, |n| n as i64)
+}
+
+/// Releases a RAM from `vetro_lazy_ram`.
+///
+/// # Safety
+/// `ram` comes from `vetro_lazy_ram`, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_ram_drop(ram: *const vetro_machine::Ram) {
+    // SAFETY: see above.
+    drop(unsafe { std::sync::Arc::from_raw(ram) });
+}
+
+/// The pieces the guest's accesses waited for since the lazy restore, in
+/// order (ABI 27): at most `max` u32 into `out`; returns how many there are
+/// in all (the order of first use, for the side file).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_trace(vm: *mut Vm, out: *mut u32, max: usize) -> usize {
+    // SAFETY: `vm` from `vetro_machine_new`, `out` valid for `max` values.
+    let vm = unsafe { &mut *vm };
+    let t = vm.m.board.ram().lazy_trace();
+    let n = t.len().min(max);
+    if n > 0 && !out.is_null() {
+        unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&t[..n]);
+    }
+    t.len()
+}
+
+/// Counters of the lazy restore (ABI 27) into `out` (6 u64): pages left,
+/// pieces left, faults (accesses that waited), pieces fetched by the
+/// blocking import and their bytes, bytes kept for copies.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_lazy_stats(vm: *mut Vm, out: *mut u64) {
+    // SAFETY: `vm` from `vetro_machine_new`, `out` valid for 6 values.
+    let vm = unsafe { &mut *vm };
+    let s = vm.m.board.ram().lazy_stats();
+    let v = [
+        s.pages_left as u64,
+        s.pieces_left as u64,
+        s.faults,
+        s.fetched,
+        s.fetched_bytes,
+        s.kept_bytes as u64,
+    ];
+    unsafe { write_u64s(out, 6, &v) };
+}
+
+/// Grows the heap once by about `bytes` before a restore decodes that much
+/// state into many small allocations (the disk's copy-on-write clusters:
+/// hundreds of MiB for Android, 4 KiB each). Without it the allocator grows
+/// the linear memory 64 KiB at a time, and each `memory.grow` of a memory of
+/// gigabytes costs V8 about half a millisecond: 16% of an Android restore
+/// (M4). The block is freed at once and stays in the allocator's top chunk.
+fn reserve_heap(bytes: usize) {
+    let v = Vec::<u8>::with_capacity(bytes.saturating_add(bytes / 8));
+    // Not optimized away: the allocation is the point.
+    core::hint::black_box(v.as_ptr());
+    drop(v);
+}
+
 // ---- Persistent disk overlay (ABI 6, ADR 0017) -----------------------------
 
 /// Opens the persistent overlay of disk `disk` (added with
@@ -2613,6 +2827,86 @@ mod tests {
             assert_eq!(vetro_snapshot_restore(b, snap.as_ptr(), snap.len()), restore::OK);
             vetro_machine_free(b);
             vetro_machine_free(vm);
+        }
+    }
+
+    #[test]
+    fn lazy_restore_from_the_api() {
+        use vetro_machine::LazyIndex;
+        let new = || vetro_machine_new_with(64 << 20, 0, 0, dev::DEFAULT, 320, 200);
+        unsafe {
+            let a = new();
+            // Something in the RAM: the device tree and the boot stub, and
+            // pages written as a guest would.
+            for p in 0..40u64 {
+                assert!((&*a).m.board.borrow().ram.write(0x4100_0000 + p * 4096, &[p as u8 + 1; 4096]));
+            }
+            assert_eq!(vetro_run(a, 1000), stop::BUDGET);
+            let snap = (&*a).save_state();
+            let ix = LazyIndex::build(&snap, 1).unwrap();
+            let side = ix.encode();
+            let head = &snap[..ix.head_len as usize];
+            // Another snapshot's side file: refused, the machine untouched.
+            let b = new();
+            let before = (&*b).save_state();
+            let other = LazyIndex::build(&before, 8192).unwrap().encode();
+            assert_eq!(
+                vetro_snapshot_restore_lazy(b, head.as_ptr(), head.len(), other.as_ptr(), other.len()),
+                restore::CORRUPT
+            );
+            assert!((&*b).save_state() == before, "refused without touching the machine");
+            assert_eq!(
+                vetro_snapshot_restore_lazy(b, head.as_ptr(), head.len(), side.as_ptr(), side.len()),
+                restore::OK
+            );
+            let mut st = [0u64; 6];
+            vetro_lazy_stats(b, st.as_mut_ptr());
+            assert!(st[0] == 40 && st[1] > 30 && st[1] == ix.pieces.len() as u64, "{st:?}");
+            // The pieces' sums, for a host that checks them itself.
+            let mut sums = vec![0u8; 32 * ix.pieces.len()];
+            assert_eq!(vetro_lazy_sums(b, sums.as_mut_ptr(), ix.pieces.len()), ix.pieces.len());
+            // The RAM for another thread (here this one): odd pieces given
+            // through it, as checked by the host.
+            let ram = vetro_lazy_ram(b);
+            // Every piece given in the background, in the side file's order
+            // (natively the blocking fetch has no network: nothing may need it).
+            let mut next = vec![0u8; 16 * 4];
+            let mut given = 0;
+            loop {
+                let n = vetro_lazy_next(b, next.as_mut_ptr(), 4);
+                if n == 0 {
+                    break;
+                }
+                for e in next[..16 * n].chunks(16) {
+                    let piece = u32::from_le_bytes(e[..4].try_into().unwrap());
+                    let len = u32::from_le_bytes(e[4..8].try_into().unwrap()) as usize;
+                    let at = u64::from_le_bytes(e[8..].try_into().unwrap()) as usize;
+                    // A damaged piece is refused and can be given again.
+                    let mut bad = snap[at..at + len].to_vec();
+                    bad[0] ^= 1;
+                    assert_eq!(vetro_lazy_give(b, piece, bad.as_ptr(), len, 0), -1);
+                    assert!(message(b).contains("SHA-256"), "{}", message(b));
+                    let p = piece as usize;
+                    assert_eq!(sums[32 * p..32 * p + 32], ix.pieces[p].sha256);
+                    if piece % 2 == 1 {
+                        assert!(vetro_lazy_ram_give(ram, piece, snap[at..].as_ptr(), len, 1) > 0);
+                    } else {
+                        assert!(vetro_lazy_give(b, piece, snap[at..].as_ptr(), len, 0) > 0);
+                    }
+                    given += 1;
+                }
+            }
+            assert_eq!(given, ix.pieces.len());
+            vetro_lazy_ram_drop(ram);
+            vetro_lazy_stats(b, st.as_mut_ptr());
+            assert_eq!(st[..3], [0, 0, 0], "complete, no access waited");
+            for vm in [a, b] {
+                assert_eq!(vetro_run(vm, 5000), stop::BUDGET);
+            }
+            assert!((&*a).save_state() == (&*b).save_state());
+            for vm in [a, b] {
+                vetro_machine_free(vm);
+            }
         }
     }
 

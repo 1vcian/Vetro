@@ -92,6 +92,18 @@ memory. Only the fast level (the app's own saves).
 
 `Hash64` (`new(total)`, `update`, `finish`): `hash64` in pieces.
 
+### Lazy restore (`vetro_snapshot::lazy`, ADR 0078, proposed)
+
+A side file `<key>.lazy` next to a snapshot, made from the finished file
+(`Index::build(file, target)`, `encode`, `decode`): the `RAM ` section cut
+between entries into pieces (offset, length, SHA-256), the piece that writes
+each non-zero page (an encoding-2 page: the piece holding its entry),
+encoding-2 sources copied across pieces, the pieces in the order of first
+use, its own SHA-256 and the snapshot's length, configuration hash and
+checksum (`head_matches`). `Loader::fill(piece, fetch, put)` checks a
+piece and gives every page it writes. `sha256::sha256`. The snapshot format
+does not change.
+
 ## `vetro-machine`
 
 - `Machine::save(&self) -> Vec<u8>` (fast level) and
@@ -132,6 +144,12 @@ memory. Only the fast level (the app's own saves).
   the heavy path are written once against it. `PullReader::parse` runs the
   classic reader on the window for a small piece without a length of its
   own (a virtio transport's state, virtio-blk's fields).
+- `Machine::load_state_lazy(&mut self, head, index, fetch)` (ADR 0078): the
+  sections before the RAM from `head`, the RAM's pages absent until first
+  accessed (fetched with the blocking `fetch`, checked) or given
+  (`Ram::lazy_give`); `Ram::lazy_left`, `lazy_next`, `lazy_stats`,
+  `lazy_trace`, `lazy_complete`. Same continuation as `load_state_stream` of
+  the same file.
 - `Machine::load_state(&mut self, &[u8]) -> Result<(), Error>`: onto the
   machine built and completed like the saved one (same `MachineConfig` and
   `Devices`, same devices mounted afterwards with their external backends).

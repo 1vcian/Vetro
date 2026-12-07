@@ -88,6 +88,9 @@ const EMBED = process.argv.includes('--embed');
 // --guest-phases: the guest's CPU time per process before and after the
 // install and the opening, and the guest's log of both (guestCpu, guestLog).
 const GUEST_PHASES = process.argv.includes('--guest-phases');
+// --short: the path up to the first Home (three taps, the app drawer,
+// Settings, Home), then the end: no catalog app, no idle minutes.
+const SHORT = process.argv.includes('--short');
 // --first-action: one action right after the phone shows (see the top).
 const FIRST = arg('first-action', null);
 if (FIRST && !['drawer', 'settings', 'app', 'none'].includes(FIRST)) throw new Error(`--first-action ${FIRST}: drawer, settings, app or none`);
@@ -159,6 +162,10 @@ async function stats() {
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
     save: s.save ?? null,
+    // A lazy restore (ADR 0078): waits, pages and pieces still missing.
+    lazy: s.lazy ? (({ trace, ...l }) => l)(s.lazy) : null,
+    // The guest cores online (ADR 0074, 0084): the list once the page has brought them.
+    cores: s.coresOnline?.online ?? null,
     // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
     // and user counters and the machine's step counters (cumulative).
     kstats: s.kstats ?? null, perf: s.perf ?? null };
@@ -279,6 +286,9 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
   const frame = await ev(`window.vetroState.perf.taps[${n0}]?.frameMs ?? null`);
   const s1 = await stats();
   const a = { name, frameMs: frame, changedMs: changed, doneMs: done, settledMs: settled, ...costs(s0, s1), wallS: (Date.now() - ts) / 1000, startedAt: ts,
+    // Seconds since the page was opened, at the press and at the outcome
+    // (done, else settled).
+    startS: (ts - t0) / 1000, endS: (ts - t0 + (done ?? settled ?? changed ?? 0)) / 1000,
     // Frames drawn during the action, and how many times the canvas was read.
     frames, canvasReads: reads,
     // The guest CPU speed at the end of the action (ADR 0051).
@@ -821,13 +831,14 @@ try {
     return st?.boot;
   }, 60 * 60_000);
   const pb = await ev('window.vetroAndroid.state().prebuilt ?? null');
-  result.ready = { ms: Date.now() - tStart, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"'),
+  result.ready = { ms: Date.now() - tStart, atS: (Date.now() - t0) / 1000, boot, prebuilt: pb, gpu: await ev('window.vetroState.gpu?.mode ?? "swiftshader"'),
     isolated: await ev('crossOriginIsolated'), cpus: Number(await ev("document.getElementById('setup').elements.cpus.value")) || null };
   log(`ready after ${((Date.now() - tStart) / 1000).toFixed(1)} s (${boot.mode}, prebuilt ${boot.prebuilt}${pb?.ms ? `, download ${(pb.ms / 1000).toFixed(1)} s` : ''})`);
   // --cpu-profile-ready S: the Worker's profile over the S seconds after the restore.
   if (arg('cpu-profile-ready', null)) await profileWorker('after-ready', Number(arg('cpu-profile-ready'))).catch((e) => log(`no Worker profile: ${e.message}`));
   const frame = await waitFor('first frame', () => ev('window.vetroState.firstFrame'), 120_000);
   result.firstFrameMs = frame;
+  result.firstFrameAtS = (Date.now() - t0) / 1000;
   if (FIRST) {
     await firstAction();
     throw Object.assign(new Error('first action done'), { done: true });
@@ -837,6 +848,7 @@ try {
   const adbT = Date.now();
   await waitFor('adb', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 15 * 60_000);
   result.adbMs = Date.now() - tStart;
+  result.adbAtS = (Date.now() - t0) / 1000;
   log(`adb ready ${((Date.now() - tStart) / 1000).toFixed(1)} s after Start (waited ${((Date.now() - adbT) / 1000).toFixed(1)} s)`);
   const W = Number((await ev("document.getElementById('screen').width")));
   const H = Number((await ev("document.getElementById('screen').height")));
@@ -864,6 +876,20 @@ try {
   if (arg('probe', null)) {
     await probe(arg('probe'), 'probe');
     if (process.argv.includes('--probe-only')) throw Object.assign(new Error('probe only'), { done: true });
+  }
+  // --save-after-adb: the page's Save state pressed now (ADR 0078: with a
+  // lazily restored phone the save waits for the rest of it); the time to
+  // the saved snapshot is in `saveAfterAdb`, the path goes on meanwhile.
+  if (process.argv.includes('--save-after-adb')) {
+    const n0 = (await ev('window.vetroState.snapshots.length')) | 0;
+    const ts = Date.now();
+    await ev("document.getElementById('save').click()");
+    (async () => {
+      while ((await ev('window.vetroState.snapshots.length')) === n0) await sleep(500);
+      result.saveAfterAdb = { ms: Date.now() - ts, atS: (Date.now() - t0) / 1000, snapshot: await ev('window.vetroState.snapshots.at(-1)') };
+      log(`save pressed after adb done in ${((Date.now() - ts) / 1000).toFixed(1)} s`);
+      save();
+    })().catch(() => {});
   }
   log(`focus: ${await focus()}`);
 
@@ -898,6 +924,23 @@ try {
   const goHome = () => (hasHomeKey ? ev("document.getElementById('nav-home').click()") : swipe(W * 0.5, H - 2, W * 0.5, H * 0.5, 200));
   const HOME = hasHomeKey ? 'home (key)' : 'home (swipe up)';
   await timed(HOME, goHome, { until: DARK, limitMs: LONG });
+  if (SHORT) {
+    result.pathMs = Date.now() - tStart;
+    result.pathAtS = (Date.now() - t0) / 1000;
+    // --hold S: the session stays open until S seconds after the page was
+    // opened, a home tap every 30 s, the timeline still sampled (what a
+    // lazily restored phone touches over time, ADR 0078).
+    const hold = Number(arg('hold', 0)) * 1000;
+    let k = 0;
+    while (Date.now() - t0 < hold) {
+      await sleep(Math.min(30_000, hold - (Date.now() - t0)));
+      if (Date.now() - t0 < hold) await timed(`idle tap ${++k}`, () => tap(W * 0.5, H * 0.45), { minChange: 0, stillMs: 1000, limitMs: 15_000 });
+    }
+    if (hold) result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
+    // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace).
+    result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
+    throw Object.assign(new Error('short path'), { done: true });
+  }
   // 4. A catalog app from the Apps panel: Install, then Open.
   const sel = `li.app-card[data-app=${CATALOG_APP}] button`;
   await waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
@@ -967,6 +1010,7 @@ try {
     if (result.stats) delete result.stats.diskTrace;
   }
   result.console = (await ev("document.getElementById('console')?.textContent ?? ''")).slice(-20000);
+  result.statusLog = await ev('window.vetroState.statusLog ?? []');
 } catch (e) {
   if (!e.done) {
     result.error = String(e.stack ?? e);
