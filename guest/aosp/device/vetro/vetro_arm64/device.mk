@@ -124,12 +124,12 @@ PRODUCT_PACKAGES += \
 # Idle guest (ADR 0040): SettingsProvider defaults (screen on while powered,
 # no auto-rotation) and, in VetroFrameworkOverlay, no flip-to-screen-off:
 # both kept an accelerometer listener sampling forever.
-PRODUCT_PACKAGES += VetroSettingsProviderOverlay vetro-wallpaper
+PRODUCT_PACKAGES += VetroSettingsProviderOverlay
 PRODUCT_COPY_FILES += \
     device/vetro/vetro_arm64/branding/wallpaper.png:$(TARGET_COPY_OUT_PRODUCT)/media/wallpaper/vetro.png \
     device/vetro/vetro_arm64/branding/wallpaper-phone.png:$(TARGET_COPY_OUT_PRODUCT)/media/wallpaper/vetro-phone.png
-PRODUCT_PRODUCT_PROPERTIES += \
-    ro.config.wallpaper=/product/media/wallpaper/vetro.png
+# ro.config.wallpaper is set in init.vetro.rc based on ro.boot.hardware.sku
+# (vetro-phone.png on phone profiles, vetro.png on tablet/landscape profiles).
 
 # File manager daemon (ADR 0020): vsock, port 5200, only in development
 # builds (vetro-files/vetro-files.rc). The source comes from

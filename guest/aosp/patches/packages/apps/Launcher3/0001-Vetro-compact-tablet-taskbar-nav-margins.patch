@@ -1,0 +1,38 @@
+diff --git a/quickstep/res/values-land/dimens.xml b/quickstep/res/values-land/dimens.xml
+index efdc7de..e2bd659 100644
+--- a/quickstep/res/values-land/dimens.xml
++++ b/quickstep/res/values-land/dimens.xml
+@@ -76,8 +76,9 @@
+     <dimen name="gesture_tutorial_taskbar_padding_start_end">218dp</dimen>
+ 
+     <!--  Taskbar 3 button spacing  -->
+-    <dimen name="taskbar_button_margin_split">88dp</dimen>
+-    <dimen name="taskbar_button_margin_6_5">219.6dp</dimen>
++    <!-- Vetro: keep 3-button tablet nav anchored neatly near the right corner. -->
++    <dimen name="taskbar_button_margin_split">24dp</dimen>
++    <dimen name="taskbar_button_margin_6_5">24dp</dimen>
+     <dimen name="taskbar_contextual_button_suw_margin">48dp</dimen>
+     <dimen name="taskbar_contextual_button_suw_height">48dp</dimen>
+     <dimen name="taskbar_suw_frame">96dp</dimen>
+diff --git a/quickstep/res/values/dimens.xml b/quickstep/res/values/dimens.xml
+index b221b22..7e9d744 100644
+--- a/quickstep/res/values/dimens.xml
++++ b/quickstep/res/values/dimens.xml
+@@ -399,11 +399,13 @@
+     <item name="taskbar_catch_up_threshold_mult" format="float" type="dimen">30</item>
+ 
+     <!--  Taskbar 3 button spacing  -->
+-    <dimen name="taskbar_button_space_inbetween">24dp</dimen>
++    <!-- Vetro: compact spacing so 3-button nav never collides with taskbar icons
++         when a 600dp tablet (tablet-light) rotates to portrait. -->
++    <dimen name="taskbar_button_space_inbetween">16dp</dimen>
+     <dimen name="taskbar_button_space_inbetween_phone">40dp</dimen>
+-    <dimen name="taskbar_button_margin_split">48dp</dimen>
+-    <dimen name="taskbar_button_margin_6_5">75dp</dimen>
+-    <dimen name="taskbar_button_margin_default">48dp</dimen>
++    <dimen name="taskbar_button_margin_split">16dp</dimen>
++    <dimen name="taskbar_button_margin_6_5">16dp</dimen>
++    <dimen name="taskbar_button_margin_default">16dp</dimen>
+ 
+     <!-- Taskbar education tooltip -->
+     <dimen name="taskbar_edu_tooltip_elevation">14dp</dimen>

@@ -22,10 +22,16 @@ on init
     # fences"): 75 onVsync binder calls a second on one emulated CPU.
     setprop debug.sf.vsync_reactor_ignore_present_fences false
 
+on init && property:ro.boot.hardware.sku=phone
+    # Portrait phone profiles get the centered portrait Vetro wallpaper.
+    setprop ro.config.wallpaper /product/media/wallpaper/vetro-phone.png
+    write /dev/kmsg "VETRO: ro.config.wallpaper=vetro-phone.png (sku=phone)"
+
 on boot
-    # Bind the portrait Vetro wallpaper onto vetro.png on phone profiles before
-    # system_server / WallpaperManager reads ro.config.wallpaper.
-    exec - root root -- /vendor/bin/vetro-wallpaper
+    # Landscape / tablet profiles keep the landscape Vetro wallpaper (ro.* is
+    # write-once, so phone profiles above keep vetro-phone.png cleanly with no
+    # bind mount or DRM timing race).
+    setprop ro.config.wallpaper /product/media/wallpaper/vetro.png
 
     # No proactive memory compaction and no watermark boosting: on one
     # emulated CPU kcompactd took ~23% of the idle home screen's CPU

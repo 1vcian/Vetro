@@ -28,12 +28,13 @@ case "$info" in
   *) fail "$ca is not in the conscrypt APEX ($capex)" ;;
 esac
 [ -f "$p/system/etc/security/cacerts/$ca" ] || fail "$ca is not in /system/etc/security/cacerts"
-# Trademarks: overlays installed, no QuickSearchBox, wallpapers and property.
-for f in product/overlay/VetroFrameworkOverlay.apk product/overlay/VetroPackageInstallerOverlay.apk product/overlay/VetroBrowserOverlay.apk product/overlay/VetroSettingsOverlay.apk product/overlay/VetroSettingsProviderOverlay.apk product/media/wallpaper/vetro.png product/media/wallpaper/vetro-phone.png vendor/bin/vetro-wallpaper; do
+# Trademarks: overlays installed, no QuickSearchBox, wallpapers and init rules.
+for f in product/overlay/VetroFrameworkOverlay.apk product/overlay/VetroPackageInstallerOverlay.apk product/overlay/VetroBrowserOverlay.apk product/overlay/VetroSettingsOverlay.apk product/overlay/VetroSettingsProviderOverlay.apk product/media/wallpaper/vetro.png product/media/wallpaper/vetro-phone.png; do
   [ -f "$p/$f" ] || fail "/$f missing"
 done
 [ ! -e "$p/product/app/QuickSearchBox" ] || fail "QuickSearchBox is still in /product/app"
-grep -qx 'ro.config.wallpaper=/product/media/wallpaper/vetro.png' "$p/product/etc/build.prop" || fail "ro.config.wallpaper missing in product/etc/build.prop"
+grep -q 'setprop ro.config.wallpaper /product/media/wallpaper/vetro-phone.png' "$p/vendor/etc/init/init.vetro.rc" || fail "init.vetro.rc missing portrait wallpaper rule"
+grep -q 'setprop ro.config.wallpaper /product/media/wallpaper/vetro.png' "$p/vendor/etc/init/init.vetro.rc" || fail "init.vetro.rc missing landscape wallpaper rule"
 grep -qx 'ro.product.system.brand=Vetro' "$p/system/build.prop" || fail "ro.product.system.brand is not Vetro"
 # First boot (docs/progress/M5.md, 2026-09-27): SystemUI, Launcher3 and
 # Settings AOT-compiled, no first-boot dexopt, uncompressed APEXes.
