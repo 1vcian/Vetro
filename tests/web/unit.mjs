@@ -1348,7 +1348,12 @@ test('embedded phone: requests from the embedding page (web/app/embed.mjs, ADR 0
   const id = /^[a-z0-9][a-z0-9-]{0,39}$/;
   eq(embedRequest({ type: 'vetro:open-app', app: 'flowit' }, id), { app: 'flowit' }, 'open an app');
   eq(embedRequest({ type: 'vetro:home' }, id), { home: true }, 'home screen');
-  for (const bad of [null, 'vetro:home', {}, { type: 'vetro:open-app' }, { type: 'vetro:open-app', app: '../x' }, { type: 'vetro:open-app', app: 7 }, { type: 'other', app: 'flowit' }]) {
+  eq(embedRequest({ type: 'vetro:power', down: true }, id), { power: true }, 'power button down');
+  eq(embedRequest({ type: 'vetro:power', down: false }, id), { power: false }, 'power button up');
+  eq(embedRequest({ type: 'vetro:volume', dir: 'up' }, id), { volume: 'up' }, 'volume up');
+  eq(embedRequest({ type: 'vetro:volume', dir: 'down' }, id), { volume: 'down' }, 'volume down');
+  eq(embedRequest({ type: 'vetro:mute' }, id), { mute: true }, 'mute toggle');
+  for (const bad of [null, 'vetro:home', {}, { type: 'vetro:open-app' }, { type: 'vetro:open-app', app: '../x' }, { type: 'vetro:open-app', app: 7 }, { type: 'vetro:power', down: 'yes' }, { type: 'vetro:volume', dir: 'max' }, { type: 'other', app: 'flowit' }]) {
     eq(embedRequest(bad, id), null, `ignored: ${JSON.stringify(bad)}`);
   }
 });

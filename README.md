@@ -4,8 +4,8 @@
 
 ### Real apps in a browser tab, watched from the outside, where they can't tell.
 
-[![Launch Vetro](https://img.shields.io/badge/Launch_Vetro-in_your_browser-2f82ff?style=for-the-badge&logo=googlechrome&logoColor=white)](https://1vcian.me/Vetro/)
-[![Live Demo](https://img.shields.io/badge/Live_Demo-try_an_app-38f6ef?style=for-the-badge&logoColor=061433)](https://1vcian.me/Vetro/live/)
+[![Vetro Analysis](https://img.shields.io/badge/Vetro_Analysis-open_in_browser-2f82ff?style=for-the-badge&logo=googlechrome&logoColor=white)](https://1vcian.me/Vetro/app/)
+[![Vetro Live](https://img.shields.io/badge/Vetro_Live-try_%26_embed-38f6ef?style=for-the-badge&logoColor=061433)](https://1vcian.me/Vetro/live/)
 [![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-f262eb?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/1vcian)
 [![Buy me a coffee](https://img.shields.io/badge/Buy_me_a-coffee-6cf4a8?style=for-the-badge&logo=buymeacoffee&logoColor=061433)](https://buymeacoffee.com/1vcian)
 
@@ -17,7 +17,7 @@
 [![Browser](https://img.shields.io/badge/Browser-Chrome_%7C_Edge_desktop-38f6ef.svg)](docs/user/getting-started.md)
 [![Privacy](https://img.shields.io/badge/Telemetry-none-6cf4a8.svg)](docs/user/privacy.md)
 
-**[Try it](https://1vcian.me/Vetro/)** · [Live demo](https://1vcian.me/Vetro/live/) · [User guide](docs/user/README.md) · [Ask DeepWiki](https://deepwiki.com/1vcian/Vetro) · [Where it runs](#where-the-phone-runs) · [Speed and cores](#speed-and-cores) · [Downloads](https://1vcian.me/Vetro/downloads/) · [Roadmap](#roadmap-and-status) · [Support](#support)
+**[Vetro Analysis](https://1vcian.me/Vetro/app/)** · **[Vetro Live](https://1vcian.me/Vetro/live/)** · [User guide](docs/user/README.md) · [Ask DeepWiki](https://deepwiki.com/1vcian/Vetro) · [Where it runs](#where-the-phone-runs) · [Speed and cores](#speed-and-cores) · [Downloads](https://1vcian.me/Vetro/downloads/) · [Roadmap](#roadmap-and-status) · [Support](#support)
 
 </div>
 

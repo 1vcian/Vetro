@@ -174,7 +174,7 @@ run(async () => {
     // Bitcoin and Monero: the address and its QR code, served by the site.
     check(JSON.stringify(links.crypto.map((c) => c[0])) === '["Bitcoin","Monero"]' && links.crypto.every((c) => c[1]?.length > 30), `support in crypto: ${JSON.stringify(links.crypto)}`);
     for (const [, , src] of links.crypto) check(existsSync(join(site, src)), `the landing page's ${src} is not in the site`);
-    check(JSON.stringify(links.buttons) === JSON.stringify([['Launch Vetro', `${srv.url}/Vetro/app/`]]), `one button, Launch Vetro to app/: ${JSON.stringify(links.buttons)}`);
+    check(JSON.stringify(links.buttons) === JSON.stringify([['Vetro Analysis', `${srv.url}/Vetro/app/`]]), `one button, Vetro Analysis to app/: ${JSON.stringify(links.buttons)}`);
     check(links.demo === `${srv.url}/Vetro/app/?os=linux`, `the Linux demo link: ${links.demo}`);
     // The source, the two ways to support the project, Vetro Connect's
     // downloads, and no link to a page of the site that does not exist.

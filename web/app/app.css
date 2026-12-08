@@ -1568,6 +1568,17 @@ header {
   display: block;
 }
 
+.brand-tag {
+  font: 700 0.7rem/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--cyan);
+  background: rgba(77, 233, 245, 0.1);
+  border: 1px solid rgba(77, 233, 245, 0.32);
+}
+
 h1 {
   margin: 0;
   display: inline-flex;

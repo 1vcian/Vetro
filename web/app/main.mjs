@@ -1915,6 +1915,12 @@ if (plan.embed && plan.os === 'android') {
     if (req.home) {
       uncover();
       $('nav-home').click();
+    } else if (typeof req.power === 'boolean') {
+      send({ type: 'power', down: req.power });
+    } else if (req.volume === 'up' || req.volume === 'down') {
+      $(`vol-${req.volume}`)?.click();
+    } else if (req.mute) {
+      $('mute')?.click();
     } else {
       if (cover) cover = req.app;
       launchApp = appLauncher({ id: req.app, catalog, adbReady: () => androidState.adb.state === 'ready', progress, installed: () => restoredHas(req.app), done: uncover });

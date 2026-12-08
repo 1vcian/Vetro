@@ -52,6 +52,12 @@ reloading it (a reload would restore the saved phone and start over):
 const phone = document.querySelector('iframe').contentWindow;
 phone.postMessage({ type: 'vetro:open-app', app: 'minesweeper' }, 'https://1vcian.me');
 phone.postMessage({ type: 'vetro:home' }, 'https://1vcian.me');
+// Hardware keys (used by Vetro Live's top-edge bezel buttons):
+phone.postMessage({ type: 'vetro:volume', dir: 'up' }, 'https://1vcian.me');
+phone.postMessage({ type: 'vetro:volume', dir: 'down' }, 'https://1vcian.me');
+phone.postMessage({ type: 'vetro:power', down: true }, 'https://1vcian.me');
+phone.postMessage({ type: 'vetro:power', down: false }, 'https://1vcian.me');
+phone.postMessage({ type: 'vetro:mute' }, 'https://1vcian.me');
 ```
 
 The app is installed first if the phone does not have it yet.

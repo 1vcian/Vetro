@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Vetro</title>
+  <title>Vetro Analysis</title>
   <!-- Embedded phone (ADR 0052): only the screen from the first paint;
        main.mjs decides with launchPlan, this only avoids a flash of the app. -->
   <script>if (/[?&]embed=1(&|$)/.test(location.search) && !/[?&]advanced=1(&|$)/.test(location.search)) document.documentElement.classList.add('embed');</script>
@@ -30,7 +30,7 @@
        essential controls; the developer panels are under "Tools".
        `?advanced=1` shows the setup form below, `?os=linux` the Linux demo. -->
   <header>
-    <a class="brand" href="../" title="About Vetro"><img class="brand-icon" src="icons/icon-64.png" alt="" width="30" height="30"><h1><img class="brand-word" src="icons/wordmark.png" alt="Vetro" width="68" height="22" style="width:auto;height:22px"></h1></a>
+    <a class="brand" href="../" title="About Vetro"><img class="brand-icon" src="icons/icon-64.png" alt="" width="30" height="30"><h1><img class="brand-word" src="icons/wordmark.png" alt="Vetro" width="68" height="22" style="width:auto;height:22px"></h1><span class="brand-tag">Analysis</span></a>
     <div id="progress-line" role="status" aria-live="polite">
       <span id="progress-text">Starting Vetro…</span>
       <progress id="progress-bar" max="1" hidden></progress>
@@ -40,6 +40,7 @@
     </div>
     <span id="status">ready</span>
     <nav class="header-links" aria-label="Vetro">
+      <a href="../live/">Vetro Live</a>
       <a href="../docs/" target="_blank" rel="noopener">Guide</a>
       <a href="https://github.com/1vcian/Vetro" target="_blank" rel="noopener">Source</a>
       <a href="../#support" target="_blank" rel="noopener">Support</a>
