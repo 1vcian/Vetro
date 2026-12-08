@@ -398,7 +398,8 @@
             </div>
             <div class="toolbar mem-bar">
               <select id="mem-type" aria-label="Value type">
-                <option value="i32" selected>Int32 (Dword)</option>
+                <option value="any" selected>Any (Auto)</option>
+                <option value="i32">Int32 (Dword)</option>
                 <option value="i64">Int64 (Qword)</option>
                 <option value="i16">Int16 (Word)</option>
                 <option value="u8">Byte (U8)</option>
@@ -422,7 +423,7 @@
             <div class="mem-results-wrap">
               <table id="mem-table">
                 <thead>
-                  <tr><th>Address</th><th>Region</th><th>Prev</th><th>Current</th><th>Modify</th><th>Freeze</th><th>View</th></tr>
+                  <tr><th>Address</th><th>Type</th><th>Region</th><th>Prev</th><th>Current</th><th>Modify</th><th>Freeze</th><th>View</th></tr>
                 </thead>
                 <tbody id="mem-tbody"></tbody>
               </table>

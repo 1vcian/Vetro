@@ -10,9 +10,13 @@
 
 const utf8Enc = new TextEncoder();
 
-/** Encodes a user string value for `type` ('u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
+/** Encodes a user string value for `type` ('any'|'u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
 function encodeMemValue(type, text) {
   const s = String(text ?? '').trim();
+  if (type === 'any') {
+    if (!s.length) throw new Error('value is empty');
+    return utf8Enc.encode(s);
+  }
   if (type === 'utf8') {
     const b = utf8Enc.encode(String(text ?? ''));
     if (!b.length) throw new Error('value is empty');
@@ -605,7 +609,7 @@ class MemoryPanel {
     this.paused = false;
     this.hasScan = false;
     this.activePid = 0;
-    this.activeType = 'i32';
+    this.activeType = 'any';
     this.hits = [];
     if (!$('tab-mem')) return;
 
@@ -912,8 +916,10 @@ class MemoryPanel {
     const tbody = $('mem-tbody');
     tbody.textContent = '';
     for (const h of this.hits) {
+      const rowType = h.type || this.activeType;
       const tr = document.createElement('tr');
       const tdAddr = el('td', { class: 'mono', text: h.va });
+      const tdType = el('td', { class: 'mono dim', text: rowType });
       const tdReg = el('td', { class: 'dim mem-region', text: h.region, title: h.region });
       const tdPrev = el('td', { class: 'mono dim', text: h.prev });
       const tdCur = el('td', { class: 'mono', text: h.cur });
@@ -929,7 +935,7 @@ class MemoryPanel {
       const setBtn = el('button', { type: 'button', class: 'fsmall', text: 'Set' });
       setBtn.addEventListener('click', async () => {
         try {
-          const bytes = Array.from(encodeMemValue(this.activeType, inp.value));
+          const bytes = Array.from(encodeMemValue(rowType, inp.value));
           const r = await this.app.call('mem-write', { pid: this.activePid, va: h.va, bytes });
           if (!r?.ok) {
             $('mem-status').textContent = `Write failed at ${h.va} (page unmapped?)`;
@@ -938,7 +944,7 @@ class MemoryPanel {
           tdPrev.textContent = tdCur.textContent;
           tdCur.textContent = inp.value.trim();
           h.cur = inp.value.trim();
-          $('mem-status').textContent = `Wrote ${h.cur} to ${h.va} in PID ${this.activePid}`;
+          $('mem-status').textContent = `Wrote ${h.cur} (${rowType}) to ${h.va} in PID ${this.activePid}`;
         } catch (e) {
           $('mem-status').textContent = `Invalid value: ${e.message}`;
         }
@@ -954,10 +960,10 @@ class MemoryPanel {
       fchk.title = 'Keep writing this value while the phone runs';
       fchk.addEventListener('change', async () => {
         try {
-          const bytes = fchk.checked ? Array.from(encodeMemValue(this.activeType, inp.value)) : null;
+          const bytes = fchk.checked ? Array.from(encodeMemValue(rowType, inp.value)) : null;
           const r = await this.app.call('mem-freeze', { pid: this.activePid, va: h.va, bytes, enable: fchk.checked });
           h.frozen = fchk.checked;
-          $('mem-status').textContent = fchk.checked ? `Frozen ${h.va} = ${inp.value.trim()} (${r.count} active)` : `Unfrozen ${h.va} (${r.count} active)`;
+          $('mem-status').textContent = fchk.checked ? `Frozen ${h.va} (${rowType}) = ${inp.value.trim()} (${r.count} active)` : `Unfrozen ${h.va} (${r.count} active)`;
         } catch (e) {
           fchk.checked = false;
           $('mem-status').textContent = `Freeze failed: ${e.message}`;
@@ -970,7 +976,7 @@ class MemoryPanel {
       hexBtn.addEventListener('click', () => this.showHex(h.va));
       tdView.append(hexBtn);
 
-      tr.append(tdAddr, tdReg, tdPrev, tdCur, tdEdit, tdFreeze, tdView);
+      tr.append(tdAddr, tdType, tdReg, tdPrev, tdCur, tdEdit, tdFreeze, tdView);
       tbody.append(tr);
     }
   }

@@ -30,6 +30,7 @@ pub enum ValType {
     F64 = 5,
     Utf8 = 6,
     Hex = 7,
+    Any = 8,
 }
 
 impl ValType {
@@ -43,13 +44,28 @@ impl ValType {
             5 => Self::F64,
             6 => Self::Utf8,
             7 => Self::Hex,
+            8 => Self::Any,
             _ => return None,
         })
     }
 
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::U8 => "u8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::F32 => "f32",
+            Self::F64 => "f64",
+            Self::Utf8 => "utf8",
+            Self::Hex => "hex",
+            Self::Any => "any",
+        }
+    }
+
     fn align(self) -> usize {
         match self {
-            Self::U8 | Self::Utf8 | Self::Hex => 1,
+            Self::U8 | Self::Utf8 | Self::Hex | Self::Any => 1,
             Self::I16 => 2,
             Self::I32 | Self::F32 => 4,
             Self::I64 | Self::F64 => 8,
@@ -62,9 +78,37 @@ impl ValType {
             Self::I16 => 2,
             Self::I32 | Self::F32 => 4,
             Self::I64 | Self::F64 => 8,
-            Self::Utf8 | Self::Hex => return None,
+            Self::Utf8 | Self::Hex | Self::Any => return None,
         })
     }
+}
+
+/// Expands a UTF-8 user string into all matching concrete encodings for `ValType::Any`.
+fn any_targets(raw: &[u8]) -> Result<Vec<(ValType, Vec<u8>)>, &'static str> {
+    let s = core::str::from_utf8(raw).unwrap_or("").trim();
+    if s.is_empty() {
+        return Err("value is empty");
+    }
+    let mut out = Vec::new();
+    if let Ok(n) = s.parse::<i64>() {
+        if (i32::MIN as i64..=u32::MAX as i64).contains(&n) {
+            out.push((ValType::I32, (n as i32).to_le_bytes().to_vec()));
+        }
+        out.push((ValType::I64, n.to_le_bytes().to_vec()));
+        if (i16::MIN as i64..=u16::MAX as i64).contains(&n) {
+            out.push((ValType::I16, (n as i16).to_le_bytes().to_vec()));
+        }
+        out.push((ValType::F32, (n as f32).to_le_bytes().to_vec()));
+        out.push((ValType::F64, (n as f64).to_le_bytes().to_vec()));
+    } else if let Ok(f) = s.parse::<f64>()
+        && f.is_finite()
+    {
+        out.push((ValType::F32, (f as f32).to_le_bytes().to_vec()));
+        out.push((ValType::F64, f.to_le_bytes().to_vec()));
+    } else {
+        out.push((ValType::Utf8, raw.to_vec()));
+    }
+    Ok(out)
 }
 
 /// Scan / refinement operation.
@@ -98,6 +142,7 @@ impl ScanMode {
 #[derive(Clone, Debug)]
 struct Hit {
     va: u64,
+    ty: ValType,
     prev: Vec<u8>,
     cur: Vec<u8>,
     region: String,
@@ -116,7 +161,6 @@ pub struct MemScanner {
     kernel: Option<Kernel>,
     pid: i32,
     val_type: Option<ValType>,
-    val_len: usize,
     hits: Vec<Hit>,
     freezes: Vec<FrozenEntry>,
 }
@@ -127,7 +171,6 @@ impl MemScanner {
         self.freezes.clear();
         self.pid = 0;
         self.val_type = None;
-        self.val_len = 0;
     }
 
     pub fn clear_hits(&mut self) {
@@ -234,7 +277,7 @@ fn cmp_numeric(ty: ValType, cur: &[u8], prev: &[u8]) -> Option<std::cmp::Orderin
             let b = f64::from_le_bytes(prev.try_into().ok()?);
             a.partial_cmp(&b)
         }
-        ValType::Utf8 | ValType::Hex => Some(cur.cmp(prev)),
+        ValType::Utf8 | ValType::Hex | ValType::Any => Some(cur.cmp(prev)),
     }
 }
 
@@ -385,9 +428,20 @@ pub unsafe extern "C" fn vetro_mem_scan(
     let mut scanned_bytes: u64 = 0;
     let mut truncated = false;
 
+    let targets: Vec<(ValType, Vec<u8>)> = if matches!(mode, ScanMode::NewExact | ScanMode::RefineExact) {
+        if ty == ValType::Any {
+            match any_targets(target) {
+                Ok(t) => t,
+                Err(e) => return vm.set_result(err_json(e)),
+            }
+        } else {
+            vec![(ty, target.to_vec())]
+        }
+    } else {
+        Vec::new()
+    };
+
     if mode == ScanMode::NewExact {
-        let step = ty.align();
-        let needle_len = target.len();
         let scan_res: Result<(Vec<Hit>, u64, bool), String> = vm.m.linux(kernel, |lx| {
             let task = lx
                 .processes()
@@ -400,7 +454,8 @@ pub unsafe extern "C" fn vetro_mem_scan(
             let mut bytes_read = 0u64;
             let mut trunc = false;
             let mut page = [0u8; 4096];
-            let mut cross = vec![0u8; needle_len];
+            let max_needle = targets.iter().map(|(_, n)| n.len()).max().unwrap_or(0);
+            let mut cross = vec![0u8; max_needle];
 
             'vma_loop: for v in vmas {
                 if v.flags & VM_READ == 0 {
@@ -427,35 +482,18 @@ pub unsafe extern "C" fn vetro_mem_scan(
                     bytes_read += 4096;
                     let start_off = if va < v.start { (v.start - va) as usize } else { 0 };
                     let end_off = ((v.end - va) as usize).min(4096);
-                    let mut off = (start_off + step - 1) & !(step - 1);
-                    while off + needle_len <= end_off {
-                        let cand = &page[off..off + needle_len];
-                        if matches_target(ty, cand, target) {
-                            hits.push(Hit {
-                                va: va + off as u64,
-                                prev: cand.to_vec(),
-                                cur: cand.to_vec(),
-                                region: region.clone(),
-                            });
-                            if hits.len() >= MAX_HITS {
-                                trunc = true;
-                                break 'vma_loop;
-                            }
-                        }
-                        off += step;
-                    }
-                    // Handle multi-byte / string matches straddling the page boundary.
-                    if needle_len > 1 && end_off == 4096 && va + 4096 < v.end {
-                        while off < 4096 {
-                            let h_va = va + off as u64;
-                            if h_va + needle_len as u64 <= v.end
-                                && space.read(lx.mem, h_va, &mut cross)
-                                && matches_target(ty, &cross, target)
-                            {
+                    for (cty, needle) in &targets {
+                        let step = cty.align();
+                        let needle_len = needle.len();
+                        let mut off = (start_off + step - 1) & !(step - 1);
+                        while off + needle_len <= end_off {
+                            let cand = &page[off..off + needle_len];
+                            if matches_target(*cty, cand, needle) {
                                 hits.push(Hit {
-                                    va: h_va,
-                                    prev: cross.clone(),
-                                    cur: cross.clone(),
+                                    va: va + off as u64,
+                                    ty: *cty,
+                                    prev: cand.to_vec(),
+                                    cur: cand.to_vec(),
                                     region: region.clone(),
                                 });
                                 if hits.len() >= MAX_HITS {
@@ -464,6 +502,30 @@ pub unsafe extern "C" fn vetro_mem_scan(
                                 }
                             }
                             off += step;
+                        }
+                        // Handle multi-byte / string matches straddling the page boundary.
+                        if needle_len > 1 && end_off == 4096 && va + 4096 < v.end {
+                            let slice = &mut cross[..needle_len];
+                            while off < 4096 {
+                                let h_va = va + off as u64;
+                                if h_va + needle_len as u64 <= v.end
+                                    && space.read(lx.mem, h_va, slice)
+                                    && matches_target(*cty, slice, needle)
+                                {
+                                    hits.push(Hit {
+                                        va: h_va,
+                                        ty: *cty,
+                                        prev: slice.to_vec(),
+                                        cur: slice.to_vec(),
+                                        region: region.clone(),
+                                    });
+                                    if hits.len() >= MAX_HITS {
+                                        trunc = true;
+                                        break 'vma_loop;
+                                    }
+                                }
+                                off += step;
+                            }
                         }
                     }
                     va = va.saturating_add(4096);
@@ -476,7 +538,6 @@ pub unsafe extern "C" fn vetro_mem_scan(
             Ok((hits, bytes_read, trunc)) => {
                 vm.memscan.pid = pid;
                 vm.memscan.val_type = Some(ty);
-                vm.memscan.val_len = needle_len;
                 vm.memscan.hits = hits;
                 scanned_bytes = bytes_read;
                 truncated = trunc;
@@ -487,7 +548,6 @@ pub unsafe extern "C" fn vetro_mem_scan(
         if vm.memscan.pid != pid || vm.memscan.val_type != Some(ty) {
             return vm.set_result(err_json("start a New Scan for this process and type first"));
         }
-        let val_len_cur = vm.memscan.val_len;
         let old_hits = core::mem::take(&mut vm.memscan.hits);
         let refine_res: Result<Vec<Hit>, String> = vm.m.linux(kernel, |lx| {
             let task = lx
@@ -497,20 +557,24 @@ pub unsafe extern "C" fn vetro_mem_scan(
                 .ok_or_else(|| format!("process {pid} not found"))?;
             let space = lx.user_space(task.mm).ok_or_else(|| format!("process {pid} has no page table"))?;
             let mut next = Vec::new();
-            let mut buf = vec![0u8; val_len_cur];
+            let mut buf = Vec::new();
             for mut h in old_hits {
+                buf.resize(h.cur.len(), 0);
                 if !space.read(lx.mem, h.va, &mut buf) {
                     continue;
                 }
                 let keep = match mode {
-                    ScanMode::RefineExact => matches_target(ty, &buf, target),
+                    ScanMode::RefineExact => targets
+                        .iter()
+                        .find(|(cty, _)| *cty == h.ty)
+                        .is_some_and(|(_, needle)| matches_target(h.ty, &buf, needle)),
                     ScanMode::RefineChanged => buf != h.cur,
                     ScanMode::RefineUnchanged => buf == h.cur,
                     ScanMode::RefineIncreased => {
-                        cmp_numeric(ty, &buf, &h.cur) == Some(std::cmp::Ordering::Greater)
+                        cmp_numeric(h.ty, &buf, &h.cur) == Some(std::cmp::Ordering::Greater)
                     }
                     ScanMode::RefineDecreased => {
-                        cmp_numeric(ty, &buf, &h.cur) == Some(std::cmp::Ordering::Less)
+                        cmp_numeric(h.ty, &buf, &h.cur) == Some(std::cmp::Ordering::Less)
                     }
                     ScanMode::Refresh => true,
                     ScanMode::NewExact => unreachable!(),
@@ -541,10 +605,10 @@ pub unsafe extern "C" fn vetro_mem_scan(
             out.push(',');
         }
         let frozen = vm.memscan.freezes.iter().any(|f| f.pid == pid && f.va == h.va);
-        let _ = write!(out, "{{\"va\":\"0x{:x}\",\"prev\":", h.va);
-        json_escape(&mut out, &format_val(ty, &h.prev));
+        let _ = write!(out, "{{\"va\":\"0x{:x}\",\"type\":\"{}\",\"prev\":", h.va, h.ty.as_str());
+        json_escape(&mut out, &format_val(h.ty, &h.prev));
         out.push_str(",\"cur\":");
-        json_escape(&mut out, &format_val(ty, &h.cur));
+        json_escape(&mut out, &format_val(h.ty, &h.cur));
         out.push_str(",\"region\":");
         json_escape(&mut out, &h.region);
         let _ = write!(out, ",\"frozen\":{frozen}}}");
@@ -727,5 +791,14 @@ mod tests {
         );
         assert_eq!(format_val(ValType::I32, &(-1234i32).to_le_bytes()), "-1234");
         assert_eq!(format_val(ValType::Hex, &[0xde, 0xad, 0xbe, 0xef]), "de ad be ef");
+        let any_int = any_targets(b"42").unwrap();
+        assert_eq!(
+            any_int.iter().map(|(t, _)| *t).collect::<Vec<_>>(),
+            vec![ValType::I32, ValType::I64, ValType::I16, ValType::F32, ValType::F64]
+        );
+        let any_flt = any_targets(b"3.5").unwrap();
+        assert_eq!(any_flt.iter().map(|(t, _)| *t).collect::<Vec<_>>(), vec![ValType::F32, ValType::F64]);
+        let any_txt = any_targets(b"hello").unwrap();
+        assert_eq!(any_txt, vec![(ValType::Utf8, b"hello".to_vec())]);
     }
 }

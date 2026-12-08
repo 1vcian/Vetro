@@ -23,7 +23,7 @@ Use the searchable process box to find any running Android process by app name, 
 
 ## Scanning, refining, editing, and freezing
 
-1. Pick a target process and a value type: **Int32 (Dword)**, **Int64 (Qword)**, **Int16 (Word)**, **Byte (U8)**, **Float (F32)**, **Double (F64)**, **Text (UTF-8)**, or **Hex bytes**.
+1. Pick a target process and a value type: **Any (Auto)** (default — scans Int32, Int64, Int16, Float, and Double in a single pass, or UTF-8 for text, and labels each hit with its matched type), **Int32 (Dword)**, **Int64 (Qword)**, **Int16 (Word)**, **Byte (U8)**, **Float (F32)**, **Double (F64)**, **Text (UTF-8)**, or **Hex bytes**.
 2. Leave **writable only** checked to focus on heap, stack, and Dalvik/ART spaces (faster and avoids read-only code/libraries).
 3. Enter the current value (for example a score, counter, or health value) and click **New scan**.
 4. Play or interact with the app until the value changes, then narrow down the matches with:

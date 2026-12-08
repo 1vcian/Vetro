@@ -26,13 +26,17 @@ export const NET_REASON = [null, 'Normal', 'GuestReset', 'RemoteReset', 'Refused
 /** Operations of vetro_files_request (file manager, ABI 7; SQL with ABI 9). */
 export const FILES_OP = { STAT: 1, LIST: 2, READ: 3, WRITE: 4, MKDIR: 5, CREATE: 6, DELETE: 7, RENAME: 8, WATCH: 9, UNWATCH: 10, SQL: 11, CPU: 12 };
 /** Memory scanner value types (crates/vetro-wasm/src/memscan.rs). */
-export const MEM_TYPE = Object.freeze({ u8: 0, i16: 1, i32: 2, i64: 3, f32: 4, f64: 5, utf8: 6, hex: 7 });
+export const MEM_TYPE = Object.freeze({ u8: 0, i16: 1, i32: 2, i64: 3, f32: 4, f64: 5, utf8: 6, hex: 7, any: 8 });
 /** Memory scanner scan/refinement modes. */
 export const MEM_MODE = Object.freeze({ new: 0, exact: 1, changed: 2, unchanged: 3, increased: 4, decreased: 5, refresh: 6 });
 
-/** Encodes a user string value for `type` ('u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
+/** Encodes a user string value for `type` ('any'|'u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
 export function encodeMemValue(type, text) {
   const s = String(text ?? '').trim();
+  if (type === 'any') {
+    if (!s.length) throw new Error('value is empty');
+    return utf8.encode(s);
+  }
   if (type === 'utf8') {
     const b = utf8.encode(String(text ?? ''));
     if (!b.length) throw new Error('value is empty');

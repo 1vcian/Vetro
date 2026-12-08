@@ -1,66 +1,63 @@
 {
  "connect": {
-  "tag": "connect-v0.1.1-rc.6",
-  "version": "0.1.1-rc.6",
-  "title": "Vetro Connect 0.1.1-rc.6",
-  "prerelease": true,
-  "date": "2026-12-06",
-  "release": "https://github.com/1vcian/Vetro/releases/tag/connect-v0.1.1-rc.6",
-  "sums": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/SHA256SUMS.txt",
+  "tag": "connect-v0.1.1",
+  "version": "0.1.1",
+  "title": "Vetro Connect 0.1.1",
+  "prerelease": false,
+  "date": "2026-12-08",
+  "release": "https://github.com/1vcian/Vetro/releases/tag/connect-v0.1.1",
+  "sums": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1/SHA256SUMS.txt",
   "files": [
    {
     "name": "vetro-connect-windows-x64.exe",
     "os": "windows",
     "arch": "x64",
-    "size": 13915338,
-    "sha256": "7cc816c9d113fd44b22540f13ec9dd8bd9849c77d037117cd07f1a9a4fca9aac",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-windows-x64.exe"
+    "size": 14169768,
+    "sha256": "ac03151d938732bfb92b522d47c1da8f1c06533d6dd0154cd392e9d5fba72a10",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1/vetro-connect-windows-x64.exe"
    },
    {
     "name": "vetro-connect-windows-arm64.exe",
     "os": "windows",
     "arch": "arm64",
-    "size": 13450762,
-    "sha256": "e680180603f9875f4a3823c69b083011a6eb06148782115d661bd3f53cbe1009",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-windows-arm64.exe"
+    "size": 13705073,
+    "sha256": "34883ba93cae40f267d8125b7b53f5906896e5c8d1f82504fcaebe5aab8e321a",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1/vetro-connect-windows-arm64.exe"
    },
    {
     "name": "vetro-connect-macos-x64.zip",
     "os": "macos",
     "arch": "x64",
-    "size": 13129196,
-    "sha256": "b577e3d296f0b463685a1b6a318d9b3f13f563c2d63ebbdc0d29b3e1c5d24d50",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-macos-x64.zip"
+    "size": 13386685,
+    "sha256": "be8f804b8c77f0ad70296acf8b6b43db50e5486373d7df8291c2fba5a78f9c0a",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1/vetro-connect-macos-x64.zip"
    },
    {
     "name": "vetro-connect-macos-arm64.zip",
     "os": "macos",
     "arch": "arm64",
-    "size": 12350322,
-    "sha256": "a9daf761eb88794ac7297482ee5f7d9edce1e9a9aaf109271f9a5c428ff973d9",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-macos-arm64.zip"
+    "size": 12605876,
+    "sha256": "7ef6820a666caa72c642f1df257298c5f1f65e2d9868c3b7244bcd55c3cfd785",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1/vetro-connect-macos-arm64.zip"
    },
    {
     "name": "vetro-connect-linux-x64.tar.gz",
     "os": "linux",
     "arch": "x64",
-    "size": 27906853,
-    "sha256": "b2f9a76efd4e4c93757513c51a2eb0b76b7ec8df032384eea45f46e93209d78f",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-linux-x64.tar.gz"
+    "size": 28165598,
+    "sha256": "4e8da559414a835fc9ec5d1b50783b64f9bd59a91de8be28d07037eadca7446b",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1/vetro-connect-linux-x64.tar.gz"
    },
    {
     "name": "vetro-connect-linux-arm64.tar.gz",
     "os": "linux",
     "arch": "arm64",
-    "size": 26898100,
-    "sha256": "7ad3912f83f5c86f4cabeb0d44c0e3cb4f64e8f0194aea2066024d95c26f2742",
-    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1-rc.6/vetro-connect-linux-arm64.tar.gz"
+    "size": 27151968,
+    "sha256": "84ddb08f5d47fc6d5b5cf5523dd6e4a19ffb24c10360c390c1fa04d923923004",
+    "url": "https://github.com/1vcian/Vetro/releases/download/connect-v0.1.1/vetro-connect-linux-arm64.tar.gz"
    }
   ],
-  "stable": {
-   "version": "0.1.0",
-   "release": "https://github.com/1vcian/Vetro/releases/tag/connect-v0.1.0"
-  }
+  "stable": null
  },
  "image": {
   "tag": "image-160cb2d",
