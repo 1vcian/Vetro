@@ -81,10 +81,11 @@ phone and does not make it faster. Details:
 ## Speed and cores
 
 Booting the phone from nothing on the emulated processor takes 13 to 28
-minutes on the machines measured below, so the first visit does not boot: it downloads a
+minutes on the machines measured below, so the first visit does not boot: it streams a
 **ready-made phone**, a snapshot of the whole machine taken at the home
-screen (about 0.7 GB, once, every piece checked with SHA-256), and
-restores it. Later visits resume the phone saved in the browser.
+screen (about 90 MiB upfront to reach the home screen in seconds; the rest
+of the ~0.7 GB snapshot arrives in the background and on demand, checked
+with SHA-256). Later visits resume the phone saved in the browser.
 
 Everyone gets the same phone, with **four cores**: the page runs as many
 as the computer can in parallel (`auto`, the default: 4 with 8 threads or
@@ -124,11 +125,12 @@ phones and the JIT: [Speed and cores](docs/user/speed-and-cores.md).
   <img src="docs/assets/readme-devices.png" alt="Vetro tablet (960x600) and portrait phone profiles with the Vetro wallpapers" width="800">
 </p>
 
-<img src="docs/assets/icons/app-window.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**A live demo of an app on your site.** One `<iframe>` with `?embed=1`
+<img src="docs/assets/icons/app-window.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Vetro Live: embed a real Android app on your site.** One `<iframe>` with `?embed=1`
 shows an app in a real phone that runs in your visitors' browsers, at the
-screen's own proportions, with nothing running on your server. Choose
+screen's own proportions, with built-in volume/power hardware edge buttons
+and nothing running on your server. Choose
 between phone and tablet form factors (`?form=phone|tablet`), with
-automatic rotation on by default. The [live demo](https://1vcian.me/Vetro/live/)
+automatic rotation on by default. [Vetro Live](https://1vcian.me/Vetro/live/)
 uses the demo phone (`demo=1`): the home screen in front, with Minesweeper
 and Flowit already open behind it, so its buttons switch between running
 apps instead of installing them; it also writes the snippet. Your page can
@@ -182,7 +184,7 @@ ART method hooks (M9).
 runs, speed and cores, using the phone, internet with Vetro Connect,
 embedding, the memory scanner, the network inspector and timeline, the file
 manager, record and replay, snapshots, device profiles, every
-[address option](docs/user/url-parameters.md), troubleshooting, privacy and
+[address option](docs/user/url-parameters.md), [building your own image & self-hosting](docs/user/build-your-own-image.md), troubleshooting, privacy and
 FAQ.
 
 ## Guiding principle
@@ -410,8 +412,8 @@ licence. For a closed commercial product, ask for a commercial licence. See
 
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest
-image: for the current Android image, 558acf7, see its
-[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-558acf7/sources/README).
+image: for the current Android image, 160cb2d, see its
+[sources README](https://cdn.1vcian.me/aosp/android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/sources/README).
 
 ---
 

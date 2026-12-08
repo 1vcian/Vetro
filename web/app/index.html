@@ -164,6 +164,18 @@
           <button id="screen-demo" type="button" title="Types in the console: timeout 30 vetro-dev drm-hold. The pattern stays for 30 s of guest time; Enter in the console closes it earlier">Draw a test pattern</button>
         </div>
       </div>
+      <!-- Embedded only (?embed=1): physical hardware edge keys (Vol +, Vol −, Power / Lock)
+           mounted along the right edge in portrait and the top edge in landscape so every
+           embedded phone (Vetro Live, portfolios, third-party sites) ships them by default. -->
+      <div id="embed-hw" aria-label="Hardware buttons">
+        <div class="embed-hw-group">
+          <button id="embed-vol-up" class="embed-hw-btn embed-hw-vol" type="button" data-tip="Volume +" aria-label="Volume up"></button>
+          <button id="embed-vol-down" class="embed-hw-btn embed-hw-vol" type="button" data-tip="Volume −" aria-label="Volume down"></button>
+        </div>
+        <div class="embed-hw-group">
+          <button id="embed-power" class="embed-hw-btn embed-hw-power" type="button" data-tip="Power / Lock" aria-label="Power / Lock"></button>
+        </div>
+      </div>
       <div id="controls">
         <span id="nav" hidden>
           <button id="nav-back" type="button" title="Back"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.5 2.5v11L3.5 8z" fill="currentColor"/></svg>Back</button>

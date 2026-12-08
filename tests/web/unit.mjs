@@ -1128,8 +1128,8 @@ test('the home-screen check reads a 3D scanout only after a new frame', () => {
 
 test('Android image versions and app colours (ADR 0032)', () => {
   eq(DEFAULT_MANIFEST, ANDROID_VERSIONS[0].manifest, 'the first version is the default');
-  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-558acf7/manifest.json'), `default image 558acf7: ${DEFAULT_MANIFEST}`);
-  for (const gone of ['8b519e5', '64fcd35', 'bd09e2f', '9d91633']) {
+  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/manifest.json'), `default image 160cb2d: ${DEFAULT_MANIFEST}`);
+  for (const gone of ['8b519e5', '64fcd35', 'bd09e2f', '9d91633', 'fc198d7', 'c60d1ad', '558acf7']) {
     check(!ANDROID_VERSIONS.some((v) => v.version.endsWith(`-${gone}`)), `${gone} no longer offered (removed from R2)`);
   }
   // The test app's blue: the right order only (the default image converts to BGRX).
@@ -3326,7 +3326,7 @@ test('image release: names, plan, index, sums, notes, site data (tools/release, 
   check(cmd.startsWith("gh release create 'image-fc198d7' --repo '1vcian/Vetro' --target 'abc'") && cmd.includes('--latest=false') && !cmd.includes('--prerelease') && cmd.endsWith("'/s/assets'/*"), cmd);
   const site = siteImageData(index);
   eq(site.phones[2].snap.url, 'https://github.com/1vcian/Vetro/releases/download/image-fc198d7/ready-phone-light-1core-demo-11111111.snap', 'site data: GitHub link');
-  eq(site.phones[2].snap.mirror, `https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/${V}/apps/demo/snapshots/${k('1')}.snap`, 'site data: bucket mirror');
+  eq(site.phones[2].snap.mirror, `https://cdn.1vcian.me/aosp/${V}/apps/demo/snapshots/${k('1')}.snap`, 'site data: bucket mirror');
   eq(site.sources.name, 'gpl-sources-fc198d7.tar', 'site data: sources');
   const connect = siteConnectData({ tagName: 'connect-v1.0.0-rc.1', name: 'Vetro Connect 1.0.0-rc.1', isPrerelease: true, publishedAt: '2026-12-03T20:00:00Z', url: 'u', assets: [
     { name: 'vetro-connect-linux-x64.tar.gz', size: 3, digest: `sha256:${k('a').repeat(2)}`, url: 'l' }, { name: 'vetro-connect-windows-arm64.exe', size: 2, url: 'w' },
@@ -3852,11 +3852,9 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
   eq([0, 1, 3].map((r) => systemNavBar(...P['phone-light'], r, { landscapeKeys: true })), [true, true, true], 'phone-light, patched image: as before');
   eq(screenLayout(960, 600, 0, { systemBar: systemNavBar(...P.light, 0, { landscapeKeys: true }) }).pageKeys, false, 'light, patched image: no page keys on the home screen');
   eq(screenLayout(960, 600, 1, { systemBar: systemNavBar(...P.light, 1, { landscapeKeys: true }) }).pageKeys, true, 'light, patched image, turned by an app: the page keys');
-  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, '558acf7 uses native sw600dp tablet-light (Android handles nav bar natively without Launcher3 patch)');
-  eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-c60d1ad')).manifest), false, 'the previous image (c60d1ad) keeps page keys on 533 dp landscape light');
+  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, '160cb2d uses native sw600dp tablet-light (Android handles nav bar natively)');
   eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
   eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}/manifest.json`), false, 'the same image from a mirror (the version\'s directory): the same answer');
-  eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[1].version}/manifest.json`), false, 'the previous image from a mirror');
   eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}-x/manifest.json`), false, 'another directory is another image');
 
   // Connect local-viewer fallback URL for browsers (such as Safari) that block HTTPS-to-loopback.
@@ -4042,8 +4040,8 @@ test('soak verdicts (B5 repeated installs, B7 30-minute session: tools/aosp/soak
 test('virtio-snd audio playback and volume keys (ABI 28: web/app/audio.mjs, keymap.mjs, android.mjs)', () => {
   eq(VOLUME_KEYS, { down: [114], up: [115] }, 'hardware volume keys match Linux KEY_VOLUMEDOWN/UP');
   eq(AUDIO_PARAMS, 'androidboot.audio.tinyalsa.ignore_output=false snd_aloop.index=1', 'tinyalsa output boot param');
-  eq(imageHasAudio(DEFAULT_MANIFEST), true, '558acf7 enables virtio-snd audio by default');
-  eq(imageHasAudio(ANDROID_VERSIONS[1].manifest), false, 'c60d1ad keeps existing snapshot key without DEV.SND by default');
+  eq(imageHasAudio(DEFAULT_MANIFEST), true, '160cb2d enables virtio-snd audio by default');
+  eq(imageHasAudio('https://example.org/other/manifest.json'), false, 'unknown/older image keeps DEV.SND off by default');
   check((machineDevices(DEV, { pointer: 'multitouch', net: true, files: true, gpu: 'webgl', snd: false }) & DEV.SND) === 0, 'snd off omits DEV.SND');
   check((machineDevices(DEV, { pointer: 'multitouch', net: true, files: true, gpu: 'webgl', snd: true }) & DEV.SND) === DEV.SND, 'snd on adds DEV.SND');
 

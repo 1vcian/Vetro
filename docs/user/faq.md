@@ -16,9 +16,10 @@ replacement for the basics many apps expect.
 
 ## Can I install apps from Google Play?
 
-Not from inside Vetro: there is no Play Store. You can install any APK file
-you have by dragging it onto the page. Apps that require Play Integrity (or
-the original Play Services) will not work.
+Not from inside Vetro: there is no Play Store. You can browse and install
+over 4,100 open-source apps from the built-in **F-Droid** catalog, or
+install any APK file you have by dragging it onto the page. Apps that
+require Play Integrity (or the original Play Services) will not work.
 
 ## Where does the phone run?
 
@@ -32,8 +33,8 @@ by Vetro Connect on your computer with QEMU. See
 
 Every instruction of the emulated processor is translated and executed by
 your browser, in WebAssembly, on as many of the phone's four cores as your
-computer can run in parallel (half its threads, at most four; one in an
-embedded phone). Vetro favours doing
+computer can run in parallel (half its threads, at most four, including in
+an embedded phone on Chrome/Edge 137+). Vetro favours doing
 exactly what a real processor does over speed. Ready-made phones avoid the
 slowest part (the boot), and the JIT keeps the rest usable. See
 [Speed and cores](speed-and-cores.md) for the measured times, and
@@ -42,10 +43,10 @@ slowest part (the boot), and the JIT keeps the rest usable. See
 ## Can the phone use more cores?
 
 Yes, by itself: the phone has four cores, and the page runs half your
-computer's threads' worth of them (two from 4 threads, four from 8),
+computer's threads' worth of them (two from 6 threads, four from 8),
 switching them on a few seconds after the phone appears. The first visit
 reloads the page once to allow it. `?cpus=1`, `2` or `4` in the address
-chooses; an embedded phone runs one. See
+chooses. See
 [One core or more](speed-and-cores.md#one-core-or-more).
 
 ## Why do apps say they are offline?
@@ -107,8 +108,8 @@ modified version over a network, you must offer them its source under the
 same licence. For a closed product, ask the author for a commercial licence. The system image contains open-source
 components under their own licences (the Linux kernel's sources, and those
 of the other GPL and LGPL parts, are published with every image: for the
-current one, c60d1ad, see its
-[sources README](https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad/sources/README)).
+current one, 160cb2d, see its
+[sources README](https://cdn.1vcian.me/aosp/android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/sources/README)).
 
 ## How do I report a bug?
 

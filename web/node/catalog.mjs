@@ -19,7 +19,7 @@
 // Unknown fields are ignored, so later additions don't break older pages.
 
 /** The catalog the app reads by default (public R2 bucket, like the images). */
-export const CATALOG_URL = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/catalog/v1.json';
+export const CATALOG_URL = 'https://cdn.1vcian.me/catalog/v1.json';
 export const CATALOG_FORMAT = 1;
 
 /** A catalog app id (also what the page's `app=` accepts, ADR 0052). */

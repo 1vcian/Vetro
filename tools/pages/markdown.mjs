@@ -146,8 +146,27 @@ function list(lines, i, indent, out) {
 /** The project's source, linked from every page. */
 const SOURCE = 'https://github.com/1vcian/Vetro';
 
+/** Reading order of guide pages from README.md's section lists: [{ href, title }]. */
+export function guideOrder(readmeMd) {
+  const seen = new Set();
+  const order = [];
+  for (const line of readmeMd.replace(/\r\n/g, '\n').split('\n')) {
+    const m = /^(?:[-*]|\d+\.) \[([^\]]+)\]\(([^)#\s]+\.md)\)/.exec(line.trim());
+    if (!m) continue;
+    const href = linkTarget(m[2]);
+    if (href === 'index.html' || seen.has(href)) continue;
+    seen.add(href);
+    order.push({ href, title: m[1].replace(/[`*_]/g, '').trim() });
+  }
+  return order;
+}
+
 /** A complete page of the guide, with the site's look (web/site/index.html). */
-export function page({ title, body, home = '../', nav = true }) {
+export function page({ title, body, home = '../', nav = true, prev = null, next = null }) {
+  const pager = (prev || next) ? `    <div class="pager" role="navigation" aria-label="Guide sections">
+      ${prev ? `<a class="pager-card prev" href="${escapeHtml(prev.href)}"><small>&larr; ${escapeHtml(prev.label || 'Previous')}</small><strong>${escapeHtml(prev.title)}</strong></a>` : '<span></span>'}
+      ${next ? `<a class="pager-card next" href="${escapeHtml(next.href)}"><small>${escapeHtml(next.label || 'Next')} &rarr;</small><strong>${escapeHtml(next.title)}</strong></a>` : '<span></span>'}
+    </div>\n` : '';
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -191,12 +210,18 @@ export function page({ title, body, home = '../', nav = true }) {
     img { max-width: 100%; border: 1.5px solid var(--line); border-radius: .75rem; }
     h1 img { border: 0; }
     hr { border: 0; border-top: 1px solid var(--line); margin: 2rem 0; }
+    .pager { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 3rem; padding-top: 1.8rem; border-top: 1px solid var(--line); }
+    .pager-card { display: flex; flex-direction: column; gap: .2rem; padding: .9rem 1.05rem; text-decoration: none; background: rgba(14, 25, 56, .78); border: 1.5px solid var(--line); border-radius: .85rem; box-shadow: inset 0 1px 0 rgba(127, 227, 255, .14), 3px 3px 0 rgba(5, 13, 36, .65); transition: border-color .16s ease, transform .16s ease, box-shadow .16s ease; }
+    .pager-card:hover { border-color: rgba(77, 233, 245, .55); transform: translate(-1.5px, -1.5px); box-shadow: inset 0 1px 0 rgba(127, 227, 255, .24), 4px 4px 0 rgba(77, 233, 245, .25); }
+    .pager-card.next { text-align: right; }
+    .pager-card small { color: var(--cyan); font: 700 .74rem/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .06em; text-transform: uppercase; }
+    .pager-card strong { color: var(--fg); font-size: .98rem; font-weight: 720; line-height: 1.3; }
     footer { border-top: 1px solid var(--line); background: rgba(10, 18, 44, .7); color: var(--dim); font-size: .88rem; }
     footer > div { max-width: 48rem; margin: 0 auto; padding: 1.2rem 1rem 2rem; display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; }
     footer span { margin-right: auto; }
     footer a { color: var(--dim); font-weight: 550; }
     footer a:hover { color: var(--cyan); }
-    @media (max-width: 560px) { nav .link { display: none; } h1 { font-size: 1.7rem; } }
+    @media (max-width: 560px) { nav .link { display: none; } h1 { font-size: 1.7rem; } .pager { grid-template-columns: 1fr; } .pager-card.next { text-align: left; } }
   </style>
 </head>
 <body>
@@ -205,10 +230,10 @@ ${nav ? `  <nav aria-label="Vetro"><div>
     <a class="crumb" href="index.html">User guide</a>
     <a class="link" href="${SOURCE}">Source</a>
     <a class="link" href="${home}#support">Support</a>
-    <a class="launch" href="${home}app/">Launch Vetro</a>
+    <a class="launch" href="${home}app/">Vetro Analysis</a>
   </div></nav>\n` : ''}  <main>
 ${body}
-  </main>
+${pager}  </main>
 ${nav ? `  <footer><div>
     <span>Vetro, a whole phone in a browser tab.</span>
     <a href="index.html">User guide</a>
@@ -222,11 +247,26 @@ ${nav ? `  <footer><div>
 /** Converts every .md of `src` into `out` (and copies `src/images`). Returns the pages written. */
 export function buildGuide(src, out) {
   mkdirSync(out, { recursive: true });
+  const readmePath = join(src, 'README.md');
+  const order = existsSync(readmePath) ? guideOrder(readFileSync(readmePath, 'utf8')) : [];
   const written = [];
   for (const f of readdirSync(src).filter((x) => x.endsWith('.md')).sort()) {
     const { html, title } = markdownToHtml(readFileSync(join(src, f), 'utf8'));
     const name = linkTarget(f);
-    writeFileSync(join(out, name), page({ title: title || f, body: html }));
+    let prev = null;
+    let next = null;
+    if (order.length) {
+      if (name === 'index.html') {
+        next = { ...order[0], label: 'Start reading' };
+      } else {
+        const idx = order.findIndex((p) => p.href === name);
+        if (idx >= 0) {
+          prev = idx > 0 ? order[idx - 1] : { href: 'index.html', title: 'User guide', label: 'Overview' };
+          next = idx + 1 < order.length ? order[idx + 1] : { href: 'index.html', title: 'All sections', label: 'Overview' };
+        }
+      }
+    }
+    writeFileSync(join(out, name), page({ title: title || f, body: html, prev, next }));
     written.push(name);
   }
   const images = join(src, 'images');

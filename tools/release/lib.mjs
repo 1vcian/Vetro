@@ -11,7 +11,7 @@ import { closeSync, createReadStream, existsSync, fstatSync, openSync, readSync,
 /** The repository the release lives in. */
 export const REPO = '1vcian/Vetro';
 /** The public R2 bucket's folder of the phone images. */
-export const BUCKET_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
+export const BUCKET_AOSP = 'https://cdn.1vcian.me/aosp';
 /** The live site's app. */
 export const SITE_APP = 'https://1vcian.me/Vetro/app/';
 /** Format of phones.json. */

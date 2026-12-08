@@ -9,7 +9,7 @@
 
 export const FDROID_FORMAT = 1;
 export const FDROID_REPO = 'https://f-droid.org/repo';
-export const FDROID_INDEX_URL = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/catalog/fdroid-index.json';
+export const FDROID_INDEX_URL = 'https://cdn.1vcian.me/catalog/fdroid-index.json';
 export const FDROID_APK_BASE = 'https://vetro-fdroid-apk.medrihanlucian.workers.dev/apk';
 
 /** Curated top categories shown as quick filter pills (in order). */

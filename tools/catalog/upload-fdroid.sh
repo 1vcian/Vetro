@@ -21,4 +21,4 @@ aws --endpoint-url "$R2_ENDPOINT" s3 cp --only-show-errors \
   --content-encoding "gzip" \
   --cache-control "public, max-age=3600" \
   "$out.gz" "s3://$R2_BUCKET/catalog/fdroid-index.json"
-echo "uploaded: ${R2_PUBLIC_URL:-https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev}/catalog/fdroid-index.json"
+echo "uploaded: ${R2_PUBLIC_URL:-https://cdn.1vcian.me}/catalog/fdroid-index.json"

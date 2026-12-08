@@ -9,7 +9,9 @@
   own, and the tab needs close to 3 GiB in total while it runs.
 - **About 1 GB of free disk space** for the saved phone, plus room for the
   apps you install.
-- **A good connection for the first visit**: it downloads about 0.7 GB once.
+- **A decent connection for the first visit**: it streams about 90 MiB
+  upfront to reach the home screen in seconds, and pulls the rest of the
+  ~0.7 GB snapshot in the background as needed.
 
 Phones and tablets cannot run Vetro yet: it needs a desktop browser.
 
@@ -20,7 +22,7 @@ says so in a box above the screen instead of failing silently.
 ## Open the site
 
 Go to [1vcian.me/Vetro](https://1vcian.me/Vetro/) and click
-**Launch Vetro**. That is all: there is nothing to choose. The phone starts
+**Vetro Analysis**. That is all: there is nothing to choose. The phone starts
 by itself, with the settings that suit most people (the current system
 image, the light landscape screen, and as many of the phone's four
 processor cores as your computer can run: half its threads, at most four,
@@ -38,19 +40,17 @@ does the same: bookmark it to go straight to the phone.
 
 Booting the phone system from nothing takes tens of minutes on an emulated
 processor, so Vetro does not make you wait for it. Instead, the first start
-downloads a **ready-made snapshot**: the whole machine saved at the home
-screen, about 0.7 GB.
+streams a **ready-made snapshot**: the whole machine saved at the home
+screen (~0.7 GB total, of which only ~90 MiB is needed before the home
+screen appears).
 
-- One line at the top of the page says what is happening: how much of the
-  download is done (for example "Downloading the phone: 120 MiB of 700 MiB,
-  about 30 s left"), then "Starting the phone…", then **Ready**.
-- Every piece is checked (SHA-256) before it is written, so a damaged
-  download is never used.
-- If the download stops (a closed tab, a lost connection), reload the page:
-  it resumes where it stopped.
-- When the download is done the machine is restored and the home screen
-  appears. In our tests the phone was ready about 25 seconds after the page
-  opened, with a fast connection.
+- One line at the top of the page says what is happening while the initial
+  head streams in, then "Restored…", then **Ready**.
+- The remaining memory pages arrive in the background and on demand as
+  Android touches them, and every piece is checked (SHA-256) before it is
+  kept. Pass `?lazy=0` if you prefer downloading the entire snapshot upfront.
+- On a fast connection the home screen appears in about 5–10 seconds on the
+  very first visit.
 
 The phone's disk is not downloaded as a whole: Vetro reads the pieces the
 system needs, when it needs them, and keeps them. The first time you open

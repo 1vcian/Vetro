@@ -639,6 +639,21 @@ power.addEventListener('pointerdown', () => send({ type: 'power', down: true }))
 power.addEventListener('pointerup', () => send({ type: 'power', down: false }));
 power.addEventListener('pointerleave', (e) => e.buttons && send({ type: 'power', down: false }));
 
+// Built-in hardware edge keys inside ?embed=1 (Vol +, Vol −, Power / Lock).
+const embedPower = $('embed-power');
+if (embedPower) {
+  embedPower.addEventListener('mousedown', (e) => e.preventDefault());
+  embedPower.addEventListener('pointerdown', () => { audio?.unlock(); send({ type: 'power', down: true }); });
+  embedPower.addEventListener('pointerup', () => send({ type: 'power', down: false }));
+  embedPower.addEventListener('pointerleave', (e) => e.buttons && send({ type: 'power', down: false }));
+}
+for (const dir of ['up', 'down']) {
+  const b = $(`embed-vol-${dir}`);
+  if (!b) continue;
+  b.addEventListener('mousedown', (e) => e.preventDefault());
+  b.addEventListener('click', () => $(`vol-${dir}`)?.click());
+}
+
 // Back, Home and Recents (Android only). The image navigates by gestures
 // (the tablet taskbar): swipes from the screen's edge, hardly usable with a
 // mouse on a slow guest. The buttons press keys instead (NAV_KEYS).

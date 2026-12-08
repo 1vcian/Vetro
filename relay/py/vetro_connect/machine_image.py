@@ -19,10 +19,10 @@ import urllib.request
 
 from . import tls
 
-VERSION = "android-15.0.0_r36-BP1A.250505.005.D1-fc198d7"
-BASE = "https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp/" + VERSION
-MANIFEST_HASH = "8a76344de2359b30762dddefa5e247228e274a7b5566afa0d4a2bd5c30a0876f"
-LAYOUT_HASH = "b2e7221d1c23ec37e67c379b6990bcc82036f849603d77c9b262ce105b70f35f"
+VERSION = "android-15.0.0_r36-BP1A.250505.005.D1-160cb2d"
+BASE = "https://cdn.1vcian.me/aosp/" + VERSION
+MANIFEST_HASH = "669ae7ad5a136093675d39f360336ebcfffdc2979dbdef4ba9671cc08137182d"
+LAYOUT_HASH = "886259161b87cdd623dc4e75c28c6eb3e2e20e1b5fb9104fe077c76cedc653fb"
 
 
 def storage() -> Path:

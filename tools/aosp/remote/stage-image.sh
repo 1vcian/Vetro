@@ -24,7 +24,7 @@ set -euo pipefail
 build="$HOME/${1:?build dir under HOME (job-build.sh OUTDIR)}"
 stage="$HOME/${2:?stage dir under HOME}"
 prev_src="${3:?the sources dir of the previous image}"
-public="${VETRO_R2_PUBLIC:-https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev}"
+public="${VETRO_R2_PUBLIC:-https://cdn.1vcian.me}"
 src="$(cd "$(dirname "$0")/../../.." && pwd)"
 tree="$HOME/${VETRO_AOSP_TREE:-aosp}"
 info="$build/out/build-info.txt"

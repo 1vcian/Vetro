@@ -5,7 +5,7 @@ real phone that runs in their browser, with nothing to install. Nothing
 runs on your server or on Vetro's: the phone is emulated on the visitor's
 computer.
 
-See it working on the [live demo](https://1vcian.me/Vetro/live/), which
+See it working on [Vetro Live](https://1vcian.me/Vetro/live/), which
 also writes the snippet for the app you pick. It shows the demo phone: the
 home screen in front, with Minesweeper and Flowit already open behind it,
 so its buttons switch between running apps instead of installing them.
@@ -19,25 +19,27 @@ so its buttons switch between running apps instead of installing them.
 ```
 
 - `embed=1` shows only the phone: its whole screen at its own proportions,
-  as large as the frame allows, with a thin strip under it that links to
-  Vetro (and holds Back, Home and Recents for a landscape screen; in
-  portrait the phone has its own). Nothing is cropped or
-  stretched: a frame with other proportions leaves a black margin.
+  as large as the frame allows, with built-in physical edge hardware
+  buttons (Volume +, Volume −, Power / Lock) on the bezel and a thin strip
+  under it that links to Vetro (and holds Back, Home and Recents for a
+  landscape screen; in portrait the phone has its own). Nothing is cropped
+  or stretched: a frame with other proportions leaves a black margin.
 - `app=<id>` installs that app from [Vetro's catalog](using-the-phone.md)
   if the phone does not have it yet, then opens it. Without it the phone
   shows its home screen.
 - `demo=1` starts the shared demo phone (Minesweeper and Flowit installed
   and running) instead of the plain one, at its home screen when no `app=`
-  is given: the [live demo](https://1vcian.me/Vetro/live/) uses it, so its
+  is given: [Vetro Live](https://1vcian.me/Vetro/live/) uses it, so its
   buttons switch between apps that are already running, with nothing to
   install. Measured on a recent computer (2026-12-03): the first switch to
   an app after the phone starts takes about 3 to 5 seconds for Flowit and 8
   to 11 for Minesweeper; later switches about 1.5 to 5 seconds, the time
   the emulated phone takes to bring the app back and redraw it. Leave it
   out to keep the plain phone, with only your app on it.
-- The phone is the **Light phone** profile: 540 x 960 in portrait, the
-  layout of a 5-inch phone (360 x 640 dp). Another
-  [device profile](device-profiles.md) can be named with `&profile=`.
+- The default embedded profile is **Light phone** (`phone-light`, 540 x 960
+  portrait, 360 x 640 dp). Pass `&form=tablet` (or `&profile=tablet-light`)
+  to embed the landscape tablet profile instead, or name any other
+  [device profile](device-profiles.md) with `&profile=`.
 
 For the light phone, a frame about 360 pixels wide and 680 high (the screen
 plus the 40-pixel button bar) fits with no margin. The other parameters of
@@ -107,7 +109,7 @@ size and the turned screen is shown whole inside it. `&rotate=0` in the
 frame's address turns this off: the phone then always shows its physical
 screen and posts no `vetro:screen`.
 
-The [live demo](https://1vcian.me/Vetro/live/) does this: its frame turns
+[Vetro Live](https://1vcian.me/Vetro/live/) does this: its frame turns
 with the screen (`?rotate=0` in its own address is passed on to the phone).
 
 ## When the phone cannot be saved
@@ -133,7 +135,9 @@ for it.
 
 ## What visitors get
 
-- The first visit downloads the ready-made phone (about 0.7 GB, once), then
+- The first visit streams the ready-made phone (~90 MiB upfront to reach the
+  home screen in seconds; the rest of the ~0.7 GB snapshot arrives in the
+  background and on demand), then
   the app; a progress line on the screen says what is happening. For the
   catalog's demo apps (Minesweeper and Flowit) the ready-made phone already
   has both installed and running, so `app=` with either one needs no
@@ -158,8 +162,9 @@ for it.
 ## Limits
 
 - The phone runs on the visitor's computer: desktop Chrome or Edge, about
-  8 GB of memory, and a first download of about 0.7 GB. On other browsers
-  the frame explains what is missing; the [live demo](https://1vcian.me/Vetro/live/)
+  8 GB of memory, and an initial stream of ~90 MiB (up to ~0.7 GB cached
+  as RAM pages arrive on demand). On other browsers
+  the frame explains what is missing; [Vetro Live](https://1vcian.me/Vetro/live/)
   also warns phones and small computers before the download.
 - Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs
   as many cores as the full page would on that computer (`auto`: 4 with 8

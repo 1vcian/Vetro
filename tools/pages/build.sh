@@ -50,7 +50,7 @@ APORTS_SHA256=f3969b717e36d97febb6f3694d0de12a94383fc45c150c5cb31b7a75df18e502
 # Copy of the two archives on Cloudflare R2 (the origin servers sometimes
 # refuse CI runners); tried first, the origin is the fallback. The content is
 # verified with sha256 either way.
-MIRROR=${VETRO_SOURCES_MIRROR:-https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/sources}
+MIRROR=${VETRO_SOURCES_MIRROR:-https://cdn.1vcian.me/sources}
 
 # Portable sha256: sha256sum (Linux) or shasum (macOS).
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }

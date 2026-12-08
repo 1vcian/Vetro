@@ -26,8 +26,12 @@ every file against its `SHA256SUMS` and lays it out like the project's
 bucket:
 
 ```sh
-node tools/release/fetch-image.mjs --tag image-fc198d7-r2 --out mirror/
+node tools/release/fetch-image.mjs --tag image-160cb2d --out mirror/
 ```
+
+To build the AOSP 15 image, ready-made snapshots and `.lazy` indexes from
+scratch on your own Linux server, see
+[Build and host your own image](build-your-own-image.md).
 
 Serve `mirror/` over HTTPS with Range requests and CORS for your page's
 origin, and open `app/?manifest=<your URL>/aosp/<version>/manifest.json`

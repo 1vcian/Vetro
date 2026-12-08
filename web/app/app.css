@@ -1948,7 +1948,8 @@ html[data-keys='system'] body[data-mode='local'] #nav { display: none; }
    Back, Home and Recents (Android draws its own in portrait). The progress line covers the screen until the guest draws, then
    becomes a pill over it. */
 #embed-note,
-#embed-badge { display: none; }
+#embed-badge,
+#embed-hw { display: none; }
 
 html.embed,
 html.embed body {
@@ -1961,6 +1962,7 @@ html.embed body {
 html.embed body > :not(#machine) { display: none !important; }
 html.embed #machine {
   --bar: 40px;
+  --hw: 9px;
   --r: var(--screen-ratio, 0.5625);
   display: grid !important;
   place-items: center;
@@ -1971,17 +1973,130 @@ html.embed #machine {
   padding: 0;
 }
 html.embed #machine > :not(#screen-box),
-html.embed #screen-box > :not(#screen-wrap):not(#controls),
+html.embed #screen-box > :not(#screen-wrap):not(#controls):not(#embed-hw),
 html.embed #controls > :not(#nav):not(#embed-badge),
 html.embed #screen-off,
 html.embed #cursor { display: none !important; }
 html.embed #screen-box {
+  position: relative;
   display: flex;
   flex-direction: column;
   flex: none;
-  width: min(100vw, (100dvh - var(--bar)) * var(--r));
-  margin: 0;
+  width: min(calc(100vw - var(--hw)), (100dvh - var(--bar)) * var(--r));
+  margin: 0 var(--hw) 0 0;
 }
+html.embed[data-screen='landscape'] #screen-box {
+  width: min(100vw, (100dvh - var(--bar) - var(--hw)) * var(--r));
+  margin: var(--hw) 0 0 0;
+}
+/* Built-in hardware edge keys inside ?embed=1: right bezel in portrait,
+   top bezel in landscape, tooltips opening inward so they never clip. */
+html.embed #embed-hw {
+  position: absolute;
+  top: 14%;
+  right: calc(-1 * var(--hw) + 1px);
+  width: calc(var(--hw) - 1px);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 14px;
+  z-index: 4;
+}
+html.embed .embed-hw-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+html.embed .embed-hw-btn {
+  position: relative;
+  width: 7px;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  border: 1.5px solid rgba(127, 227, 255, 0.55);
+  border-left: 0;
+  border-radius: 0 5px 5px 0;
+  background: linear-gradient(90deg, #162a5b 0%, #3a64c2 100%);
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.34), 1px 0 8px rgba(77, 233, 245, 0.24);
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+html.embed .embed-hw-btn::before {
+  content: '';
+  position: absolute;
+  inset: -4px -3px -4px -10px;
+}
+html.embed .embed-hw-btn::after {
+  content: attr(data-tip);
+  position: absolute;
+  right: calc(100% + 8px);
+  top: 50%;
+  transform: translateY(-50%) translateX(3px);
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(6, 14, 36, 0.94);
+  border: 1px solid rgba(77, 233, 245, 0.35);
+  color: #eef5ff;
+  font: 600 11px/1.2 system-ui, -apple-system, sans-serif;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.65);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+html.embed .embed-hw-btn:hover::after,
+html.embed .embed-hw-btn:focus-visible::after {
+  opacity: 1;
+  transform: translateY(-50%) translateX(0);
+}
+html.embed .embed-hw-vol { height: 38px; }
+html.embed .embed-hw-power {
+  height: 46px;
+  border-color: rgba(168, 123, 255, 0.68);
+  background: linear-gradient(90deg, #272d73 0%, #6c5ee0 100%);
+}
+html.embed .embed-hw-btn:hover {
+  border-color: #4de9f5;
+  background: linear-gradient(90deg, #3a86ff 0%, #4de9f5 100%);
+}
+html.embed .embed-hw-btn:active { transform: translateX(-2px); }
+
+html.embed[data-screen='landscape'] #embed-hw {
+  top: calc(-1 * var(--hw) + 1px);
+  right: auto;
+  left: 14%;
+  width: auto;
+  height: calc(var(--hw) - 1px);
+  flex-direction: row;
+  align-items: flex-end;
+  gap: 14px;
+}
+html.embed[data-screen='landscape'] .embed-hw-group { flex-direction: row; }
+html.embed[data-screen='landscape'] .embed-hw-btn {
+  width: 38px;
+  height: 7px;
+  border: 1.5px solid rgba(127, 227, 255, 0.55);
+  border-bottom: 0;
+  border-radius: 5px 5px 0 0;
+  background: linear-gradient(180deg, #3a64c2 0%, #162a5b 100%);
+}
+html.embed[data-screen='landscape'] .embed-hw-power {
+  width: 46px;
+  border-color: rgba(168, 123, 255, 0.68);
+  background: linear-gradient(180deg, #6c5ee0 0%, #272d73 100%);
+}
+html.embed[data-screen='landscape'] .embed-hw-btn::before { inset: -3px -4px -10px -4px; }
+html.embed[data-screen='landscape'] .embed-hw-btn::after {
+  right: auto;
+  left: 50%;
+  top: calc(100% + 8px);
+  transform: translateX(-50%) translateY(-3px);
+}
+html.embed[data-screen='landscape'] .embed-hw-btn:hover::after,
+html.embed[data-screen='landscape'] .embed-hw-btn:focus-visible::after {
+  transform: translateX(-50%) translateY(0);
+}
+html.embed[data-screen='landscape'] .embed-hw-btn:active { transform: translateY(2px); }
 html.embed #screen-wrap {
   width: 100% !important;
   max-width: none !important;

@@ -70,7 +70,7 @@
       border: var(--bw) solid var(--line); border-radius: 11px; padding: 9px 16px;
       background: rgba(18, 33, 73, .72); color: var(--fg); font: inherit; font-size: .92rem; font-weight: 680;
       box-shadow: inset 0 1px 0 rgba(127, 227, 255, .14), 3px 3px 0 rgba(5, 13, 36, .6);
-      cursor: pointer; transition: transform .16s var(--ease), box-shadow .18s var(--ease), border-color .16s var(--ease);
+      cursor: pointer; white-space: nowrap; transition: transform .16s var(--ease), box-shadow .18s var(--ease), border-color .16s var(--ease);
     }
     .btn:hover { background: rgba(24, 44, 94, .85); border-color: rgba(77, 233, 245, .5); color: var(--fg); transform: translate(-1.5px, -1.5px); box-shadow: inset 0 1px 0 rgba(127, 227, 255, .24), 4px 4px 0 rgba(77, 233, 245, .26); }
     .btn:active { transform: translate(1px, 1px); }
@@ -92,66 +92,6 @@
       background: #08122d; border: 1.5px solid var(--line);
       box-shadow: inset 0 1px 0 rgba(127, 227, 255, .26), 6px 6px 0 rgba(77, 233, 245, .24), 0 36px 80px -36px rgba(0, 0, 0, .94);
     }
-    /* Physical hardware buttons on the right bezel edge in portrait (like a
-       real phone: Vol +, Vol −, Power / Lock), rotating to the top edge in landscape. */
-    .hw-edge {
-      position: absolute; top: 92px; right: -8px; width: 8px;
-      display: flex; flex-direction: column; align-items: flex-start; gap: 18px;
-      pointer-events: none; z-index: 3;
-    }
-    .hw-group { display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
-    .hw-btn {
-      position: relative; width: 7px; padding: 0; cursor: pointer;
-      border: 1.5px solid rgba(127, 227, 255, .48); border-left: 0;
-      border-radius: 0 5px 5px 0;
-      background: linear-gradient(90deg, #162a5b 0%, #345bb0 100%);
-      box-shadow: inset -1px 0 0 rgba(255, 255, 255, .32), 2px 0 8px rgba(77, 233, 245, .20);
-      transition: transform .12s var(--ease), background .15s var(--ease), border-color .15s var(--ease), box-shadow .15s var(--ease);
-    }
-    /* Generous invisible click target beside each slim bezel key. */
-    .hw-btn::before { content: ""; position: absolute; inset: -4px -14px -4px -4px; }
-    .hw-btn::after {
-      content: attr(data-tip); position: absolute; left: calc(100% + 9px); top: 50%;
-      transform: translateY(-50%) translateX(-3px); opacity: 0; pointer-events: none;
-      white-space: nowrap; padding: 4px 8px; border-radius: 7px;
-      background: #060e24; border: 1px solid var(--line); color: var(--fg);
-      font: 600 .74rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
-      box-shadow: 0 6px 16px rgba(0, 0, 0, .55);
-      transition: opacity .14s var(--ease), transform .14s var(--ease);
-    }
-    .hw-btn:hover::after, .hw-btn:focus-visible::after { opacity: 1; transform: translateY(-50%) translateX(0); }
-    .hw-btn.hw-vol { height: 42px; }
-    .hw-btn.hw-power { height: 52px; border-color: rgba(168, 123, 255, .62); background: linear-gradient(90deg, #252b6d 0%, #6155cf 100%); }
-    .hw-btn:hover:not(:disabled) {
-      border-color: var(--cyan); background: linear-gradient(90deg, var(--blue) 0%, var(--cyan) 100%);
-      box-shadow: 2px 0 12px rgba(77, 233, 245, .52);
-    }
-    .hw-btn:active:not(:disabled) { transform: translateX(-2px); }
-    .hw-btn:disabled { opacity: .45; cursor: default; }
-
-    /* Landscape rotation: side keys rotate smoothly onto the top bezel edge. */
-    .phone[data-screen="landscape"] .hw-edge {
-      top: -8px; right: auto; left: 84px; width: auto; height: 8px;
-      flex-direction: row; align-items: flex-end; gap: 18px;
-    }
-    .phone[data-screen="landscape"] .hw-group { flex-direction: row; }
-    .phone[data-screen="landscape"] .hw-btn {
-      width: 42px; height: 7px; border: 1.5px solid rgba(127, 227, 255, .48); border-bottom: 0;
-      border-radius: 5px 5px 0 0;
-      background: linear-gradient(180deg, #345bb0 0%, #162a5b 100%);
-    }
-    .phone[data-screen="landscape"] .hw-btn.hw-power {
-      width: 52px; border-color: rgba(168, 123, 255, .62);
-      background: linear-gradient(180deg, #6155cf 0%, #252b6d 100%);
-    }
-    .phone[data-screen="landscape"] .hw-btn::before { inset: -14px -4px -4px -4px; }
-    .phone[data-screen="landscape"] .hw-btn::after {
-      left: 50%; top: auto; bottom: calc(100% + 9px);
-      transform: translateX(-50%) translateY(3px);
-    }
-    .phone[data-screen="landscape"] .hw-btn:hover::after,
-    .phone[data-screen="landscape"] .hw-btn:focus-visible::after { transform: translateX(-50%) translateY(0); }
-    .phone[data-screen="landscape"] .hw-btn:active:not(:disabled) { transform: translateY(2px); }
     .screen { position: relative; width: var(--sw, 360px); height: var(--sh, 680px); border-radius: 13px; overflow: hidden; background: #000; border: 1px solid rgba(127, 227, 255, .14); transition: width .25s ease, height .25s ease; }
     .screen iframe { display: block; width: 100%; height: 100%; border: 0; }
     .poster {
@@ -196,10 +136,16 @@
       main { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 36px; padding-top: 28px; }
       main > div:last-child { width: 100%; }
     }
+    @media (max-width: 680px) {
+      .links .label { display: none; }
+      .links .btn { padding: 7px 11px; font-size: .84rem; }
+    }
+    @media (max-width: 520px) {
+      .brand-tag, .links .hide-sm { display: none; }
+    }
     @media (max-width: 420px) {
       .phone { width: 100%; padding: 8px; border-radius: 18px; box-shadow: 4px 4px 0 rgba(77, 233, 245, .24); }
       .screen { width: 100%; height: auto; aspect-ratio: var(--sr, 360 / 680); border-radius: 11px; }
-      .links .label { display: none; }
     }
   </style>
 </head>
@@ -214,7 +160,7 @@
         </a>
         <nav class="links" aria-label="Vetro">
           <a class="btn" href="https://github.com/1vcian/Vetro" rel="noopener" aria-label="Source code on GitHub"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span class="label">Source</span></a>
-          <a class="btn" href="../">About Vetro</a>
+          <a class="btn hide-sm" href="../">About Vetro</a>
           <a class="btn primary" href="../app/">Vetro Analysis</a>
         </nav>
       </div>
@@ -223,21 +169,12 @@
 
   <main class="wrap">
     <div class="phone">
-      <div class="hw-edge" aria-label="Hardware buttons">
-        <div class="hw-group">
-          <button class="hw-btn hw-vol" id="hw-vol-up" type="button" data-tip="Volume +" aria-label="Volume up" disabled></button>
-          <button class="hw-btn hw-vol" id="hw-vol-down" type="button" data-tip="Volume −" aria-label="Volume down" disabled></button>
-        </div>
-        <div class="hw-group">
-          <button class="hw-btn hw-power" id="hw-power" type="button" data-tip="Power / Lock" aria-label="Power / Lock" disabled></button>
-        </div>
-      </div>
       <div class="screen">
         <iframe id="live" title="Live Android phone, emulated by Vetro" allow="fullscreen" hidden></iframe>
         <div class="poster" id="poster">
           <p class="warn" id="warn" role="alert" hidden></p>
           <button class="btn primary" id="start" type="button">Start the phone</button>
-          <p>The first start downloads the phone once (about 0.7 GB). Desktop Chrome or Edge with 8 GB of memory.</p>
+          <p>Streams ~90 MiB to reach the home screen in seconds (rest on demand, cached locally). Desktop Chrome or Edge with 8 GB of memory.</p>
         </div>
       </div>
     </div>
@@ -336,7 +273,7 @@
       // it would restore the saved phone and start over.
       if (!frame.hidden) send(app ? { type: 'vetro:open-app', app } : { type: 'vetro:home' });
     }
-    // Before the 0.7 GB download, not after it: a phone or tablet, or a
+    // Before starting the snapshot stream, not after it: a phone or tablet, or a
     // computer that reports less than 8 GB of memory, is told first.
     const fewGB = typeof navigator.deviceMemory === 'number' && navigator.deviceMemory < 8;
     // An iPad's Safari says "Macintosh" by default (desktop-class browsing):
@@ -346,22 +283,14 @@
     if (mobile || fewGB) {
       const warn = document.getElementById('warn');
       warn.textContent = mobile
-        ? 'Phones and tablets are not supported: the phone needs a desktop computer with Chrome or Edge and 8 GB of memory. Starting it here downloads about 0.7 GB and will probably fail.'
-        : `This computer reports about ${navigator.deviceMemory} GB of memory; the phone needs 8 GB and may not start. Starting it downloads about 0.7 GB.`;
+        ? 'Phones and tablets are not supported: the phone needs a desktop computer with Chrome or Edge and 8 GB of memory. Starting it here streams ~90 MiB upfront (up to ~0.7 GB total) and will probably fail.'
+        : `This computer reports about ${navigator.deviceMemory} GB of memory; the phone needs 8 GB and may not start. Starting it streams ~90 MiB upfront (up to ~0.7 GB total).`;
       warn.hidden = false;
       document.getElementById('start').textContent = 'Start anyway';
     }
-    const hwButtons = ['hw-vol-down', 'hw-vol-up', 'hw-power'].map((id) => document.getElementById(id));
-    document.getElementById('hw-vol-down').onclick = () => send({ type: 'vetro:volume', dir: 'down' });
-    document.getElementById('hw-vol-up').onclick = () => send({ type: 'vetro:volume', dir: 'up' });
-    const hwPower = document.getElementById('hw-power');
-    hwPower.addEventListener('pointerdown', () => send({ type: 'vetro:power', down: true }));
-    hwPower.addEventListener('pointerup', () => send({ type: 'vetro:power', down: false }));
-    hwPower.addEventListener('pointerleave', (e) => e.buttons && send({ type: 'vetro:power', down: false }));
     document.getElementById('start').onclick = () => {
       frame.hidden = false;
       document.getElementById('poster').hidden = true;
-      for (const b of hwButtons) b.disabled = false;
       ready = false;
       pending = null;
       frame.src = embedUrl(app);

@@ -32,7 +32,7 @@ Connect, a small program on your computer
    on your own computer that puts the phone online, and can also run the
    phone itself.
 6. [Put a live phone on your site](embedding.md): an iframe that shows one
-   app in a real phone, for your visitors; the live demo.
+   app in a real phone, for your visitors (**Vetro Live**).
 7. [Downloads](downloads.md): Vetro Connect, the phone image, its
    ready-made phones and their sources, with checksums.
 
@@ -56,6 +56,9 @@ Connect, a small program on your computer
   page's address (profile, app, internet, graphics, ...).
 - [Privacy](privacy.md): what stays in your browser (everything) and the
   few things that are downloaded.
+- [Build your own phone image and snapshots](build-your-own-image.md):
+  copy-pasteable commands to rebuild AOSP 15 + microG, the 3 ready-made
+  snapshots, `.lazy` side files, and self-host on your own Linux server.
 
 ## When something goes wrong
 

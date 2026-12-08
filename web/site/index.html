@@ -89,20 +89,20 @@
     .brand:hover { color: var(--fg); }
     .brand .brand-icon { width: 32px; height: 32px; border-radius: 8px; }
     .brand .brand-word { height: 24px; width: auto; display: block; }
-    .nav-links { display: flex; align-items: center; gap: 2px; min-width: 0; }
+    .nav-links { display: flex; align-items: center; gap: 1px; min-width: 0; overflow: hidden; }
     .nav-links a {
-      display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
-      color: var(--muted); font-size: .88rem; font-weight: 600;
-      padding: 7px 9px; border-radius: 9px;
+      display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+      color: var(--muted); font-size: .84rem; font-weight: 600;
+      padding: 6px 8px; border-radius: 9px;
       transition: background .16s var(--ease), color .16s var(--ease);
     }
     .nav-links a b {
-      font: 700 .72rem/1 ui-monospace, Menlo, monospace;
+      font: 700 .7rem/1 ui-monospace, Menlo, monospace;
       color: var(--cyan);
       opacity: .75;
     }
     .nav-links a:hover { background: rgba(58, 134, 255, .14); color: var(--fg); }
-    .actions { display: flex; align-items: center; gap: 7px; flex: none; }
+    .actions { display: flex; align-items: center; gap: 6px; flex: none; }
 
     /* ---------- buttons (sleek glass + subtle tactile offset) ---------- */
     .btn, .button {
@@ -140,7 +140,7 @@
       box-shadow: inset 0 1px 0 rgba(127, 227, 255, .24), 4px 4px 0 rgba(77, 233, 245, .28);
     }
     .btn-ghost:active { transform: translate(1px, 1px); }
-    .btn-sm { padding: 8px 14px; font-size: .88rem; border-radius: 10px; }
+    .btn-sm { padding: 7px 12px; font-size: .84rem; border-radius: 10px; white-space: nowrap; }
     .btn svg, .button svg { flex: none; }
 
     /* ---------- hero ---------- */
@@ -434,6 +434,10 @@
     .foot nav a:hover { color: var(--cyan); }
     .legal { margin: 20px 0 0; padding-top: 16px; border-top: 1px solid var(--line-soft); max-width: 64rem; font-size: .8rem; color: var(--dim); }
 
+    @media (max-width: 1080px) {
+      .nav-links a b { display: none; }
+      .nav-links a { padding: 6px 7px; }
+    }
     @media (max-width: 960px) {
       .hero-grid, .split { grid-template-columns: 1fr; }
       .hero-grid { padding-top: 40px; padding-bottom: 64px; gap: 40px; }
@@ -445,9 +449,11 @@
       .g3, .g2, ol.steps { grid-template-columns: 1fr; }
       section { padding: 62px 0; }
       .actions .label { display: none; }
-      .actions .btn-primary { display: none; }
       .cta .btn, .cta .button { width: 100%; }
       .mini-phone { display: none; }
+    }
+    @media (max-width: 480px) {
+      .actions .btn-primary { display: none; }
     }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
@@ -498,7 +504,7 @@
             <a class="btn btn-ghost" href="live/">Vetro Live</a>
             <a class="btn btn-ghost" href="docs/">Read the guide</a>
           </div>
-          <p class="fine">Desktop <b>Chrome or Edge</b>, 8 GB of memory. The first visit downloads the phone once (about 700 MiB); after that it resumes in seconds.</p>
+          <p class="fine">Desktop <b>Chrome or Edge</b>, 8 GB of memory. The first visit streams ~90 MiB to reach the home screen in seconds; the rest arrives on demand and stays cached in your browser.</p>
         </div>
         <div>
           <div class="showcase">
@@ -547,7 +553,7 @@
         </div>
         <ol class="steps">
           <li><b>Open the page</b><span>There is nothing to choose and nothing to set up. Press Launch.</span></li>
-          <li><b>The phone arrives once</b><span>About 700 MiB, checked and kept in the browser. Later visits download nothing.</span></li>
+          <li><b>Streams in seconds</b><span>Starts after ~90 MiB of the ready-made snapshot; remaining RAM arrives in the background and stays cached.</span></li>
           <li><b>Use it</b><span>Touch with the mouse, type with your keyboard, install apps from the catalog or drop an APK on the screen.</span></li>
         </ol>
         <p class="expect"><b>What to expect.</b> This is an emulator, so it is slower than the phone in your pocket. On the machines we measure on, a newly installed app opens in 6 to 9 seconds, and Settings in 8 to 60 seconds depending on the number of cores. It is for trying apps and looking at what they do, not for playing games. <a href="docs/speed-and-cores.html">Measured times</a></p>
@@ -707,8 +713,8 @@ Refused       0</pre>
             <div>Open source: <a href="https://github.com/1vcian/Vetro/blob/main/LICENSE" rel="noopener">AGPL-3.0</a>.</div>
           </div>
           <nav aria-label="Links">
-            <a href="app/">Launch Vetro</a>
-            <a href="live/">Live demo and embedding</a>
+            <a href="app/">Vetro Analysis</a>
+            <a href="live/">Vetro Live and embedding</a>
             <a href="docs/">User guide</a>
             <a href="https://github.com/1vcian/Vetro" rel="noopener">Source code</a>
             <a href="downloads/">Downloads</a>

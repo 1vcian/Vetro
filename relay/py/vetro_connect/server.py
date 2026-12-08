@@ -325,7 +325,7 @@ class Gateway:
         if not re.fullmatch(r"v1\.json|icons/[\w-]+\.(?:png|svg)|apks/[\w-]+/[\w.-]+\.apk", path, re.ASCII):
             writer.write(http_bytes(Response(404)))
             return
-        remote = urllib.request.Request("https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/catalog/" + path,
+        remote = urllib.request.Request("https://cdn.1vcian.me/catalog/" + path,
                                         headers={"User-Agent": "VetroConnect (+https://github.com/1vcian/Vetro)"})
         try:
             stream = await asyncio.to_thread(urllib.request.urlopen, remote, timeout=20, context=tls.context())

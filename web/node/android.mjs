@@ -25,7 +25,7 @@ export const PHASES = [
   ['home', 'home screen (launcher)', null],
 ];
 
-const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
+const R2_AOSP = 'https://cdn.1vcian.me/aosp';
 
 /**
  * The versions of Vetro's AOSP image the app offers, on R2 (ADR 0022, 0028,
@@ -43,11 +43,10 @@ const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
  */
 export const ANDROID_VERSIONS = [
   {
-    version: 'android-15.0.0_r36-BP1A.250505.005.D1-558acf7',
-    label: 'AOSP 15, image 558acf7 (default: tablet-light + phone-light, virtio-snd audio, Settings fixes, Vetro wallpapers)',
+    version: 'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d',
+    label: 'AOSP 15, image 160cb2d (default: tablet-light + phone-light, virtio-snd audio, compact taskbar, Vetro wallpapers)',
     audio: true,
   },
-  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad', label: 'AOSP 15, image c60d1ad (the previous image)' },
 ].map((v) => ({ ...v, manifest: `${R2_AOSP}/${v.version}/manifest.json` }));
 
 /**
@@ -111,6 +110,9 @@ export const RETIRED_ANDROID = [
     version: 'android-15.0.0_r36-BP1A.250505.005.D1-bd09e2f',
     images: ['fe6193cb1f9fd10ccfe2e718c2f81b36072073d8e9d23c2e3276c38c7a7b441e', '5ac0e0e9a716868651dc70dc4737919af95b163b6012467957d3fbf9232165e4'],
   },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7' },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad' },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-558acf7' },
 ];
 
 /** Whether `version` is one of the images the app offers. */
