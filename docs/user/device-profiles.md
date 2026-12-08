@@ -2,9 +2,10 @@
 
 A device profile describes the phone Vetro builds: its screen size and
 density, its memory, and a few details the system shows to apps, such as
-the serial number and the device name. The normal page always uses the
-default, **Light (landscape)**. To pick another one, add it to the app's
-address (`app/?profile=phone`), or open the full setup form with
+the serial number and the device name. The normal page starts on **Light
+tablet (`tablet-light`)** and lets you switch to **Light phone
+(`phone-light`)** with one click in the top bar. To pick another one, add it
+to the app's address (`app/?profile=phone`), or open the full setup form with
 `app/?advanced=1` and choose it in the **Device profile** menu before
 **Start**.
 
@@ -12,17 +13,18 @@ address (`app/?profile=phone`), or open the full setup form with
 
 | Profile | Screen | Density | Memory | Notes |
 |---|---|---|---|---|
-| **Light (landscape)** | 960 x 600 | 180 dpi | 2 GiB | selected by default: the same layout as full resolution with about half the pixels to draw, so the phone answers sooner; ready-made snapshot |
-| **Full resolution (landscape)** | 1280 x 800 | 240 dpi | 2 GiB | sharper, slower to draw; ready-made snapshot |
+| **Light tablet (`tablet-light`)** | 960 x 600, landscape | 160 dpi | 2 GiB | selected by default: native 600 dp tablet layout with Android's own navigation bar and virtio-snd audio; ready-made snapshot |
+| **Light phone (`phone-light`)** | 540 x 960, portrait | 240 dpi | 2 GiB | portrait phone layout (360 x 640 dp) with half the pixels; used by [embedded phones](embedding.md) and the Phone switcher; ready-made snapshot |
+| **Light (landscape)** | 960 x 600 | 180 dpi | 2 GiB | previous default (533 dp landscape phone) |
+| **Full resolution (landscape)** | 1280 x 800 | 240 dpi | 2 GiB | sharper, slower to draw |
 | **Phone** | 720 x 1280, portrait | 320 dpi | 2 GiB | a typical 5-inch phone (360 x 640 dp) |
-| **Light phone** | 540 x 960, portrait | 240 dpi | 2 GiB | the phone's layout (360 x 640 dp) with about half the pixels; used by [embedded phones](embedding.md); ready-made snapshot |
 | **Small phone** | 480 x 800, portrait | 240 dpi | 1.5 GiB | a small, low-memory phone (320 x 533 dp) |
-| **Tablet** | 1280 x 800, landscape | 213 dpi | 2 GiB | wide enough (600 dp) for apps to use their tablet layouts |
+| **Tablet** | 1280 x 800, landscape | 213 dpi | 2 GiB | full-resolution 600 dp tablet layout |
 
-With a profile other than the light ones and full resolution, the
+With a profile other than `tablet-light` and `phone-light`, the
 **first start is a cold boot** of about 15 minutes (less with more
 cores, more on a slower computer), because ready-made
-snapshots are published only for those three
+snapshots are published for those two plus the `demo` phone
 ([Which ready-made phones exist](speed-and-cores.md#which-ready-made-phones-exist)). From then on that profile resumes in seconds like any
 other: each profile keeps its own saved phone (see
 [Snapshots and saved data](snapshots-and-data.md)).

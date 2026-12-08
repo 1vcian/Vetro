@@ -41,16 +41,15 @@ run ([One core or more](#one-core-or-more)).
 
 ## Which ready-made phones exist
 
-For the current image (c60d1ad), the site has these ready-made
+For the current image (558acf7), the site has these ready-made
 phones (the [Downloads page](downloads.md) lists them with their
 checksums). Each is a four-core phone made with three cores parked, so the
 same phone serves every number of cores:
 
 | Profile | 4 cores (3 parked) |
 |---|---|
-| `light` (the default, 960 x 600) | yes |
+| `tablet-light` (the default, 960 x 600, 160 dpi native tablet) | yes |
 | `phone-light` (540 x 960, embedded phones) | yes |
-| `default` (1280 x 800) | yes |
 | The demo phone (`phone-light` with Minesweeper and Flowit running, `demo=1`) | yes |
 
 With any other profile there is nothing to download, and the first

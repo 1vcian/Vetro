@@ -42,13 +42,12 @@ const R2_AOSP = 'https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/aosp';
  * removed from R2 on 2026-10-09 to stay within the free tier.
  */
 export const ANDROID_VERSIONS = [
-  // c60d1ad draws the three nav glyphs at rotation 0 on the 533 dp landscape
-  // `light` phone, but Launcher3 leaves navButtonsLayoutWidthPx=0 and ignores
-  // touches on them (verified on VM jobs 00216 and 00217, 2026-12-07). Keep
-  // the page's working Back/Home/Recents keys until the next image replaces
-  // `light` with a native sw600dp tablet where Android handles nav keys itself.
-  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad', label: 'AOSP 15, image c60d1ad (default: slim, ARMv8.0, vetro-files CPU request)' },
-  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-fc198d7', label: 'AOSP 15, image fc198d7 (the previous image)' },
+  {
+    version: 'android-15.0.0_r36-BP1A.250505.005.D1-558acf7',
+    label: 'AOSP 15, image 558acf7 (default: tablet-light + phone-light, virtio-snd audio, Settings fixes, Vetro wallpapers)',
+    audio: true,
+  },
+  { version: 'android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad', label: 'AOSP 15, image c60d1ad (the previous image)' },
 ].map((v) => ({ ...v, manifest: `${R2_AOSP}/${v.version}/manifest.json` }));
 
 /**

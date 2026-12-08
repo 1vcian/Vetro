@@ -89,7 +89,7 @@ export function phoneWhat({ profile, cores, variant, width, height, apps = [], p
     return `${p}, ${width} x ${height}, ${c}, with ${apps.map(appName).join(' and ')} installed and running: the live demo's phone.`;
   }
   const first = cores === 1 || parked > 0;
-  const role = profile === 'light' && first ? ': the phone the site starts by default'
+  const role = (profile === 'tablet-light' || profile === 'light') && first ? ': the phone the site starts by default'
     : profile === 'phone-light' && first ? ': what embedded phones start from' : '';
   return `${p}, ${width} x ${height}, ${c}, at the home screen${role}.`;
 }
@@ -101,7 +101,7 @@ const appName = (id) => APP_NAMES[id] ?? id;
 export function phoneUrl(phone, { app = SITE_APP, extra = {} } = {}) {
   const q = new URLSearchParams(extra);
   if (phone.variant === 'demo') q.set('demo', '1');
-  if (phone.profile !== 'light' || phone.variant === 'demo') q.set('profile', phone.profile);
+  if ((phone.profile !== 'tablet-light' && phone.profile !== 'light') || phone.variant === 'demo') q.set('profile', phone.profile);
   if (phone.audio && !q.has('audio')) q.set('audio', '1');
   // A phone made with cores parked (ADR 0074) is every core count's: the page's own choice.
   if (phone.cores > 1 && !phone.parked && !q.has('cpus')) q.set('cpus', String(phone.cores));
@@ -357,6 +357,7 @@ export function ghCommand(index, dir, { repo = REPO, target = null } = {}) {
 
 /** The guide's row labels (docs/user/speed-and-cores.md, "Which ready-made phones exist"). */
 const GUIDE_ROWS = [
+  ['tablet-light', null, '`tablet-light` (the default, 960 x 600, 160 dpi native tablet)'],
   ['light', null, '`light` (the default, 960 x 600)'],
   ['phone-light', null, '`phone-light` (540 x 960, embedded phones)'],
   ['default', null, '`default` (1280 x 800)'],

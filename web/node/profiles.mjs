@@ -30,16 +30,17 @@ export const PROFILE_VERSION = 1;
 /** Profiles shipped with the app (web/app/profiles/<id>.json), in menu order. */
 export const STARTER_PROFILES = ['light', 'default', 'phone', 'phone-light', 'small-phone', 'tablet', 'tablet-light'];
 /**
- * The profile the app selects (ADR 0039): `light`, the image's layout at
- * 960x600. `default` stays the image's own machine (ANDROID_MACHINE,
- * ANDROID_PARAMS), what `vetro boot` uses without --profile.
+ * The profile the app selects: `tablet-light`, a 960x600 160 dpi (600 dp
+ * smallest-width) native tablet layout with Android's own navigation bar.
+ * `default` stays the image's own machine (ANDROID_MACHINE, ANDROID_PARAMS),
+ * what `vetro boot` uses without --profile.
  */
-export const DEFAULT_PROFILE = 'light';
+export const DEFAULT_PROFILE = 'tablet-light';
 /**
  * Profiles with a ready-made home-screen snapshot for the default image
- * (ADR 0031, 0039, 0052), with accelerated graphics (ADR 0047).
+ * (ADR 0031, 0039, 0052), with accelerated graphics (ADR 0047) and audio.
  */
-export const PREBUILT_PROFILES = ['light', 'default', 'phone-light'];
+export const PREBUILT_PROFILES = ['tablet-light', 'phone-light'];
 
 /**
  * What the image says when the bootloader adds nothing (vendor_boot's

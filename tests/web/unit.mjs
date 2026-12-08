@@ -1128,7 +1128,7 @@ test('the home-screen check reads a 3D scanout only after a new frame', () => {
 
 test('Android image versions and app colours (ADR 0032)', () => {
   eq(DEFAULT_MANIFEST, ANDROID_VERSIONS[0].manifest, 'the first version is the default');
-  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-c60d1ad/manifest.json'), `default image c60d1ad: ${DEFAULT_MANIFEST}`);
+  check(DEFAULT_MANIFEST.endsWith('/aosp/android-15.0.0_r36-BP1A.250505.005.D1-558acf7/manifest.json'), `default image 558acf7: ${DEFAULT_MANIFEST}`);
   for (const gone of ['8b519e5', '64fcd35', 'bd09e2f', '9d91633']) {
     check(!ANDROID_VERSIONS.some((v) => v.version.endsWith(`-${gone}`)), `${gone} no longer offered (removed from R2)`);
   }
@@ -1743,7 +1743,7 @@ test('device profiles: starters, boot parameters, adb commands, rejections (ADR 
     'tablet-light': 'androidboot.lcd_density=160 androidboot.serialno=VETROTABLET1 androidboot.hardware.sku=tablet',
   };
   eq(STARTER_PROFILES, Object.keys(expected), 'starter list');
-  eq(DEFAULT_PROFILE, 'light', 'the app\'s default profile (ADR 0039)');
+  eq(DEFAULT_PROFILE, 'tablet-light', 'the app\'s default profile (native sw600dp tablet)');
   const light = load('light');
   eq(profileMachine(light), { ...ANDROID_MACHINE, width: 960, height: 600 }, 'light machine');
   eq(profileAdbCommands(light), [], 'light adb commands');
@@ -2854,18 +2854,20 @@ test('Document-Isolation-Policy in frames (ADR 0076): who registers the worker (
   // top-level one COOP/COEP; dip=0 COOP/COEP; subresources as before.
   const sw = readFileSync(join(root, 'web/app/coi-serviceworker.js'), 'utf8');
   const handlers = {};
-  const self = { addEventListener: (t, f) => (handlers[t] = f) };
+  const self = { location: { origin: 'https://1vcian.me' }, addEventListener: (t, f) => (handlers[t] = f) };
   runInNewContext(sw, { self, fetch: async () => new Response('x', { headers: { 'Content-Type': 'text/html' } }), Request, Response, Headers, URL, console });
   const headers = async (url, mode, destination) => {
     let p;
     handlers.fetch({ request: { url, mode, destination, cache: 'default' }, respondWith: (x) => (p = x) });
+    if (!p) return null;
     const h = Object.fromEntries((await p).headers);
     return [h['document-isolation-policy'], h['cross-origin-embedder-policy'], h['cross-origin-opener-policy']];
   };
   eq(await headers(embed, 'navigate', 'iframe'), ['isolate-and-require-corp', undefined, undefined], 'a frame');
-  eq(await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate', 'document'), [undefined, 'require-corp', 'same-origin'], 'the top level');
-  eq(await headers(`${embed}&dip=0`, 'navigate', 'iframe'), [undefined, 'require-corp', 'same-origin'], 'a frame with dip=0');
-  eq(await headers('https://1vcian.me/Vetro/app/main.mjs', 'cors', 'script'), [undefined, 'require-corp', 'same-origin'], 'a subresource');
+  eq(await headers('https://1vcian.me/Vetro/app/?cpus=2', 'navigate', 'document'), [undefined, 'credentialless', 'same-origin'], 'the top level');
+  eq(await headers(`${embed}&dip=0`, 'navigate', 'iframe'), [undefined, 'credentialless', 'same-origin'], 'a frame with dip=0');
+  eq(await headers('https://1vcian.me/Vetro/app/main.mjs', 'cors', 'script'), [undefined, 'credentialless', 'same-origin'], 'a subresource');
+  eq(await headers('https://f-droid.org/repo/org.example/en-US/icon.png', 'no-cors', 'image'), null, 'cross-origin image passes through untouched');
 });
 
 test('the app waits for the isolation reload before it starts (isolation.js vetroIsolation, ADR 0076)', async () => {
@@ -3424,9 +3426,9 @@ test('the Downloads page renders from its data, links on this site only for the 
   check(data.connect?.files?.length >= 6 && data.connect.files.every((f) => /^[0-9a-f]{64}$/.test(f.sha256) && f.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.connect.tag}/`)), 'Connect: six files with sha256 and release links');
   check(!/Android image/i.test(html), 'no "Android image" on the page');
   if (data.image) {
-    // Revision 2 (ADR 0074): one four-core phone per profile, and the demo phone.
-    check(data.image.phones.length === 4 && data.image.phones.every((p) => p.cores === 4 && p.parked === 3 && p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: four phones, cores parked, release links');
-    check(new Set(data.image.phones.map((p) => p.name)).size === 4, 'phone names unique');
+    // AOSP 0.2 (ADR 0074 + native tablet-light): one four-core phone per prebuilt profile, and the demo phone.
+    check(data.image.phones.length === 3 && data.image.phones.every((p) => p.cores === 4 && p.parked === 3 && p.snap.url.startsWith(`https://github.com/1vcian/Vetro/releases/download/${data.image.tag}/`)), 'the phone image: three phones, cores parked, release links');
+    check(new Set(data.image.phones.map((p) => p.name)).size === 3, 'phone names unique');
   }
 });
 
@@ -3843,8 +3845,8 @@ test('the system\'s navigation keys: one rule for every profile and rotation (AD
   eq([0, 1, 3].map((r) => systemNavBar(...P['phone-light'], r, { landscapeKeys: true })), [true, true, true], 'phone-light, patched image: as before');
   eq(screenLayout(960, 600, 0, { systemBar: systemNavBar(...P.light, 0, { landscapeKeys: true }) }).pageKeys, false, 'light, patched image: no page keys on the home screen');
   eq(screenLayout(960, 600, 1, { systemBar: systemNavBar(...P.light, 1, { landscapeKeys: true }) }).pageKeys, true, 'light, patched image, turned by an app: the page keys');
-  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, 'c60d1ad draws glyphs on 533 dp landscape light but Launcher3 ignores touches on them (VM jobs 00216/00217): keep page keys until the native tablet image');
-  eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-fc198d7')).manifest), false, 'the previous image (fc198d7) does not: the page keeps its keys for a phone saved on it');
+  eq(landscapeNavKeys(DEFAULT_MANIFEST), false, '558acf7 uses native sw600dp tablet-light (Android handles nav bar natively without Launcher3 patch)');
+  eq(landscapeNavKeys(ANDROID_VERSIONS.find((v) => v.version.endsWith('-c60d1ad')).manifest), false, 'the previous image (c60d1ad) keeps page keys on 533 dp landscape light');
   eq(landscapeNavKeys('https://example.org/other/manifest.json'), false, 'an unknown image: the page keeps its keys');
   eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[0].version}/manifest.json`), false, 'the same image from a mirror (the version\'s directory): the same answer');
   eq(landscapeNavKeys(`http://127.0.0.1:18080/aosp/${ANDROID_VERSIONS[1].version}/manifest.json`), false, 'the previous image from a mirror');
@@ -4033,7 +4035,8 @@ test('soak verdicts (B5 repeated installs, B7 30-minute session: tools/aosp/soak
 test('virtio-snd audio playback and volume keys (ABI 28: web/app/audio.mjs, keymap.mjs, android.mjs)', () => {
   eq(VOLUME_KEYS, { down: [114], up: [115] }, 'hardware volume keys match Linux KEY_VOLUMEDOWN/UP');
   eq(AUDIO_PARAMS, 'androidboot.audio.tinyalsa.ignore_output=false snd_aloop.index=1', 'tinyalsa output boot param');
-  eq(imageHasAudio(DEFAULT_MANIFEST), false, 'c60d1ad keeps existing snapshot key without DEV.SND by default');
+  eq(imageHasAudio(DEFAULT_MANIFEST), true, '558acf7 enables virtio-snd audio by default');
+  eq(imageHasAudio(ANDROID_VERSIONS[1].manifest), false, 'c60d1ad keeps existing snapshot key without DEV.SND by default');
   check((machineDevices(DEV, { pointer: 'multitouch', net: true, files: true, gpu: 'webgl', snd: false }) & DEV.SND) === 0, 'snd off omits DEV.SND');
   check((machineDevices(DEV, { pointer: 'multitouch', net: true, files: true, gpu: 'webgl', snd: true }) & DEV.SND) === DEV.SND, 'snd on adds DEV.SND');
 

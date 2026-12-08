@@ -1,5 +1,9 @@
 /*! coi-serviceworker v0.1.7 - Guido Zuidhof and contributors, licensed under MIT */
-let coepCredentialless = false;
+// Vetro: default to COEP credentialless so that even on a cold Service Worker
+// start (before the page can postMessage), the document stays cross-origin
+// isolated (SharedArrayBuffer / WASM threads) while allowing cross-origin
+// <img> assets (e.g. F-Droid icons and screenshots) without CORP headers.
+let coepCredentialless = true;
 if (typeof window === 'undefined') {
     self.addEventListener("install", () => self.skipWaiting());
     self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
@@ -24,6 +28,14 @@ if (typeof window === 'undefined') {
     self.addEventListener("fetch", function (event) {
         const r = event.request;
         if (r.cache === "only-if-cached" && r.mode !== "same-origin") {
+            return;
+        }
+        // Vetro: never intercept cross-origin requests (F-Droid icons and
+        // screenshots on f-droid.org, R2 images, Worker APKs, local Connect).
+        // Under COEP: credentialless the browser fetches cross-origin no-cors
+        // images without credentials natively, and CORS fetches already carry
+        // Access-Control-Allow-Origin.
+        if (self.location && new URL(r.url).origin !== self.location.origin) {
             return;
         }
 
@@ -59,9 +71,7 @@ if (typeof window === 'undefined') {
                     newHeaders.set("Cross-Origin-Embedder-Policy",
                         coepCredentialless ? "credentialless" : "require-corp"
                     );
-                    if (!coepCredentialless) {
-                        newHeaders.set("Cross-Origin-Resource-Policy", "cross-origin");
-                    }
+                    newHeaders.set("Cross-Origin-Resource-Policy", "cross-origin");
                     newHeaders.set("Cross-Origin-Opener-Policy", "same-origin");
 
                     return new Response(response.body, {
@@ -70,7 +80,10 @@ if (typeof window === 'undefined') {
                         headers: newHeaders,
                     });
                 })
-                .catch((e) => console.error(e))
+                .catch((e) => {
+                    console.error(e);
+                    return Response.error();
+                })
         );
     });
 
