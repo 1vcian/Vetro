@@ -81,11 +81,10 @@ phone and does not make it faster. Details:
 ## Speed and cores
 
 Booting the phone from nothing on the emulated processor takes 13 to 28
-minutes on the machines measured below, so the first visit does not boot: it streams a
+minutes on the machines measured below, so the first visit does not boot: it downloads a
 **ready-made phone**, a snapshot of the whole machine taken at the home
-screen (about 90 MiB upfront to reach the home screen in seconds; the rest
-of the ~0.7 GB snapshot arrives in the background and on demand, checked
-with SHA-256). Later visits resume the phone saved in the browser.
+screen (about 0.7 GB, once, every piece checked with SHA-256), and
+restores it. Later visits resume the phone saved in the browser in seconds.
 
 Everyone gets the same phone, with **four cores**: the page runs as many
 as the computer can in parallel (`auto`, the default: 4 with 8 threads or

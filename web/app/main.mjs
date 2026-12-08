@@ -1404,13 +1404,11 @@ async function start() {
     // ADR 0063: the JIT's hot region starts saved with the snapshot, seeded at
     // restore (on by default; ?jithot=0 turns it off for measurements).
     jitHot: q.get('jithot') !== '0',
-    // ADR 0078 (prototype, off by default): a ready-made phone starts before
-    // its RAM has arrived; the rest comes on demand and in the background.
-    // ADR 0078: restore lazily by default whenever the snapshot has a published
-    // `.lazy` side file (~90 MiB head instead of ~713 MiB before first frame);
-    // `?lazy=0` forces the whole upfront download, and snapshots without a side
-    // file fall back to the whole download automatically.
-    lazy: q.get('lazy') !== '0',
+    // ADR 0078 (opt-in via `?lazy=1`): a ready-made phone starts before its RAM
+    // has arrived (~90 MiB head, rest on demand and in the background). Off by
+    // default so first-time visitors wait for the full ~0.7 GB snapshot once
+    // and get an immediately responsive phone with zero page-fault stalls.
+    lazy: q.get('lazy') === '1',
     // Measurements only: `?lazybg=0` no background download (what the phone
     // touches, and the order of first use, `stats.lazy.trace`).
     lazyBackground: q.get('lazybg') !== '0',

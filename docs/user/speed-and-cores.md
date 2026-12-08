@@ -18,11 +18,12 @@ for it. It publishes **ready-made phones**: snapshots of the whole machine
 (memory, processor state, devices) taken at the home screen, after a boot
 made in advance.
 
-- **The first visit** streams one of them on demand: only about 90 MiB is
-  needed to restore the machine and show the home screen in seconds, while
-  the remaining pages of the ~0.7 GB snapshot arrive in the background as
-  Android touches them (pass `?lazy=0` to download the entire snapshot
-  upfront). Every piece is checked (SHA-256) before it is kept.
+- **The first visit** downloads one of them, about 0.7 GB, once. Every
+  piece is checked (SHA-256) before it is used, and a stopped download
+  resumes where it stopped. Then the machine is restored and the home
+  screen is there: the phone continues immediately from the moment the
+  snapshot was taken. (Pass `?lazy=1` to try experimental on-demand RAM
+  streaming.)
 - **Later visits** download nothing large. The phone resumes from the copy
   saved in your browser, in seconds, as you left it at the last save
   ([Snapshots and saved data](snapshots-and-data.md)).

@@ -135,9 +135,7 @@ for it.
 
 ## What visitors get
 
-- The first visit streams the ready-made phone (~90 MiB upfront to reach the
-  home screen in seconds; the rest of the ~0.7 GB snapshot arrives in the
-  background and on demand), then
+- The first visit downloads the ready-made phone (about 0.7 GB, once), then
   the app; a progress line on the screen says what is happening. For the
   catalog's demo apps (Minesweeper and Flowit) the ready-made phone already
   has both installed and running, so `app=` with either one needs no
@@ -162,8 +160,7 @@ for it.
 ## Limits
 
 - The phone runs on the visitor's computer: desktop Chrome or Edge, about
-  8 GB of memory, and an initial stream of ~90 MiB (up to ~0.7 GB cached
-  as RAM pages arrive on demand). On other browsers
+  8 GB of memory, and a first download of about 0.7 GB. On other browsers
   the frame explains what is missing; [Vetro Live](https://1vcian.me/Vetro/live/)
   also warns phones and small computers before the download.
 - Cores: in desktop Chrome or Edge 137 and later, an embedded phone runs

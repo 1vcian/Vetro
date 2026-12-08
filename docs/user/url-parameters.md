@@ -20,7 +20,7 @@ the address, joined with `&`, for example
 | `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default); its first start is a cold boot. |
 | `graphics=full` | Android's own animations and blurs (slower to draw); light graphics are the default. |
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two; [Speed and cores](speed-and-cores.md#a-ready-made-phone-not-a-boot)). |
-| `lazy=0` | Downloads the whole ready-made snapshot upfront (~713 MiB) instead of streaming it on demand (~90 MiB head first, with RAM arriving in the background; ADR 0078). |
+| `lazy=1` | Experimental: streams only the ~90 MiB head of the ready-made snapshot to reach the home screen faster, paging the rest of RAM in on demand and in the background (ADR 0078). By default the whole ~0.7 GB snapshot is downloaded once upfront so the phone is immediately responsive. |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
 | `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 6 or 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; an embedded phone too, in Chrome and Edge 137 and later). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). |
