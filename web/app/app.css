@@ -1962,7 +1962,6 @@ html.embed body {
 html.embed body > :not(#machine) { display: none !important; }
 html.embed #machine {
   --bar: 40px;
-  --hw: 9px;
   --r: var(--screen-ratio, 0.5625);
   display: grid !important;
   place-items: center;
@@ -1982,25 +1981,22 @@ html.embed #screen-box {
   display: flex;
   flex-direction: column;
   flex: none;
-  width: min(calc(100vw - var(--hw)), (100dvh - var(--bar)) * var(--r));
-  margin: 0 var(--hw) 0 0;
+  width: min(100vw, (100dvh - var(--bar)) * var(--r));
+  margin: 0;
 }
-html.embed[data-screen='landscape'] #screen-box {
-  width: min(100vw, (100dvh - var(--bar) - var(--hw)) * var(--r));
-  margin: var(--hw) 0 0 0;
-}
-/* Built-in hardware edge keys inside ?embed=1: right bezel in portrait,
-   top bezel in landscape, tooltips opening inward so they never clip. */
+/* Built-in hardware edge keys inside ?embed=1: flush on the right edge in
+   portrait and top edge in landscape so the screen keeps exact 360x680
+   proportions with zero letterboxing, and tooltips open inward. */
 html.embed #embed-hw {
   position: absolute;
-  top: 14%;
-  right: calc(-1 * var(--hw) + 1px);
-  width: calc(var(--hw) - 1px);
+  top: 16%;
+  right: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: flex-end;
   gap: 14px;
   z-index: 4;
+  pointer-events: none;
 }
 html.embed .embed-hw-group {
   display: flex;
@@ -2009,22 +2005,23 @@ html.embed .embed-hw-group {
 }
 html.embed .embed-hw-btn {
   position: relative;
-  width: 7px;
+  pointer-events: auto;
+  width: 6px;
   min-width: 0;
   padding: 0;
   margin: 0;
   cursor: pointer;
-  border: 1.5px solid rgba(127, 227, 255, 0.55);
-  border-left: 0;
-  border-radius: 0 5px 5px 0;
-  background: linear-gradient(90deg, #162a5b 0%, #3a64c2 100%);
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.34), 1px 0 8px rgba(77, 233, 245, 0.24);
-  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+  border: 1.5px solid rgba(127, 227, 255, 0.65);
+  border-right: 0;
+  border-radius: 5px 0 0 5px;
+  background: linear-gradient(90deg, rgba(58, 100, 194, 0.92) 0%, rgba(22, 42, 91, 0.92) 100%);
+  box-shadow: inset 1px 0 0 rgba(255, 255, 255, 0.34), -1px 0 8px rgba(77, 233, 245, 0.28);
+  transition: width 0.14s ease, transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
 }
 html.embed .embed-hw-btn::before {
   content: '';
   position: absolute;
-  inset: -4px -3px -4px -10px;
+  inset: -4px -2px -4px -10px;
 }
 html.embed .embed-hw-btn::after {
   content: attr(data-tip);
@@ -2052,40 +2049,44 @@ html.embed .embed-hw-btn:focus-visible::after {
 html.embed .embed-hw-vol { height: 38px; }
 html.embed .embed-hw-power {
   height: 46px;
-  border-color: rgba(168, 123, 255, 0.68);
-  background: linear-gradient(90deg, #272d73 0%, #6c5ee0 100%);
+  border-color: rgba(168, 123, 255, 0.78);
+  background: linear-gradient(90deg, rgba(108, 94, 224, 0.94) 0%, rgba(39, 45, 115, 0.94) 100%);
 }
 html.embed .embed-hw-btn:hover {
+  width: 9px;
   border-color: #4de9f5;
-  background: linear-gradient(90deg, #3a86ff 0%, #4de9f5 100%);
+  background: linear-gradient(90deg, #4de9f5 0%, #3a86ff 100%);
 }
-html.embed .embed-hw-btn:active { transform: translateX(-2px); }
+html.embed .embed-hw-btn:active { transform: translateX(2px); }
 
 html.embed[data-screen='landscape'] #embed-hw {
-  top: calc(-1 * var(--hw) + 1px);
+  top: 0;
   right: auto;
-  left: 14%;
-  width: auto;
-  height: calc(var(--hw) - 1px);
+  left: 16%;
   flex-direction: row;
-  align-items: flex-end;
+  align-items: flex-start;
   gap: 14px;
 }
 html.embed[data-screen='landscape'] .embed-hw-group { flex-direction: row; }
 html.embed[data-screen='landscape'] .embed-hw-btn {
   width: 38px;
-  height: 7px;
-  border: 1.5px solid rgba(127, 227, 255, 0.55);
-  border-bottom: 0;
-  border-radius: 5px 5px 0 0;
-  background: linear-gradient(180deg, #3a64c2 0%, #162a5b 100%);
+  height: 6px;
+  border: 1.5px solid rgba(127, 227, 255, 0.65);
+  border-top: 0;
+  border-radius: 0 0 5px 5px;
+  background: linear-gradient(180deg, rgba(22, 42, 91, 0.92) 0%, rgba(58, 100, 194, 0.92) 100%);
+}
+html.embed[data-screen='landscape'] .embed-hw-btn:hover {
+  width: 38px;
+  height: 9px;
 }
 html.embed[data-screen='landscape'] .embed-hw-power {
   width: 46px;
-  border-color: rgba(168, 123, 255, 0.68);
-  background: linear-gradient(180deg, #6c5ee0 0%, #272d73 100%);
+  border-color: rgba(168, 123, 255, 0.78);
+  background: linear-gradient(180deg, rgba(39, 45, 115, 0.94) 0%, rgba(108, 94, 224, 0.94) 100%);
 }
-html.embed[data-screen='landscape'] .embed-hw-btn::before { inset: -3px -4px -10px -4px; }
+html.embed[data-screen='landscape'] .embed-hw-power:hover { width: 46px; }
+html.embed[data-screen='landscape'] .embed-hw-btn::before { inset: -2px -4px -10px -4px; }
 html.embed[data-screen='landscape'] .embed-hw-btn::after {
   right: auto;
   left: 50%;
@@ -2096,7 +2097,7 @@ html.embed[data-screen='landscape'] .embed-hw-btn:hover::after,
 html.embed[data-screen='landscape'] .embed-hw-btn:focus-visible::after {
   transform: translateX(-50%) translateY(0);
 }
-html.embed[data-screen='landscape'] .embed-hw-btn:active { transform: translateY(2px); }
+html.embed[data-screen='landscape'] .embed-hw-btn:active { transform: translateY(-2px); }
 html.embed #screen-wrap {
   width: 100% !important;
   max-width: none !important;
