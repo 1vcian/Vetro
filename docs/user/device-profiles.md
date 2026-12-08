@@ -29,7 +29,7 @@ snapshots are published for those two plus the `demo` phone
 other: each profile keeps its own saved phone (see
 [Snapshots and saved data](snapshots-and-data.md)).
 
-![The Phone profile: the top of the home screen in portrait, 720 x 1280 at 320 dpi, captured under Vetro](images/profile-phone.png)
+![The Phone profile: the home screen in portrait, captured under Vetro](images/profile-phone.png)
 
 ## What a profile changes
 
