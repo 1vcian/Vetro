@@ -10,7 +10,7 @@ the address, joined with `&`, for example
 
 | Option | What it does |
 |---|---|
-| `profile=<id>` | The device profile: `light` (default), `default`, `phone`, `phone-light`, `small-phone`, `tablet` ([Device profiles](device-profiles.md)); an embedded phone uses `phone-light` unless one is named. |
+| `profile=<id>` | The device profile: `tablet-light` (default), `phone-light`, `light`, `default`, `phone`, `small-phone`, `tablet` ([Device profiles](device-profiles.md)); an embedded phone uses `phone-light` unless one is named. |
 | `profile=<url>` | A device profile from a JSON file at that address (relative or absolute; another site must allow it with CORS). It is checked exactly like a file chosen in the form. |
 | `app=<id>` | Installs that catalog app if needed and opens it once the phone is ready. With a ready-made phone that already has it (the demo apps), it is only brought to the front. |
 | `demo=1` | The shared demo phone (Minesweeper and Flowit installed and running) instead of the plain one; without `app=` it shows the home screen, with both apps behind it. It is saved as the same phone as `app=minesweeper` and `app=flowit`. |
@@ -20,6 +20,7 @@ the address, joined with `&`, for example
 | `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default); its first start is a cold boot. |
 | `graphics=full` | Android's own animations and blurs (slower to draw); light graphics are the default. |
 | `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two; [Speed and cores](speed-and-cores.md#a-ready-made-phone-not-a-boot)). |
+| `lazy=0` | Downloads the whole ready-made snapshot upfront (~713 MiB) instead of streaming it on demand (~90 MiB head first, with RAM arriving in the background; ADR 0078). |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
 | `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 6 or 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; an embedded phone too, in Chrome and Edge 137 and later). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). |

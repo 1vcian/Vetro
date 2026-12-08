@@ -1335,6 +1335,7 @@ async function lazyPrebuilt(times, found) {
   setLazyWaitHook((ms, bytes) => lp.noteWait(ms, bytes));
   times.prebuilt = performance.now() - t0;
   times.lazyHead = lp.stats.headMs;
+  times.restore = lp.stats.restoreMs ?? Math.max(0, times.prebuilt - (lp.stats.headMs ?? 0));
   post({ type: 'prebuilt', state: 'done', size: info.size, bytes: lp.headLen, ms: times.prebuilt, lazy: true });
   lazyPhone = lp;
   lp.target = target;

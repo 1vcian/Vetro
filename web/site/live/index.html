@@ -92,41 +92,66 @@
       background: #08122d; border: 1.5px solid var(--line);
       box-shadow: inset 0 1px 0 rgba(127, 227, 255, .26), 6px 6px 0 rgba(77, 233, 245, .24), 0 36px 80px -36px rgba(0, 0, 0, .94);
     }
-    /* Physical hardware buttons mounted along the top bezel edge (Volume − / +, Power / Lock). */
+    /* Physical hardware buttons on the right bezel edge in portrait (like a
+       real phone: Vol +, Vol −, Power / Lock), rotating to the top edge in landscape. */
     .hw-edge {
-      position: absolute; top: -7px; left: 26px; right: 26px; height: 7px;
-      display: flex; align-items: flex-end; justify-content: space-between;
+      position: absolute; top: 92px; right: -8px; width: 8px;
+      display: flex; flex-direction: column; align-items: flex-start; gap: 18px;
       pointer-events: none; z-index: 3;
     }
-    .hw-group { display: flex; gap: 5px; pointer-events: auto; }
+    .hw-group { display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
     .hw-btn {
-      position: relative; height: 6px; padding: 0; cursor: pointer;
-      border: 1px solid rgba(127, 227, 255, .36); border-bottom: 0;
-      border-radius: 4px 4px 0 0;
-      background: linear-gradient(180deg, #274487 0%, #13244f 100%);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .28), 0 -1px 6px rgba(77, 233, 245, .14);
+      position: relative; width: 7px; padding: 0; cursor: pointer;
+      border: 1.5px solid rgba(127, 227, 255, .48); border-left: 0;
+      border-radius: 0 5px 5px 0;
+      background: linear-gradient(90deg, #162a5b 0%, #345bb0 100%);
+      box-shadow: inset -1px 0 0 rgba(255, 255, 255, .32), 2px 0 8px rgba(77, 233, 245, .20);
       transition: transform .12s var(--ease), background .15s var(--ease), border-color .15s var(--ease), box-shadow .15s var(--ease);
     }
-    /* Generous invisible click target above each slim bezel key. */
-    .hw-btn::before { content: ""; position: absolute; inset: -12px -4px -3px; }
+    /* Generous invisible click target beside each slim bezel key. */
+    .hw-btn::before { content: ""; position: absolute; inset: -4px -14px -4px -4px; }
     .hw-btn::after {
-      content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 7px);
-      transform: translateX(-50%) translateY(3px); opacity: 0; pointer-events: none;
-      white-space: nowrap; padding: 3px 7px; border-radius: 6px;
+      content: attr(data-tip); position: absolute; left: calc(100% + 9px); top: 50%;
+      transform: translateY(-50%) translateX(-3px); opacity: 0; pointer-events: none;
+      white-space: nowrap; padding: 4px 8px; border-radius: 7px;
       background: #060e24; border: 1px solid var(--line); color: var(--fg);
-      font: 600 .72rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      font: 600 .74rem/1.2 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       box-shadow: 0 6px 16px rgba(0, 0, 0, .55);
       transition: opacity .14s var(--ease), transform .14s var(--ease);
     }
-    .hw-btn:hover::after, .hw-btn:focus-visible::after { opacity: 1; transform: translateX(-50%) translateY(0); }
-    .hw-btn.hw-vol { width: 34px; }
-    .hw-btn.hw-power { width: 42px; border-color: rgba(168, 123, 255, .48); background: linear-gradient(180deg, #3c3a94 0%, #1d235d 100%); }
+    .hw-btn:hover::after, .hw-btn:focus-visible::after { opacity: 1; transform: translateY(-50%) translateX(0); }
+    .hw-btn.hw-vol { height: 42px; }
+    .hw-btn.hw-power { height: 52px; border-color: rgba(168, 123, 255, .62); background: linear-gradient(90deg, #252b6d 0%, #6155cf 100%); }
     .hw-btn:hover:not(:disabled) {
-      border-color: var(--cyan); background: linear-gradient(180deg, var(--cyan) 0%, var(--blue) 100%);
-      box-shadow: 0 -2px 10px rgba(77, 233, 245, .45);
+      border-color: var(--cyan); background: linear-gradient(90deg, var(--blue) 0%, var(--cyan) 100%);
+      box-shadow: 2px 0 12px rgba(77, 233, 245, .52);
     }
-    .hw-btn:active:not(:disabled) { transform: translateY(2px); }
-    .hw-btn:disabled { opacity: .38; cursor: default; }
+    .hw-btn:active:not(:disabled) { transform: translateX(-2px); }
+    .hw-btn:disabled { opacity: .45; cursor: default; }
+
+    /* Landscape rotation: side keys rotate smoothly onto the top bezel edge. */
+    .phone[data-screen="landscape"] .hw-edge {
+      top: -8px; right: auto; left: 84px; width: auto; height: 8px;
+      flex-direction: row; align-items: flex-end; gap: 18px;
+    }
+    .phone[data-screen="landscape"] .hw-group { flex-direction: row; }
+    .phone[data-screen="landscape"] .hw-btn {
+      width: 42px; height: 7px; border: 1.5px solid rgba(127, 227, 255, .48); border-bottom: 0;
+      border-radius: 5px 5px 0 0;
+      background: linear-gradient(180deg, #345bb0 0%, #162a5b 100%);
+    }
+    .phone[data-screen="landscape"] .hw-btn.hw-power {
+      width: 52px; border-color: rgba(168, 123, 255, .62);
+      background: linear-gradient(180deg, #6155cf 0%, #252b6d 100%);
+    }
+    .phone[data-screen="landscape"] .hw-btn::before { inset: -14px -4px -4px -4px; }
+    .phone[data-screen="landscape"] .hw-btn::after {
+      left: 50%; top: auto; bottom: calc(100% + 9px);
+      transform: translateX(-50%) translateY(3px);
+    }
+    .phone[data-screen="landscape"] .hw-btn:hover::after,
+    .phone[data-screen="landscape"] .hw-btn:focus-visible::after { transform: translateX(-50%) translateY(0); }
+    .phone[data-screen="landscape"] .hw-btn:active:not(:disabled) { transform: translateY(2px); }
     .screen { position: relative; width: var(--sw, 360px); height: var(--sh, 680px); border-radius: 13px; overflow: hidden; background: #000; border: 1px solid rgba(127, 227, 255, .14); transition: width .25s ease, height .25s ease; }
     .screen iframe { display: block; width: 100%; height: 100%; border: 0; }
     .poster {
@@ -200,8 +225,8 @@
     <div class="phone">
       <div class="hw-edge" aria-label="Hardware buttons">
         <div class="hw-group">
-          <button class="hw-btn hw-vol" id="hw-vol-down" type="button" data-tip="Volume −" aria-label="Volume down" disabled></button>
           <button class="hw-btn hw-vol" id="hw-vol-up" type="button" data-tip="Volume +" aria-label="Volume up" disabled></button>
+          <button class="hw-btn hw-vol" id="hw-vol-down" type="button" data-tip="Volume −" aria-label="Volume down" disabled></button>
         </div>
         <div class="hw-group">
           <button class="hw-btn hw-power" id="hw-power" type="button" data-tip="Power / Lock" aria-label="Power / Lock" disabled></button>

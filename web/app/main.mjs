@@ -1391,7 +1391,11 @@ async function start() {
     jitHot: q.get('jithot') !== '0',
     // ADR 0078 (prototype, off by default): a ready-made phone starts before
     // its RAM has arrived; the rest comes on demand and in the background.
-    lazy: q.get('lazy') === '1',
+    // ADR 0078: restore lazily by default whenever the snapshot has a published
+    // `.lazy` side file (~90 MiB head instead of ~713 MiB before first frame);
+    // `?lazy=0` forces the whole upfront download, and snapshots without a side
+    // file fall back to the whole download automatically.
+    lazy: q.get('lazy') !== '0',
     // Measurements only: `?lazybg=0` no background download (what the phone
     // touches, and the order of first use, `stats.lazy.trace`).
     lazyBackground: q.get('lazybg') !== '0',
@@ -1711,7 +1715,7 @@ async function start() {
           renderPhases();
           $('boot-info').textContent = msg.prebuilt ? 'resumed from the ready-made snapshot at the home screen (downloaded once, now in OPFS)'
             : 'resumed from the snapshot saved at the home screen';
-          if (msg.prebuilt) $('prebuilt-text').textContent += ` Restored in ${(msg.times.restore / 1000).toFixed(1)} s.`;
+          if (msg.prebuilt) $('prebuilt-text').textContent += ` Restored in ${((msg.times?.restore ?? 0) / 1000).toFixed(1)} s.`;
         }
         replaying = true;
         term.feed(msg.console);
@@ -1719,7 +1723,7 @@ async function start() {
         renderConsole();
         const t = msg.times;
         setStatus(`restored from the snapshot of ${new Date(msg.savedAt).toLocaleString()} (${(msg.size / 2 ** 20).toFixed(1)} MiB, ` +
-          `restore ${t.restore.toFixed(0)} ms, ready in ${(vetroState.boot.ms / 1000).toFixed(2)} s)`);
+          `restore ${(t?.restore ?? 0).toFixed(0)} ms, ready in ${(vetroState.boot.ms / 1000).toFixed(2)} s)`);
         // Embedded with another app in front: covered until the asked one is (at most 2 minutes).
         if (cover && msg.app === cover) uncover();
         if (cover) {

@@ -285,6 +285,7 @@ export class LazyPhone {
     }
     await this.#save();
     this.stats.headMs = performance.now() - this.t0;
+    const tRestore = performance.now();
     const head = new Uint8Array(this.headLen);
     this.file.read(head, { at: 0 });
     try {
@@ -295,6 +296,7 @@ export class LazyPhone {
       if (e.code !== 'Corrupt' || /side file/.test(e.message)) e.sideFile = true;
       throw e;
     }
+    this.stats.restoreMs = performance.now() - tRestore;
     // The pieces inside the chunks already here (the RAM section's start).
     this.#giveKept();
     // The pool the fetcher Worker fills (shared with the core Workers).

@@ -3750,6 +3750,8 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   // complete by default, at once with `?prefetchat=restore` (measurements).
   {
     const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+    check(/lazy: q\.get\('lazy'\) !== '0'/.test(mainJs), 'lazy restore is on by default (?lazy=0 disables)');
+    check(/times\.restore = lp\.stats\.restoreMs/.test(w), 'lazyPrebuilt records times.restore for the restored status message');
     check(/prefetchAt: q\.get\('prefetchat'\) === 'restore' \? 'restore' : 'ram'/.test(mainJs), '?prefetchat parsed, ram the default');
     check(/if \(lazyPhone && c\.prefetchAt === 'restore'\) \{[^]*?startPrefetch\(sources\[0\]\);\n\s*\} else if \(lazyDone\) \{\n\s*lazyPhone\.ramDone\.then/.test(w), 'restore: at once; otherwise when the RAM is complete');
   }
