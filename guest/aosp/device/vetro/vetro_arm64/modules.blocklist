@@ -9,3 +9,8 @@ blocklist goldfish_address_space.ko
 blocklist goldfish_battery.ko
 blocklist goldfish_pipe.ko
 blocklist goldfish_sync.ko
+# ALSA loopback: steals card 0 from virtio_snd.ko (pcmC0D0p).
+blocklist snd-aloop.ko
+# VirtIO devices the Vetro virt machine does not expose.
+blocklist virtio-media.ko
+blocklist virtio_pmem.ko

@@ -40,8 +40,8 @@ export function navGlyphs(data, width, bar, { band = 8, contrast = 70, gap = 6, 
   return runs.filter((r) => r.to - r.from + 1 >= min);
 }
 
-/** Three keys spread along the bar: exactly three glyphs, the outer ones over 40% of its length apart. */
-export function navKeysDrawn(runs, bar) {
+/** Three keys along the bar: exactly three glyphs, outer ones over `minSpread` of its length apart (0.4 on phones, 0.12 on sw600dp tablets where Taskbar groups them right-aligned). */
+export function navKeysDrawn(runs, bar, { minSpread = 0.4 } = {}) {
   const long = Math.max(bar[2] - bar[0], bar[3] - bar[1]);
-  return runs.length === 3 && runs[2].to - runs[0].from > 0.4 * long;
+  return runs.length === 3 && runs[2].to - runs[0].from > minSpread * long;
 }

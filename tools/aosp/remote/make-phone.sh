@@ -25,14 +25,17 @@ port=${VETRO_RUN_PORT:?run it through tools/remote/vm-run.sh}
 cd "$(dirname "$0")/../../.."
 . "$HOME/.cargo/env" 2>/dev/null || true
 export VETRO_CHROME="${VETRO_CHROME:-$(command -v google-chrome)}"
-stage="$HOME/image-out/stage"
-phones="$HOME/image-out/phones"
+stage="${VETRO_STAGE_DIR:-$HOME/image-out/stage}"
+phones="${VETRO_PHONES_DIR:-$HOME/image-out/phones}"
 out="$phones/$phone"
 case $phone in
-  light|default|phone-light) args=(--profile="$phone"); profile=$phone; extra= ;;
+  light|default|phone-light|tablet-light) args=(--profile="$phone"); profile=$phone; extra= ;;
   demo) args=(--profile=phone-light --app=minesweeper,flowit --verify-apps); profile=phone-light; extra='&demo=1' ;;
   *) echo "unknown phone $phone" >&2; exit 2 ;;
 esac
+if [ "${VETRO_MAKE_AUDIO:-1}" = 1 ]; then
+  args+=(--audio)
+fi
 set -e
 cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
 tools/wasm-threads.sh
@@ -57,7 +60,7 @@ node -e '
 const fs = require("fs"), path = require("path");
 const [dir, version] = process.argv.slice(1);
 const phones = [];
-for (const p of ["light", "default", "phone-light", "demo"]) {
+for (const p of ["tablet-light", "light", "default", "phone-light", "demo"]) {
   const d = path.join(dir, p);
   if (!fs.existsSync(d)) continue;
   const j = fs.readdirSync(d).find((n) => /^[0-9a-f]{32}\.json$/.test(n));

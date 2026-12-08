@@ -124,9 +124,10 @@ PRODUCT_PACKAGES += \
 # Idle guest (ADR 0040): SettingsProvider defaults (screen on while powered,
 # no auto-rotation) and, in VetroFrameworkOverlay, no flip-to-screen-off:
 # both kept an accelerometer listener sampling forever.
-PRODUCT_PACKAGES += VetroSettingsProviderOverlay
+PRODUCT_PACKAGES += VetroSettingsProviderOverlay vetro-wallpaper
 PRODUCT_COPY_FILES += \
-    device/vetro/vetro_arm64/branding/wallpaper.png:$(TARGET_COPY_OUT_PRODUCT)/media/wallpaper/vetro.png
+    device/vetro/vetro_arm64/branding/wallpaper.png:$(TARGET_COPY_OUT_PRODUCT)/media/wallpaper/vetro.png \
+    device/vetro/vetro_arm64/branding/wallpaper-phone.png:$(TARGET_COPY_OUT_PRODUCT)/media/wallpaper/vetro-phone.png
 PRODUCT_PRODUCT_PROPERTIES += \
     ro.config.wallpaper=/product/media/wallpaper/vetro.png
 

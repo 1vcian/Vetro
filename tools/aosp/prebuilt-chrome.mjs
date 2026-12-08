@@ -144,6 +144,7 @@ const site = arg('site', null);
 const hintOnly = flag('hint-only');
 const park = flag('park');
 const parkSettleMs = Number(arg('park-settle', 60)) * 1000;
+const audio = flag('audio');
 if (park && cpus !== String(ANDROID_CORES)) throw new Error(`--park needs --cpus=${ANDROID_CORES}`);
 if (hintOnly && (appId || apkArg)) throw new Error('--hint-only: not with --app or --apk');
 /** Launcher apps that stay with --app-only: settings, the file picker, microG (apps may need them). */
@@ -158,6 +159,7 @@ const query = new URLSearchParams({ os: 'android', ...(hintOnly ? {} : { cold: '
 // Always explicit: the app's default is webgl since ADR 0047, so leaving the
 // parameter out for swiftshader made a webgl snapshot.
 query.set('gpu', gpu);
+if (audio) query.set('audio', '1');
 // --catalog=URL: another app catalog (the build VM's mirror of the bucket, any port).
 if (arg('catalog', null)) query.set('catalog', arg('catalog', null));
 const url = site ? new URL(`app/?${query}`, site).href : `${srv.url}/app/?${query}`;
@@ -169,7 +171,7 @@ if (keepProfile) mkdirSync(keepProfile, { recursive: true });
 const { proc, cdp } = await launch(chrome, profileDir, { webgl: true });
 const { page } = await openPage(cdp, url);
 const ev = (e) => page.eval(e);
-const measures = { url, gpu, profile: profileId, cpus: Number(cpus), warm, compact: compact && !hintOnly, hintOnly };
+const measures = { url, gpu, profile: profileId, cpus: Number(cpus), audio, warm, compact: compact && !hintOnly, hintOnly };
 
 /** Waits until `expr` is truthy (polled every `every` ms), with the overall limit. */
 async function until(what, expr, every = 5000) {

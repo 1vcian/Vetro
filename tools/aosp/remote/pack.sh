@@ -28,8 +28,8 @@ case "$info" in
   *) fail "$ca is not in the conscrypt APEX ($capex)" ;;
 esac
 [ -f "$p/system/etc/security/cacerts/$ca" ] || fail "$ca is not in /system/etc/security/cacerts"
-# Trademarks: overlays installed, no QuickSearchBox, wallpaper and its property.
-for f in product/overlay/VetroFrameworkOverlay.apk product/overlay/VetroPackageInstallerOverlay.apk product/overlay/VetroBrowserOverlay.apk product/overlay/VetroSettingsOverlay.apk product/overlay/VetroSettingsProviderOverlay.apk product/media/wallpaper/vetro.png; do
+# Trademarks: overlays installed, no QuickSearchBox, wallpapers and property.
+for f in product/overlay/VetroFrameworkOverlay.apk product/overlay/VetroPackageInstallerOverlay.apk product/overlay/VetroBrowserOverlay.apk product/overlay/VetroSettingsOverlay.apk product/overlay/VetroSettingsProviderOverlay.apk product/media/wallpaper/vetro.png product/media/wallpaper/vetro-phone.png vendor/bin/vetro-wallpaper; do
   [ -f "$p/$f" ] || fail "/$f missing"
 done
 [ ! -e "$p/product/app/QuickSearchBox" ] || fail "QuickSearchBox is still in /product/app"
@@ -52,6 +52,10 @@ bootconfig="$(strings -a "$p/vendor_boot.img")"
 case "$bootconfig" in
   *androidboot.hardware.hwcomposer.display_framebuffer_format=bgra*) ;;
   *) fail "display_framebuffer_format is not bgra in vendor_boot" ;;
+esac
+case "$bootconfig" in
+  *androidboot.audio.tinyalsa.ignore_output=false*) ;;
+  *) fail "audio.tinyalsa.ignore_output is not false in vendor_boot" ;;
 esac
 # Idle guest (ADR 0040): no HALs for hardware the virt machine lacks, the
 # features declared unavailable, the Bluetooth audio policy the audio HAL

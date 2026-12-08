@@ -26,7 +26,8 @@ port=${VETRO_RUN_PORT:?run it through tools/remote/vm-run.sh}
 [ -n "${VETRO_APP_URL:-}" ] || { echo "inside tools/remote/with-app.sh" >&2; exit 2; }
 cd "$(dirname "$0")/../../.."
 export VETRO_CHROME="${VETRO_CHROME:-$(command -v google-chrome)}" VETRO_REQUIRE_BROWSER=1
-stage="$HOME/image-out/stage"
+stage="${VETRO_STAGE_DIR:-$HOME/image-out/stage}"
+phones="${VETRO_PHONES_DIR:-$HOME/image-out/phones}"
 mkdir -p "$out" "$stage/.mirror"
 node tools/remote/mirror-serve.mjs --root "$stage" --port $((port + 50)) --host 127.0.0.1 > "$out/stage-serve.log" 2>&1 &
 srv=$!
@@ -47,7 +48,7 @@ verdict() {
 
 export TMPDIR="$VETRO_RUN_TMP"
 if want phones; then
-node tools/release/check-phones.mjs --assets "$HOME/image-out/phones/check/assets" --mirror "$stage" \
+node tools/release/check-phones.mjs --assets "$phones/check/assets" --mirror "$stage" \
   --port $((port + 1)) --plain-port $((port + 2)) --out "$out/verification.json" --shots "$out/shots" \
   --minutes 20 --commit "$commit" > "$out/check-phones.log" 2>&1
 verdict check-phones $?
@@ -55,15 +56,20 @@ tail -n 15 "$out/check-phones.log"
 fi
 
 if want navkeys; then
-for p in light phone-light; do
-  VETRO_APP_URL="$newApp" VETRO_NAVKEYS_PROFILE=$p node tests/web/browser-navkeys.mjs --shots "$out/navkeys-new" > "$out/navkeys-new-$p.log" 2>&1
+navAudio=""
+[ "${VETRO_CHECK_AUDIO:-0}" = 1 ] && navAudio="&audio=1"
+for p in ${NAVKEYS_PROFILES:-tablet-light phone-light}; do
+  VETRO_APP_URL="${newApp}${navAudio}" VETRO_NAVKEYS_PROFILE=$p node tests/web/browser-navkeys.mjs --shots "$out/navkeys-new" > "$out/navkeys-new-$p.log" 2>&1
   verdict "navkeys new $p" $?
   tail -n 6 "$out/navkeys-new-$p.log"
 done
-VETRO_APP_URL="$oldApp" VETRO_NAVKEYS_PROFILE=light node tests/web/browser-navkeys.mjs --shots "$out/navkeys-old" > "$out/navkeys-old-light.log" 2>&1
-verdict "navkeys old light (expected to fail: no keys on fc198d7)" $? fail
-tail -n 6 "$out/navkeys-old-light.log"
 
+fi
+
+if want audio; then
+VETRO_APP_URL="$newApp" VETRO_AUDIO_COLD=0 VETRO_AUDIO_PROFILE="${AUDIO_PROFILE:-tablet-light}" node tests/web/browser-audio.mjs > "$out/audio-new.log" 2>&1
+verdict "audio new ${AUDIO_PROFILE:-tablet-light}" $?
+tail -n 8 "$out/audio-new.log"
 fi
 
 if want older; then
@@ -83,6 +89,7 @@ for run in ${SETTINGS_RUNS:-new:phone-light new:light old:phone-light old:light}
   p=${run#*:}
   app=$newApp
   [ $which = old ] && app=$oldApp
+  if [ $which = new ] && [ "${VETRO_CHECK_AUDIO:-0}" = 1 ]; then app="${app}&audio=1"; fi
   {
     VETRO_APP_URL="$app" VETRO_SETTINGS_PROFILE=$p node tests/web/browser-settings-entries.mjs ${SETTINGS_ONLY:+--only "$SETTINGS_ONLY"} --out "$out/settings-$which-$p.json" > "$out/settings-$which-$p.log" 2>&1
     c=$?

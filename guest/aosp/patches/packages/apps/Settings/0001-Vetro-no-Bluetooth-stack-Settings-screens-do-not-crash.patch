@@ -1,0 +1,74 @@
+--- a/src/com/android/settings/accessibility/AccessibilityHearingAidPreferenceController.java
++++ b/src/com/android/settings/accessibility/AccessibilityHearingAidPreferenceController.java
+@@ -72,8 +72,12 @@
+         super(context, preferenceKey);
+         mLocalBluetoothManager = com.android.settings.bluetooth.Utils.getLocalBluetoothManager(
+                 context);
+-        mProfileManager = mLocalBluetoothManager.getProfileManager();
+-        mHelper = new HearingAidHelper(context);
++        // Vetro: a device without a Bluetooth stack has no LocalBluetoothManager;
++        // the hearing-aid row is then unsupported (hidden) instead of crashing
++        // Accessibility.
++        mProfileManager = mLocalBluetoothManager == null
++                ? null : mLocalBluetoothManager.getProfileManager();
++        mHelper = mLocalBluetoothManager == null ? null : new HearingAidHelper(context);
+     }
+ 
+     @Override
+@@ -84,11 +88,15 @@
+ 
+     @Override
+     public int getAvailabilityStatus() {
+-        return mHelper.isHearingAidSupported() ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
++        return mHelper != null && mHelper.isHearingAidSupported()
++                ? AVAILABLE : UNSUPPORTED_ON_DEVICE;
+     }
+ 
+     @Override
+     public void onStart() {
++        if (mLocalBluetoothManager == null) {
++            return;
++        }
+         IntentFilter filter = new IntentFilter();
+         filter.addAction(BluetoothHearingAid.ACTION_CONNECTION_STATE_CHANGED);
+         filter.addAction(BluetoothHapClient.ACTION_HAP_CONNECTION_STATE_CHANGED);
+@@ -106,6 +114,9 @@
+ 
+     @Override
+     public void onStop() {
++        if (mLocalBluetoothManager == null) {
++            return;
++        }
+         mContext.unregisterReceiver(mHearingAidChangedReceiver);
+         mLocalBluetoothManager.getEventManager().unregisterCallback(this);
+         mProfileManager.removeServiceListener(this);
+--- a/src/com/android/settings/accessibility/AccessibilitySettings.java
++++ b/src/com/android/settings/accessibility/AccessibilitySettings.java
+@@ -198,8 +198,13 @@
+     @Override
+     public void onAttach(Context context) {
+         super.onAttach(context);
+-        use(AccessibilityHearingAidPreferenceController.class)
+-                .setFragmentManager(getFragmentManager());
++        // Vetro: the controller is absent when it could not be made (no
++        // Bluetooth stack on the device).
++        final AccessibilityHearingAidPreferenceController hearingAid =
++                use(AccessibilityHearingAidPreferenceController.class);
++        if (hearingAid != null) {
++            hearingAid.setFragmentManager(getFragmentManager());
++        }
+     }
+ 
+     @Override
+--- a/src/com/android/settings/bluetooth/SavedBluetoothDeviceUpdater.java
++++ b/src/com/android/settings/bluetooth/SavedBluetoothDeviceUpdater.java
+@@ -58,7 +58,8 @@
+ 
+     @Override
+     public void forceUpdate() {
+-        if (mBluetoothAdapter.isEnabled()) {
++        // Vetro: no adapter on a device without a Bluetooth stack.
++        if (mBluetoothAdapter != null && mBluetoothAdapter.isEnabled()) {
+             final CachedBluetoothDeviceManager cachedManager =
+                     mLocalManager.getCachedDeviceManager();
+             final List<BluetoothDevice> bluetoothDevices =

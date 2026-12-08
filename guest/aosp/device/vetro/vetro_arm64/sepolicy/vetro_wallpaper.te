@@ -1,0 +1,9 @@
+# Portrait/landscape wallpaper selector (device/vetro/vetro_arm64/vetro-wallpaper.sh):
+# runs once during post-fs to bind-mount vetro-phone.png onto vetro.png on portrait
+# displays before WallpaperManager loads ro.config.wallpaper.
+type vetro_wallpaper, domain;
+type vetro_wallpaper_exec, exec_type, vendor_file_type, file_type;
+
+init_daemon_domain(vetro_wallpaper)
+
+userdebug_or_eng(`permissive vetro_wallpaper;')
