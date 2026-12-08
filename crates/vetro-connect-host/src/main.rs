@@ -28,7 +28,11 @@ fn boot(dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let boot = fs::read(dir.join("boot.img"))?;
     let vendor = fs::read(dir.join("vendor_boot.img"))?;
     let init = fs::read(dir.join("init_boot.img"))?;
-    let opts = BootOptions { params: "nokaslr androidboot.lcd_density=180".into(), ..Default::default() };
+    let opts = BootOptions {
+        params: "nokaslr androidboot.lcd_density=160 androidboot.serialno=VETROTABLET1 androidboot.hardware.sku=tablet"
+            .into(),
+        ..Default::default()
+    };
     let image = assemble(
         &BootImage::parse(&boot)?,
         Some(&VendorBoot::parse(&vendor)?),

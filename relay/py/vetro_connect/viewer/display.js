@@ -8,7 +8,7 @@ import { wheelDrag, wheelMotion } from './app/wheel.mjs';
 import { normRotation, screenLayout, systemNavBar, toPhysical, turnDegrees } from './app/rotation.mjs';
 
 /** The density Connect's phone runs at (crates/vetro-connect-host, `boot`: androidboot.lcd_density). */
-const DENSITY = 180;
+const DENSITY = 160;
 
 // The local Android display: QEMU's VNC over WebSocket for the picture and
 // keys, Connect's /machine/touch for multitouch. `base` is Connect's

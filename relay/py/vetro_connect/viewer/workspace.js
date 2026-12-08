@@ -1,8 +1,10 @@
 import { NetPanel } from './analysis.mjs';
 import { connectFiles } from './local-files.js';
 import { CatalogPanel } from './catalog.mjs';
+import { FdroidPanel } from './fdroid.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { CATALOG_URL } from '../node/catalog.mjs';
+import { FDROID_APK_BASE, FDROID_INDEX_URL, FDROID_REPO } from '../node/fdroid.mjs';
 import { withAdb } from '../install.js';
 import { mountDisplay } from '../display.js';
 import { takeLocalKey } from './local-key.mjs';
@@ -34,7 +36,7 @@ const display = mountDisplay(screen, {
     root.dataset.keys = layout.pageKeys ? 'page' : 'system';
   },
 });
-for (const id of ['machine', 'android-box', 'nav', 'android-dev']) $(id).hidden = false;
+for (const id of ['machine', 'android-box', 'nav', 'vol', 'android-dev']) $(id).hidden = false;
 for (const id of ['console-box', 'tools-bar', 'phases']) $(id).hidden = true;
 document.body.dataset.mode = 'local';
 if (location.origin === base.origin) for (const link of document.querySelectorAll('a[href^="../"]')) {
@@ -50,8 +52,8 @@ function device(operation) {
   return job;
 }
 const shell = (cmd, options) => device(adb => adb.shell(cmd, options));
-connectFiles(shell);
-$('tools').open = true;
+const filePanel = connectFiles(shell);
+$('tools').open = false;
 async function open(pkg) {
   if (!/^[A-Za-z0-9_.]+$/.test(pkg)) throw Error('Invalid package name');
   return device(async adb => {
@@ -66,10 +68,49 @@ async function open(pkg) {
 async function install(bytes, name, progress) {
   await device(adb => adb.install(bytes, {name, onProgress: (sent, total) => progress?.({fraction: sent / total})}));
 }
+const catalogDeps = {shell, open, install};
 const catalog = new CatalogPanel({
   box: $('catalog-box'), list: $('catalog-list'), note: $('catalog-note'),
   advancedBox: $('catalog-advanced'), advancedList: $('catalog-advanced-list'),
-}, {shell, open, install});
+}, catalogDeps);
+const fdroidParams = new URLSearchParams(location.search);
+const fdroidDisabled = fdroidParams.get('fdroid') === '0';
+const fdroidIndexUrl = fdroidDisabled ? null : (fdroidParams.get('fdroid') || FDROID_INDEX_URL);
+const fdroidApkBase = fdroidDisabled ? null : (fdroidParams.get('fdroidApk') || FDROID_APK_BASE);
+const fdroidRepoBase = fdroidParams.get('fdroidRepo') || FDROID_REPO;
+let fdroid = null;
+if (fdroidIndexUrl && fdroidApkBase && $('fdroid-pane')) {
+  fdroid = new FdroidPanel({
+    box: $('fdroid-pane'), search: $('fdroid-search'), cats: $('fdroid-cats'),
+    meta: $('fdroid-meta'), list: $('fdroid-list'), more: $('fdroid-more'), note: $('fdroid-note'),
+    installedList: $('installed-list'), installedMeta: $('installed-meta'), installedCount: $('installed-count'),
+  }, catalogDeps, {
+    indexUrl: fdroidIndexUrl, apkBase: fdroidApkBase, repoBase: fdroidRepoBase,
+    fallbackCatalog: catalog,
+    onChanged: () => catalog.refresh(),
+    onInstalledChange: apps => filePanel.setInstalledApps(apps),
+  });
+  const setCatalogTab = (which) => {
+    $('tab-fdroid').setAttribute('aria-selected', String(which === 'fdroid'));
+    $('tab-installed').setAttribute('aria-selected', String(which === 'installed'));
+    $('tab-featured').setAttribute('aria-selected', String(which === 'featured'));
+    $('fdroid-pane').hidden = which !== 'fdroid';
+    $('installed-pane').hidden = which !== 'installed';
+    $('catalog-featured-pane').hidden = which !== 'featured';
+    if (which === 'installed') fdroid.refresh();
+    else if (which === 'fdroid') fdroid.ensureLoaded();
+  };
+  $('tab-fdroid').addEventListener('click', () => setCatalogTab('fdroid'));
+  $('tab-installed').addEventListener('click', () => setCatalogTab('installed'));
+  $('tab-featured').addEventListener('click', () => setCatalogTab('featured'));
+  fetch(fdroidIndexUrl, {method: 'HEAD'}).then(r => {
+    if (r.ok) {
+      $('catalog-tabs').hidden = false;
+      $('catalog-box').hidden = false;
+      setCatalogTab('fdroid');
+    }
+  }).catch(() => {});
+}
 async function installFile(file) {
   if (!file) return;
   $('apk-status').textContent = 'Installing ' + file.name;
@@ -83,6 +124,7 @@ async function installFile(file) {
       $('apk-status').textContent += ' · opened';
     } catch (err) { $('apk-status').textContent += ' · ' + err.message; }
     await catalog.refresh();
+    await fdroid?.refresh();
   } catch (err) { $('apk-status').textContent = err.message; }
 }
 $('apk-file').onchange = e => { installFile(e.target.files[0]); e.target.value = ''; };
@@ -96,6 +138,8 @@ for (const [id, target] of [['nav-back','back'], ['nav-home','home'], ['power','
   $(id).onclick = () => display.key(target);
 }
 $('nav-recents').onclick = () => shell('input keyevent KEYCODE_APP_SWITCH').catch(e => { $('status').textContent = e.message; });
+$('vol-down').onclick = () => shell('input keyevent KEYCODE_VOLUME_DOWN').catch(e => { $('status').textContent = e.message; });
+$('vol-up').onclick = () => shell('input keyevent KEYCODE_VOLUME_UP').catch(e => { $('status').textContent = e.message; });
 $('adb-shell').onsubmit = async e => {
   e.preventDefault();
   const cmd = $('adb-cmd').value.trim();
@@ -157,10 +201,13 @@ async function refresh() {
       catalogStarted = true;
       // Connect's page reads the catalog through Connect; the site reads it
       // directly, like the browser emulator does.
-      catalog.load(location.origin === base.origin ? local('catalog/v1.json').href : CATALOG_URL, state.version).then(ok => {
-        if (ok) return catalog.refresh();
-        $('catalog-note').textContent = 'App catalog unavailable. You can still install an APK above.';
-        $('catalog-box').hidden = false;
+      catalog.load(location.origin === base.origin ? local('catalog/v1.json').href : CATALOG_URL, state.version).then(async ok => {
+        if (ok) await catalog.refresh();
+        else {
+          $('catalog-note').textContent = 'App catalog unavailable. You can still install an APK above.';
+          $('catalog-box').hidden = false;
+        }
+        await fdroid?.refresh();
       });
     }
     if ($('tools').open && tab === 'net') {

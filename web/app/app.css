@@ -1874,14 +1874,10 @@ button.quiet:hover:not(:disabled),
 #connect-guide summary:hover { color: var(--cyan); }
 #connect-guide li { margin: .35rem 0; color: var(--muted); }
 /* ---- The local Android (Vetro Connect, relay/py/vetro_connect/viewer) -----
-   Laid out like the embedded phone (below): the whole screen at its own
-   aspect ratio (--screen-ratio, from the display's size; portrait until it is
-   known), and right under it one thin black strip: Back, Home and Recents as
-   icons in landscape (Android draws its own navigation bar in portrait),
-   Power at its left end. */
+   Matches the browser emulator's frame and glass control bar; hides #nav when
+   Android draws its own tablet taskbar (160 dpi -> data-keys='system'). */
 body[data-mode='local'] #screen-box {
-  --bar: 40px;
-  --r: var(--screen-ratio, 0.5625);
+  --r: var(--screen-ratio, 1.6);
   flex: 0 1 auto;
   width: min(960px, 100%, (100dvh - 180px) * var(--r));
   min-width: 200px;
@@ -1889,49 +1885,10 @@ body[data-mode='local'] #screen-box {
 body[data-mode='local'] #screen-wrap {
   display: block;
   width: 100%;
-  border-bottom: 0;
-  border-radius: 14px 14px 0 0;
 }
-#local-display { display: block; width: 100%; aspect-ratio: var(--r, 0.5625); overflow: hidden; background: #000; touch-action: none; }
+#local-display { display: block; width: 100%; aspect-ratio: var(--r, 1.6); overflow: hidden; background: #000; touch-action: none; }
 /* Android uses touch input. Keep the host pointer when noVNC sets an empty guest cursor inline. */
 #local-display canvas { cursor: default !important; }
-body[data-mode='local'] #controls {
-  position: relative;
-  justify-content: center;
-  height: var(--bar);
-  padding: 0;
-  border: 1px solid var(--line);
-  border-top: 0;
-  border-radius: 0 0 14px 14px;
-  background: #000;
-}
-body[data-mode='local'] #nav {
-  gap: 28px;
-  border: 0;
-  border-radius: 0;
-  background: none;
-}
-body[data-mode='local'] #nav button,
-body[data-mode='local'] #power {
-  width: 36px;
-  height: 32px;
-  padding: 0;
-  justify-content: center;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: #d8dee6;
-  font-size: 0;
-}
-body[data-mode='local'] #power {
-  position: absolute;
-  left: 8px;
-  margin: 0;
-}
-body[data-mode='local'] #nav button:hover,
-body[data-mode='local'] #power:hover { background: rgb(255 255 255 / 0.1); }
-body[data-mode='local'] #nav svg,
-body[data-mode='local'] #power svg { width: 15px; height: 15px; margin: 0; color: currentColor; }
 html:not([data-screen='landscape']) body[data-mode='local'] #nav { display: none; }
 /* Connect's viewer sets data-keys by the same rule as the emulated page
    (ADR 0081, systemNavBar in rotation.mjs): the page's keys exactly when

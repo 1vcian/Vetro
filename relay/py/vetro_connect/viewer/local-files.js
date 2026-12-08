@@ -88,4 +88,5 @@ export function connectFiles(shell) {
     finally { setTimeout(poll, 1500); }
   }
   poll();
+  return panel;
 }
