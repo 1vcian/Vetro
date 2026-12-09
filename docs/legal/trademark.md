@@ -1,7 +1,6 @@
 # Trademark note: "Vetro"
 
-> **Internal draft** (product track B1), not legal advice. Stays in the
-> private repository (`tools/export/allow.txt`). Everything here must be
+> **Internal draft** (product track B1), not legal advice. Everything here must be
 > checked with a trademark attorney (in Italy: a *consulente in proprietà
 > industriale* registered with the Ordine) before filing or spending money.
 

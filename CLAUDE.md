@@ -105,7 +105,7 @@ Add three lines to `docs/progress/Mx.md`: done, missing, blocked.
 
 Our code: AGPL-3.0-only (`LICENSE`, ADR 0055; versions before 2026-12-01
 were PolyForm Noncommercial 1.0.0); the owner keeps the right to offer
-commercial licences. External contributions
-from 2026-12-01 need the CLA (`docs/legal/CLA.md`, `CONTRIBUTING.md`). The Linux
+commercial licences. External contributions are accepted under the same
+AGPL-3.0-only licence, with no separate CLA (`CONTRIBUTING.md`). The Linux
 kernel is GPL-2.0: for every distributed image the sources of the kernel used
 are published too.
