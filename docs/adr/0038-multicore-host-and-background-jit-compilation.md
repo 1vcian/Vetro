@@ -16,7 +16,7 @@
 Vetro runs the whole machine on one thread: the app's Worker (Chrome) or
 Node's main thread. The single-core JIT is now in the regions themselves
 (ADR 0036): the remaining large lever is using the other cores of the host.
-The owner's guidance: prefer what Chrome offers natively and standard
+Design guidance: prefer what Chrome offers natively and standard
 approaches (WASM threads, SharedArrayBuffer, Atomics, Workers,
 OffscreenCanvas) over custom machinery, and weigh the maintenance burden.
 
@@ -74,7 +74,7 @@ What it needs, by area:
   one module Worker per vCPU instantiating the same module on it. Shared
   memory needs cross-origin isolation (COOP/COEP): `tools/web-serve.mjs`
   already sends the headers; GitHub Pages cannot, so either our own host
-  (`vetro.lol`, headers set at the edge: standard, preferred) or the
+  (a host with COOP/COEP headers set at the edge) or the
   `coi-serviceworker` shim (a service worker adding the headers, costs a
   reload on the first visit) as a fallback for Pages.
 - **Memory model.** Guest plain loads/stores stay plain WASM accesses on the
@@ -278,7 +278,7 @@ compile-bound short runs. It stays behind the flag.
 The lever is **(a), in fast mode, built in three steps**, each useful and
 verifiable on its own:
 1. **Threads build and isolation** (burden low): vetro-wasm with atomics and
-   a shared memory, COOP/COEP on our own host (`vetro.lol`; the shim only for
+   a shared memory, COOP/COEP on our own host (our own host; the shim only for
    Pages), still one vCPU. Measure the single-thread cost of the shared
    build on the Android workload (expected small: V8 emits the same plain
    loads and stores). The background compiler of this ADR then moves the

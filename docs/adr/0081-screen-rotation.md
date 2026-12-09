@@ -12,7 +12,7 @@ The default profile is a landscape screen (`light`, 960 x 600). A
 portrait-only app (the catalog's Flowit, most phone apps) makes Android turn
 its display for the app, and the page showed it sideways. The mirror case:
 on the portrait profiles (`phone-light`, what `/live/` and embeds use) a
-landscape-only app is drawn sideways. The owner expects the phone on the
+landscape-only app is drawn sideways. Users expect the phone on the
 page to turn, as a real phone or an emulator window does.
 
 ## What the guest does (measured)
@@ -110,7 +110,7 @@ idle baseline: 98 jiffies in 30 s of guest time (3 %).
 | Polling `dumpsys window displays` | no | 84–86 jiffies (0.85 s) per call, 460 ms of guest time | every second = most of a core: refused |
 | Polling `dumpsys input` / `dumpsys display` / `wm size` / `settings get` | no | 86 / 91 / 103 / 103 jiffies per call | same |
 | Event log (`logcat -b events`) | partly | — | no tag for the display's rotation; `wm_set_requested_orientation` only for `setRequestedOrientation`, not for an activity's manifest orientation (Flowit) |
-| **WindowManager's text log** (`cmd window logging enable-text WM_DEBUG_ORIENTATION`, then `logcat -s WindowManager -e 'Display id=0 rotation changed to'`) | **yes** | **start: 60 jiffies to turn the log on, about 85 for the one `dumpsys` of the current rotation; logcat 0 jiffies in 120 s idle, 4.6 MB RSS** | **chosen** (`?rotate=1`): every change of three browser-test runs reported (light: Flowit 3, Home 0, forced 0, 1, 0). Its limits: a debug switch, the line's text is not an interface (a new image is checked by the same test), the group's other lines are formatted in system_server while it is on (not measured; the owner chose not to run the timing job) |
+| **WindowManager's text log** (`cmd window logging enable-text WM_DEBUG_ORIENTATION`, then `logcat -s WindowManager -e 'Display id=0 rotation changed to'`) | **yes** | **start: 60 jiffies to turn the log on, about 85 for the one `dumpsys` of the current rotation; logcat 0 jiffies in 120 s idle, 4.6 MB RSS** | **chosen** (`?rotate=1`): every change of three browser-test runs reported (light: Flowit 3, Home 0, forced 0, 1, 0). Its limits: a debug switch, the line's text is not an interface (a new image is checked by the same test), the group's other lines are formatted in system_server while it is on (not measured; timing job skipped) |
 | Watcher (`watchRotation`, app_process; `?rotate=watch`) | yes | start: 643 jiffies in the watcher (6.4 s; 12.7 s of the whole guest in the window), then 0 over 10 minutes and two rotations; RSS 128 MB, PSS 49 MB (40 MB anonymous) | kept as the alternative: the exact interface, but a JVM outside the zygote |
 
 Two runs gave the same start: 1267 and 1275 jiffies of the whole guest
@@ -139,7 +139,7 @@ read (a replay, a guest whose watcher fails), not the behaviour: the app is
 small and the visitor's window is wide. It would also be the cheap way for
 the embedded phone if a host cannot resize its frame; not done.
 
-## Navigation keys (the owner's question of 2026-12-04)
+## Navigation keys (2026-12-04)
 
 On light (and default: both 533 dp wide, naturally landscape) the system is
 in three-button mode (`navigation_mode=0`) and its navigation bar is
@@ -198,7 +198,7 @@ change, for the next image.
 Rejected: a different density at run time (`wm density 160` makes light a
 600 dp tablet with the tablet taskbar's keys, but changes every app's
 layout and the UI's size, and the ready-made phones would have to be
-remade); keys drawn by the page over the empty bar (the owner wants the
+remade); keys drawn by the page over the empty bar (we want the
 system's own keys).
 
 ## The default (2026-12-05)

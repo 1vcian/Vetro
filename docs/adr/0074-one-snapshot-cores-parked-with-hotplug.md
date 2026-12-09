@@ -241,7 +241,7 @@ it with one core on this VM (Settings −3.4 s, busy MIPS +10%).
 
 ## Decision
 
-**Adopted** (the owner, 2026-12-04: one phone made with 4 cores, the extra
+**Adopted** (2026-12-04: one phone made with 4 cores, the extra
 ones parked and woken where the host can run them, and `cpus=auto` the
 default), on these conditions:
 
@@ -401,7 +401,7 @@ still online after the park or the hint is empty.
   saved with Flowit in front (as the 1-core one was) and the page pressed
   Home at the restore; on the 4-core phone the guest catches up longer after
   the restore and the press could arrive late or be lost (the live page: 4
-  to 7 s on a fast Mac, never Home on the owner's computer). Now the demo
+  to 7 s on a fast Mac, never Home on a fast desktop). Now the demo
   phone is saved with the **launcher in front** and every app running
   behind it (`prebuilt-chrome.mjs` presses Home after the apps, checks the
   launcher is the top resumed activity and the apps' processes, and refuses

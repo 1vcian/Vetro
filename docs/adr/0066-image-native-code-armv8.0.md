@@ -1,7 +1,7 @@
 # ADR 0066 — The image's native code for plain ARMv8.0-A
 
 - Status: accepted (M7, 2026-12-02; image fc198d7 published on R2 and made
-  the default on 2026-12-03, replacing f08b79e, the owner's decision). Amends
+  the default on 2026-12-03, replacing f08b79e). Amends
   ADR 0005 for the AOSP image's compile target only: Vetro's emulated CPU
   and the QEMU oracle stay a Cortex-A53 with crypto. Details:
   `docs/specs/guest-image.md`, "Checked invariants".
@@ -20,7 +20,7 @@ CPU. BoringSSL is the main case: `CRYPTO_is_ARMv8_AES_capable()` and
 `*_hw` routines are called unconditionally. Zlib's PMULL CRC does the same.
 
 On 2026-12-02 Vetro Connect 0.1.1-rc.1 started the image under QEMU + KVM
-on the owner's Raspberry Pi 4 (Cortex-A72; `/proc/cpuinfo`: `fp asimd
+on a Raspberry Pi 4 (Cortex-A72; `/proc/cpuinfo`: `fp asimd
 evtstrm crc32 cpuid`, no `aes pmull sha1 sha2`): Android rebooted in a loop,
 `init: InitFatalReboot: signal 4` (SIGILL). Under KVM the guest runs on the
 host's real CPU, so there is no way around it in Connect: the image must not

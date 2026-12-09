@@ -17,7 +17,7 @@ twice (its length enters the checksum before the content) and the disk's
 copy-on-write layer (hundreds of MiB, incompressible) once. ADR 0039 already
 made automatic saves wait for SAVE_QUIET_MS without inputs, but the catalog's
 Open is an adb request, not an input, so the save starts while the app is
-being opened. The owner's rule: automatic saves must never slow the guest.
+being opened. Design rule: automatic saves must never slow the guest.
 
 ## Decision
 

@@ -48,7 +48,7 @@ VM, `android-15.0.0_r36`, `out/target/product/vetro_arm64`):
   the DRM plane: SET_SCANOUT of a 3D resource plus RESOURCE_FLUSH.
 
 ## Options
-The owner's guidance for this choice: prefer standard protocols and
+Design guidance for this choice: prefer standard protocols and
 existing, maintained upstream components over bespoke ones, use Chrome's
 native capabilities (WebGL2/WebGPU from an `OffscreenCanvas` in the Worker,
 WASM SIMD and threads where they help), score maintenance burden explicitly,

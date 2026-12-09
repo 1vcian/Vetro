@@ -15,7 +15,7 @@
 Until now the guest's traffic ended in the sinkhole (`vetro-net`): DNS
 answers with fake addresses, TCP connections terminated on the host side
 with canned replies. Apps that call the network do not work, and the
-browser app cannot load a page. The owner's decision: the emulated phone
+browser app cannot load a page. Decision: the emulated phone
 must have real internet access.
 
 A browser page cannot open raw TCP connections (only `fetch` and
@@ -178,7 +178,7 @@ out goes to the gateway as `CONNECT` by name, and the gateway resolves it.
   inputs keeps ADR 0019's model.
 - **TLS interception at the gateway:** never; plaintext comes from the
   guest-side hooks (ADR 0029), and TLS stays between app and server.
-- **A user toggle for online/offline:** the owner wants online by default
+- **A user toggle for online/offline:** online by default
   with no choice; the sinkhole stays reachable for analysis with a URL
   parameter.
 

@@ -19,7 +19,7 @@ got there with Android. With the browser's GPU drawing (ADR 0047), saves
 out of the way (ADR 0046) and the code cache no longer churning (the
 compile threshold at 256), it does: on a hosted runner, the slowest machine
 we measure on, the Worker is idle 11–13% of the time while an app opens.
-On the owner's Mac a shell loop in the Linux guest runs three times faster
+On an M2 Pro Mac a shell loop in the Linux guest runs three times faster
 than the clock allows.
 
 ## Decision

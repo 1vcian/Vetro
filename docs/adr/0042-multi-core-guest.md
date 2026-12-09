@@ -15,7 +15,7 @@
 
 ## Context
 ADR 0038 measured QEMU on our Android image: 1.74x with 2 vCPUs and 2.76x with
-4 under MTTCG, nothing with `-smp 2 thread=single`. The owner wants at least 4
+4 under MTTCG, nothing with `-smp 2 thread=single`. Target is at least 4
 cores in the browser, chosen automatically from the host, with record & replay
 staying deterministic. The constraints are the project's: fidelity checked
 against QEMU, determinism as the default, standard browser mechanisms

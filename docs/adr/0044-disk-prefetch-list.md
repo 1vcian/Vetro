@@ -11,7 +11,7 @@ then on every disk block the guest touches comes from R2 with HTTP Range
 (1 MiB blocks, one block of read-ahead) while guest time stops (`Blocked`).
 The prebuilt's in-guest compaction drops the inactive page cache (ADR 0031),
 so a restored guest reads again much of what the boot had read: on the
-owner's machine 132 requests and 31 s of disk wait in a short session; on
+desktop Mac 132 requests and 31 s of disk wait in a short session; on
 the build VM (next to R2) 118 requests and 8.5 s in the first two minutes,
 153 requests and 11 s over a 9-minute path, and a second visit still read
 115 blocks (8.4 s) it had never needed before. The `DiskFeeder` fetched the

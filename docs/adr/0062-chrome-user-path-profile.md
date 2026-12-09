@@ -92,7 +92,7 @@ before the mark existed. The second start (from the visitor's own snapshot,
 which has the mark) skips it: adb 8.0 s after the page opened, 3.5 s after
 ready.
 
-The prebuilt snapshots the owner republished on 2026-12-01 at 14:37 UTC
+The prebuilt snapshots republished on 2026-12-01 at 14:37 UTC
 (same keys, made by `tools/aosp/prebuilt-chrome.mjs`, whose page runs the
 setup and sets the mark before the final save) carry the mark: in the A/B
 below adb is ready 8.5–9.5 s after the machine (15 s in one outlier),

@@ -6,7 +6,7 @@
   `docs/PLAN.md`, "Suggested apps"; measurements: `docs/progress/M6.md`.
 
 ## Context
-The owner wants a few apps offered to every user (Jenny, Chromium, a couple
+A few apps are offered to every user (Jenny, Chromium, a couple
 of open-source games) without baking them into the image: one small base
 snapshot for everyone, apps added on request. The page can already install a
 dropped APK through its own ADB client and the Worker saves a snapshot after
@@ -18,7 +18,7 @@ no CORS headers, so the page can't download from them directly.
    the images, whose CORS already allows the site's origins), with the APKs
    and icons next to it: `catalog/apks/<id>/<package>-<code>.apk` and
    `catalog/icons/<id>-<code>.<ext>`, immutable; the JSON is `no-cache` and
-   its URLs are relative, so the catalog can move to `assets.vetro.lol`
+   its URLs are relative, so the catalog can move to `cdn.1vcian.me`
    unchanged. Format 1, one object per app: `id`, `name`, `package`,
    `version`, `versionCode`, `apk`, `size`, `sha256`, `license` (SPDX),
    `source`, `icon`, `description`, `minImage`, `advanced`, `origin`.
@@ -71,7 +71,7 @@ curated analysis sets. No limit exists today. When one is needed:
   pages, which keeps them working);
 - the check goes in `CatalogPanel.install` (`web/app/catalog.mjs`), before
   the download starts, asking the account state from the future API
-  (`api.vetro.lol`), and the card shows why the button is disabled;
+  and the card shows why the button is disabled;
 - a client check is advisory (the code runs in the user's browser); a real
   limit needs Pro APKs served from a signed, expiring URL issued by the API
   instead of the public bucket.
@@ -90,7 +90,7 @@ curated analysis sets. No limit exists today. When one is needed:
   exists); its card says so. Name: Chromium, never Chrome.
 
 ## Amendment of 2026-12-03: Jenny removed, and how an entry is removed
-At the owner's request Jenny is no longer offered: an AI agent that needs
+Jenny is no longer offered: an AI agent that needs
 internet access and an API key (or a local model) to be useful is a poor
 default for a phone running in a browser tab. The catalog keeps Flowit,
 Minesweeper and, under "Advanced apps", Chromium.
@@ -102,7 +102,7 @@ order, `updated` refreshed), checks the result with `parseCatalog` (the
 page's parser) and uploads `catalog/v1.json` only. `--dry-run` reads the
 public catalog instead, needs no credentials and writes the old and new JSON
 locally. The entry's APK and icon stay on R2 (immutable keys; a page that
-still holds the old catalog can finish an install, and the owner decides
+still holds the old catalog can finish an install, and maintainers decide
 separately whether to delete them); the tool lists them. Users who already
 installed Jenny keep it in their saved phone: the panel only stops offering
 it. The format is unchanged (no `v2.json`): pages of any age simply see one

@@ -47,7 +47,7 @@ Embedding becomes a feature of the app, driven by the URL.
 4. **Snapshots without the build VM.** Pushing `android-snapshot/<profile>`
    runs `nightly.yml`'s `android-snapshot` job: a cold boot of that starter
    in headless Chrome on a hosted runner (`prebuilt-chrome.mjs` with settle
-   and warm-up), the files attached to a prerelease; the owner publishes
+   and warm-up), the files attached to a prerelease; maintainers publish
    them on R2 with `upload-snapshot.sh` (CI has no R2 credentials).
 5. **The link stays.** The badge is not optional: a site gets a free phone
    in its page, and visitors see what runs it. Since ADR 0055 Vetro is
@@ -85,7 +85,7 @@ Embedding becomes a feature of the app, driven by the URL.
 
 The per-app snapshots cost about 750 MB each on R2 and one cold boot each
 in CI, and a visitor who tries the second catalog app on the live demo
-downloads a second phone. The owner chose one snapshot for the catalog's
+downloads a second phone. We chose one snapshot for the catalog's
 apps instead.
 
 - **One snapshot, several apps.** The `phone-light` phone with Minesweeper
@@ -139,7 +139,7 @@ the image) and the shared demo phone (`apps/demo/`) have the same key for
 the same profile, so whichever came first was reused for the other: after a
 home-screen start, Flowit was installed from scratch (its first-run
 tutorial); after a demo start, a plain start showed Flowit in front. The
-owner chose to keep them apart rather than merge the two phones.
+decision was to keep them apart rather than merge the two phones.
 
 - **Storage key.** `savedPhoneKey(key, source)` (`web/node/prebuilt.mjs`):
   the machine key for the plain phone, `<key>-<source>` for the others.
@@ -177,7 +177,7 @@ owner chose to keep them apart rather than merge the two phones.
   key, is the plain start's phone, as before: nothing is lost. If it was a
   demo phone, a plain start still shows it (with Flowit), and the next app
   start downloads the demo phone once into its own key.
-- **The live demo's home screen (`demo=1`).** The owner wants the live
+- **The live demo's home screen (`demo=1`).** The goal is for the live
   page to start at Home with both demo apps already running, so its
   buttons switch at once. `?demo=1` (`launchPlan`) asks for the demo
   phone's folder (`apps/demo/`, `DEMO_PHONE`; `prebuiltRequest` in
@@ -189,7 +189,7 @@ owner chose to keep them apart rather than merge the two phones.
   in Recents. `web/site/live/` preselects Home screen and loads
   `?embed=1&demo=1`; its snippet stays the plain `?embed=1` (or
   `&app=<id>`), and a plain embed never gets the demo phone.
-- Verified by `tests/web/unit.mjs` (the owner's sequence: home screen,
+- Verified by `tests/web/unit.mjs` (sequence: home screen,
   Flowit, Minesweeper, home screen; the other order; a third-party app;
   an old phone under the bare key; cold boot; a phone kept for the serving
   folder not overwritten; the worker's uses of each key) and

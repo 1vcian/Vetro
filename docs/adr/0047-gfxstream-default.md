@@ -86,7 +86,7 @@ and its prefetch list on R2).
   graphics").
 
 ## Amendment (2026-12-03): ready-made snapshots for WebGL2 only
-The owner decided that ready-made snapshots are published for the
+Ready-made snapshots are published for the
 accelerated path only. The SwiftShader ones (`light`, key `4bee1aaf…`,
 from the October default; `phone-light`, key `9bb4cd4c…`, made on
 2026-12-01 for Flowit before ADR 0053 drew OpenGL ES 1.x on WebGL2) are not

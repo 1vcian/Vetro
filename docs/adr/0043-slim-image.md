@@ -20,7 +20,7 @@ netlink interceptor, authsecret and secretkeeper. Each costs RAM in the
 guest (and so in every snapshot the browser downloads or saves), boot time
 on one emulated CPU, and some idle CPU.
 
-The owner's goal: as slim as possible while ordinary apps keep working (the
+Goal: as slim as possible while ordinary apps keep working (the
 catalog: Jenny, Chromium, Flowit, Minesweeper; apps installed with adb;
 Jenny left the catalog on 2026-12-03, ADR 0033).
 

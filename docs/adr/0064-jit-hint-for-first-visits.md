@@ -114,7 +114,7 @@ default: a first visit asks R2 for nothing new. Turning it on is
   small consistent gain in busy MIPS, Settings and install, none beyond
   the spread in the five actions' sum.
 - Turning it on: `jitPrebuiltHint`'s default and one `VETRO_HINT_ONLY=1`
-  upload per published snapshot (~290 KB each, owner's go-ahead).
+  upload per published snapshot (~290 KB each).
 - A hint from the maker's longer session (the full live path after the
   warm-up) instead of the warm-up alone.
 

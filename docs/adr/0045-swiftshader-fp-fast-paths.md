@@ -58,7 +58,7 @@ the published warmed prebuilt; `?jitprofile=1` run, all actions summed):
   catalog app opened; the rest: region code 17–25%, the dispatcher loop 19%,
   other host code 20–25%, the interpreter 8–12%, `Cache::lookup` 5–7%,
   WASM compilation 5–8%. The FP helpers are not what makes these steps slow
-  on this path (the owner's profile that motivated this work came from his
+  on this path (the CPU profile that motivated this work came from an
   browser; it was not reproduced here). While Minesweeper opened, 46% of the
   Worker went to the snapshot compression (`vetro_snapshot::lz::compress`)
   of the save that follows the install.

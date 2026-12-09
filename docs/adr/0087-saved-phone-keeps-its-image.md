@@ -11,7 +11,7 @@ contains the image (its manifest, boot images and disk map). When a new
 image becomes the default, its key is new: a returning visitor would get the
 new image's ready-made phone (about 0.7 GB downloaded) and their own phone,
 with their apps and files, would stay in OPFS unused, reachable only by
-choosing the old image by hand. The owner: losing it by default is a
+choosing the old image by hand. Losing saved data by default is a
 regression that is not shipped.
 
 ## Decision

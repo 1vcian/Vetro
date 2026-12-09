@@ -9,7 +9,7 @@
 ## Context
 ADR 0048 gave the guest real internet through a gateway that opens the TCP
 connections a page cannot open, and planned to run it on Cloudflare Workers.
-The owner decided against Cloudflare: the free plan's CPU limit does not fit
+We decided against Cloudflare: the free plan's CPU limit does not fit
 a data pump (ADR 0048 already said the paid plan was needed), the account's
 quotas are shared with his other projects, and Workers cannot reach sites
 that are themselves behind Cloudflare. A server of ours is a cost and a
@@ -18,7 +18,7 @@ liability (an open TCP proxy, however well fenced).
 The gateway can instead run where the user is: on their own computer, next
 to the browser. The page talks to it on the loopback address; the
 connections leave from the user's own network with the user's own address;
-we operate nothing. The owner asked for it in Python, as something that can
+we operate nothing. We chose Python, as something that can
 be downloaded and run on Windows and macOS.
 
 ## Decision
@@ -145,7 +145,7 @@ no session has arrived.
 - **A server of ours** (the Node gateway on a VM): works, and stays possible
   with the same protocol, but it is a cost and an open proxy to police.
 - **Shipping the Node gateway to users**: needs Node and `ws` on the user's
-  machine or a bundled runtime of tens of megabytes; the owner asked for
+  machine or a bundled runtime of tens of megabytes; we chose
   Python.
 - **`websockets` / `aiohttp`**: a dependency to pin, audit and bundle for a
   few hundred lines of protocol we can test against the browser's own

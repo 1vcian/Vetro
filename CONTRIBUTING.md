@@ -26,20 +26,9 @@ that misbehaves, its name and where it comes from (F-Droid, APK site...).
 
 ## Licence of contributions
 
-Vetro is licensed under the GNU AGPL-3.0-only (see [`LICENSE`](LICENSE)). The
-maintainer also offers commercial licences, which fund the project.
-
-So that your contribution can be part of all of these, contributions are
-accepted under the **[Vetro Individual Contributor Licence Agreement
-1.0](docs/legal/CLA.md)**: you keep the copyright in your work and give the
-project a licence to distribute it under any terms, with the promise that
-it always stays available as open source. To accept it, write in your pull
-request's description or in a comment:
-
-> I have read the Vetro Individual Contributor Licence Agreement 1.0 and I accept it.
-
-Contributions on behalf of a company need a corporate agreement: open an
-issue first.
+Vetro is fully open source under the GNU AGPL-3.0-only (see [`LICENSE`](LICENSE)).
+By submitting a pull request, you agree to license your contributions under the same
+AGPL-3.0-only licence. No separate CLA is required.
 
 ## Security
 

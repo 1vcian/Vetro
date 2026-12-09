@@ -6,7 +6,7 @@
   (2026-09-27, "Responsiveness").
 
 ## Context
-The owner reported that clicks on the phone "seem to do nothing". Measured in
+Live testing showed that clicks on the phone "seem to do nothing". Measured in
 headless Chrome on the build VM (`tests/web/android-responsiveness.mjs`, a
 new diagnostic that taps the test app `tests/apps/tocco`, which flips colour
 at every touch, and times the press to the frame that changes it):

@@ -10,7 +10,7 @@
   A fuller JIT hint: measured, no gain in this window.
 
 ## Context
-The owner, on his Mac, on the live site (4-core light phone): opening
+On an M2 Pro Mac on the live site (4-core light phone): opening
 Settings as the first action took about 10 s, while the published
 live-path numbers (Settings 0.9 s to the first frame, 4.3 s settled) were
 taken a minute after the phone was ready, after three warm-up taps. The
@@ -65,7 +65,7 @@ fading in: they understated both.
 4. **Disk**: the published phone has no prefetch list (its info file says
    `prefetch: false`); the first Settings reads 30-40 MiB (19 MiB a minute
    later), 0.6-0.9 s of disk wait from the mirror, about 1 s per 19 MiB on
-   the owner's line.
+   a home broadband connection.
 
 ## Decision
 1. **Cores first** (`afterRestoreShells`, web/node/android.mjs): after adb
@@ -132,7 +132,7 @@ fading in: they understated both.
   the restore's own reads, the drawer, Settings; from the traces of these
   jobs cut where Settings' window showed) took Settings' disk wait from
   0.93 s to 0.06 s with the same 42.8 MiB fetched in the first minute; on
-  the owner's Mac the Settings step waited 2.8 s for the disk. Its upload
+  an M2 Pro Mac the Settings step waited 2.8 s for the disk. Its upload
   and the info file's `prefetch: true` are a bucket change: not done for
   the fc198d7 phone (a published info file would differ from its release
   and the phone is about to be replaced); the lists go out with the next
