@@ -142,7 +142,8 @@ EOF
 # The landing page (web/site/index.html): self-contained, it loads nothing
 # from another site. Its relative links are the site's layout above.
 cp "$root/web/site/index.html" "$root/web/site/phone-home.jpg" "$out/"
-mkdir -p "$out/img" && cp "$root/web/site/img/"*.png "$out/img/"
+# Every image of web/site/img, whatever its format (a .jpg there was once left out: a 404 on the live site).
+mkdir -p "$out/img" && cp "$root/web/site/img/"* "$out/img/"
 # The live demo (ADR 0052): the embedded phone and its snippet.
 mkdir -p "$out/live" && cp "$root/web/site/live/index.html" "$out/live/"
 # The Downloads page (ADR 0073): rendered from data.json, which the release

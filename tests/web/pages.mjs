@@ -27,7 +27,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { serve } from '../../tools/web-serve.mjs';
 import { closeChrome, findChrome, followFrame, launch, openPage } from './chrome.mjs';
 import { check, Fail, root, run } from './lib.mjs';
@@ -90,6 +90,14 @@ async function checkDownloads(page, cdp, base, site) {
 run(async () => {
   const site = process.argv[2] ?? join(root, 'target/pages');
   if (!existsSync(join(site, 'index.html'))) throw new Fail(`${site} missing: run tools/pages/build.sh`);
+
+  // Every picture the site's own pages name is in the built site (the build once copied only
+  // the .png files of web/site/img: a .jpg the landing and live pages used answered 404).
+  for (const pageFile of ['index.html', 'live/index.html', 'downloads/index.html']) {
+    const html = readFileSync(join(site, pageFile), 'utf8');
+    const named = [...html.matchAll(/(?:src="|url\(["']?)([^"')#?]+\.(?:png|jpe?g|webp|svg|gif))/g)].map((m) => m[1]).filter((u) => !/^(?:[a-z]+:|\/\/|data:)/i.test(u));
+    for (const u of new Set(named)) check(existsSync(join(site, dirname(pageFile), u)), `${pageFile} names ${u}, which the built site does not have`);
+  }
 
   // GPL sources: the tarball put back together from its pieces is the declared one.
   const src = join(site, 'sources');
