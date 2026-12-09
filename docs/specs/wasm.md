@@ -39,7 +39,7 @@ linear memory (two 1 GiB machines) they come out negative.
 
 ## Exports
 
-Version: `vetro_abi_version() -> u32`, currently **22**. It changes with every
+Version: `vetro_abi_version() -> u32`, currently **28** (`ABI_VERSION`, `crates/vetro-wasm/src/lib.rs`). It changes with every
 incompatible change to the signatures or codes below; the JS loader
 (`web/node/vetro.mjs`) checks it.
 
@@ -176,7 +176,9 @@ count as native. `tools/wasm-boot.sh` verifies this.
 
 | Export | Signature | Meaning |
 |---|---|---|
-| `vetro_machine_new_with` | `(ram_size: u64, now_secs: u64, seed: u64, devices: u32, width: u32, height: u32) -> *mut Vm` | like `vetro_machine_new`, with the chosen devices: bits `GPU` 1, `KEYBOARD` 2, `TABLET` 4, `MULTITOUCH` 8 (wins over `TABLET`), `NET` 16 (virtio-net with `vetro-net` and the sinkhole, `NetSetup::default`), `VSOCK` 32 (virtio-vsock, CID 3, ABI 7); 23 = `Devices::default`. `width`x`height`: initial resolution of scanout 0 (0 = 1280x800). Slots as in `Devices` (GPU 31, keyboard 30, pointer 29, network 28; disks after) |
+| `vetro_machine_new_with` | `(ram_size: u64, now_secs: u64, seed: u64, devices: u32, width: u32, height: u32) -> *mut Vm` | like `vetro_machine_new`, with the chosen devices: bits `GPU` 1, `KEYBOARD` 2, `TABLET` 4, `MULTITOUCH` 8 (wins over `TABLET`), `NET` 16 (virtio-net with `vetro-net` and the sinkhole, `NetSetup::default`), `VSOCK` 32 (virtio-vsock, CID 3, ABI 7), `GPU_3D` 64 (3D with the gfxstream decoder, with `GPU` only, ADR 0037), `SND` 128 (virtio-snd stereo playback, ABI 28); 23 = `Devices::default`. `width`x`height`: initial resolution of scanout 0 (0 = 1280x800). Slots as in `Devices` (GPU 31, keyboard 30, pointer 29, network 28; disks after) |
+| `vetro_audio_take` | `(vm, max_samples: usize) -> usize` | ABI 28: drains up to `max_samples` interleaved stereo `f32` samples from virtio-snd into the result buffer as `[sample_rate: u32][f32...]` (LE); returns the byte length (0 = no samples ready) |
+| `vetro_audio_rate` | `(vm) -> u32` | ABI 28: the current virtio-snd playback rate in Hz (0 without a sound device) |
 | `vetro_display_size` | `(vm, scanout: u32) -> u64` | `(width << 32) \| height`; 0 if off or without a GPU |
 | `vetro_display_ptr` | `(vm, scanout) -> *const u8` | RGBA pixels (4 bytes, rows of `width * 4`), null if off. Valid until the next `vetro_run` |
 | `vetro_display_updates` | `(vm, scanout) -> u64` | update counter (image or power-off): if it does not change, nothing to redraw |
@@ -873,8 +875,9 @@ R2; `tools/web-serve.mjs` also serves `target/aosp/out` at `/aosp/`) and
 - JIT hint (ADR 0063, 0064), optional, next to the snapshot:
   `snapshots/<key>.jit`, the bytes of `Machine.jitHot()` when the snapshot
   was taken (9 per region start; not part of the snapshot nor of its key).
-  Off by default (no gain measured on first visits, ADR 0064): with
-  `?jithint=1` (or `?jithint=URL`, measurements: that file instead), after
+  On by default since image fc198d7, which publishes one per snapshot
+  (ADR 0064; `?jithint=0` turns it off, `?jithint=URL` reads that file
+  instead, for measurements): after
   restoring a prebuilt snapshot (`meta.prebuilt`) with no `<key>.jit` of
   its own in OPFS, the Worker seeds the published one (`jitHintForRestore`;
   fetched with `fetchJitHint` while the snapshot downloads,

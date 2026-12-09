@@ -1,5 +1,7 @@
 # Product track — progress log
 
+> 2026-12-10: the open-core track described below was dropped. The project is AGPL-3.0-only with no CLA (ADR 0055); the export tool (`tools/export/`) and the CLA and acceptable-use drafts were removed on 2026-12-09 (commit 0c27805).
+
 ## 2026-09-27 — B1: public repository preparation (ADR 0034)
 - **Done:** ADR 0034 (licence of the public repository, AGPL-3.0 vs
   Apache-2.0, open/closed boundary), **proposed, decision by the owner**

@@ -1,5 +1,6 @@
 # ADR 0030 — Development CA in the trust store, trademarks and a lighter AOSP image build
 
+- Status update (2026-12-10): the development CA's private key was deleted from the owner's computer on 2026-12-10 (never committed; no other copy found there); the two CA patches (`external/conscrypt`, `system/ca-certificates`) are to be dropped from the next image; the TLS sinkhole of ADR 0029 will need a new decision.
 - Status: accepted (M5/M7, 2026-09-26), prepared with the VM off: no
   build has tried it yet (see "Verification"). Builds on ADR 0022 (AOSP
   image) and ADR 0029 (TLS hooks: sinkhole TLS server). Details:

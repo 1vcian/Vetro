@@ -225,7 +225,8 @@ stack, and its gateway lane). It is started only from the desktop (the
 window's checkbox or `--local-compute`), never over HTTP.
 
 - **Image and disk**: `machine_image.VERSION` (today
-  `android-15.0.0_r36-BP1A.250505.005.D1-fc198d7`) from R2, every file
+  `android-15.0.0_r36-BP1A.250505.005.D1-160cb2d`) from R2 through
+  `https://cdn.1vcian.me` (`machine_image.BASE`), every file
   checked against the manifest's SHA-256 (the manifest and the disk layout
   against hashes in the source), assembled into `base/` under the storage
   folder (`storage()`: `~/Library/Application Support/Vetro/<VERSION>`,

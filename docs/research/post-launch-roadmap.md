@@ -53,7 +53,7 @@ Candidate performance, analysis, reliability, and UX work tracked after the init
 - **Verification:** Install multiple large APKs (`Chromium` + games) while confirming tab memory stays flat instead of climbing toward 4 GiB.
 
 ### 2. Trace-Guided Lazy Restore (`.lazy` Prefetch Order)
-- **Scope:** `tools/aosp/lazy-index.mjs`, `web/app/lazy-fetcher.mjs`, `web/app/worker.mjs`.
+- **Scope:** `crates/vetro-snapshot/examples/lazy-index.rs` (run by `tools/aosp/lazy-img.sh`), `web/app/lazy-fetcher.mjs`, `web/app/worker.mjs`.
 - **Background:** Eager download became default because `lazy-index` had `order = 0 pieces` (no real interaction trace), causing blocking RAM page faults on early taps. Note that `.lazy` is tied to each specific snapshot and must be regenerated whenever an image/snapshot changes.
 - **Baseline & Abandon Criterion:** Measure time-to-interactive **and first action immediately after the phone appears** (worst case: tapping Settings / app drawer right after restore) at 20 Mbps and 50 Mbps. Abandon switching back to default-on if first-action latency still stalls > 500 ms compared to eager restore.
 
@@ -64,7 +64,7 @@ Candidate performance, analysis, reliability, and UX work tracked after the init
 - **Verification:** Round-trip clipboard copy/paste both directions + drop image/text file and confirm visibility in Gallery / Files.
 
 ### 8. Streaming User Snapshot Export / Import
-- **Scope:** `web/app/worker.mjs`, `web/app/main.mjs`, `web/node/snapshot.mjs`.
+- **Scope:** `web/app/worker.mjs`, `web/app/main.mjs`, `web/node/persist.mjs` (`SnapshotStore`).
 - **Constraints:** Snapshots + disk deltas reach 1–2 GB, so export/import must stream (never buffer whole archive in RAM). Imported files are **untrusted input**: validate format/version/image-ID upfront, reject mismatched images clearly, and fuzz/test against corrupted or malicious archives.
 - **Verification:** Round-trip export → wipe OPFS → import → restore; plus negative tests with truncated, malformed, and wrong-image archives.
 

@@ -4,7 +4,10 @@
 Analysis engine from outside the guest. Today: syscall decoding for
 `vetro run --strace` (M2, `syscall` module), network analysis (M7,
 `net` module, ADR 0016) and input→effects timeline (M7, `timeline` module,
-ADR 0023). TLS, Binder, ART hooks and scripting arrive with M7–M9.
+ADR 0023), with the plaintext of the TLS hooks (`net::tls`, ADR 0029);
+the guest introspection, Binder decoder and privacy inspector are in the
+`introspect` module (`docs/specs/introspection.md`, ADR 0027, 0029). ART
+hooks and scripting arrive with M9.
 
 ## Allowed dependencies
 None (neither at runtime nor in development). Compiles to `wasm32-unknown-unknown`.

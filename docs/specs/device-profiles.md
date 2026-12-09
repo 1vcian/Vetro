@@ -86,13 +86,15 @@ snapshot (ADR 0031).
 | `phone-light` | 540x960 | 240 | 2048 | `serialno=VETROPHONE01 hardware.sku=phone` |
 | `small-phone` | 480x800 | 240 | 1536 | `serialno=VETROSMALL01 hardware.sku=small-phone` |
 | `tablet` | 1280x800 | 213 | 2048 | `lcd_density=213 serialno=VETROTABLET1 hardware.sku=tablet` |
+| `tablet-light` | 960x600 | 160 | 2048 | `lcd_density=160 serialno=VETROTABLET1 hardware.sku=tablet` |
 
-`phone`, `phone-light`, `small-phone` and `tablet` also set `timezone: UTC` and a device
-name. The web app selects `light` (`DEFAULT_PROFILE`, ADR 0039); `default` is
-the image's own machine (`ANDROID_MACHINE`, `ANDROID_PARAMS`), what `vetro
-boot` uses without `--profile`. `PREBUILT_PROFILES` lists the profiles with a
-ready-made snapshot for the default image (`light`, `default`,
-`phone-light`: ADR 0052), with accelerated graphics only (ADR 0047).
+`phone`, `phone-light`, `small-phone`, `tablet` and `tablet-light` also set
+`timezone: UTC` and a device name. The web app selects `tablet-light`
+(`DEFAULT_PROFILE`; `light` was the default before image 160cb2d, ADR 0039);
+`default` is the image's own machine (`ANDROID_MACHINE`, `ANDROID_PARAMS`),
+what `vetro boot` uses without `--profile`. `PREBUILT_PROFILES` lists the
+profiles with a ready-made snapshot for the default image (`tablet-light`,
+`phone-light`), with accelerated graphics only (ADR 0047) and audio.
 
 ## Interfaces
 - Rust: `Profile::parse(&[u8]) -> Result<Profile, ProfileError>` (`field`,

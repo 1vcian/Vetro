@@ -103,7 +103,16 @@ interface in `docs/specs/`.
 | [0074](0074-one-snapshot-cores-parked-with-hotplug.md) | One ready-made snapshot for every core count: the extra cores parked with CPU hotplug | accepted | M4, 2026-12-04 |
 | [0075](0075-tls-handshake-time-in-the-guest.md) | Where the guest's TLS handshake time goes | accepted | M7, 2026-12-04 |
 | [0076](0076-document-isolation-policy.md) | Document-Isolation-Policy: parallel cores in an embedded phone | accepted | M4, 2026-12-04 |
+| 0077 | Precompiled hot code: the ready-made phone's hot regions shipped already translated | proposed, on branch `jit/precompiled-hot-code` (not on main) | M4, 2026-12-04 |
+| [0078](0078-lazy-snapshot-restore.md) | Lazy restore of a ready-made phone: the RAM on demand | accepted behind `?lazy=1` | M10, 2026-12-06 |
+| 0079 | Early start: the app's work begun before the click | proposed, on branch `web/early-start` (not on main) | M10, 2026-12-04 |
+| 0080 | Guest graphics in a Worker of its own | proposed, on branch `gpu/gl-worker` (not on main) | M4, 2026-12-04 |
+| [0081](0081-screen-rotation.md) | The page follows the guest display's rotation | accepted, on by default since 2026-12-05 | M10, 2026-12-05 |
 | [0082](0082-what-the-jit-runs-and-which-routines-are-hot.md) | What the JIT runs inline, and which guest routines are hot: neither is the lever | proposed | M4, 2026-12-05 |
+| 0083 | Catalog apps verified once, not at every cold start | proposed, on branch `android/compiled-apps` (not on main) | M5, 2026-12-05 |
 | [0084](0084-first-action-after-a-restore.md) | The visitor's first action right after the phone shows | accepted | M4, 2026-12-05 |
 | [0085](0085-first-release-scope.md) | The first release: the emulator on three targets, analysis second | accepted | M4, 2026-12-05 |
+| 0086 | (number not used: no ADR was written with it) | — | — |
+| [0087](0087-saved-phone-keeps-its-image.md) | A saved phone keeps its image when the default image changes | accepted | M5, 2026-12-05 |
 | [0088](0088-a-save-without-room-is-refused.md) | A save the heap cannot hold is refused, and a trap stops the phone visibly | accepted | M4, 2026-12-06 |
+| [0089](0089-sound-tablet-default-and-project-domains.md) | Sound, the tablet as the default profile, and the project's own domains | accepted, recorded after the change | M5/M10, 2026-12-08 (recorded 2026-12-10) |

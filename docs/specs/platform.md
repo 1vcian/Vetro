@@ -5,7 +5,8 @@ Devices of the `virt` platform for M3 (system mode): MMIO bus,
 GICv3, generic timer, PL011 UART, PL031 RTC, virtio-mmio transport with
 virtio-blk, virtio-net and virtio-console, device tree. For M5: virtio-gpu 2D,
 virtio-input (keyboard, tablet, touchscreen), virtio-vsock and PL061 GPIO
-with the power key (`gpio-keys`, seen by Android's GKI). The map mirrors `qemu-system-aarch64 -M virt`, so kernel and
+with the power key (`gpio-keys`, seen by Android's GKI). virtio-snd playback
+(ADR 0089). The map mirrors `qemu-system-aarch64 -M virt`, so kernel and
 device tree can be compared with QEMU without adjustments. One to 16 cores
 (ADR 0042): a redistributor and a generic timer each.
 
@@ -323,6 +324,32 @@ RAM does not go through the MMIO bus: the CPU/MMU memory handles it.
   guest port); local ports from 49152 in sequence. TRANSPORT_RESET on
   request (snapshots, M6). Not compared with QEMU: `vhost-vsock-device`
   needs `/dev/vhost-vsock`, absent in Docker Desktop and on the runners.
+- **virtio-snd** (§5.14, device id 25, `virtio/snd.rs`, ADR 0089): no
+  features; four queues: controlq 64, eventq 16, txq 64, rxq 16 (eventq
+  and rxq stay idle: no jacks, no capture). Config: `jacks` 0,
+  `streams` 1, `chmaps` 1. One output stream (id 0): `PCM_INFO` reports
+  formats S16, S32 and FLOAT, rates 8000, 11025, 16000, 22050, 32000,
+  44100 and 48000 Hz, 1 to 2 channels; `CHMAP_INFO` one map (FL, FR);
+  `JACK_INFO`, `JACK_REMAP` and unknown requests answer `NOT_SUPP`;
+  stream ids other than 0, a malformed request or a request out of state
+  answer `BAD_MSG`, an unsupported format or rate `NOT_SUPP`. States:
+  `SET_PARAMS` → `PREPARE` → `START`/`STOP`, `RELEASE`. Playback: each txq
+  chain is a 4-byte stream id and PCM (at most 1 MiB per chain), given at
+  once to the `AudioBackend` sink (`pcm_write(rate, channels, format,
+  bytes)`); its completion (status `OK`, latency = queued periods ×
+  `period_bytes`) is held until guest time (`set_now_ns`, from `CNTPCT`)
+  reaches the end of its exact duration, one buffer after the other.
+  Buffers queued while PREPARED wait for `START` (§5.14.6.8.1); `STOP` and
+  `RELEASE` complete every pending buffer at once. `next_deadline_ns()`
+  tells the machine when the next completion is due. Snapshot: stream
+  state, parameters, cursor, guest time and pending buffers. The
+  default sink `RingAudio` converts to interleaved stereo `f32` (mono
+  duplicated, values clamped to -1..1), keeps at most 48,000 frames
+  (oldest dropped and counted) and is drained with `take(&mut [f32]) ->
+  (samples, rate)`; a rate change clears it. Not part of
+  `Devices::default()`: `Devices::snd` mounts it after the other devices
+  (`Machine::snd(|d| ...)`; WASM bit `SND`, `vetro_audio_take`,
+  `vetro_audio_rate`, ABI 28). Not compared with QEMU.
 
 ## Invariants
 - No dependency on `std::fs`, `std::process`, threads, or external

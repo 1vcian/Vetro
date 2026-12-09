@@ -22,8 +22,8 @@ export const EMBED_PROFILE = 'phone-light';
 /**
  * Resolves the `?form=tablet|phone` shorthand into a device profile id.
  * `phone` selects the vertical `phone-light` profile; `tablet` selects the
- * app's landscape default (today `light`; `tablet-light` once its snapshot is
- * published on the next image). Returns null for unknown values.
+ * app's landscape default (`tablet-light` since image 160cb2d). Returns null
+ * for unknown values.
  */
 export function formProfile(form, defaultProfile = DEFAULT_PROFILE) {
   if (form === 'phone') return EMBED_PROFILE;
