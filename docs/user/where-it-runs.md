@@ -26,8 +26,9 @@ Nothing runs on a server: the site only serves files (the app, the phone
 image, the ready-made phones). What the phone saves stays in your browser's
 private storage ([Snapshots and saved data](snapshots-and-data.md)).
 
-The browser is also where the analysis tools work in full: the network
-inspector, the timeline, the file manager and record and replay
+The browser is also where the analysis tools work in full: the memory
+scanner and VM pause, the network inspector, the timeline, the file
+manager and record and replay
 ([Looking inside](README.md#looking-inside)).
 
 ## On your computer, with Vetro Connect

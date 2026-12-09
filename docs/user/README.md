@@ -15,7 +15,10 @@ Connect, a small program on your computer
 ([Where the phone runs](where-it-runs.md)).
 
 > Vetro is an independent project. It is not affiliated with or endorsed by
-> Google. Android is a trademark of Google LLC.
+> Google. Android is a trademark of Google LLC. The Android robot is
+> reproduced or modified from work created and shared by Google and used
+> according to terms described in the Creative Commons 3.0 Attribution
+> License.
 
 ## Start here
 
@@ -26,8 +29,9 @@ Connect, a small program on your computer
    computing in each, and how to choose.
 3. [Speed and cores](speed-and-cores.md): ready-made phones, one core or
    more (`cpus=`), the JIT, and measured times.
-4. [Using the phone](using-the-phone.md): touch, keyboard, the power
-   button, installing an APK by drag and drop, and the adb line.
+4. [Using the phone](using-the-phone.md): touch, keyboard, sound and the
+   hardware buttons, screen rotation, installing apps from the catalog or
+   an APK by drag and drop, and the adb line.
 5. [Internet for the phone](internet.md): Vetro Connect, the small program
    on your own computer that puts the phone online, and can also run the
    phone itself.

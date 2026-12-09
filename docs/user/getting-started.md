@@ -22,9 +22,10 @@ says so in a box above the screen instead of failing silently.
 Go to [1vcian.me/Vetro](https://1vcian.me/Vetro/) and click
 **Vetro Analysis**. That is all: there is nothing to choose. The phone starts
 by itself, with the settings that suit most people (the current system
-image, the light landscape screen, and as many of the phone's four
-processor cores as your computer can run: half its threads, at most four,
-switched on a few seconds after the phone appears; see
+image, the tablet profile, a 960 x 600 landscape screen, and as many of
+the phone's four processor cores as your computer can run: 4 with 8
+threads or more, 2 with 6 or 7, otherwise 1, switched on a few seconds
+after the phone appears; see
 [Speed and cores](speed-and-cores.md#one-core-or-more)).
 
 The phone runs on your computer, inside the tab: nothing runs on a server.
@@ -36,8 +37,8 @@ does the same: bookmark it to go straight to the phone.
 
 ## The first visit
 
-Booting the phone system from nothing takes tens of minutes on an emulated
-processor, so Vetro does not make you wait for it. Instead, the first start
+Booting the phone system from nothing took 13 to 28 minutes on the
+project's slow test machines, so Vetro does not make you wait for it. Instead, the first start
 downloads a **ready-made snapshot**: the whole machine saved at the home
 screen, about 0.7 GB.
 
@@ -49,9 +50,10 @@ screen, about 0.7 GB.
 - If the download stops (a closed tab, a lost connection), reload the page:
   it resumes where it stopped.
 - When the download is done the machine is restored and the home screen
-  appears, immediately responsive. In our tests the phone was ready about
-  25 seconds after the page opened, with a fast connection (and resumes in
-  seconds on later visits).
+  appears, immediately responsive. On an M2 Pro Mac with a fast connection
+  (about 700 Mbit/s, 2026-12-10, two runs) the phone was ready 15.0 and
+  15.4 s after the start, the download included; a slower connection or
+  computer takes longer ([Measured](speed-and-cores.md#measured)).
 
 The phone's disk is not downloaded as a whole: Vetro reads the pieces the
 system needs, when it needs them, and keeps them. The first time you open
@@ -65,7 +67,8 @@ and what happens with the others, is in
 ## Later visits
 
 From the second visit on, nothing large is downloaded again. The machine
-resumes from the snapshot saved in your browser, usually in a few seconds,
+resumes from the snapshot saved in your browser (7.0 and 7.5 s after the
+start on the same Mac),
 and you find the phone as you left it at the last save: installed apps,
 settings and files included.
 
@@ -76,7 +79,8 @@ an app. See [Snapshots and saved data](snapshots-and-data.md).
 
 The page shows only what you need to use the phone:
 
-- **the phone screen**, with the **Power** button below it
+- **the phone screen**, with its buttons below it: **Vol −**, **Vol +** and
+  **Sound**, **Power**, **Pause**, and the **Tablet** / **Phone** switch
   ([Using the phone](using-the-phone.md));
 - **the Apps panel** next to it: suggested apps to install with one click,
   and the box where you can drop an APK file (you can also drop it on the
@@ -92,9 +96,10 @@ until you open it:
   ([Using the phone](using-the-phone.md#the-adb-line));
 - **the console**: the system's log, as a serial cable would show it;
 - **Guest files**: the [file manager](file-manager.md);
-- **the analysis tabs**: **Network**, **Timeline** and **Recording**
-  ([Network inspector and timeline](network-and-timeline.md),
-  [Record and replay](record-and-replay.md)).
+- **the analysis tabs**: **Network**, **Timeline**, **Recording** and
+  **Memory** ([Network inspector and timeline](network-and-timeline.md),
+  [Record and replay](record-and-replay.md),
+  [Memory scanner](memory-scanner.md)).
 
 ![The page with the phone at the home screen](images/home.jpg)
 
@@ -127,8 +132,8 @@ published for WebGL2 only, so there the first start is a cold boot.
 
 A **cold boot** boots the system from nothing instead of downloading the
 snapshot. It downloads only the boot images (about 136 MiB) and the disk
-pieces the system reads, but it takes about 15 minutes before the home
-screen with one core (about 10 with two; longer on a slower computer). The boot phases under Tools show each one as it happens (kernel,
+pieces the system reads, and it took about 15 minutes before the home
+screen with one core (about 10 with two) on GitHub's hosted test runners, without a GPU. The boot phases under Tools show each one as it happens (kernel,
 init, zygote, graphics, system_server, boot finished, home screen). When the
 home screen is up, Vetro saves the machine, and later visits resume from
 there as usual. Measured times are in

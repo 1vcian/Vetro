@@ -101,5 +101,5 @@ default and are best left on:
   resume from them.
 
 With **cached snapshot** off (or `snapshot=0` in the address) nothing is
-saved and nothing is resumed: the phone does a cold boot of about 15
-minutes with one core. It is meant for development, not for everyday use.
+saved and nothing is resumed: the phone does a cold boot every time (about 15
+minutes with one core on GitHub's hosted test runners, without a GPU). It is meant for development, not for everyday use.

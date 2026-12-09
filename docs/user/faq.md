@@ -2,8 +2,8 @@
 
 ## Is this a real phone system?
 
-Yes. Vetro runs an unmodified build of the Android Open Source Project 15
-(API 35), compiled for 64-bit ARM, on an ARM processor that Vetro emulates
+Yes. Vetro runs its own build of the Android Open Source Project 15
+(API 35, with microG and a few patches of its own), compiled for 64-bit ARM, on an ARM processor that Vetro emulates
 itself. Apps run their own code, instruction by instruction, as they would
 on a device.
 
@@ -33,8 +33,8 @@ by Vetro Connect on your computer with QEMU. See
 
 Every instruction of the emulated processor is translated and executed by
 your browser, in WebAssembly, on as many of the phone's four cores as your
-computer can run in parallel (half its threads, at most four, including in
-an embedded phone on Chrome/Edge 137+). Vetro favours doing
+computer can run in parallel (4 with 8 threads or more, 2 with 6 or 7,
+otherwise 1; the same in an embedded phone on Chrome or Edge 137 and later). Vetro favours doing
 exactly what a real processor does over speed. Ready-made phones avoid the
 slowest part (the boot), and the JIT keeps the rest usable. See
 [Speed and cores](speed-and-cores.md) for the measured times, and
@@ -42,8 +42,8 @@ slowest part (the boot), and the JIT keeps the rest usable. See
 
 ## Can the phone use more cores?
 
-Yes, by itself: the phone has four cores, and the page runs half your
-computer's threads' worth of them (two from 6 threads, four from 8),
+Yes, by itself: the phone has four cores, and the page runs four of them
+on a computer with 8 threads or more, two with 6 or 7, one with fewer,
 switching them on a few seconds after the phone appears. The first visit
 reloads the page once to allow it. `?cpus=1`, `2` or `4` in the address
 chooses. See
@@ -71,6 +71,27 @@ No: the phone, its files and the analysis stay in your browser. When the
 phone is online, its own internet traffic goes through Vetro Connect, on
 your own computer, to the sites it contacts (HTTPS stays encrypted end to
 end, and Vetro Connect keeps only counters). See [Privacy](privacy.md).
+
+## Does the phone trust an extra certificate authority?
+
+Yes, one, in the current image (160cb2d): "Vetro Development CA", added to
+the system trust store for a planned analysis feature that was never
+built. Nothing the project publishes signs certificates with it or
+intercepts traffic. Its private key was kept on the owner's computer,
+never in the repository or in a published file, and the owner deleted it
+on 2026-12-10, so no new certificate can be signed with it; test
+certificates issued earlier are valid only for the project's own test
+names under `tls.1vcian.me`. The certificate will be removed in the next
+image build. Details and how to check:
+[An extra certificate authority in the phone image](privacy.md#an-extra-certificate-authority-in-the-phone-image).
+
+## Does the image change Android to make microG work?
+
+One small change: the system may report the Google signature that microG
+declares instead of its real one, which apps check before talking to Play
+Services. It works only for microG's own two packages, signed with
+microG's official certificate and preinstalled in the system; no other app
+can use it. See [microG's signature check](privacy.md#microgs-signature-check).
 
 ## Where are my apps and files kept?
 

@@ -4,7 +4,8 @@ A device profile describes the phone Vetro builds: its screen size and
 density, its memory, and a few details the system shows to apps, such as
 the serial number and the device name. The normal page starts on **Light
 tablet (`tablet-light`)** and lets you switch to **Light phone
-(`phone-light`)** with one click in the top bar. To pick another one, add it
+(`phone-light`)** with one click on the **Tablet** / **Phone** switch below
+the screen. To pick another one, add it
 to the app's address (`app/?profile=phone`), or open the full setup form with
 `app/?advanced=1` and choose it in the **Device profile** menu before
 **Start**.
@@ -22,14 +23,15 @@ to the app's address (`app/?profile=phone`), or open the full setup form with
 | **Tablet** | 1280 x 800, landscape | 213 dpi | 2 GiB | full-resolution 600 dp tablet layout |
 
 With a profile other than `tablet-light` and `phone-light`, the
-**first start is a cold boot** of about 15 minutes (less with more
-cores, more on a slower computer), because ready-made
+**first start is a cold boot** (about 15 minutes with one core and 10
+with two on GitHub's hosted test runners, without a GPU; see
+[Measured](speed-and-cores.md#slow-test-machines-no-gpu)), because ready-made
 snapshots are published for those two plus the `demo` phone
 ([Which ready-made phones exist](speed-and-cores.md#which-ready-made-phones-exist)). From then on that profile resumes in seconds like any
 other: each profile keeps its own saved phone (see
 [Snapshots and saved data](snapshots-and-data.md)).
 
-![The Phone profile: the home screen in portrait, captured under Vetro](images/profile-phone.png)
+![The Light phone profile (`phone-light`): the home screen in portrait, captured under Vetro](images/profile-phone.png)
 
 ## What a profile changes
 
@@ -57,7 +59,7 @@ say "Vetro"), and the language at the very first start.
 A profile is a small JSON file. Write one, open the setup form
 (`app/?advanced=1`), click **load a profile file** and pick it; it is added
 to the menu. A built-in profile needs no form: open the app with
-`?profile=phone` (or `small-phone`, `tablet`, `default`) in the address.
+`?profile=phone` (or `small-phone`, `tablet`, `light`, `default`) in the address.
 
 ```json
 {

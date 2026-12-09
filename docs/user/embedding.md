@@ -21,8 +21,9 @@ so its buttons switch between running apps instead of installing them.
 - `embed=1` shows only the phone: its whole screen at its own proportions,
   as large as the frame allows, with built-in physical edge hardware
   buttons (Volume +, Volume −, Power / Lock) on the bezel and a thin strip
-  under it that links to Vetro (and holds Back, Home and Recents for a
-  landscape screen; in portrait the phone has its own). Nothing is cropped
+  under it that links to Vetro (and holds Back, Home and Recents on a
+  profile whose screen has none of its own, such as the landscape `light`;
+  the default phone and tablet profiles draw their own). Nothing is cropped
   or stretched: a frame with other proportions leaves a black margin.
 - `app=<id>` installs that app from [Vetro's catalog](using-the-phone.md)
   if the phone does not have it yet, then opens it. Without it the phone
@@ -31,7 +32,8 @@ so its buttons switch between running apps instead of installing them.
   and running) instead of the plain one, at its home screen when no `app=`
   is given: [Vetro Live](https://1vcian.me/Vetro/live/) uses it, so its
   buttons switch between apps that are already running, with nothing to
-  install. Measured on a recent computer (2026-12-03): the first switch to
+  install. Measured in a test run on 2026-12-03, with an older image (the
+  computer was not recorded): the first switch to
   an app after the phone starts takes about 3 to 5 seconds for Flowit and 8
   to 11 for Minesweeper; later switches about 1.5 to 5 seconds, the time
   the emulated phone takes to bring the app back and redraw it. Leave it
@@ -54,7 +56,7 @@ reloading it (a reload would restore the saved phone and start over):
 const phone = document.querySelector('iframe').contentWindow;
 phone.postMessage({ type: 'vetro:open-app', app: 'minesweeper' }, 'https://1vcian.me');
 phone.postMessage({ type: 'vetro:home' }, 'https://1vcian.me');
-// Hardware keys (used by Vetro Live's top-edge bezel buttons):
+// Hardware keys (the frame also draws its own Volume and Power buttons):
 phone.postMessage({ type: 'vetro:volume', dir: 'up' }, 'https://1vcian.me');
 phone.postMessage({ type: 'vetro:volume', dir: 'down' }, 'https://1vcian.me');
 phone.postMessage({ type: 'vetro:power', down: true }, 'https://1vcian.me');
@@ -140,7 +142,7 @@ for it.
   catalog's demo apps (Minesweeper and Flowit) the ready-made phone already
   has both installed and running, so `app=` with either one needs no
   install: the app is in front about half a minute after the download
-  (measured on a recent computer: the phone resumes in about 3 seconds,
+  (the same 2026-12-03 test run: the phone resumes in about 3 seconds,
   its connection for commands is ready about 12 seconds later, then the
   app takes about 15 seconds to come to the front), and the other one is
   in Recents. A

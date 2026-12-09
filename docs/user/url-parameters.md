@@ -14,17 +14,19 @@ the address, joined with `&`, for example
 | `profile=<url>` | A device profile from a JSON file at that address (relative or absolute; another site must allow it with CORS). It is checked exactly like a file chosen in the form. |
 | `app=<id>` | Installs that catalog app if needed and opens it once the phone is ready. With a ready-made phone that already has it (the demo apps), it is only brought to the front. |
 | `demo=1` | The shared demo phone (Minesweeper and Flowit installed and running) instead of the plain one; without `app=` it shows the home screen, with both apps behind it. It is saved as the same phone as `app=minesweeper` and `app=flowit`. |
+| `form=phone`, `form=tablet` | A shorthand for the two everyday profiles: `phone` is `phone-light`, `tablet` the default `tablet-light`. `profile=` wins if both are given. |
 | `embed=1` | Shows only the phone's screen, filling the page: for an iframe on another site ([Put a live phone on your site](embedding.md)). |
 | `gateway=<url>` | Real internet through that network gateway instead of looking for Vetro Connect on this computer ([Internet for the phone](internet.md)). |
 | `net=offline` | No internet: the phone's traffic stays inside the browser (useful for analysis). |
 | `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default); its first start is a cold boot. |
 | `graphics=full` | Android's own animations and blurs (slower to draw); light graphics are the default. |
-| `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two; [Speed and cores](speed-and-cores.md#a-ready-made-phone-not-a-boot)). |
+| `cold=1` | Boots the system from scratch instead of from a ready-made snapshot (about 15 minutes with one core, about 10 with two, on GitHub's hosted test runners, without a GPU; [Speed and cores](speed-and-cores.md#a-ready-made-phone-not-a-boot)). |
 | `lazy=1` | Experimental: streams only the ~90 MiB head of the ready-made snapshot to reach the home screen faster, paging the rest of RAM in on demand and in the background (ADR 0078). By default the whole ~0.7 GB snapshot is downloaded once upfront so the phone is immediately responsive. |
 | `snapshot=0` | Doesn't resume from the snapshot saved in this browser. |
 | `persist=0` | The phone's writes are not kept for the next visit. |
 | `cpus=<n>`, `cpus=auto` | How many of the phone's four cores run: `1`, `2` or `4`, or `auto` (the default): 4 with 8 or more threads on this computer, 2 with 6 or 7, otherwise 1. More than one runs only on a cross-origin isolated page (the page reloads once to become one; an embedded phone too, in Chrome and Edge 137 and later). Every count uses the same ready-made and saved phone: the page switches the extra cores on or off a few seconds after the phone appears ([Speed and cores](speed-and-cores.md#one-core-or-more)). |
 | `ram=<MiB>` | The phone's memory, overriding the profile's. |
+| `audio=0` | No sound device in the phone (on by default with the current image; `audio=1` turns it on for an older one). The ready-made phones have it, so without it the first start is a cold boot. |
 | `rotate=0` | The page does not turn with the phone's screen: it always shows the physical screen (an upright-only app on the landscape profile is shown sideways). By default the page follows the screen's rotation ([When an app turns the screen](using-the-phone.md#when-an-app-turns-the-screen)). |
 
 ## For developers
@@ -41,7 +43,7 @@ the address, joined with `&`, for example
 | `dip=0` | In an embedded phone: no Document-Isolation-Policy, so no reload on the first visit and one core, as before Vetro used it ([Speed and cores](speed-and-cores.md#why-more-cores-need-a-reload)). |
 | `webgpu=1` | Draws the screen with WebGPU instead of a 2D canvas, if the browser has it. |
 | `pace=<x>` | For testing: guest time against the real clock, in guest seconds per real second (default 1). Below 1 a slow computer is paced like a fast one: `pace=0.1` reproduced on the build VM the install freeze of 2026-12-04 that the live site showed on a fast Mac (ADR 0042, amendment of 2026-12-04). The phone runs that much slower. |
-| `rotate=watch` | Learns the screen's rotation from a small helper program in the phone instead of the system's own log (`rotate=1` and `rotate=log` name the default); it costs the phone more when it starts (ADR 0081). |
+| `rotate=log`, `rotate=watch` | Learns the screen's rotation another way than the default helper program (`rotate=turn`): from the system's own log (`log`, also `rotate=1`), or from an older helper program that costs the phone more when it starts (`watch`). Both turn the page as soon as the rotation is reported, before the turned frame is drawn (ADR 0081). |
 | `gldiag=0`, `gldiag=ops` | Graphics diagnostics (ADR 0071, on by default with `gpu=webgl`): `0` turns off the GL error checks, the ring of recent drawing commands and the capture after the first error; `ops` checks after every command instead of once per batch (slow: names every failing command at once). |
 
 ## For measurements only

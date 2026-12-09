@@ -1,5 +1,11 @@
 # Build your own phone image and snapshots
 
+> **Read this first.** This guide is an outline of the project's own build
+> pipeline, written from its scripts (`tools/aosp/`). The project runs these
+> scripts on its build machine through a job queue (`tools/remote/vm-run.sh`);
+> the guide has not yet been followed end to end on a fresh machine, so
+> expect to adapt paths and environment variables.
+
 Everything needed to reproduce Vetro's AOSP 15 + microG system image, its
 ready-made snapshots, their `.lazy` side files, and a self-hosted deployment is
 in the [GitHub repository](https://github.com/1vcian/Vetro). You can run the
@@ -85,22 +91,38 @@ When `job-build.sh` finishes, `~/$OUT/out/` contains `boot.img`,
 
 ## 4. Stage the image and build the 3 ready-made snapshots + `.lazy` files
 
-First, export the GPL/LGPL sources once (or reuse an existing `sources/` folder
-from a previous image release) and lay out the bucket directory (`manifest.json`
-+ `web/disk.json` + `web/disk-head.bin`):
+First, lay out the bucket directory: the images, `manifest.json`,
+`web/disk.json`, `web/disk-head.bin` and the GPL/LGPL sources.
+`stage-image.sh` takes three arguments: the build folder of step 3 and the
+stage folder (both relative to `$HOME`), and **the `sources/` folder of the
+previously published image**. It does not collect the sources itself: it
+copies that folder, checks that its `README` names the same kernel as the new
+build and that its `aosp/manifest-pinned.xml` equals your tree's pinned
+manifest (`repo manifest -r`), replaces `aosp/vetro-patches/` with this
+checkout's `guest/aosp/patches/`, and writes a new `SHA256SUMS`. The simplest
+source of that folder is the published release, mirrored as on the bucket:
 
 ```bash
 cd ~/Vetro
 REV="$(git rev-parse --short HEAD)"
 VERSION="android-15.0.0_r36-BP1A.250505.005.D1-$REV"
 
-# First time on a fresh server: collect the GPL/LGPL sources archive once
-bash tools/aosp/remote/gpl.sh "$HOME/image-out/sources-base"
+# The published image, laid out like the bucket (its sources/ included)
+node tools/release/fetch-image.mjs --tag image-160cb2d --out "$HOME/image-out/published"
+PREV_SOURCES="$HOME/image-out/published/aosp/android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/sources"
 
 # Lay out ~/image-out/stage/aosp/$VERSION/ exactly as R2 / self-hosting expects
 bash tools/aosp/remote/stage-image.sh \
-  "image-out/$REV" "image-out/stage" "$HOME/image-out/sources-base"
+  "image-out/$REV" "image-out/stage" "$PREV_SOURCES"
 ```
+
+Building the sources folder from nothing is a separate, two-part job:
+`tools/aosp/gpl-sources.sh` (run from your own checkout) fetches the exact
+kernel and virtual-device module sources and, on the build machine, runs
+`tools/aosp/remote/gpl.sh`, which takes no arguments and archives the AOSP
+tree's GPL and LGPL projects into `~/vetro-aosp/sources` (`$VETRO_AOSP_WORK`
+changes the folder) with the pinned repo manifest. The result is assembled in
+`target/aosp/sources/`.
 
 Next, build the **3 ready-made 4-core (3 parked) WebGL2 + audio snapshots**
 (`tablet-light`, clean `phone-light`, and `demo` with Minesweeper + Flowit) and
@@ -118,7 +140,7 @@ export VETRO_RUN_TMP="$(mktemp -d)"
 # Mirror the small curated catalog (Flowit & Minesweeper APKs) locally once
 export VETRO_MIRROR="$HOME/vetro-mirror"
 mkdir -p "$VETRO_MIRROR/catalog"
-curl -fsSL https://pub-06e88fdd7f374fffb06844d60083f2ae.r2.dev/catalog/v1.json \
+curl -fsSL https://cdn.1vcian.me/catalog/v1.json \
   -o "$VETRO_MIRROR/catalog/v1.json"
 
 for phone in tablet-light phone-light demo; do
@@ -181,7 +203,7 @@ AWS_DEFAULT_REGION=auto \
   modules) ready for GitHub Pages or any static server.
 - **F-Droid catalog index**: `.github/workflows/fdroid-index.yml` refreshes
   `catalog/fdroid-index.json` every 12 hours via
-  `tools/catalog/build-fdroid-index.mjs`.
+  `tools/catalog/build-fdroid-index.py`.
 - **F-Droid APK CORS proxy**: deploy `tools/catalog/fdroid-worker.js` to
   Cloudflare Workers (0 Worker requests for browsing/icons/screenshots; 1
   request only per explicit APK install).

@@ -547,7 +547,7 @@
               <svg viewBox="0 0 32 32"><defs><linearGradient id="ic2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7ef2b8"/><stop offset="100%" stop-color="#36cfa0"/></linearGradient></defs><path d="M16 3.5l9.5 3.8v7.2c0 6.2-4 11-9.5 13.8-5.5-2.8-9.5-7.6-9.5-13.8V7.3L16 3.5z" fill="url(#ic2)" stroke="#061433" stroke-width="1.6" stroke-linejoin="round"/><path d="M11.8 16l3 3 6-6.2" fill="none" stroke="#061433" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.5 8.8l4.5-1.6" stroke="#fff" stroke-width="1.4" stroke-linecap="round" opacity=".75"/></svg>
             </div>
             <h3>Private by construction</h3>
-            <p>The phone, the apps you install and what they save stay in your browser's private storage. No account, no analytics: your browser only downloads the phone's own files.</p>
+            <p>The phone, the apps you install and what they save stay in your browser's private storage. No account, no analytics: your browser only downloads the phone's own files and the app catalog.</p>
           </div>
           <div class="card">
             <div class="ico" aria-hidden="true">
@@ -558,11 +558,11 @@
           </div>
         </div>
         <ol class="steps">
-          <li><b>Open the page</b><span>There is nothing to choose and nothing to set up. Press Launch.</span></li>
+          <li><b>Open the page</b><span>There is nothing to choose and nothing to set up. Click Vetro Analysis.</span></li>
           <li><b>The phone arrives once</b><span>About 0.7 GB, SHA-256 checked and kept in your browser. Later visits resume in seconds.</span></li>
           <li><b>Use it</b><span>Touch with the mouse, type with your keyboard, install apps from the catalog or drop an APK on the screen.</span></li>
         </ol>
-        <p class="expect"><b>What to expect.</b> This is an emulator, so it is slower than the phone in your pocket. On the machines we measure on, a newly installed app opens in 6 to 9 seconds, and Settings in 8 to 60 seconds depending on the number of cores. It is for trying apps and looking at what they do, not for playing games. <a href="docs/speed-and-cores.html">Measured times</a></p>
+        <p class="expect"><b>What to expect.</b> This is an emulator, so it is slower than the phone in your pocket. On an M2 Pro Mac (December 2026, four cores, a fast connection) the phone was ready 15.0 to 15.4 s after the first start, download included, and 7.0 to 7.5 s on later visits; Minesweeper installed in 8.1 to 9.3 s and opened in 2.2 to 5.9 s; Settings settled in 4.4 to 5.7 s. A slower computer or connection takes longer. It is for trying apps and looking at what they do, not for playing games. <a href="docs/speed-and-cores.html">Measured times</a></p>
       </div>
     </section>
 
@@ -632,7 +632,7 @@
           <p class="lead" style="margin-bottom:22px">A web page cannot open network connections by itself, so the phone starts offline. Vetro Connect is a small program you run on your computer: it opens the connections for the phone, over your own line. No server of ours sits in between.</p>
           <ul class="ticks">
             <li><b>Only on your machine.</b> It listens on <code>127.0.0.1</code> and answers the Vetro site alone.</li>
-            <li><b>Only the web.</b> HTTP and HTTPS, and name lookups. HTTPS stays encrypted from the app to the real server.</li>
+            <li><b>Only the web.</b> HTTP and HTTPS, and name lookups. HTTPS stays encrypted from the app to the real server (one caveat: <a href="docs/privacy.html#an-extra-certificate-authority-in-the-phone-image">an extra certificate authority</a> in the phone image).</li>
             <li><b>Not your home network.</b> Private and local addresses are refused: the phone cannot reach your router or your other devices.</li>
             <li><b>Nothing kept.</b> It shows counters while it runs and remembers nothing when you quit.</li>
           </ul>
@@ -729,7 +729,7 @@ Refused       0</pre>
             <a href="#support">Support</a>
           </nav>
         </div>
-        <p class="legal">Vetro is an independent project, not affiliated with or endorsed by Google. Android is a trademark of Google LLC. The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License. The guest's Linux kernel and BusyBox are GPL-2.0: their exact sources are published <a href="sources/">on this site</a>.</p>
+        <p class="legal">Vetro is an independent project, not affiliated with or endorsed by Google. Android is a trademark of Google LLC. The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License. The Linux demo's kernel and BusyBox are GPL-2.0: their exact sources are published <a href="sources/">on this site</a>; the phone image's GPL and LGPL sources are published with its release (<a href="downloads/#sources">Downloads</a>).</p>
       </div>
     </div>
   </footer>

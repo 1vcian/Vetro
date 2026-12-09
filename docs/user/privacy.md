@@ -13,14 +13,21 @@ Opening Vetro downloads, like any web page does:
 - the web app itself and the emulator (a WebAssembly file), from the site;
 - the system image: the ready-made snapshot on the first visit, the boot
   images for a cold boot, and the pieces of the phone's disk the system
-  reads. These come from the project's file storage (Cloudflare R2), as
-  plain files; each piece is checked against a published SHA-256 before it
-  is used.
+  reads. These come from the project's file storage (Cloudflare R2, at
+  `cdn.1vcian.me`), as plain files; each piece is checked against a
+  published SHA-256 before it is used;
+- the app catalog, when the Apps panel shows it: the list of F-Droid apps
+  from the same file storage, and the apps' icons and screenshots straight
+  from F-Droid (`f-droid.org`);
+- an app you install from the F-Droid catalog: its APK comes from F-Droid
+  through a small relay of the project (`apk.1vcian.me`, because F-Droid's
+  server does not let web pages read its files), and is checked against
+  F-Droid's SHA-256 before it is installed.
 
 These are downloads **to** your browser. The requests carry what every web
-request carries (your IP address, your browser's name) to the site's host
-and to the file storage; Vetro adds no identifiers, cookies or analytics of
-its own.
+request carries (your IP address, your browser's name) to the site's host,
+to the file storage, to F-Droid and to the relay; Vetro adds no
+identifiers, cookies or analytics of its own.
 
 ## What stays in your browser
 
@@ -64,7 +71,8 @@ page cannot open. What it does and does not do:
   lookups, and refuses private and local addresses, so the phone cannot
   reach your router or the other devices of your network;
 - HTTPS stays encrypted from the app to the real server: Vetro Connect sees
-  only encrypted bytes, never what an app sends or receives over HTTPS;
+  only encrypted bytes, never what an app sends or receives over HTTPS (see
+  also [An extra certificate authority in the phone image](#an-extra-certificate-authority-in-the-phone-image));
 - it keeps no log of contents, sites or addresses: only counters (how many
   connections and bytes), shown in its window and gone when you quit;
 - it does not see your files, the phone's screen, the analysis or your
@@ -105,6 +113,70 @@ on your computer only:
   phone stops or you quit Connect.
 
 Nothing of this is sent to us or to any other server.
+
+## An extra certificate authority in the phone image
+
+The phone image's system trust store, the list of certificate authorities
+the phone's system accepts for HTTPS, contains one authority that a
+standard AOSP build does not have: **"Vetro Development CA (not for
+production)"**, next to the standard ones. It is in the current image,
+160cb2d, so in the phone in your browser and in the one Vetro Connect runs
+on your computer, and it will be removed in the next image build.
+
+It was added for a planned piece of the network analysis: a TLS endpoint
+inside the offline sinkhole, so that an app's HTTPS handshake could
+complete in the browser without any real server
+([ADR 0029](https://github.com/1vcian/Vetro/blob/main/docs/adr/0029-tls-hooks-and-binder-decoder.md),
+[ADR 0030](https://github.com/1vcian/Vetro/blob/main/docs/adr/0030-development-ca-trademarks-and-image-build.md)).
+That endpoint has not been built. Nothing the project publishes (the site,
+the emulator, Vetro Connect, the server gateway) contains the authority's
+private key or signs a certificate with it, and none of them intercepts or
+re-signs the phone's traffic: Vetro Connect and the gateway pass the
+encrypted bytes between the phone and the real server unchanged. The only
+use was a measurement tool of the project
+(`tools/aosp/tls-handshake.mjs`), run by the owner, which connected the
+phone to the owner's own test servers under `tls.1vcian.me` with
+certificates signed by this authority. Those test certificates still exist
+and are valid only for names under `tls.1vcian.me`.
+
+Only the certificate is in the repository and in the image. The private key
+was kept outside the repository, on the owner's computer; it was never in
+the repository or in any published file, and building the image does not
+need it. **The owner deleted the private key on 2026-12-10**, so no new
+certificate can be signed with this authority.
+
+What this meant in the worst case, while the key existed: whoever held it,
+and could place themselves between the phone and a server, could have
+presented a certificate for any site that the phone's system would accept
+as valid, and read or changed that connection. Apps that pin their
+server's certificate, or that trust only their own list of authorities,
+were not affected; the browser and the apps that rely on the system's list
+were. Whoever holds the keys of the test certificates above can still do
+the same, but only for names under `tls.1vcian.me`.
+
+To check it yourself: the certificate is
+`guest/aosp/vendor/vetro/dev-ca/vetro-dev-ca.pem` in the repository
+(SHA-256 fingerprint
+`D8:5D:10:CB:24:C9:64:DC:DD:90:B0:72:85:25:D2:F8:51:12:41:CD:9D:82:B3:F5:78:DE:1C:DD:32:B4:A8:D5`,
+valid until 23 September 2036), added by the two patches under
+`guest/aosp/patches/external/conscrypt/` and
+`guest/aosp/patches/system/ca-certificates/`. In the image it is the file
+`79e94fc0.0` in `/apex/com.android.conscrypt/cacerts/` and
+`/system/etc/security/cacerts/` (on the adb line:
+`ls /apex/com.android.conscrypt/cacerts/79e94fc0.0`), and the image's
+`build-info.txt` says `dev_ca=79e94fc0.0`.
+
+## microG's signature check
+
+The image also carries a small change to Android's package manager that
+microG needs: microG presents itself to apps as Google Play Services, and
+apps check that it is signed by Google. The change lets the system report
+the Google signature that microG declares, instead of its real one, and
+only when all of these hold: the app is microG's `com.google.android.gms`
+or `com.android.vending`, it is signed with microG's official certificate,
+and it holds a permission that only an app preinstalled in the system can
+get. No other app can use it. The patch is
+`guest/aosp/patches/frameworks/base/0001-*.patch`.
 
 ## Exports
 

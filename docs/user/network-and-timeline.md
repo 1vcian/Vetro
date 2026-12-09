@@ -22,7 +22,8 @@ because a browser page cannot. Apps load, web pages open.
   private or local addresses are refused, so apps fall back to ordinary
   HTTPS.
 - HTTPS stays encrypted from the app to the real server: Vetro Connect only
-  passes encrypted bytes along. It keeps no record of the contents or of
+  passes encrypted bytes along (one caveat about the phone image:
+  [an extra certificate authority](privacy.md#an-extra-certificate-authority-in-the-phone-image)). It keeps no record of the contents or of
   the sites, only counters (how many connections, how many bytes).
 - Everything still passes through Vetro's network card first, so the
   **Network** and **Timeline** tabs work exactly as before.

@@ -81,7 +81,8 @@ the SHA-256 of its files, to check that a download is the one we built.
   reached through it, and it does not tell the phone their addresses. The
   phone gets the public internet and nothing else.
 - HTTPS stays encrypted from the app to the real server: Vetro Connect only
-  passes encrypted bytes along.
+  passes encrypted bytes along (one caveat about the phone image:
+  [an extra certificate authority](privacy.md#an-extra-certificate-authority-in-the-phone-image)).
 - It keeps **no record** of sites, addresses or contents: only the counters
   you see in its window, which are gone when you quit.
 - It installs nothing and leaves nothing running: **Quit** (or closing the

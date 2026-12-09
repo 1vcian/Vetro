@@ -21,16 +21,16 @@
 
 </div>
 
-<!-- Screenshots of the live site (1vcian.me/Vetro): the phone page with Tools open, and the tablet & phone profiles. -->
+<!-- Screenshots of the live site (1vcian.me/Vetro): the phone page (Vetro Analysis) at the home screen with the F-Droid catalog, and the tablet & phone profiles. -->
 <p align="center">
-  <img src="docs/assets/readme-app.jpg" alt="The Vetro page: the phone's home screen, the app catalog, and the timeline of an app install with the files, DNS, HTTP and TLS it caused" width="840">
+  <img src="docs/assets/readme-app.jpg" alt="The Vetro page: the phone's home screen in the tablet profile, its hardware buttons, and the F-Droid catalog" width="840">
 </p>
 
 ---
 
 Vetro is a complete ARM64 phone system that runs in a browser tab. It
-boots an unmodified Android Open Source Project build (AOSP 15, with microG
-instead of Google services) on an ARM64 CPU emulator written in Rust and
+boots its own build of the Android Open Source Project (AOSP 15, with microG
+instead of Google services and a few patches of its own) on an ARM64 CPU emulator written in Rust and
 compiled to WebAssembly, and real apps run on it, their own code,
 instruction by instruction. In the browser nothing is installed and
 nothing runs on a server: the visitor's own computer does all the work. It is slower than a
@@ -47,13 +47,16 @@ replay** down to a single instruction. Reading HTTPS in clear text in the page
 and reporting every access to sensitive data are in progress. The current
 priority is the phone itself: speed, stability and the apps it runs.
 
-<img src="docs/assets/icons/rocket.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/) starts the phone in
+<img src="docs/assets/icons/rocket.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/), then **Vetro Analysis**, starts the phone in
 your browser (Chrome or Edge on a desktop) from a ready-made snapshot. A
 small Linux guest with a BusyBox shell is there too, as a
 [quick demo](https://1vcian.me/Vetro/app/?os=linux).
 
 > Vetro is an independent project. It is not affiliated with or endorsed by
-> Google. Android is a trademark of Google LLC.
+> Google. Android is a trademark of Google LLC. The Android robot is
+> reproduced or modified from work created and shared by Google and used
+> according to terms described in the Creative Commons 3.0 Attribution
+> License.
 
 ## Where the phone runs
 
@@ -65,7 +68,7 @@ does the emulation.
 | Who computes | The visitor's processor, in WebAssembly with a JIT | Your computer, in QEMU | The visitor's processor, as in the tab |
 | What you need | Desktop Chrome or Edge, 8 GB of memory | [Vetro Connect](docs/user/internet.md) 0.1.1 and QEMU 8.1 or later | One `<iframe>` on your page |
 | Cores | The same four-core phone for everyone; 4 run with 8 threads or more, 2 with 6 or 7, 1 with fewer or where the page is not isolated | Half the computer's cores, 2 to 4 | As in the tab in Chrome and Edge 137+ (the frame isolates itself); 1 in older browsers |
-| Speed | Slower than a real phone ([measured](#speed-and-cores)) | ARM64 hosts run the guest on the processor itself (KVM, HVF or WHPX; a Raspberry Pi 4 included); x64 hosts emulate it with QEMU's TCG, slower | As in the tab |
+| Speed | Slower than a real phone ([measured](#speed-and-cores)) | ARM64 hosts run the guest on the processor itself (KVM on Linux, a Raspberry Pi 4 included; HVF on Apple silicon; Windows on ARM: software emulation, its WHPX not verified); x64 hosts emulate it with QEMU's TCG, slower | As in the tab |
 | Choose it to | Try the phone or an app, nothing installed | Run the phone with an ARM64 machine's hardware virtualization | Show an app to your site's visitors |
 
 With Vetro Connect the Vetro page stays the screen, the app catalog, the
@@ -80,11 +83,43 @@ phone and does not make it faster. Details:
 
 ## Speed and cores
 
-Booting the phone from nothing on the emulated processor takes 13 to 28
-minutes on the machines measured below, so the first visit does not boot: it downloads a
+Visitors never boot the phone from nothing: the first visit downloads a
 **ready-made phone**, a snapshot of the whole machine taken at the home
-screen (about 0.7 GB, once, every piece checked with SHA-256), and
-restores it. Later visits resume the phone saved in the browser in seconds.
+screen (708 MiB, once, every piece checked with SHA-256), and restores it.
+Later visits resume the phone saved in the browser. (A cold boot, only for
+developers and for profiles without a ready-made phone, took 13 to 28
+minutes on the slow test machines below; it has not been timed on a
+desktop Mac.)
+
+**What a visitor gets, measured on an M2 Pro Mac** (12 threads, 16 GB),
+the live site, image 160cb2d, the default tablet profile, four cores
+running, headless Chrome 158 with WebGL2, `tools/aosp/live-path.mjs`, two
+runs of each visit, 2026-12-10. The download took 8.0 and 8.2 s (about
+700 Mbit/s); a slower connection or a slower computer gives longer times.
+
+| Step | First visit | Later visit |
+|---|---|---|
+| Start to the home screen ready | 15.0, 15.4 s (the download 8.0, 8.2 s of it) | 7.5, 7.0 s |
+| Start to the phone's adb connection (needed to install apps) | 19.5, 20.1 s | 10.6, 10.1 s |
+| App drawer opened: first change, settled | 0.77, 0.63 s; 1.12, 1.18 s | 0.48, 0.51 s; 1.11, 1.16 s |
+| Settings started by intent (`am start`): first change, settled | 3.1, 3.2 s; 5.3, 5.7 s | 2.4, 2.6 s; 4.4, 4.7 s |
+| Minesweeper installed from the catalog | 8.1, 9.3 s | (already installed) |
+| Minesweeper opened: settled | 3.5, 5.9 s (just after the install) | 2.2, 2.4 s |
+| Minesweeper opened again after `am force-stop`: settled | 2.24, 2.00 s | 2.24, 1.95 s |
+
+In these runs the tool's tap on Settings' icon in the app drawer did not
+open it (the launcher kept the focus), so the tool started Settings by
+intent; the Settings row is that intent, not a tap. An earlier run of the
+same tool on the same Mac (2026-12-09, one first and one later visit) gave
+consistent figures: ready in 16.3 s (download 8.7 s) and 7.5 s, Settings
+settled in 5.3 and 4.9 s, the install 8.3 s.
+
+For scale, on the same Mac model on 2026-11-27, the Android SDK emulator
+(hardware virtualization with HVF, a separate install) showed Minesweeper's
+first screen after a force-stop in 1.58 s (median of 5,
+[progress log](docs/progress/M4.md)); Vetro's matching figure above is 1.95
+to 2.24 s. The criteria differ (a thumbnail match there, the screen settled
+here), so the comparison is approximate.
 
 Everyone gets the same phone, with **four cores**: the page runs as many
 as the computer can in parallel (`auto`, the default: 4 with 8 threads or
@@ -101,7 +136,15 @@ back whatever the number of cores. The JIT translates the phone's hot code
 into WebAssembly modules, and a small hint file published with each
 ready-made phone tells it what to compile first.
 
-Measured (wall time; method and runs in the linked records):
+<details>
+<summary>Slow test machines: the project's build VM and GitHub's runners, without a GPU</summary>
+
+Visitors never cold-boot (they restore a ready-made phone); the cold boot
+has not been timed on a desktop Mac, only here. These were measured on
+machines much slower than a desktop computer: the
+project's build VM (8 threads, no GPU, Chrome draws WebGL2 in software)
+and GitHub Actions' hosted runners (4 threads, no GPU). Wall time; method
+and runs in the linked records.
 
 | What | 1 core | 2 cores | 4 cores | Where |
 |---|---|---|---|---|
@@ -112,11 +155,16 @@ Measured (wall time; method and runs in the linked records):
 | Restore of the phone saved in the browser | 7.1-7.3 s | | | Build VM, Chrome, 2026-12-02 ([ADR 0066](docs/adr/0066-image-native-code-armv8.0.md)) |
 | A catalog app installed, then opened | 9.7-11.9 s, then 6.3-8.5 s | | | Hosted runners, Chrome, 2026-12-03 ([ADR 0067](docs/adr/0067-install-without-dex2oat.md)) |
 
-For scale: on an M2 Pro Mac (Chrome, one core, an older image,
-2026-11-27) Settings showed its content in 19.63 s in Vetro and in 1.91 s
-in the Android SDK emulator with hardware virtualization
-([progress log](docs/progress/M4.md)). Everything about cores, ready-made
-phones and the JIT: [Speed and cores](docs/user/speed-and-cores.md).
+The same five actions on the M2 Pro above (2026-12-10, four cores, Settings
+by intent) took 12.7 and 15.8 s on first visits and 11.2 and 11.2 s on
+later ones, against 36-42 s on the build VM. On an M2 Pro Mac with one core
+and an older image (2026-11-27), Settings showed its content in 19.63 s
+([progress log](docs/progress/M4.md)).
+
+</details>
+
+Everything about cores, ready-made phones and the JIT:
+[Speed and cores](docs/user/speed-and-cores.md).
 
 ## What you can do with it
 
@@ -138,11 +186,11 @@ switch apps in the frame with `postMessage`. See the
 app on your own site).
 
 <p align="center">
-  <img src="docs/assets/readme-live.jpg" alt="The live embed demo: Minesweeper running in a phone inside the page, with the iframe snippet to copy" width="680">
+  <img src="docs/assets/readme-live.jpg" alt="The live embed demo: Flowit running in a phone inside the page, with the iframe snippet to copy" width="680">
 </p>
 
 <img src="docs/assets/icons/package.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Browse 4,100+ F-Droid apps or drop any APK.** The built-in Apps panel
-ships a searchable **F-Droid catalog** (4,160+ hardware-compatible open-source
+ships a searchable **F-Droid catalog** (4,100+ hardware-compatible open-source
 apps refreshed every 12 hours, with categories, screenshot previews, and
 one-click SHA-256 verified installs), an **Installed** tab with package IDs
 and one-click **Open / Uninstall**, and **Featured** apps — or drop any arm64
@@ -223,7 +271,7 @@ user's own computer, or on a server they choose.
 - **Host:** virtio-gpu to a canvas, with the guest's OpenGL ES 2.0/3.0
   drawn by the browser's GPU (gfxstream to WebGL, ADR 0047) and OpenGL ES
   1.x emulated on top of it with generated shaders (ADR 0053); SwiftShader in
-  the guest as the fallback, virtio-input from pointer events, virtio-blk over HTTP
+  the guest as the fallback, virtio-snd to Web Audio, virtio-input from pointer events, virtio-blk over HTTP
   Range with an OPFS cache, virtio-net into a WASM TCP/IP stack (a sinkhole,
   or real internet through Vetro Connect, a small gateway on your own
   computer, ADR 0050), adb over a virtio channel.
@@ -234,7 +282,8 @@ user's own computer, or on a server they choose.
   program on your computer (`relay/py`, standard library only; packaged for
   Windows, macOS and Linux) that the page finds on `localhost` and that can
   also run the same Android image natively (QEMU with the computer's hardware
-  virtualization on ARM64: HVF, KVM or WHPX; TCG emulation on x64) while the
+  virtualization on ARM64: HVF or KVM; TCG emulation on x64 and on Windows
+  on ARM, whose WHPX is not verified) while the
   page stays the screen, the app
   catalog and the tools; or the same gateway protocol on a server
   (`relay/src`: Node, also as a Docker container with `relay/compose.yaml`),
@@ -242,7 +291,7 @@ user's own computer, or on a server they choose.
   Without either, everything still works, offline.
 
 First target browsers are desktop Chrome and Edge (SharedArrayBuffer with
-COOP/COEP, WebGPU), then Firefox.
+COOP/COEP, WebGL2), then Firefox.
 
 ## Goals for 1.0
 
@@ -279,7 +328,7 @@ done only when that command passes in CI.
 | M3 | System mode, kernel boot | kernel + initramfs reaches a shell; kselftest subset | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M4 | JIT to WebAssembly | M1/M2 tests pass with JIT; interpreter/JIT parity | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M5 | Android boots | home screen in Chrome; `adb install` of an APK works | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
-| M6 | Snapshots, F-Droid & install | home in < 15 s from snapshot; 4,160+ F-Droid catalog + Installed management; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M6 | Snapshots, F-Droid & install | home in < 15 s from snapshot; 4,100+ F-Droid catalog + Installed management; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M6.5 | Out-of-band Memory Scanner & VM Pause | pause/resume VM at any instruction; kernel `kallsyms`/`BTF` + `maple_tree` process scan, refine, live RAM edit, value freeze & hex viewer; `/data/data` live file manager | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M7 | Network analysis and timeline | HTTPS in clear text, linked to user actions; HAR export | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
 | M8 | Binder and privacy | every sensitive access reported; decoy data tracked to the network | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
@@ -289,13 +338,14 @@ done only when that command passes in CI.
 **Where we are.** Android runs in the browser (M5, M6). The project's AOSP
 15 image reaches the home screen in Chrome from a ready-made snapshot; an
 APK dropped on the page installs and opens; a second start from the
-snapshot saved in the browser takes under 15 seconds. The guest's cores can
+snapshot saved in the browser was ready in 7.0 to 7.5 seconds on an M2 Pro
+Mac (2026-12-10; 30.1 s on the build VM without a GPU, 2026-12-09). The guest's cores can
 run in parallel, one Web Worker each, sharing their JIT code (ADR 0042,
 0068, 0069). The phone is online when Vetro Connect runs on the same
 computer, and Vetro Connect can also run the phone natively with the
 computer's hardware accelerator (ADR 0050). Any site can embed a phone
-with one app already open (ADR 0052). It is usable and slow: an app takes
-several seconds to open.
+with one app already open (ADR 0052). It is usable and slower than a phone: an
+app took 2.2 to 5.9 s to open on an M2 Pro Mac (2026-12-10).
 
 In progress: network analysis on Android (M7), Binder and privacy (M8),
 record and replay with the 30 reference apps (M10).
@@ -380,8 +430,8 @@ without the fix), keep the existing tests green, and be written in English.
 The rules every change follows are in [`CLAUDE.md`](CLAUDE.md) (principles,
 commands, boundaries); larger decisions are recorded as ADRs in
 [`docs/adr/`](docs/adr/). See [`CONTRIBUTING.md`](CONTRIBUTING.md) for how
-to report bugs and send pull requests, and the contributor licence agreement
-they are accepted under.
+to report bugs and send pull requests; contributions are accepted under the
+same AGPL-3.0-only licence, with no CLA.
 
 ## Support
 

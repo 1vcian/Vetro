@@ -48,9 +48,9 @@
   </header>
 
   <details id="connect-guide">
-    <summary>Want internet access or a faster phone? Get Vetro Connect</summary>
+    <summary>Get Vetro Connect: internet for the phone, and a faster phone on Apple silicon or ARM64 Linux</summary>
     <ol>
-      <li><a href="https://github.com/1vcian/Vetro/releases" target="_blank" rel="noopener">Download Vetro Connect</a> for your system. Development packages are available under Artifacts in a successful <a href="https://github.com/1vcian/Vetro/actions/workflows/connect.yml" target="_blank" rel="noopener">Connect build</a>. Choose ARM64 for Apple silicon or ARM PCs, or x64 for Intel and AMD.</li>
+      <li><a href="../downloads/#connect" target="_blank" rel="noopener">Download Vetro Connect</a> for your system. Development packages are available under Artifacts in a successful <a href="https://github.com/1vcian/Vetro/actions/workflows/connect.yml" target="_blank" rel="noopener">Connect build</a>. Choose ARM64 for Apple silicon or ARM PCs, or x64 for Intel and AMD.</li>
       <li>Open Connect. Turn on <strong>External internet</strong> to let Android apps use your connection. For local processing, install QEMU with the ARM system emulator and disk utilities, then turn on <strong>Run Android on this computer</strong>. ARM64 computers with hardware acceleration usually benefit most.</li>
       <li>Click <strong>Open Vetro</strong> and keep Connect running. Allow local network access if the browser asks. The first local start downloads about 1.7 GB. The local phone keeps its own apps and files.</li>
     </ol>
@@ -90,9 +90,9 @@
       <p id="prebuilt-note" class="dim">First start: the home screen is downloaded as a ready-made snapshot of the machine
         (about 700 MiB, kept in the browser's private storage, OPFS), then it resumes in seconds; from the second start nothing is downloaded again.
         The disk is read in pieces with HTTP Range as the system needs it.</p>
-      <label title="Boot the system from scratch instead of downloading the ready-made snapshot: about 15 minutes with one core (about 10 with two) before the home screen, downloads only the boot images (about 136 MiB) and the disk blocks it reads">
-        <input name="coldBoot" type="checkbox"> cold boot (advanced: about 15 minutes with one core, about 10 with two, no snapshot download)</label>
-      <label title="Lighter graphics by default (ADR 0037): no window and transition animations, in-app animations at half length, no window blurs. Checked: Android's own animations and blurs (slower to draw)">
+      <label title="Boot the system from scratch instead of downloading the ready-made snapshot: about 15 minutes with one core (about 10 with two) on the project's slow test machines before the home screen, downloads only the boot images (about 136 MiB) and the disk blocks it reads">
+        <input name="coldBoot" type="checkbox"> cold boot (advanced: about 15 minutes with one core, about 10 with two on the project's slow test machines, no snapshot download)</label>
+      <label title="Lighter graphics by default (ADR 0037): no window, transition or in-app animations, no window blurs. Checked: Android's own animations and blurs (slower to draw)">
         <input name="fullGraphics" type="checkbox"> full animations and blurs</label>
     </fieldset>
     <fieldset id="linux-fields" hidden>
@@ -223,7 +223,7 @@
         </div>
         <div id="fdroid-pane" hidden>
           <div class="fdroid-toolbar">
-            <input id="fdroid-search" type="search" placeholder="Search 4,000+ F-Droid apps…" autocomplete="off" aria-label="Search F-Droid apps">
+            <input id="fdroid-search" type="search" placeholder="Search 4,100+ F-Droid apps…" autocomplete="off" aria-label="Search F-Droid apps">
           </div>
           <div id="fdroid-cats" class="fdroid-cats" aria-label="Categories"></div>
           <p id="fdroid-meta" class="dim fdroid-meta"></p>
@@ -377,7 +377,7 @@
                 <h4>Memory</h4>
                 <div class="toolbar">
                   <label>virtual address <input id="rr-va" placeholder="0xffff…" spellcheck="false"></label>
-                  <label>byte <input id="rr-len" type="number" value="256" min="1" max="65536"></label>
+                  <label>bytes <input id="rr-len" type="number" value="256" min="1" max="65536"></label>
                   <button id="rr-read" type="button">Read</button>
                 </div>
                 <pre id="rr-mem" class="mono-box"></pre>

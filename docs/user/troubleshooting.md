@@ -12,17 +12,20 @@ shows a detailed status line. Start from those.
 | Google Chrome, desktop | supported |
 | Microsoft Edge, desktop | supported |
 | Other Chromium-based browsers (Brave, Opera, Vivaldi) | usually work; not tested |
-| Firefox | not supported in the tab (works with Vetro Connect) |
-| Safari, and any browser on iPhone or iPad | not supported in the tab (works with Vetro Connect) |
-| Browsers on Android phones and tablets | not supported in the tab (works with Vetro Connect) |
+| Firefox | not supported in the tab (with Vetro Connect: not tested) |
+| Safari, and any browser on iPhone or iPad | not supported in the tab (with Vetro Connect: not tested) |
+| Browsers on Android phones and tablets | not supported in the tab (with Vetro Connect: not tested) |
 
 Use a recent version: running the emulator in the browser tab needs WebAssembly
 with SIMD, Web Workers and the Origin Private File System, all present in
 current desktop Chrome and Edge. With [Vetro Connect](internet.md#run-android-on-this-computer)
 running Android locally on a computer (QEMU), the browser only displays the
-screen and works on Firefox, Safari, and mobile browsers too (on Safari, open
-Connect's local `http://127.0.0.1:<port>/machine/app/#<key>` address directly
-if HTTPS-to-localhost is blocked). When something is missing in the browser tab
+screen, so other browsers may work for that, but Firefox, Safari and mobile
+browsers have not been tested with it. The page offers Connect's local
+`http://127.0.0.1:<port>/machine/app/#<key>` address for browsers, such as
+Safari, that block the site's requests to this computer. A browser on
+another device (a phone, a tablet) reaches Connect only through a tunnel to
+the computer that runs it ([A computer without a screen](internet.md#a-computer-without-a-screen)). When something is missing in the browser tab
 the page shows a notice above the screen: **This browser cannot run Vetro** (the
 phone is not started) or **This browser may not run Vetro well** (another
 browser, a phone or tablet, or less memory than the phone needs: the phone
@@ -64,7 +67,7 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
 - **"There is no ready-made phone for this version of Vetro yet"** means
   the site has no ready-made phone for this exact combination of Vetro
   version, system image and device profile, so the phone boots from
-  scratch (about 15 minutes with one core, about 10 with two). It happens
+  scratch (about 15 minutes with one core, about 10 with two, on GitHub's hosted test runners, without a GPU). It happens
   right after a new version is published, before its ready-made phones are
   uploaded. **"There is no ready-made phone for the … device profile"**
   means the profile has none (a profile of your own, or one without; the
@@ -86,20 +89,20 @@ shows the measured times.
 - The JIT is always on in the normal page (only the developer form,
   `?advanced=1`, can turn it off): it translates the phone's code into
   WebAssembly ([The JIT](speed-and-cores.md#the-jit)).
-- On a computer with at least 4 threads the page runs two of the phone's
-  cores in parallel (four with at least 8 threads), a few seconds after
+- On a computer with 6 or 7 threads the page runs two of the phone's
+  cores in parallel (four with 8 threads or more), a few seconds after
   the phone appears; it reloads once on the first visit for that. With
-  fewer threads, in an embedded phone, or where the page cannot be
-  cross-origin isolated (some private windows), one core runs. The status
+  fewer threads, in an embedded phone in a browser older than Chrome or
+  Edge 137, or where the page cannot be cross-origin isolated (some
+  private windows), one core runs. The status
   line says how many are online
   ([One core or more](speed-and-cores.md#one-core-or-more)).
 - Keep the tab in the foreground: browsers slow down background tabs.
 - The first time an app opens, its files are still arriving: the second
   time is faster.
-- Smaller screens are cheaper to draw: the default **Light** profile draws
-  960 x 600 (see [Device profiles](device-profiles.md)).
-- Window animations are off and app animations run at half length by
-  default; `?graphics=full` in the address (or **full animations and
+- Smaller screens are cheaper to draw: the default tablet profile
+  (`tablet-light`) draws 960 x 600 (see [Device profiles](device-profiles.md)).
+- Window, transition and app animations are off by default; `?graphics=full` in the address (or **full animations and
   blurs** in the setup form, `?advanced=1`) brings the system's own back,
   at the cost of more frames to draw.
 
@@ -107,7 +110,7 @@ shows the measured times.
 
 - During a cold boot the screen stays off until the graphics start; the
   boot phases under **Tools** say which phase the system is in.
-- After a restore the screen may show "Phone is starting…" for a while:
+- After a restore the screen may show "Vetro is starting…" for a while:
   the system is finishing its start-up.
 - Click the screen and press a key: if the display went to sleep, it wakes
   up. The **Power** button turns it on too.

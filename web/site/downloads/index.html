@@ -236,7 +236,7 @@
       <div class="wrap">
         <span class="kicker">Ready-made phones</span>
         <h2>Phones that start in seconds</h2>
-        <p class="lead">A ready-made phone is a snapshot of the running system at its home screen: the page restores it instead of a 15-minute cold boot. Each one is a <code>.snap</code> (the snapshot), a <code>.json</code> (its info file: key, size, SHA-256 of each 16 MiB piece) and, with one core, a <code>.jit</code> (where the JIT starts). A phone restores while the page's machine (profile, cores), snapshot format and image are the ones it was made with; otherwise the page boots from scratch. <b>Start it</b> opens it on this site, nothing to download by hand.</p>
+        <p class="lead">A ready-made phone is a snapshot of the running system at its home screen: the page restores it instead of a cold boot (about 15 minutes with one core on GitHub's hosted test runners). Each one is a <code>.snap</code> (the snapshot), a <code>.json</code> (its info file: key, size, SHA-256 of each 16 MiB piece) and a <code>.jit</code> (where the JIT starts). Each is a four-core phone with three cores parked, so one phone serves every number of cores. A phone restores while the page's machine (profile), snapshot format and image are the ones it was made with; otherwise the page boots from scratch. <b>Start it</b> opens it on this site, nothing to download by hand.</p>
         <div class="grid" id="phone-list"></div>
       </div>
     </section>
@@ -261,7 +261,7 @@
             <pre id="howto-fetch">node tools/release/fetch-image.mjs --tag &lt;tag&gt; --out mirror/</pre>
             <ol>
               <li>Serve <code>mirror/</code> over HTTPS with Range requests and CORS for your page's origin (the files are under <code>aosp/&lt;version&gt;/</code>: <code>manifest.json</code>, the images, <code>web/</code>, <code>snapshots/</code>, <code>apps/</code>, <code>sources/</code>).</li>
-              <li>Open <code>app/?manifest=&lt;your URL&gt;/aosp/&lt;version&gt;/manifest.json</code>: the page boots from your server and restores the ready-made phone for its profile and cores from there.</li>
+              <li>Open <code>app/?manifest=&lt;your URL&gt;/aosp/&lt;version&gt;/manifest.json</code>: the page boots from your server and restores the ready-made phone for its profile from there.</li>
               <li><code>prebuilt=&lt;folder&gt;</code> takes only the ready-made phones from another folder. See <a href="../docs/url-parameters.html">Address options</a>.</li>
             </ol>
           </div>
@@ -292,7 +292,7 @@ certutil -hashfile vetro-connect-windows-x64.exe SHA256   # Windows</pre>
         <a href="https://github.com/1vcian/Vetro/releases" rel="noopener">All releases</a>
         <a href="../sources/">GPL sources of the Linux demo</a>
       </nav>
-      <p>Vetro is an independent project, not affiliated with or endorsed by Google. Android is a trademark of Google LLC.</p>
+      <p>Vetro is an independent project, not affiliated with or endorsed by Google. Android is a trademark of Google LLC. The Android robot is reproduced or modified from work created and shared by Google and used according to terms described in the Creative Commons 3.0 Attribution License.</p>
     </div>
   </footer>
 

@@ -6,26 +6,29 @@ the phone that Vetro Connect runs on your own computer, see
 [Where the phone runs](where-it-runs.md).
 
 Vetro emulates an ARM64 processor in WebAssembly. It is slower than a real
-phone: the numbers at the end of this page say by how much on the machines
-the project measures on.
+phone: the numbers at the end of this page say by how much, first on an M2
+Pro Mac, then on the project's slower test machines.
 
 ## A ready-made phone, not a boot
 
-Booting the phone system from nothing on the emulated processor takes
-between about 13 and 28 minutes on the machines measured below, depending
-on the machine and the number of cores. So the site does not make you wait
+Booting the phone system from nothing on the emulated processor took
+between about 13 and 28 minutes on the project's slow test machines
+([Measured](#slow-test-machines-no-gpu)), depending on the machine and the
+number of cores; it has not been timed on a desktop Mac. So the site does not make you wait
 for it. It publishes **ready-made phones**: snapshots of the whole machine
 (memory, processor state, devices) taken at the home screen, after a boot
 made in advance.
 
-- **The first visit** downloads one of them, about 0.7 GB, once. Every
+- **The first visit** downloads one of them, 708 MiB, once. Every
   piece is checked (SHA-256) before it is used, and a stopped download
   resumes where it stopped. Then the machine is restored and the home
-  screen is there: the phone continues immediately from the moment the
+  screen is there (15.0 and 15.4 s after Start on an M2 Pro Mac with a
+  fast connection, [Measured](#measured)): the phone continues immediately from the moment the
   snapshot was taken. (Pass `?lazy=1` to try experimental on-demand RAM
   streaming.)
 - **Later visits** download nothing large. The phone resumes from the copy
-  saved in your browser, in seconds, as you left it at the last save
+  saved in your browser (7.0 and 7.5 s after Start on the same Mac), as you
+  left it at the last save
   ([Snapshots and saved data](snapshots-and-data.md)).
 - The phone's disk is never downloaded as a whole: the pieces the system
   reads arrive when it needs them, and are kept. That is why the first
@@ -42,7 +45,7 @@ run ([One core or more](#one-core-or-more)).
 
 ## Which ready-made phones exist
 
-For the current image (558acf7), the site has these ready-made
+For the current image (160cb2d), the site has these ready-made
 phones (the [Downloads page](downloads.md) lists them with their
 checksums). Each is a four-core phone made with three cores parked, so the
 same phone serves every number of cores:
@@ -56,11 +59,12 @@ same phone serves every number of cores:
 With any other profile there is nothing to download, and the first
 start is a **cold boot**: the page boots the phone from scratch. It
 downloads only the boot images (about 136 MiB) and the disk pieces the
-system reads, and takes about 15 minutes with one core and 10 with two on
-GitHub's hosted runners, 28 and 17 minutes on the project's build VM
-([Measured](#measured)), longer on a slower computer. The page says
+system reads. On the project's slow test machines it took about 15
+minutes with one core and 10 with two on GitHub's hosted runners, 28 and
+17 minutes on the build VM
+([Measured](#slow-test-machines-no-gpu)). The page says
 so on its progress line. When the home screen is up the phone is saved,
-and later visits resume it in seconds.
+and later visits resume it from there.
 
 The demo phone is also what `app=minesweeper` and `app=flowit` start
 from. Other catalog apps have no ready-made phone of their own: the page
@@ -84,8 +88,10 @@ otherwise one core runs and the other three stay parked.
 
 The phone appears with the cores it was saved with (a ready-made phone:
 one), and the page switches the others on, or off, a few seconds later,
-once its connection to the phone's system (adb) is up. On the project's
-build VM the phone appeared 22 to 25 s after Start (the download
+once its connection to the phone's system (adb) is up. On an M2 Pro Mac
+(2026-12-10, `auto`, two runs of each visit) all four cores were running
+14.6 and 15.1 s after Start on a first visit and 7.0 and 6.0 s after Start
+on a later one. On the project's build VM the phone appeared 22 to 25 s after Start (the download
 included), and with `cpus=4` its four cores were running 38 s after Start
 (Chrome, 2026-12-03,
 [ADR 0074](https://github.com/1vcian/Vetro/blob/main/docs/adr/0074-one-snapshot-cores-parked-with-hotplug.md)).
@@ -160,7 +166,7 @@ than the next ones.
 
 Two small files help it start sooner:
 
-- **The JIT hint of a ready-made phone** (about 0.4 to 0.5 MB): a list of
+- **The JIT hint of a ready-made phone** (about 0.2 to 0.3 MB): a list of
   the code that was hot when the phone was made, published next to each
   ready-made phone. The page fetches it during the download and the first
   core compiles that code early; the other cores share what it compiles.
@@ -188,12 +194,59 @@ Two small files help it start sooner:
 
 ## Measured
 
-Every number here was measured by the project, on the machine named; the
-links lead to the decision records with the full method. "Build VM" is the
+Every number here was measured by the project, on the machine named; a
+slower connection or a slower computer gives longer times.
+
+### On an M2 Pro Mac
+
+An M2 Pro Mac (12 threads, 16 GB), the live site, image 160cb2d, the
+default `tablet-light` profile, four cores running (`auto`), headless
+Chrome 158 with WebGL2, `tools/aosp/live-path.mjs`, two runs of a first
+visit and two of a later one, 2026-12-10. The download of the ready-made
+phone (708 MiB) took 8.0 and 8.2 s, about 700 Mbit/s.
+
+| Step | First visit | Later visit |
+|---|---|---|
+| Start to the home screen ready | 15.0, 15.4 s (the download 8.0, 8.2 s of it) | 7.5, 7.0 s |
+| Start to the adb connection (needed to install apps) | 19.5, 20.1 s | 10.6, 10.1 s |
+| App drawer: first change | 0.77, 0.63 s | 0.48, 0.51 s |
+| App drawer: settled | 1.12, 1.18 s | 1.11, 1.16 s |
+| Settings started by intent (`am start`): first change | 3.1, 3.2 s | 2.4, 2.6 s |
+| Settings started by intent: settled | 5.3, 5.7 s | 4.4, 4.7 s |
+| Minesweeper installed from the catalog | 8.1, 9.3 s | (already installed) |
+| Minesweeper opened: first change | 3.4, 5.5 s (just after the install) | 2.0, 2.0 s |
+| Minesweeper opened: settled | 3.5, 5.9 s (just after the install) | 2.2, 2.4 s |
+| Minesweeper after `am force-stop`: settled | 2.24, 2.00 s | 2.24, 1.95 s |
+| The five actions (drawer, Settings, Home, Minesweeper, Home), settled, summed | 12.7, 15.8 s | 11.2, 11.2 s |
+
+In these runs the tool's tap on Settings' icon in the app drawer did not
+open it (the launcher kept the focus), so the tool started Settings by
+intent: the Settings rows are that intent, not a tap. An earlier run of
+the same tool on the same Mac (2026-12-09, one first and one later visit)
+was consistent: ready in 16.3 s (download 8.7 s) and 7.5 s, the drawer
+settled in 1.0 and 1.2 s, Settings 2.9 / 5.3 s and 2.6 / 4.9 s (first
+change / settled), the install 8.3 s.
+
+**Against the Android SDK emulator.** On an M2 Pro Mac on 2026-11-27
+([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M4.md)),
+the Android SDK emulator, which needs installing and runs the guest with
+the Mac's hardware virtualization (HVF), showed Minesweeper's first screen
+after a force-stop in 1.58 s and Settings' content in 1.91 s (medians of
+5). Vetro's closest figures above are Minesweeper after `am force-stop`,
+1.95 to 2.24 s, and Settings by intent, 4.4 to 5.7 s settled; there
+Settings was force-stopped first, here it was not, and the criteria differ
+(a thumbnail match there, the screen settled here), so the comparison is
+approximate. The emulator was not measured again on 2026-12-10.
+
+### Slow test machines (no GPU)
+
+These are much slower than a desktop computer. The cold boot below has
+been timed only on these machines, not on a desktop Mac; visitors never
+cold-boot: they restore a ready-made phone. "Build VM" is the
 project's Linux build machine (8 threads, 64 GB, no GPU: headless Chrome
 draws WebGL2 with its software renderer). Hosted runners are GitHub
-Actions' Linux machines (4 threads). A desktop computer with a GPU may be
-faster or slower.
+Actions' Linux machines (4 threads, no GPU). The links lead to the
+decision records with the full method.
 
 **Cold boot to the home screen** (wall time, no ready-made phone):
 
@@ -249,10 +302,9 @@ threads ([ADR 0042](https://github.com/1vcian/Vetro/blob/main/docs/adr/0042-mult
 | A catalog app installed (first visit) | 9.7-11.9 s | Hosted runners, Chrome, 5 runs, 2026-12-03 ([ADR 0067](https://github.com/1vcian/Vetro/blob/main/docs/adr/0067-install-without-dex2oat.md)) |
 | That app opened, press to settled | 6.3-8.5 s | same runs |
 
-**Against the Android SDK emulator on the same computer** (an older image, before
-most of the work above): on an M2 Pro Mac, Chrome with the Metal renderer,
-one core, 2026-11-27, median of 5 launches
-([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M4.md)):
-Settings showed its content in 19.63 s in Vetro and in 1.91 s in the
-Android SDK emulator with hardware virtualization (HVF); Minesweeper's
-first screen in 8.64 s against 1.58 s.
+**An older measurement on an M2 Pro Mac**, before most of the work above
+(an older image, one core, Chrome with the Metal renderer, 2026-11-27,
+median of 5 launches after a force-stop,
+[progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M4.md)):
+Settings showed its content in 19.63 s and Minesweeper's first screen in
+8.64 s.
