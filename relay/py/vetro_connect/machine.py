@@ -719,7 +719,7 @@ class LocalMachine:
 
     async def http(self, req):
         headers = {"cache-control": "no-store", "x-content-type-options": "nosniff", "referrer-policy": "no-referrer",
-                   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://cdn.1vcian.me https://f-droid.org data: blob:; frame-src 'self'; connect-src 'self' ws://127.0.0.1:* https://cdn.1vcian.me https://vetro-fdroid-apk.medrihanlucian.workers.dev; frame-ancestors 'self'; base-uri 'none'"}
+                   "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https://cdn.1vcian.me https://f-droid.org data: blob:; frame-src 'self'; connect-src 'self' ws://127.0.0.1:* https://cdn.1vcian.me https://apk.1vcian.me https://vetro-fdroid-apk.medrihanlucian.workers.dev; frame-ancestors 'self'; base-uri 'none'"}
         if req.headers.get("host") != f"127.0.0.1:{self.gateway.port}":
             return Response(403, headers)
         # The site (an allowed origin, `--origin`) drives this machine too: it
