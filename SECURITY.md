@@ -12,10 +12,10 @@ Older images, older Connect releases and older commits get no fixes.
 
 ## Reporting a vulnerability
 
-Private vulnerability reporting is not enabled on this GitHub repository.
-Do not describe the problem in a public issue. Instead, open an issue that
-only asks for a private contact, with no details. The owner answers there
-with a private way to send the report.
+Report it privately through GitHub: on the repository's **Security** tab,
+choose **Report a vulnerability**
+(<https://github.com/1vcian/Vetro/security/advisories/new>). Only the
+owner sees the report. Do not describe the problem in a public issue.
 
 In the report, please include:
 
