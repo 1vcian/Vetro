@@ -250,5 +250,4 @@ copy of Vetro (the self-hosting section), the AGPL asks you to offer its
 source to your visitors. For a closed modified version, the owner can offer
 other licence terms (ask through the repository) for the code he holds the
 copyright in; contributions from others stay under AGPL-3.0-only unless
-their authors agree otherwise. A modified copy you distribute needs its own
-name and logo ([Trademarks](https://github.com/1vcian/Vetro/blob/main/docs/legal/trademark.md)).
+their authors agree otherwise.

@@ -464,8 +464,7 @@ modified version over a network, you offer them its source under the same
 licence. For a closed commercial product the owner can offer other licence
 terms for the code he holds the copyright in; contributions from others stay
 under AGPL-3.0-only unless their authors agree otherwise. See
-[`NOTICE`](NOTICE); the name and logo are covered by the
-[trademark note](docs/legal/trademark.md), not by the licence.
+[`NOTICE`](NOTICE).
 
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest
