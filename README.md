@@ -17,9 +17,14 @@
 [![Browser](https://img.shields.io/badge/Browser-Chrome_%7C_Edge_desktop-38f6ef.svg)](docs/user/getting-started.md)
 [![Privacy](https://img.shields.io/badge/Telemetry-none-6cf4a8.svg)](docs/user/privacy.md)
 
-**[Vetro Analysis](https://1vcian.me/Vetro/app/)** · **[Vetro Live](https://1vcian.me/Vetro/live/)** · [User guide](docs/user/README.md) · [Ask DeepWiki](https://deepwiki.com/1vcian/Vetro) · [Where it runs](#where-the-phone-runs) · [Speed and cores](#speed-and-cores) · [Downloads](https://1vcian.me/Vetro/downloads/) · [Roadmap](#roadmap-and-status) · [Support](#support)
+**[Vetro Analysis](https://1vcian.me/Vetro/app/)** · **[Vetro Live](https://1vcian.me/Vetro/live/)** · [Demo video](https://www.youtube.com/watch?v=N92bBW48z6g) · [User guide](docs/user/README.md) · [Ask DeepWiki](https://deepwiki.com/1vcian/Vetro) · [Where it runs](#where-the-phone-runs) · [Speed and cores](#speed-and-cores) · [Downloads](https://1vcian.me/Vetro/downloads/) · [Roadmap](#roadmap-and-status) · [Support](#support)
 
 </div>
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=N92bBW48z6g"><img src="docs/assets/demo-poster.jpg" alt="Demo video on YouTube: Vetro in one take, in real time (2.5 minutes)" width="640"></a><br>
+  <a href="https://www.youtube.com/watch?v=N92bBW48z6g"><b>Watch the demo</b></a>: one take, in real time, 2.5 minutes (YouTube).
+</p>
 
 <!-- Screenshots of the live site (1vcian.me/Vetro): the phone page (Vetro Analysis) at the home screen with the F-Droid catalog, and the tablet & phone profiles. -->
 <p align="center">
