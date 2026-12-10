@@ -126,7 +126,9 @@ confirm), then reload the page. See
 Yes. Vetro is open source under the GNU AGPL-3.0: any use is free,
 commercial included; if you distribute Vetro or let people use a
 modified version over a network, you must offer them its source under the
-same licence. For a closed product, ask the author for a commercial licence. The system image contains open-source
+same licence. For a closed product, the author can offer other licence
+terms for the code he holds the copyright in; contributions from others
+stay under AGPL-3.0-only unless their authors agree otherwise. The system image contains open-source
 components under their own licences (the Linux kernel's sources, and those
 of the other GPL and LGPL parts, are published with every image: for the
 current one, 160cb2d, see its

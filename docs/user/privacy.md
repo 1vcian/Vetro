@@ -14,8 +14,12 @@ Opening Vetro downloads, like any web page does:
 - the system image: the ready-made snapshot on the first visit, the boot
   images for a cold boot, and the pieces of the phone's disk the system
   reads. These come from the project's file storage (Cloudflare R2, at
-  `cdn.1vcian.me`), as plain files; each piece is checked against a
-  published SHA-256 before it is used;
+  `cdn.1vcian.me`), as plain files over HTTPS. The snapshot's pieces and
+  the boot images are checked against the SHA-256 values published with
+  the image before they are used; the pieces of the disk read on demand
+  are not checked one by one (the
+  [threat model](https://github.com/1vcian/Vetro/blob/main/docs/threat-model.md)
+  says what each check does and does not cover);
 - the app catalog, when the Apps panel shows it: the list of F-Droid apps
   from the same file storage, and the apps' icons and screenshots straight
   from F-Droid (`f-droid.org`);

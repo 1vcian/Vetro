@@ -234,6 +234,11 @@ manager, record and replay, snapshots, device profiles, every
 [address option](docs/user/url-parameters.md), [building your own image & self-hosting](docs/user/build-your-own-image.md), troubleshooting, privacy and
 FAQ.
 
+**Security:** how to report a vulnerability, in [`SECURITY.md`](SECURITY.md),
+and what Vetro protects and what it does not, in the
+[threat model](docs/threat-model.md). **Fidelity:** what is verified, against
+what, and what is not yet, in [`docs/fidelity.md`](docs/fidelity.md).
+
 ## Guiding principle
 
 **Fidelity before speed.** An app must execute exactly its own code, even at
@@ -456,8 +461,11 @@ Vetro is **open source** under the [GNU Affero General Public License
 v3.0](LICENSE) (AGPL-3.0-only): you may use, modify and share it for any
 purpose, commercial ones included; if you distribute it, or let people use a
 modified version over a network, you offer them its source under the same
-licence. For a closed commercial product, ask for a commercial licence. See
-[`NOTICE`](NOTICE).
+licence. For a closed commercial product the owner can offer other licence
+terms for the code he holds the copyright in; contributions from others stay
+under AGPL-3.0-only unless their authors agree otherwise. See
+[`NOTICE`](NOTICE); the name and logo are covered by the
+[trademark note](docs/legal/trademark.md), not by the licence.
 
 Third-party components keep their own licenses — notably the Linux kernel
 (GPL-2.0), whose exact sources are published with every distributed guest

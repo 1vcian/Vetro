@@ -32,5 +32,5 @@ AGPL-3.0-only licence. No separate CLA is required.
 
 ## Security
 
-Please do not open a public issue for a security problem that could harm
-users; open an issue asking for a private contact instead, without details.
+Please do not open a public issue for a security problem. How to report
+one is in [`SECURITY.md`](SECURITY.md).
