@@ -227,6 +227,14 @@ was consistent: ready in 16.3 s (download 8.7 s) and 7.5 s, the drawer
 settled in 1.0 and 1.2 s, Settings 2.9 / 5.3 s and 2.6 / 4.9 s (first
 change / settled), the install 8.3 s.
 
+**The first half minute of a first visit.** The steps above come a minute
+or more after the phone appears. Right after it appears on a first visit,
+the rest of the disk is still downloading, and an app opened then is
+slower: on the live demo page, Minesweeper took 16 to 22 s when opened 3 s
+after the phone appeared, and about 6 s half a minute later (the same Mac,
+2026-12-09). Later visits do not have this wait: the disk is already in the
+browser.
+
 **Against the Android SDK emulator.** On an M2 Pro Mac on 2026-11-27
 ([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M4.md)),
 the Android SDK emulator, which needs installing and runs the guest with
