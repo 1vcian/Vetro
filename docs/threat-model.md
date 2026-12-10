@@ -1,0 +1,181 @@
+# Threat model
+
+This page covers what Vetro protects, from whom, and what does it. Each
+protection named here points to the code that implements it. Gaps are listed
+at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
+
+## What is protected
+
+- **The visitor's computer and browser profile.** Code running in the
+  emulated phone, or a page on another site, must not reach beyond the
+  browser's sandbox or read the visitor's other data.
+- **The data inside the emulated phone:** its memory, its disk, and the apps
+  installed in it. The page keeps all of this in the browser's private
+  storage for the site (OPFS).
+- **The local network behind Vetro Connect.** The phone and web pages must
+  not reach the router, other devices or the computer's own services through
+  Connect.
+
+## Trust boundaries
+
+```
+ app in the phone (untrusted)
+   └─ guest OS (AOSP kernel and userspace, built by the project)
+       └─ emulator: Rust compiled to WebAssembly, guest RAM in its linear memory
+           └─ the page and its Workers (machine, cores, saver, fetcher)
+               └─ the browser's sandbox
+ ── loopback ──  Vetro Connect on 127.0.0.1 (gateway + optional local phone)
+ ── internet ──  image, snapshot and catalog files (cdn.1vcian.me),
+                 F-Droid APKs through apk.1vcian.me, the servers apps talk to
+```
+
+## Attackers and what stops them
+
+### A malicious APK or guest code trying to escape
+
+- The emulator is WebAssembly. The JIT also emits WebAssembly modules,
+  which the browser compiles and validates
+  ([`docs/specs/jit.md`](specs/jit.md) lines 18-25). Guest code never runs as
+  host machine code. The WebAssembly sandbox and the browser's process
+  sandbox are the walls. A bug in the emulator can corrupt the emulator's
+  own memory, but nothing outside its WebAssembly instance.
+- Virtio queues reject malformed rings. An `avail.idx` that jumps more than
+  the queue size, a descriptor chain longer than the table (a loop), or a
+  malformed device request is an error, not a hang or an out-of-range access
+  ([`crates/vetro-platform/src/virtio/queue.rs`](../crates/vetro-platform/src/virtio/queue.rs)
+  lines 37-77).
+- Introspection only reads guest memory. Kernel list walks are capped, so a
+  corrupted list cannot hang the page
+  ([`crates/vetro-analysis/src/introspect/linux.rs`](../crates/vetro-analysis/src/introspect/linux.rs) line 27).
+
+### A malicious web page trying to drive Vetro Connect
+
+- Connect listens on 127.0.0.1 only
+  ([`relay/py/vetro_connect/server.py`](../relay/py/vetro_connect/server.py) lines 31, 223, 227).
+- Origin allowlist, by default the Vetro site only, plus `--origin` for
+  development ([`app.py`](../relay/py/vetro_connect/app.py) lines 530-534).
+  It is checked on the session request
+  ([`gateway.py`](../relay/py/vetro_connect/gateway.py) lines 80-105) and on
+  the lane WebSocket (lines 140-142).
+- DNS rebinding. A request whose `Host` is not a loopback name or address is
+  refused ([`server.py`](../relay/py/vetro_connect/server.py) lines 43-51, 294).
+  The machine endpoints require the exact `Host: 127.0.0.1:<port>`
+  ([`machine.py`](../relay/py/vetro_connect/machine.py) lines 706, 723).
+- Lane tokens are HMAC-SHA256 over a per-run secret
+  ([`tokens.py`](../relay/py/vetro_connect/tokens.py) lines 41-54). They are
+  bound to the requesting origin and live 10 minutes, and a session lasts at
+  most 2 hours (lines 21-23, 76-103).
+- Machine control is separate from the relay. The local phone's touch, adb,
+  network inspector and display need a different random key (32 bytes, new
+  at every start), compared in constant time, plus an allowed origin. The
+  browser receives that key through a one-time address that expires
+  ([`machine.py`](../relay/py/vetro_connect/machine.py) lines 340-345, 449-480,
+  700-709, 741-778).
+- Relay destinations: TCP 80 and 443 only, public IPv4 unicast only. Private,
+  loopback, link-local, CGNAT, multicast, reserved and the computer's own
+  addresses are refused. The check runs after name resolution, on every
+  address a name resolves to
+  ([`policy.py`](../relay/py/vetro_connect/policy.py) lines 19-38, 74-97;
+  [`lane.py`](../relay/py/vetro_connect/lane.py) lines 323-350).
+- Size limits: 16 KiB request head and 4 KiB body (32 KiB for adb polls),
+  a 10 s request timeout, 64 waiting connections
+  ([`server.py`](../relay/py/vetro_connect/server.py) lines 34-42, 150), 64 KiB
+  WebSocket messages ([`ws.py`](../relay/py/vetro_connect/ws.py) line 33),
+  16 KiB data frames ([`protocol.py`](../relay/py/vetro_connect/protocol.py)
+  line 21), and a per-lane connection limit
+  ([`lane.py`](../relay/py/vetro_connect/lane.py) line 324).
+
+### A network attacker
+
+- HTTPS stays end to end between the app in the phone and its server.
+  Connect and the gateway pass TCP bytes and do not terminate TLS (see the
+  development CA below for the one exception in the current image).
+- Downloads in the browser, all over HTTPS from `cdn.1vcian.me`:
+  - the boot images are checked against the SHA-256 in the image's
+    `manifest.json` ([`web/app/worker.mjs`](../web/app/worker.mjs) lines 1404-1405);
+  - the ready-made snapshot is checked chunk by chunk against the SHA-256
+    list in its info file ([`web/node/prebuilt.mjs`](../web/node/prebuilt.mjs)
+    lines 482-523; lazy restore: [`web/node/lazy.mjs`](../web/node/lazy.mjs) line 277);
+  - catalog and F-Droid APKs are checked for size and SHA-256 against the
+    catalog entry ([`web/node/catalog.mjs`](../web/node/catalog.mjs) lines 184-188, 221).
+- The SHA-256 lists come from the same server (manifest, snapshot info,
+  catalog index). They are not signed and not pinned in the page, so they
+  protect against corruption and a tampered mirror path, not against a
+  compromised file host.
+- Not verified: the pieces of the phone's disk that the page reads with
+  HTTP Range requests. The disk map's text is hashed only to name the
+  block cache ([`web/node/disk.mjs`](../web/node/disk.mjs) lines 222-233).
+- Vetro Connect pins the SHA-256 of the image's `manifest.json` and
+  `disk.json` in its code. It checks every file it downloads against those
+  and deletes a file that does not match
+  ([`relay/py/vetro_connect/machine_image.py`](../relay/py/vetro_connect/machine_image.py)
+  lines 22-25, 258-260, 323-348).
+
+### A tampered image, snapshot or catalog file
+
+- Downloaded files: as above.
+- A saved snapshot carries a format version, a configuration hash, a length
+  and a checksum, all checked before anything is read. Reads past the end
+  fail ([`crates/vetro-snapshot/src/lib.rs`](../crates/vetro-snapshot/src/lib.rs)
+  lines 430-456, 677-698). The checksum is a non-cryptographic hash
+  (line 574): it detects corruption, not deliberate tampering. Snapshots live
+  in the site's own browser storage, and writing there needs control of the
+  browser (out of scope).
+- Catalog entries are validated (for example a 64-hex-digit SHA-256) before
+  use ([`web/node/catalog.mjs`](../web/node/catalog.mjs) lines 28, 68-69).
+
+### Another site embedding the phone in an iframe
+
+- The embedded page is cross-origin, so the embedding page cannot read its
+  DOM, its storage or the phone. It can only post messages. The phone
+  accepts messages only from its parent window and only five shapes: open a
+  catalog app by id, home, power, volume, mute
+  ([`web/app/main.mjs`](../web/app/main.mjs) lines 1927-1945;
+  [`web/app/embed.mjs`](../web/app/embed.mjs) lines 89-97).
+- The phone tells the parent only that it is ready, its screen size and
+  rotation, and that a save was refused (`postMessage` to `*`,
+  [`main.mjs`](../web/app/main.mjs) lines 330, 1775, 1951).
+- The embedded phone cannot reach the host page. Any site may embed it: the
+  app sets no `frame-ancestors`.
+
+## The development CA
+
+Image 160cb2d's system trust store contains "Vetro Development CA (not for
+production)". Its private key was deleted by the owner on 2026-12-10. The
+certificate is removed in the next image build. Details and how to check it:
+[Privacy: An extra certificate authority in the phone image](user/privacy.md#an-extra-certificate-authority-in-the-phone-image).
+
+## Detection is not a security property
+
+The analysis reads the guest from outside and injects nothing into it
+([`docs/specs/introspection.md`](specs/introspection.md) line 106). This hides
+nothing about the platform: an app can still tell that it runs on an
+emulated device (CPU features, timing, devices). No anti-detection is claimed.
+
+## Known gaps
+
+- No fuzzing of the instruction decoder, the virtio devices, the snapshot
+  parser, the APK parser or the gateway protocol. There are no fuzz targets
+  in the repository.
+- No handling of the browser's page lifecycle (background tabs, discarded
+  pages) and no periodic save: a crash loses the session since the last save.
+- Disk pieces fetched by HTTP Range are not checked against a hash. The
+  page's SHA-256 lists are not signed.
+- No cross-core self-modifying-code test. With the cores in parallel, an ISB
+  does not drop another core's stale translated code until that core's next
+  run.
+- Store-exclusive accepts ABA (a compare-and-exchange against the loaded
+  value), like QEMU ([`crates/vetro-cpu/src/exec.rs`](../crates/vetro-cpu/src/exec.rs) lines 542-544).
+- Verification against real hardware is limited to 21 LTP tests run natively.
+- Introspection reads failures as empty results, not errors, and has some
+  fixed fallbacks when BTF lacks a field
+  ([`layout.rs`](../crates/vetro-analysis/src/introspect/layout.rs) line 163).
+- GPU readbacks are host-dependent bytes that the guest sees and that are
+  not in the replay log ([`docs/specs/gfxstream.md`](specs/gfxstream.md) lines 163-168).
+
+## Out of scope
+
+- An attacker who already controls the visitor's browser or computer.
+- Bugs of the browser itself, including its WebAssembly and sandbox.
+- Physical access to the computer.
+- Bugs in AOSP, microG or apps, unless Vetro's changes cause them.
