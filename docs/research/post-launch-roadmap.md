@@ -92,6 +92,7 @@ Candidate performance, analysis, reliability, and UX work tracked after the init
 - **Baseline & Abandon Criterion:** Prior measurements show frame time is dominated by the emulated CPU, not WebGL2 drawing. Profile WebGL's actual percentage of total frame time first — **skip/abandon if WebGL accounts for < 10–15%**, to avoid maintaining two graphics backends for negligible gain.
 
 ### 9. Firefox & Safari Desktop Support
+- **Note, 2026-12-10:** in a brief manual try the phone started and ran in Firefox 162 and Safari 26.5 on a Mac, about as in Chrome. What is missing is testing, not a known blocker: start with an automated run per browser.
 - **Goal:** Close the largest remaining audience gap (currently desktop Chrome/Edge only due to WASM tail calls / SharedArrayBuffer / OPFS / Document-Isolation-Policy differences).
 - **First step:** Maintain a per-browser capability matrix tested automatically and track which exact missing platform primitives block each browser.
 

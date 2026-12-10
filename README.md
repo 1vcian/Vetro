@@ -301,8 +301,10 @@ user's own computer, or on a server they choose.
   chosen with `?gateway=URL`.
   Without either, everything still works, offline.
 
-First target browsers are desktop Chrome and Edge (SharedArrayBuffer with
-COOP/COEP, WebGL2), then Firefox.
+The browsers every release is tested on are desktop Chrome and Edge
+(SharedArrayBuffer with COOP/COEP, WebGL2). In a brief manual try on
+2026-12-10 the phone also started and ran in current desktop Firefox and
+Safari; they are not tested regularly yet.
 
 ## Goals for 1.0
 

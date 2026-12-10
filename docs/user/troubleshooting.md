@@ -12,13 +12,17 @@ shows a detailed status line. Start from those.
 | Google Chrome, desktop | supported |
 | Microsoft Edge, desktop | supported |
 | Other Chromium-based browsers (Brave, Opera, Vivaldi) | usually work; not tested |
-| Firefox | not supported in the tab (with Vetro Connect: not tested) |
-| Safari, and any browser on iPhone or iPad | not supported in the tab (with Vetro Connect: not tested) |
+| Firefox, desktop | starts and runs in a current version (tried briefly by hand on Firefox 162 on a Mac, 2026-12-10); not covered by the automated tests, and the page shows a notice (with Vetro Connect: not tested) |
+| Safari, desktop | starts and runs in a current version (tried briefly by hand on Safari 26.5, 2026-12-10); not covered by the automated tests, and the page shows a notice (with Vetro Connect: not tested) |
+| Any browser on iPhone or iPad | not supported in the tab (with Vetro Connect: not tested) |
 | Browsers on Android phones and tablets | not supported in the tab (with Vetro Connect: not tested) |
 
 Use a recent version: running the emulator in the browser tab needs WebAssembly
-with SIMD, Web Workers and the Origin Private File System, all present in
-current desktop Chrome and Edge. With [Vetro Connect](internet.md#run-android-on-this-computer)
+with SIMD and tail calls, Web Workers and the Origin Private File System, all
+present in current desktop Chrome and Edge, which are the browsers every
+release is tested on. Current desktop Firefox and Safari have them too, and
+the phone started and ran there in a brief manual try; they are not tested
+regularly, so expect rough edges. With [Vetro Connect](internet.md#run-android-on-this-computer)
 running Android locally on a computer (QEMU), the browser only displays the
 screen, so other browsers may work for that, but Firefox, Safari and mobile
 browsers have not been tested with it. The page offers Connect's local
