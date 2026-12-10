@@ -112,6 +112,9 @@ Things found while auditing the documentation, measuring on an M2 Pro Mac and an
 - **Record and replay:** disk data coming from the browser and GPU read-backs are not in the log; replay with cores in parallel needs a design.
 - **Apps:** a reference app suite compared with an oracle (today the checks are functional only).
 
+### Speed: the kernel
+- **Reopen the "no emulated kernel" study** ([`no-emulated-kernel.md`](no-emulated-kernel.md), 2026-12-04): its no-go on a kernel compiled to WebAssembly rested partly on immature prior art, and `unkernel` and `wasmdroid` now show that road working for a recent Android in a tab. Measure first: what the same actions cost there against here, and what of the analysis (whole-machine snapshots, deterministic time, record and replay, introspection) would survive. Ideas only; their kernel is GPL-2.0.
+
 ### Robustness in the browser
 - **Page lifecycle:** handle the tab going to the background, the page being frozen or discarded, and a Worker dying, with an explicit set of machine states; save periodically or when the page is hidden, so a crash does not lose the session since the last manual save.
 - **The first half minute of a first visit:** an app opened right after the phone appears took 16-22 s while the rest of the disk was still downloading, against 2-6 s half a minute later (seen on 2026-12-09 while recording the demo); the volume panel took 7-9 s in the same window. Either fetch what apps need first or say so on the page.

@@ -1,5 +1,19 @@
 # Research — Android without an emulated kernel? (2026-12-04)
 
+> **Update, 2026-12-10.** The prior art read for variant 2 below (two early
+> ports, both without a working MMU) was incomplete. `unkernel`
+> (<https://github.com/pithings/unkernel>, public since 2026-11-12) is the
+> Linux kernel compiled to WebAssembly with a real MMU and an arm64
+> user-code emulator with a JIT, and `wasmdroid`
+> (<https://github.com/Aditya1404Sal/wasmdroid>, 2026-12-06) runs
+> LineageOS 24 on it in a browser tab. So "immature prior art" no longer
+> holds as a reason for the no-go on variant 2. The other reasons given
+> below still stand (the snapshot and replay model, the oracle and Vetro
+> Connect running a different kernel, the licence boundary), and the
+> measured ceiling is unchanged (the kernel takes 43-45% of the machine's
+> host time). The verdict should be reopened with these two projects as
+> evidence; nothing has been measured against them yet.
+
 Question from the owner: today every instruction of the guest's Linux kernel
 (scheduler, page faults, binder, file systems, memory management, interrupt
 handling) is emulated like an app's, and the emulator also pays for the
