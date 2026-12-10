@@ -26,11 +26,6 @@
   <a href="https://www.youtube.com/watch?v=N92bBW48z6g"><b>Watch the demo</b></a>: one take, in real time, 2.5 minutes (YouTube).
 </p>
 
-<!-- Screenshots of the live site (1vcian.me/Vetro): the phone page (Vetro Analysis) at the home screen with the F-Droid catalog, and the tablet & phone profiles. -->
-<p align="center">
-  <img src="docs/assets/readme-app.jpg" alt="The Vetro page: the phone's home screen in the tablet profile, its hardware buttons, and the F-Droid catalog" width="840">
-</p>
-
 ---
 
 Vetro is a complete ARM64 phone system that runs in a browser tab. It
