@@ -94,3 +94,42 @@ Candidate performance, analysis, reliability, and UX work tracked after the init
 ### 9. Firefox & Safari Desktop Support
 - **Goal:** Close the largest remaining audience gap (currently desktop Chrome/Edge only due to WASM tail calls / SharedArrayBuffer / OPFS / Document-Isolation-Policy differences).
 - **First step:** Maintain a per-browser capability matrix tested automatically and track which exact missing platform primitives block each browser.
+
+---
+
+## Findings from the pre-launch review (2026-12-10)
+
+Things found while auditing the documentation, measuring on an M2 Pro Mac and answering an outside architectural review, just before the first public launch. They are candidates, not commitments; the same rule applies (measure first, write down when to stop). The gaps themselves are stated for readers in [`docs/threat-model.md`](../threat-model.md) ("Known gaps") and [`docs/fidelity.md`](../fidelity.md).
+
+### Correctness and verification
+- **Self-modifying code across cores:** a test where one core writes code that another core has already translated (today the tests are single-core), and a decision on whether an `ISB` should drop another core's stale code at once instead of at that core's next run.
+- **More litmus shapes:** Dekker, load buffering and others, with varied scheduling; today there are four (`crates/vetro-machine/tests/litmus.rs`).
+- **Exclusives:** `STXR` is a compare-and-exchange on the loaded value, so ABA is accepted. Evaluate a stricter scheme and its cost.
+- **Real hardware:** a comparison with a hypervisor (KVM or HVF) or a board, beyond the 21 LTP tests run natively.
+- **Interrupts, timers, devices:** targeted tests against an oracle (today unit tests and boot logs).
+- **Snapshots:** fixtures of older format versions and a test that they are refused cleanly.
+- **Introspection:** turn the silent fallbacks (the length of `comm`, the maple-tree type values, unreadable memory read as an empty list) into an explicit "kernel layout not supported" error, with plausibility checks.
+- **Record and replay:** disk data coming from the browser and GPU read-backs are not in the log; replay with cores in parallel needs a design.
+- **Apps:** a reference app suite compared with an oracle (today the checks are functional only).
+
+### Robustness in the browser
+- **Page lifecycle:** handle the tab going to the background, the page being frozen or discarded, and a Worker dying, with an explicit set of machine states; save periodically or when the page is hidden, so a crash does not lose the session since the last manual save.
+- **The first half minute of a first visit:** an app opened right after the phone appears took 16-22 s while the rest of the disk was still downloading, against 2-6 s half a minute later (seen on 2026-12-09 while recording the demo); the volume panel took 7-9 s in the same window. Either fetch what apps need first or say so on the page.
+- **Settings from the app drawer:** in four runs of `tools/aosp/live-path.mjs` on the tablet profile the tap on Settings' icon did not open it and the tool fell back to an intent. Find out whether it is the tool's coordinates or the launcher.
+- **Measurement tool:** `live-path.mjs` cannot time a cold boot (it gives up 120 s after Start), and the first visit has not been measured at 50 Mbit/s (PLAN B1).
+
+### Security
+- **Fuzzing:** none exists. Candidates: the instruction decoder, the virtio devices, the snapshot parser, the gateway protocol.
+- **Downloads:** the disk pieces read on demand are not hash-checked one by one, and the page's hash lists are neither signed nor pinned (Vetro Connect pins its own).
+- **Embedding:** no `frame-ancestors` policy; the `/machine/*` routes of Vetro Connect rely on their own Host check rather than the gateway's shared one.
+- **Next image:** without the two development-CA patches (the key was deleted on 2026-12-10); the TLS sinkhole of ADR 0029 needs a new decision.
+- **Next Vetro Connect release:** drop the old `workers.dev` origin from the viewer's content security policy.
+
+### Documentation and housekeeping
+- Follow `docs/user/build-your-own-image.md` end to end on a fresh machine (it is an outline today).
+- One version-numbering scheme: commit messages say "AOSP 0.3", tags say `image-160cb2d`, PLAN X1 says 0.2.0.
+- Profile names shown in the menu ("Tablet (960 x 600)" against "Light tablet" in the docs) and the stale description of `light`.
+- The cold-boot progress texts in `web/app/main.mjs` give minutes without naming the machine they were measured on.
+- Italian leftovers in file and test names, and in `.claude/`.
+- Screenshots in `docs/assets` that predate the current page header.
+- The plan's agent-team table against the agent definitions that actually exist.
