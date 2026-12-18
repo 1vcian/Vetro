@@ -137,11 +137,12 @@ for it.
 
 ## What visitors get
 
-- The first visit downloads the ready-made phone (about 0.7 GB, once), then
-  the app; a progress line on the screen says what is happening. For the
-  catalog's demo apps (Minesweeper and Flowit) the ready-made phone already
-  has both installed and running, so `app=` with either one needs no
-  install: the app is in front about half a minute after the download
+- The first visit downloads the ready-made phone (about 0.7 GB, once, then
+  up to about 0.2 GB more in the background), then the app; a progress
+  line on the screen says what is happening. For the catalog's demo apps
+  (Minesweeper and Flowit) the ready-made phone already has both
+  installed and running, so `app=` with either one needs no install:
+  the app is in front about half a minute after the download
   (the same 2026-12-03 test run: the phone resumes in about 3 seconds,
   its connection for commands is ready about 12 seconds later, then the
   app takes about 15 seconds to come to the front), and the other one is

@@ -99,16 +99,32 @@ path is not used for them.
 
 **What it costs: a first visit downloads about 157 MiB (Vetro Live) or
 231-242 MiB (Vetro Analysis) more**, in the background after the phone
-shows, on top of the 728 MiB phone. Most of it is what these actions read
-anyway; it is extra for a visitor who does little. On a fast line it is
-gone in 10-15 s. Not measured on slow lines; from the design: at 20
-Mbit/s 231 MiB takes about 100 s of the line, at 50 Mbit/s about 40 s.
-The page fetches it only while the guest waits for no block, two requests
-of at most 4 MiB at a time, so a block the guest asks for meanwhile waits
-at most for those (about 3 s at 20 Mbit/s). On a metered line it is
-22-33% more data than the phone itself. The pages and the guide that say
-"about 0.7 GB" count the phone only (the getting-started guide now says
-about 0.2 GB more in the background).
+shows, on top of the 728 MiB phone: 22-33% more data, which counts on a
+metered line. Most of it is what these actions read anyway; it is extra
+for a visitor who does little. On this Mac's line it is in 10-15 s after
+the phone shows; at 50 Mbit/s the demo's list took 28 s. The page fetches
+it only while the guest waits for no block, two requests of at most 4 MiB
+at a time, so a block the guest asks for meanwhile can wait for those.
+
+**When the page does not fetch it** (`prefetchWhyNot`, web/node/prebuilt.mjs):
+
+- **Save-Data:** the browser asks to save data
+  (`navigator.connection.saveData`): no list at all, the bucket's
+  included (`?prefetchlist=`, a measurement knob, still works).
+- **A slow line:** the site's list is fetched only on the visit that
+  downloaded the phone, and only if the phone arrived at 40 Mbit/s or more
+  (`SITE_PREFETCH_MIN_MBPS`; bytes and milliseconds of the download the
+  page just made). At 20 Mbit/s one first action was slower with the list
+  (below); at 50 Mbit/s none was. The limit sits between the two measured
+  lines; nothing between them was measured. A later visit, a resumed
+  download with nothing left to fetch and a lazy restore have no measured
+  rate and fetch no site list (as before this ADR).
+
+The site's pages and the guide say "about 0.7 GB, then up to about 0.2 GB
+more in the background" (the landing page, Vetro Live, the embedding and
+getting-started guides). The app's progress line during the download is
+unchanged: it states the phone's own size, which is right, and whether
+the list follows is only known once the download has ended.
 
 ## Results
 
@@ -177,6 +193,32 @@ its first minute writes the package and runs dexopt while the list is
 still arriving. For scale, the same actions a minute or more after the
 phone shows (tablet, the full path, no list): the drawer 0.8 s settled,
 the install 8.7 s (disk wait 1.6 s), Minesweeper 6.9 s.
+
+### Slow lines (2026-12-18)
+
+`first-half-minute.mjs --mbps N`: Chrome's DevTools protocol limits the
+download of the page, its Workers and its service worker to N Mbit/s
+(every request of the app goes through the service worker, so in practice
+one line; the phone's own download took 301-310 s at 20 Mbit/s and
+122-125 s at 50, as the rate gives). First visits, the drawer swiped at
++3 s, then an app; with the list through the local proxy over the live
+site (as above), without it from the live site. One run per cell, seconds
+(disk wait in brackets):
+
+| | demo, no list | demo, list | tablet, no list | tablet, list |
+|---|---|---|---|---|
+| 20 Mbit/s: drawer, settled | 3.1 (1.9) | **4.9 (3.0)** | 2.6 (2.0) | 0.8 (1.2) |
+| 20 Mbit/s: Minesweeper (embed API, after the drawer) | 58.0 (47.6) | 39.9 (30.6) | | |
+| 50 Mbit/s: drawer, settled | 2.9 (0.9) | 2.8 (0.8) | | |
+| 50 Mbit/s: Minesweeper | 29.8 (21.5) | 13.7 (5.1) | | |
+
+At 20 Mbit/s the demo's drawer was 1.8 s slower with the list: its blocks
+waited behind the list's requests. That is the rule above. The tablet's
+second step (a tap on Settings in the drawer) gave no usable time in
+these runs (the screen settled in 0.7 s: the tap's outcome was not
+checked), so it is left out; the tablet was not run at 50 Mbit/s (the
+budget went to two runs lost to the tool's 240 s limit on the phone's
+download, since raised).
 
 ## What it does not fix, and the next image
 

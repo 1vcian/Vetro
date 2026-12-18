@@ -6,10 +6,12 @@
 //
 //   node tools/aosp/first-half-minute.mjs --profile DIR --out FILE.json
 //        [--steps minesweeper@3,flowit,home,volume] [--url URL] [--extra '&k=v']
-//        [--tail S] [--trace FILE]
+//        [--tail S] [--trace FILE] [--mbps N]
 //
 // A catalog app id opens that app (`vetro:open-app`), `home` and `volume`
-// press Home and Volume +. Per step: tap to "<app> is ready" (the page's
+// press Home and Volume +, `drawer` swipes up on the screen (the app
+// drawer) and `tap:FX:FY` taps the screen at those fractions of its width
+// and height (real input, as a visitor's mouse). Per step: tap to "<app> is ready" (the page's
 // progress line), to the first screen change and to the screen settled
 // (unchanged for 1.5 s; a scaled screenshot every ~250 ms), and what the
 // step cost: the disk wait, blocks from the network and from the browser's
@@ -21,6 +23,9 @@
 // DIR again is a later visit. Headless Chrome with the host's GPU (WebGL2:
 // the ready-made phones need it). --trace FILE: the disk blocks the visit
 // fetched from the network, in order (tools/aosp/prefetch-list.mjs).
+// --mbps N: every target's download limited to N Mbit/s with the DevTools
+// protocol (the page, its Workers and the page's service worker, through
+// which the app's requests go: so one shared line in practice).
 // Delete the profile afterwards; one visit downloads about 0.7 GB.
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -34,6 +39,7 @@ const TAIL = Number(arg('tail', 40));
 const URL_ = arg('url', 'https://1vcian.me/Vetro/app/?embed=1&demo=1') + arg('extra', '');
 const CHROME = findChrome();
 const TRACE = arg('trace', null);
+const MBPS = Number(arg('mbps', 0));
 if (!PROFILE || !OUT) {
   console.error('usage: first-half-minute.mjs --profile DIR --out FILE.json [--steps S] [--url URL] [--extra Q] [--tail S] [--trace FILE]');
   process.exit(2);
@@ -60,8 +66,14 @@ cdp.events.add((method, p, s) => {
     const ss = p.sessionId;
     r.events.push({ t: now(), kind: 'target', value: `${p.targetInfo.type} ${p.targetInfo.url.slice(-60)}` });
     cdp.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 }, ss).catch(() => {});
+    if (MBPS) cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: MBPS * 125_000, uploadThroughput: -1 }, ss).catch((e) => r.events.push({ t: now(), kind: 'throttle-failed', value: String(e.message) }));
     cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, ss).catch(() => {});
     cdp.send('Runtime.runIfWaitingForDebugger', {}, ss).catch(() => {});
+  }
+  // The page's service worker carries the app's requests (coi-serviceworker):
+  // it is not a child of the page, so it is attached here.
+  if (method === 'Target.targetCreated' && p.targetInfo.type === 'service_worker') {
+    cdp.send('Target.attachToTarget', { targetId: p.targetInfo.targetId, flatten: true }).catch(() => {});
   }
   if (method === 'Network.requestWillBeSent') {
     const h = p.request.headers ?? {};
@@ -80,6 +92,8 @@ const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatte
 const page = new Page(cdp, sessionId);
 await cdp.send('Page.enable', {}, sessionId);
 await cdp.send('Network.enable', {}, sessionId);
+if (MBPS) await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: MBPS * 125_000, uploadThroughput: -1 }, sessionId);
+await cdp.send('Target.setDiscoverTargets', { discover: true });
 await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, sessionId);
 /** One line per step: its times and what it cost. */
 function summary(r) {
@@ -114,6 +128,14 @@ try {
     const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 40, clip: rect }, sessionId);
     return data;
   };
+  // Real input on the screen (fractions of it), as live-path.mjs does.
+  const mouse = (type, fx, fy, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { type, x: rect.x + fx * rect.width, y: rect.y + fy * rect.height, button: 'left', buttons, clickCount: 1 }, sessionId);
+  const tapAt = async (fx, fy) => { await mouse('mousePressed', fx, fy); await sleep(80); await mouse('mouseReleased', fx, fy, 0); };
+  const swipe = async (x0, y0, x1, y1, ms = 300) => {
+    await mouse('mousePressed', x0, y0);
+    for (let i = 1; i <= 10; i++) { await sleep(ms / 10); await mouse('mouseMoved', x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10); }
+    await mouse('mouseReleased', x1, y1, 0);
+  };
   let si = 0; let cur = null; let nextAt = null; let endAt = null;
   const msg = (k) => k === 'home' ? `{ type: 'vetro:home' }` : k === 'volume' ? `{ type: 'vetro:volume', dir: 'up' }` : `{ type: 'vetro:open-app', app: '${k}' }`;
   for (;;) {
@@ -127,11 +149,13 @@ try {
         const st = steps[si++];
         cur = { kind: st.kind, sig: await shot(), last: null, first: null, ready: null, adb: q.adb, progressAt: q.progress };
         cur.tap = now(); cur.h = hostT(); cur.tapStats = q.s; cur.fromShownS = +(cur.tap - shownAt).toFixed(2);
-        await page.eval(`window.postMessage(${msg(st.kind)}, '*')`);
+        if (st.kind === 'drawer') await swipe(0.5, 0.85, 0.5, 0.25);
+        else if (st.kind.startsWith('tap:')) await tapAt(...st.kind.split(':').slice(1).map(Number));
+        else await page.eval(`window.postMessage(${msg(st.kind)}, '*')`);
         console.log(`[${cur.tap.toFixed(1)}] ${st.kind} (+${cur.fromShownS} s after shown, adb ${q.adb})`);
       }
       if (cur && cur.ready === null) {
-        const app = !['home', 'volume'].includes(cur.kind);
+        const app = !['home', 'volume', 'drawer'].includes(cur.kind) && !cur.kind.startsWith('tap:');
         const evReady = r.events.find((e) => e.kind === 'progress' && e.t >= cur.tap && /is ready/.test(e.value ?? ''));
         if (app && evReady) { cur.ready = evReady.t; cur.readyS = +(evReady.t - cur.tap).toFixed(2); cur.readyStats = q.s; }
         if (!app && cur.first !== null) { cur.ready = cur.first; }
@@ -155,7 +179,7 @@ try {
         cur.error = cur.error ?? 'no settle in 90 s'; delete cur.sig; delete cur.h; r.steps.push(cur); cur = null; nextAt = tt + 2; if (si >= steps.length) endAt = tt + TAIL;
       }
     }
-    if (shownAt === null && t > 240) throw new Error('not shown in 240 s');
+    if (shownAt === null && t > 900) throw new Error('not shown in 900 s');
     if (endAt !== null && t >= endAt) break;
     save();
     await sleep(250);

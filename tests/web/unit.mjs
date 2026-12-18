@@ -66,7 +66,7 @@ import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateS
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, sitePrefetchList, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
+  DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
 
@@ -301,6 +301,24 @@ test('prefetch list: checks', () => {
   eq(prefetchBlocks({ ...list, disk: 'cd' }, disk).why, 'for another disk', 'another disk');
   check(prefetchBlocks({ ...list, blockSize: 4096 }, disk).why.startsWith('for 4096-byte blocks'), 'another block size');
   eq(prefetchBlocks({ format: 'x' }, disk).why, 'not a prefetch list', 'format');
+});
+
+test('no prefetch on Save-Data or a slow line (prefetchWhyNot, ADR 0090)', () => {
+  const fast = { bytes: 728 * 2 ** 20, ms: 9000 };
+  eq(prefetchWhyNot({ saveData: true }), 'the browser asks to save data', 'Save-Data: no list from the bucket either');
+  eq(prefetchWhyNot({ saveData: true, download: fast, site: true }), 'the browser asks to save data', 'Save-Data: not the site\'s');
+  eq(prefetchWhyNot({}), null, 'the bucket\'s list: as before');
+  eq(prefetchWhyNot({ download: null, site: true }), 'no phone downloaded on this visit', 'a later visit: not the site\'s');
+  eq(prefetchWhyNot({ download: { bytes: 0, ms: 10 }, site: true }), 'no phone downloaded on this visit', 'nothing downloaded');
+  eq(prefetchWhyNot({ download: fast, site: true, minMbps: 100 }), null, '678 Mbit/s: fetched');
+  const slow = { bytes: 50e6 / 8 * 10, ms: 10_000 };
+  eq(prefetchWhyNot({ download: slow, site: true, minMbps: 100 }), 'the phone arrived at 50 Mbit/s, under 100', 'a slower line: not fetched');
+  eq(prefetchWhyNot({ download: { bytes: 100e6 / 8, ms: 1000 }, site: true, minMbps: 100 }), null, 'exactly the limit: fetched');
+  eq(prefetchWhyNot({ download: slow, site: true }), prefetchWhyNot({ download: slow, site: true, minMbps: SITE_PREFETCH_MIN_MBPS }), 'the default limit');
+  // The measured lines of ADR 0090: the phone (728 MiB) in 304 s at 20 Mbit/s, 122 s at 50.
+  const phone = 728 * 2 ** 20;
+  check(prefetchWhyNot({ download: { bytes: phone, ms: 304_000 }, site: true })?.startsWith('the phone arrived at 20 Mbit/s'), '20 Mbit/s: no list (the drawer was slower with it)');
+  eq(prefetchWhyNot({ download: { bytes: phone, ms: 122_000 }, site: true }), null, '50 Mbit/s: the list');
 });
 
 test('prefetch lists shipped with the site: lookup and contents (web/node/prebuilt.mjs, web/app/prefetch, ADR 0090)', () => {
@@ -3185,8 +3203,11 @@ test('no requests that can only fail: no prebuilt lookup without WebGL2, a missi
   check(prefetchDue(new Date(now - PREFETCH_RECHECK_MS).toISOString(), now), 'a week later: asked again (a list published since is found)');
   check(prefetchDue('2027-01-01T00:00:00Z', now), 'a time in the future (clock changed): asked');
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n(\s*\/\/.*\n)*\s*const given = cfg\.android\?\.prefetchList \?\? null;\n(.*\n){1,4}\s*const site = sitePrefetchList\(bucket, android\.manifest\.version, SITE_PREFETCH_LISTS\);\n\s*if \(!given && !site && !prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first (unless ?prefetchlist= or the site gives one, ADR 0090)');
+  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n(\s*\/\/.*\n)*\s*const given = cfg\.android\?\.prefetchList \?\? null;\n(.*\n){1,12}\s*const site = slow \? null : shipped;\n\s*if \(!given && !site && !prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first (unless ?prefetchlist= or the site gives one, ADR 0090)');
   check(w.includes('const url = given ?? (site ? new URL(`prefetch/${site}`, import.meta.url).href : bucket);'), 'order: ?prefetchlist=, the site\'s list, the bucket\'s (ADR 0090)');
+  check(w.includes('const off = given ? null : prefetchWhyNot({ saveData: !!self.navigator?.connection?.saveData });\n  if (off) return'), 'Save-Data: no list fetched (ADR 0090)');
+  check(w.includes('const slow = shipped ? prefetchWhyNot({ download: phoneDownload, site: true }) : null;'), 'the site\'s list only on the visit that downloaded the phone fast enough (ADR 0090)');
+  check(w.includes('phoneDownload = { bytes: r.bytes, ms: r.ms };'), 'the phone\'s download is measured');
   check(w.includes("if (res.status === 404 && url === bucket) store?.saveNoPrefetch(key, new Date().toISOString())"), 'a 404 of the bucket\'s list is recorded next to the phone (not only in its next save: a phone restored as downloaded is never saved again)');
   const store = SnapshotStore.memory();
   await store.save('k', { size: 1 }, new Uint8Array(1));

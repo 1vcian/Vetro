@@ -10,7 +10,7 @@
 - **About 1 GB of free disk space** for the saved phone, plus room for the
   apps you install.
 - **A good connection for the first visit**: it downloads about 0.7 GB once,
-  then about 0.2 GB more of the phone's disk in the background.
+  then, on a fast line, about 0.2 GB more of the phone's disk in the background.
 
 Phones and tablets cannot run Vetro yet: it needs a desktop browser.
 

@@ -116,8 +116,8 @@ settled in 5.3 and 4.9 s, the install 8.3 s.
 
 The steps above come a minute or more after the phone appears. On a first
 visit the first actions also wait for the parts of the disk they read; the
-page fetches those in the background right after the phone appears (about
-160 to 240 MiB more on a first visit). With it, on the live demo page,
+page fetches those in the background right after the phone appears, on a
+line of 40 Mbit/s or more (about 160 to 240 MiB more on a first visit). With it, on the live demo page,
 Minesweeper opened 3 s after the phone appeared in 10.0 and 13.4 s, against
 16.8 and 20.8 s without it (the same Mac, 2026-12-18;
 [ADR 0090](docs/adr/0090-first-half-minute-of-a-first-visit.md)).

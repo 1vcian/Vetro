@@ -231,8 +231,10 @@ change / settled), the install 8.3 s.
 more after the phone appears. On a first visit the phone's disk is not in
 the browser yet: what the first actions need is read from the network one
 piece after another, and that wait, not the line's speed, is what made
-them slow. The page now fetches those pieces in the background right after
-the phone appears (about 160 to 240 MiB more on a first visit, see below).
+them slow. On a line of 40 Mbit/s or more the page now fetches those
+pieces in the background right after the phone appears (about 160 to 240
+MiB more on a first visit); on a slower line, or when the browser asks to
+save data, it does not.
 Measured on the same Mac with it, first visits on 2026-12-18 (runs without
 it in brackets):
 
@@ -247,8 +249,7 @@ it in brackets):
 
 What remains in those first seconds is the phone still settling after its
 start, the same on later visits. The extra download is the part of the
-disk these actions read; on a slow or metered line it is that much more
-data, fetched while the phone is idle
+disk these actions read; on a metered line it is that much more data
 ([ADR 0090](https://github.com/1vcian/Vetro/blob/main/docs/adr/0090-first-half-minute-of-a-first-visit.md)).
 
 **Against the Android SDK emulator.** On an M2 Pro Mac on 2026-11-27
