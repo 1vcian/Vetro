@@ -29,7 +29,7 @@ import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from
 import { createServer } from 'node:tls';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseQuery, failAnswer } from '../../relay/src/dns.mjs';
+import { DEFAULT_DOH, dohResolver, parseQuery, failAnswer } from '../../relay/src/dns.mjs';
 import { nodeSocket, startGateway } from '../../relay/src/node.mjs';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { DEFAULT_MANIFEST } from '../../web/node/android.mjs';
@@ -51,9 +51,14 @@ const jsonBody = Buffer.from(JSON.stringify({ ok: true, items: Array.from({ leng
 const pageBody = Buffer.from(`<!doctype html><html><head><meta name=viewport content='width=device-width'><title>Vetro TLS</title></head><body>${
   Array.from({ length: 700 }, (_, i) => `<p>vetro out-of-band TLS, line ${i}</p>`).join('')}</body></html>`);
 
+// The fixture's name gets its address; every other name goes to the real
+// DNS and the real internet (as with Vetro Connect), so Android validates the
+// network: Chromium (the WebView) does not load pages on a network Android
+// has not validated.
+const realDns = dohResolver(DEFAULT_DOH);
 function resolveFixture(q) {
   const question = parseQuery(q);
-  if (question?.name !== host) return failAnswer(q, 3);
+  if (question?.name !== host) return realDns(q);
   const header = failAnswer(q, 0);
   if (question.qtype !== 1) return header;
   header[7] = 1;
@@ -110,7 +115,8 @@ run(async () => {
       port: 0, vars: { TOKEN_SECRET: 'c'.repeat(48), ALLOWED_ORIGINS: srv.url },
       resolver: resolveFixture,
       connect: ({ hostname, port }) => {
-        if (hostname !== ip.join('.') || port !== 443) throw new Error('outside the HTTPS fixture');
+        if (hostname !== ip.join('.')) return nodeSocket({ hostname, port });
+        if (port !== 443) throw new Error('the HTTPS fixture is on 443 only');
         return nodeSocket({ hostname: '127.0.0.1', port: server.address().port });
       },
     });
@@ -174,7 +180,7 @@ run(async () => {
     const check = async (name, process_, served) => {
       await page.waitFor(`${name}: the server answered`, () => served().length > 0 && served().every((c) => c.closed), 10 * 60_000)
         .catch(async (e) => {
-          const log = await shell('logcat -d -t 400 | grep -iE "chromium|cr_|webview|ssl|net::" | tail -n 40').catch(() => '');
+          const log = await shell('logcat -d -t 2000 | grep -iE "vetro-webpage|net::|ERR_|ssl|cr_net|dns" | tail -n 40').catch(() => '');
           throw new Fail(`${e.message}\nserver connections: ${conns.map((c) => c.line).join(', ')}\nlogcat:\n${log}`);
         });
       let last = '';
