@@ -664,7 +664,11 @@ impl Machine {
 
     /// JIT counters, if active.
     pub fn jit_stats(&self) -> Option<SysJitStats> {
-        self.jit.as_ref().map(|j| j.stats())
+        // With the cores in parallel, core 0's JIT is in its parallel state.
+        match &self.par {
+            Some(p) => p.jit.as_ref().map(|j| j.stats()),
+            None => self.jit.as_ref().map(|j| j.stats()),
+        }
     }
 
     /// The starts of the regions the JIT has compiled (ADR 0063); empty

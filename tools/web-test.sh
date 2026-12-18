@@ -72,6 +72,11 @@
 #      SB+dmbs, MP+dmbs, MP+rel+acq, the exclusive counter, with the cores in
 #      Workers, interpreter and JIT (the software TLB's fast paths); a core
 #      Worker that does not load makes startParallel fail, not hang;
+#  17a. code modified across cores and more litmus shapes in V8
+#      (tests/web/cross-core.mjs, ADR 0093): after the writer's DC CVAU, DSB,
+#      IC IVAU, DSB and the reader's ISB the reader runs the new code, with
+#      every engine combination; LB, MP+addr, 2+2W, S, R, coherence, IRIW,
+#      WRC and Peterson's lock never show a forbidden outcome;
 #  17b. lazy restore in V8 (tests/web/lazy.mjs, ADR 0078): the pieces given
 #      by a second thread (the fetcher Worker's way) while this one faults,
 #      the RAM equal to the eager restore's; the cost of giving a piece;
@@ -228,6 +233,8 @@ $limit 15 node tests/web/gl.mjs
 echo "==> litmus tests of the parallel cores in V8 (ADR 0042)"
 $limit 40 tools/wasm-threads.sh
 $limit 15 node tests/web/litmus.mjs
+echo "==> code modified across cores and more litmus shapes in V8 (ADR 0093, ADR 0042)"
+$limit 20 node tests/web/cross-core.mjs
 echo "==> a save the heap cannot hold: refused, never a trap, the cores run after it (ADR 0088)"
 $limit 10 node tests/web/save-memory.mjs
 

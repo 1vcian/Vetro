@@ -58,6 +58,13 @@ const LAZY_FLUSH: u64 = 256;
 const MAIN_WAIT: Duration = Duration::from_millis(4);
 const MAIN_NAP: Duration = Duration::from_millis(1);
 
+/// Publishes a core's JIT code flag in the RAM's list of that core
+/// (consumer `i`, ADR 0093).
+fn code_sink(ram: &Arc<crate::board::Ram>, i: usize) -> vetro_jit::CodeSink {
+    let ram = ram.clone();
+    Arc::new(move |addr| ram.set_code_flag(i, addr))
+}
+
 /// One core's execution state while the cores run in parallel.
 pub(crate) struct ParCore {
     pub idx: usize,
@@ -787,14 +794,23 @@ impl Core {
             j.set_share(Some(self.share.clone()));
             j.set_abort(slot.abort.clone());
             slot.limit.store(j.limit_addr(), Ordering::SeqCst);
+            j.set_code_sink(Some(code_sink(self.board.ram_arc(), self.core.idx)));
             j
         });
+    }
+
+    /// The counters of the core's JIT, if it has one.
+    pub fn jit_stats(&self) -> Option<vetro_jit::SysJitStats> {
+        self.core.jit.as_ref().map(|j| j.stats())
     }
 
     /// Drops the JIT on the core's thread, before the core is handed back
     /// ([`Machine::stop_parallel`]).
     pub fn drop_jit(&mut self) {
         self.board.cores.slots[self.core.idx].limit.store(0, Ordering::SeqCst);
+        if let Some(j) = self.core.jit.as_mut() {
+            j.set_code_sink(None);
+        }
         self.core.jit = None;
     }
 
@@ -927,6 +943,7 @@ impl Machine {
             j.set_share(Some(share.clone()));
             j.set_abort(cores.slots[0].abort.clone());
             cores.slots[0].limit.store(j.limit_addr(), Ordering::SeqCst);
+            j.set_code_sink(Some(code_sink(self.board.ram_arc(), 0)));
             j
         });
         self.par = Some(Box::new(core0));
@@ -971,6 +988,7 @@ impl Machine {
             self.keep_hot(j);
         }
         self.jit = core0.jit.map(|mut j| {
+            j.set_code_sink(None);
             j.set_share(None);
             j.set_parallel(false);
             j.set_yields(true);
