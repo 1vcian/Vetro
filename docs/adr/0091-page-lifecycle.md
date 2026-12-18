@@ -37,7 +37,35 @@ test (below) finds it at the 9th file operation of a foreground save.
 
 ### What a save costs (measured)
 
-MEASUREMENTS
+`tests/web/android-lifecycle.mjs`, `measure` phase: GitHub's hosted
+`ubuntu-24.04` runner, headless Chrome without a GPU, the default image
+(160cb2d) and device profile (`tablet-light`), the ready-made phone, the
+test app installed and in front; nightly run 50324072289, 2026-12-18. Every
+save was deferred (ADR 0046):
+
+| Save | Written | Raw | Click to saved | Machine's thread: start + copies | Saver Worker |
+|---|---|---|---|---|---|
+| after the install (automatic) | 724 MiB | 2188 MiB | - | 257 + 436 ms | 8.5 s |
+| Save state, five taps right after | 724 MiB | 2186 MiB | 15.3 s | 194 + 437 ms | 15.0 s |
+| Save state, quiet | 724 MiB | 2186 MiB | 9.3 s | 214 + 416 ms | 9.0 s |
+| Save state, quiet, again | 724 MiB | 2186 MiB | 8.5 s | 182 + 438 ms | 8.1 s |
+
+Taps on the test app (press to the app's redraw, `measureTaps`): median
+185 ms at rest, 155 ms (max 189 ms) for five taps started 0.2 s after
+Save state was clicked, with the save still running after them. The phone
+does not stall: the only stop is the start, about 0.2 s, once per save; the
+copies are about 1 ms per slice, and the compression runs on the saver's
+own core. The cost that remains is the saver's core for about 9 s and 724
+MiB written to the visitor's disk each time (the phone's whole RAM, always:
+the format has no incremental save).
+
+The same run, before this change: the page minimised (`Browser.setWindowBounds`)
+was `hidden` and the guest ran 62.3 s in 62 s (the Worker is not
+throttled), and no save followed. `Page.setWebLifecycleState` frozen for
+30 s fired `freeze` (and hid the page), but the guest's clock advanced
+32.8 s over the 33.6 s: in headless Chrome that call froze the page, not
+its dedicated Workers; after `active` the page stayed hidden and the phone
+answered adb 3.6 s later.
 
 ## Decision
 
@@ -56,7 +84,17 @@ MEASUREMENTS
    rest, at most SAVE_DEFER_MAX_MS later; deferred when the saver Worker
    runs, in the foreground otherwise). A save refused for lack of room is
    refused as before (ADR 0088): the note and `vetro:save-refused`.
-3. **PERIODIC DECISION**
+3. **A periodic save while the page is visible**, every `PERIOD_MS` (10
+   minutes) counted from the last save, under the same rule as 2 (only if
+   something changed; after a pause in the inputs and with the guest at
+   rest, at most a minute later), and **only as a deferred save**: where the
+   saver Worker cannot run (`?bgsave=0`, no Worker) it is skipped, since a
+   save in the foreground stops the phone for seconds while the visitor
+   looks at it. The measured cost (above) allows it: no tap was slower, the
+   machine's thread stops about 0.2 s. Ten minutes bounds what a crash or a
+   close loses while the visitor plays, at 724 MiB written each time: at
+   most about 4.3 GB an hour of the visitor's disk while they keep using
+   the phone, nothing while they do not.
 4. **No save at `pagehide`.** A save takes seconds of the saver Worker;
    the page and its Workers are gone within milliseconds of `pagehide`. A
    save started there would be cut short (harmlessly, thanks to 6) and
@@ -92,7 +130,7 @@ MEASUREMENTS
 | Setting | Value | Why |
 |---|---|---|
 | `HIDDEN_SAVE_MS` | 20 s | A switch to another tab for a moment costs nothing; Chrome freezes a hidden tab after minutes (5 in Energy Saver) and discards it later still. |
-| `PERIOD_MS` | PERIOD | PERIOD_WHY |
+| `PERIOD_MS` | 10 min | A save writes 724 MiB: every few minutes would be tens of GB an hour of disk writes; ten minutes keeps a crash's loss short and the writes at most about 4.3 GB an hour, only while the visitor uses the phone. |
 | `PING_MS`, `SILENT_MS` | 5 s, 45 s | The longest step that holds the Worker without saying so is a restore (seconds) or a foreground save (which says `busy`). |
 
 ## Where it runs
@@ -117,16 +155,30 @@ MEASUREMENTS
   operation, foreground and deferred, leaves the old snapshot or the new
   one with its own bytes, never neither (fails without 6 at the 9th
   operation).
-- `tests/web/browser-lifecycle.mjs` (every CI run, the Linux demo with two
-  cores in headless Chrome): BROWSER_TEST.
+- `tests/web/browser-lifecycle.mjs` (ci.yml's `pages` job, the one with
+  Chrome; the Linux demo with two cores): a line typed and the window
+  minimised give a `page hidden` save; frozen and resumed (and shown again),
+  the shell answers; a line typed and the renderer crashed, the new page
+  resumes the hidden save (the first line in its console, not the later
+  one) and says the last visit ended without closing; a core's Worker
+  throws: `stopped` and the resume button, which brings the save back
+  with no "ended" note; the machine's Worker closed: `silent` and its
+  note. (The `boot` job's arm runner has no Chrome: every browser test of
+  `tools/web-test.sh` SKIPs there, this one included.)
 - `tests/web/android-lifecycle.mjs` (`nightly.yml`, `android-lifecycle`;
   on `android-run/*` pushes): the measurements above and the same path on
-  the default phone.
+  the default phone (a tap before hiding, then the hidden save; the freeze;
+  the crash with the visitor's save resumed and the note; the dead core
+  with the resume button; the closed Worker).
 
 ## Not done here
 
 - A lost WebGL context is not restored (the phone would need its GPU
   contents again: a restore of the last save is the way back today).
+- The freeze of the machine's Worker: CDP's freeze in headless Chrome did
+  not freeze it (above), so the browser test checks the page's states and
+  that the phone answers afterwards, not what a real frozen Worker does to
+  the guest's clock.
 - No `beforeunload` prompt for unsaved changes when the tab is closed:
   Chrome's generic dialog, and in a frame on someone else's site, is a
   product call for the owner.

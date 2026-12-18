@@ -15,9 +15,10 @@ With the phone, Vetro saves a snapshot:
 - after you install an app;
 - whenever you click **Save state**, under **Tools** below the screen.
 - when the page has been in the background for 20 seconds (another tab in
-  front, the window minimised), if you did something on the phone since
-  the last save. The phone keeps running meanwhile; the save waits until
-  it is at rest.
+  front, the window minimised), and every 10 minutes while you use it, if
+  you did something on the phone since the last save. The phone keeps
+  running meanwhile (taps are not slower; the save writes about 0.7 GB in
+  about ten seconds); the save waits for a pause in your taps.
 
 The line next to that button says when the last snapshot was saved, how big
 it is and how long it took.

@@ -157,10 +157,10 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
 - No fuzzing of the instruction decoder, the virtio devices, the snapshot
   parser, the APK parser or the gateway protocol. There are no fuzz targets
   in the repository.
-- The page lifecycle is handled (ADR 0091: a save when the page is hidden,
-  a save swap that survives a kill, the previous page's end said), but
-  there is no periodic save while the page is visible and none when the tab
-  is closed: a crash or a close loses what came after the last save.
+- The page lifecycle is handled (ADR 0091: a save when the page is hidden
+  and every 10 minutes while it is used, a save swap that survives a kill,
+  the previous page's end said), but nothing is saved when the tab is
+  closed: a crash or a close loses up to the last 10 minutes.
 - Disk pieces fetched by HTTP Range are not checked against a hash. The
   page's SHA-256 lists are not signed.
 - No cross-core self-modifying-code test. With the cores in parallel, an ISB
