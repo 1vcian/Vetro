@@ -304,7 +304,11 @@ impl Tracer for TlsSecretTracer {
                         return;
                     }
                     let Some(task) = lx.current(g.cpu.sys.tpidr_el1).and_then(|a| lx.task(a)) else { return };
-                    let Some((client, server)) = lx.socket_endpoints(task.addr, fd) else { return };
+                    // Endpoints unreadable (no socket layout in the kernel
+                    // profile, not IPv4): the connection is still followed,
+                    // with 0.0.0.0:0 saying "unknown".
+                    let unknown = SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0);
+                    let (client, server) = lx.socket_endpoints(task.addr, fd).unwrap_or((unknown, unknown));
                     let p = self.names.party(&lx, &task);
                     let party = Party {
                         pid: p.pid,
