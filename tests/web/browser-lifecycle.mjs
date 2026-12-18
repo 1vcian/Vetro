@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// The page lifecycle in headless Chrome (ADR 0091), with the Linux demo and
+// two cores (a core Worker of its own), on every CI run (tools/web-test.sh).
+//
+//   1. started: the machine is `running` and saves at rest ("boot finished").
+//   2. hidden: a line typed, then the window minimised (the page hidden):
+//      after HIDDEN_SAVE_MS the page asks for a save and the Worker takes it
+//      ("page hidden"); shown again, `running`.
+//   3. frozen: `Page.setWebLifecycleState` frozen, then active: the state
+//      went through `frozen` and the shell answers afterwards.
+//   4. crash: another line typed (after the hidden save), the renderer
+//      crashed (`Page.crash`, as a discard or an out-of-memory kill ends a
+//      page without `pagehide`), the page opened again: it resumes the
+//      hidden save (its console has the first line, not the second) and
+//      says the previous page ended without closing.
+//   5. core: core 1's Worker throws: `stopped`, and the button "Resume from
+//      the last save"; clicked, the page reloads and resumes that save, with
+//      no "ended without closing" note (the stop was seen).
+//   6. worker: the machine's Worker closes itself without an error: within
+//      SILENT_MS the page is `silent` and says the phone has not answered.
+//
+// Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
+// Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
+// VETRO_REQUIRE_BROWSER=1 an error).
+//
+//   node tests/web/browser-lifecycle.mjs
+
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { check, Fail, root, run } from './lib.mjs';
+import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
+import { HIDDEN_SAVE_MS, SILENT_MS } from '../../web/app/lifecycle.mjs';
+
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** A new tab on `url`; its Workers (nested ones too) followed: `workers` sessionId -> url. */
+async function open(cdp, url) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = new Page(cdp, sessionId);
+  await cdp.send('Page.enable', {}, sessionId);
+  const workers = new Map();
+  const sessions = new Set([sessionId]);
+  cdp.events.add((method, params, session) => {
+    if (method === 'Target.attachedToTarget' && sessions.has(session) && params.targetInfo.type === 'worker') {
+      sessions.add(params.sessionId);
+      workers.set(params.sessionId, params.targetInfo.url);
+      cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, params.sessionId).catch(() => {});
+    }
+    if (method === 'Target.detachedFromTarget') workers.delete(params.sessionId);
+  });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  await cdp.send('Page.navigate', { url }, sessionId);
+  return { page, targetId, workers };
+}
+
+const lifecycle = (page) => page.eval('window.vetroState?.lifecycle ?? null');
+
+async function waitState(page, want, ms) {
+  return page.waitFor(`lifecycle state ${want}`, async () => ((await lifecycle(page))?.state === want ? true : null), ms);
+}
+
+async function restoredOwn(page, what) {
+  const boot = await page.waitFor(what, async () => (await page.state())?.boot, 120_000);
+  check(boot.mode === 'snapshot', `${what}: started from ${boot.mode}, not the saved machine`);
+  await waitState(page, 'running', 30_000);
+  return boot;
+}
+
+run(async () => {
+  const chrome = findChrome();
+  if (!chrome) {
+    if (process.env.VETRO_REQUIRE_BROWSER === '1') throw new Fail('Chrome not found (VETRO_CHROME)');
+    console.log('SKIP: Chrome not found (VETRO_CHROME)');
+    return;
+  }
+  check(existsSync(join(root, 'target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm')), 'the threads build is missing: tools/wasm-threads.sh');
+  check(existsSync(join(root, 'target/guest-kernel/Image')), 'the guest kernel is missing: target/guest-kernel');
+  const srv = await serve({ mounts: appMounts() });
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-lifecycle-'));
+  const { proc, cdp } = await launch(chrome, profile);
+  // Non-persistent disks: the Linux demo's disk overlay is saved apart from
+  // the snapshot (ADR 0017); without it the snapshot alone is the machine.
+  const q = new URLSearchParams({ os: 'linux', cpus: '2', persist: '0', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
+  const url = `${srv.url}/app/?${q}`;
+  try {
+    // 1. Started, saved at rest.
+    let s = await open(cdp, url);
+    let at = await s.page.until('# ');
+    await waitState(s.page, 'running', 30_000);
+    await s.page.waitFor('the save at rest', async () => (await s.page.state()).snapshots.length > 0 || null, 120_000);
+    check((await lifecycle(s.page)).previous === null, 'a first visit: no previous page');
+    console.log('started: running, saved at rest');
+
+    // 2. Hidden: a save after HIDDEN_SAVE_MS, since something was typed.
+    await s.page.type('echo LC-ONE-$((6*7))');
+    at = await s.page.until('LC-ONE-42', at);
+    const n = (await s.page.state()).snapshots.length;
+    const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId: s.targetId });
+    await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+    await s.page.waitFor('the page hidden', async () => ((await s.page.eval('document.visibilityState')) === 'hidden') || null, 10_000);
+    await waitState(s.page, 'hidden', 10_000);
+    const hiddenSave = await s.page.waitFor('the hidden save', async () => (await s.page.state()).snapshots.slice(n).find((x) => x.why === 'page hidden'), HIDDEN_SAVE_MS + 90_000);
+    await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+    await waitState(s.page, 'running', 10_000);
+    console.log(`hidden: saved after ${HIDDEN_SAVE_MS / 1000} s hidden ("${hiddenSave.why}", ${hiddenSave.size} bytes); shown again: running`);
+
+    // 3. Frozen and resumed.
+    await cdp.send('Page.setWebLifecycleState', { state: 'frozen' }, s.page.s);
+    await sleep(5000);
+    await cdp.send('Page.setWebLifecycleState', { state: 'active' }, s.page.s);
+    await s.page.waitFor('resumed', async () => ((await lifecycle(s.page))?.log.some((x) => x.to === 'frozen') && ['running', 'hidden'].includes((await lifecycle(s.page)).state)) || null, 30_000);
+    await s.page.type('echo LC-FROZEN-$((6*7))');
+    at = await s.page.until('LC-FROZEN-42', at);
+    console.log(`frozen, then resumed: ${JSON.stringify((await lifecycle(s.page)).log.slice(-2).map((x) => `${x.from}->${x.to}`))}, the shell answers`);
+
+    // 4. A crash after one more line: the hidden save comes back, and the page says so.
+    await s.page.type('echo LC-LATE-$((6*7))');
+    at = await s.page.until('LC-LATE-42', at);
+    const savedAt = (await s.page.state()).snapshots.at(-1).savedAt;
+    await cdp.send('Page.crash', {}, s.page.s).catch(() => {});
+    await sleep(2000);
+    await cdp.send('Target.closeTarget', { targetId: s.targetId }).catch(() => {});
+    s = await open(cdp, url);
+    const boot = await restoredOwn(s.page, 'the start after the crash');
+    const after = await lifecycle(s.page);
+    const note = await s.page.eval("document.getElementById('progress-note').textContent");
+    check(after.previous === 'ended', `the previous page's end: ${after.previous}`);
+    check(/ended without closing/.test(note) && /resumed from its last save/.test(note), `the note after the crash: ${JSON.stringify(note)}`);
+    const tail = await s.page.consoleText();
+    check(tail.includes('LC-ONE-42') && !tail.includes('LC-LATE-42'), 'the machine resumed is the hidden save (the first line there, the late one not)');
+    console.log(`crashed and opened again: resumed the save of ${savedAt} (${boot.size} bytes); the page says: ${note}`);
+
+    // 5. Core 1's Worker dies: stopped, and the way back.
+    await s.page.waitFor('cores in parallel', async () => (await s.page.state())?.stats?.parallelCores === 2 || null, 60_000);
+    const core = await s.page.waitFor('the core Worker attached', async () => [...s.workers].find(([, u]) => u.includes('core-worker'))?.[0] ?? null, 30_000);
+    await cdp.send('Runtime.evaluate', { expression: "setTimeout(() => { throw new Error('test: the core Worker dies'); }, 0); 1" }, core);
+    await waitState(s.page, 'stopped', 60_000);
+    const resume = await s.page.eval("(() => { const b = document.getElementById('resume'); return { shown: !b.hidden, text: b.textContent }; })()");
+    check(resume.shown && /^Resume from the last save/.test(resume.text), `the resume button: ${JSON.stringify(resume)}`);
+    console.log(`a core Worker died: stopped (${(await lifecycle(s.page)).reason}); button "${resume.text}"`);
+    await s.page.eval("document.getElementById('resume').click()");
+    await sleep(2000);
+    await restoredOwn(s.page, 'the start after Resume');
+    check((await lifecycle(s.page)).previous === null, 'after a stop seen by the visitor the next start says nothing about the previous page');
+    console.log('Resume: the saved machine is back, with no "ended" note');
+
+    // 6. The machine's Worker gone without a word.
+    at = await s.page.until('# ');
+    const machine = await s.page.waitFor('the machine Worker attached', async () => [...s.workers].find(([, u]) => /\/app\/worker\.mjs/.test(u))?.[0] ?? null, 30_000);
+    await cdp.send('Runtime.evaluate', { expression: 'setTimeout(() => close(), 0); 1' }, machine);
+    await waitState(s.page, 'silent', SILENT_MS + 30_000);
+    const silentNote = await s.page.eval("document.getElementById('progress-note').textContent");
+    check(/has not answered/.test(silentNote), `the silent note: ${JSON.stringify(silentNote)}`);
+    console.log(`the machine Worker closed: silent, the page says: ${silentNote}`);
+  } finally {
+    await closeChrome(proc, cdp, profile);
+    await srv.close();
+  }
+});

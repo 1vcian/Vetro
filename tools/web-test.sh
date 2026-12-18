@@ -81,6 +81,11 @@
 #  18. two guest cores in parallel in the app in Chrome (tests/web/browser-smp.mjs,
 #      ADR 0042): threads build, core 1 in a Worker, two processors seen, the
 #      snapshot with the cores in turns, restored with the cores parallel again.
+#  18a. the page lifecycle (tests/web/browser-lifecycle.mjs, ADR 0091): the
+#      Linux demo with two cores hidden (a save), frozen and resumed, its
+#      renderer crashed (the hidden save resumed, the page says so), a core
+#      Worker dead (stopped, the resume button), the machine Worker closed
+#      (silent);
 #  18b. the saved data of retired Android images (snapshots, boot images,
 #      block cache) deleted from Chrome's OPFS, the rest kept
 #      (tests/web/browser-retired.mjs);
@@ -236,6 +241,9 @@ $limit 15 node tests/web/lazy.mjs
 
 echo "==> two guest cores in parallel in the app in Chrome (ADR 0042)"
 $limit 15 node tests/web/browser-smp.mjs
+
+echo "==> the page lifecycle: hidden, frozen, crashed, a core Worker and the machine Worker gone (ADR 0091)"
+$limit 15 node tests/web/browser-lifecycle.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 $limit 15 node tests/web/browser-retired.mjs
