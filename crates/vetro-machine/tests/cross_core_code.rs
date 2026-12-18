@@ -242,7 +242,6 @@ fn run(mode: u64) -> BTreeMap<String, Seen> {
 /// `ISB`. With the writer executing `f` too (it translates the new code and
 /// watches the page again) and without.
 #[test]
-#[ignore = "temporary, for one CI run of the other tests: red with the JIT (ADR 0093)"]
 fn code_written_by_another_core_runs_after_isb() {
     let _limit = TimeLimit::new("cross-core code modification", Duration::from_secs(900));
     let mut bad = Vec::new();
