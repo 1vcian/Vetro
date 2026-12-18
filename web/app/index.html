@@ -330,7 +330,7 @@
               <span id="net-info" class="dim"></span>
             </div>
             <div class="toolbar" id="net-tls-bar">
-              <label title="Decrypt the phone's TLS 1.3 connections from outside: the secrets are found in the app's memory, nothing is installed in the phone (ADR 0092)"><input id="net-tls" type="checkbox"> Decrypt HTTPS</label>
+              <label title="Decrypt the phone's TLS 1.3 connections from outside: the secrets are found in the app's memory, nothing is installed in the phone. Each new connection costs a memory search, during which the phone runs slower (ADR 0092)"><input id="net-tls" type="checkbox"> Decrypt HTTPS</label>
               <button id="net-keys" type="button" title="Download the TLS key log (SSLKEYLOGFILE) of the connections decrypted" disabled>Export key log</button>
               <button id="net-pcap-keys" type="button" title="Download the pcapng with the key log inside: Wireshark decrypts it on its own" disabled>Export pcapng + keys</button>
               <a href="../docs/https.html" target="_blank" rel="noopener" class="dim">what is covered</a>

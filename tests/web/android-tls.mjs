@@ -213,28 +213,31 @@ run(async () => {
           const log = await shell('logcat -d -t 2000 | grep -iE "vetro-webpage|net::|ERR_|ssl|cr_net|dns" | tail -n 40').catch(() => '');
           throw new Fail(`${e.message}\nserver connections: ${conns.map((c) => c.lines.join(' + ')).join(', ')}\nlogcat:\n${log}`);
         });
+      // Done when, for every connection the server served, a decrypted
+      // stream equals the bytes it received and sent (other connections of
+      // the app, e.g. preconnects with no data, do not hold the verdict).
       let last = '';
-      const verdict = await page.waitFor(`${name}: decrypted`, async () => {
+      const b64 = (b) => Buffer.from(b, 'base64');
+      const matches = async () => {
+        const streams = (await call('tls-streams')).filter((s) => s.process.startsWith(process_));
+        return served().map((c) => {
+          const sent = Buffer.concat(c.in);
+          return { c, sent, got: Buffer.concat(c.out), match: streams.find((s) => b64(s.toServer).equals(sent)) };
+        });
+      };
+      const found = await page.waitFor(`${name}: decrypted`, async () => {
         const st = await tlsState();
         const mine = (st?.connections ?? []).filter((c) => c.process.startsWith(process_));
         last = JSON.stringify({ totals: st?.totals, searching: st?.searching, mine }, null, 1);
-        if (mine.length && mine.every((c) => /^(decrypted|not supported|secrets not found|not decrypted)/.test(c.status) && !c.searching)) return mine;
-        return null;
-      }, 6 * 60_000).catch((e) => { throw new Fail(`${e.message}\n${last}`); });
-      console.log(`${name}: ${verdict.map((c) => `${c.client} -> ${c.server}: ${c.status}`).join('; ')}`);
-      const streams = (await call('tls-streams')).filter((s) => s.process.startsWith(process_));
-      const b64 = (b) => Buffer.from(b, 'base64');
-      for (const c of served()) {
-        const sent = Buffer.concat(c.in);
-        const got = Buffer.concat(c.out);
-        const match = streams.find((s) => b64(s.toServer).equals(sent));
-        if (!match) {
-          throw new Fail(`${name}: no decrypted stream equals what the server received for "${c.line}" (${sent.length} bytes); ` +
-            `decrypted: ${streams.map((s) => `${b64(s.toServer).length}/${b64(s.fromServer).length}`).join(', ')}\n${last}`);
-        }
+        const m = await matches();
+        return m.every((x) => x.match && b64(x.match.fromServer).length >= x.got.length) ? m : null;
+      }, 8 * 60_000).catch((e) => { throw new Fail(`${e.message}\n${last}`); });
+      for (const { c, sent, got, match } of found) {
         assert.ok(b64(match.fromServer).equals(got), `${name}: the response decrypted differs from what the server sent (${b64(match.fromServer).length} vs ${got.length} bytes)`);
-        console.log(`${name}: "${c.line}" byte for byte (${sent.length} bytes in, ${got.length} out)`);
+        console.log(`${name}: "${c.lines.join(' + ')}" byte for byte (${sent.length} bytes in, ${got.length} out)`);
       }
+      const verdict = (await tlsState()).connections.filter((c) => c.process.startsWith(process_));
+      console.log(`${name}: ${verdict.map((c) => `${c.client} -> ${c.server}: ${c.status}`).join('; ')}`);
       results[name] = verdict.map((c) => c.status);
     };
 

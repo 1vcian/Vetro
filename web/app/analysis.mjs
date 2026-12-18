@@ -233,7 +233,7 @@ export class NetPanel {
     const s = state.searching;
     $('net-tls-info').textContent = !state.on ? '' : [
       `${conns.length} TLS connections, ${decrypted} decrypted`,
-      s ? `searching ${s.client} → ${s.server}: ${Math.round(s.read / 1048576)} of ${Math.round(s.total / 1048576)} MiB` : '',
+      s ? `searching ${s.client} → ${s.server}: ${Math.round(s.read / 1048576)} of ${Math.round(s.total / 1048576)} MiB (the phone runs slower until it ends)` : '',
       state.dropped ? `${state.dropped} socket events dropped` : '',
     ].filter(Boolean).join(' · ');
     const list = $('net-tls-list');

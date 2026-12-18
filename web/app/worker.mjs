@@ -1968,11 +1968,13 @@ function postRr(extra = {}) {
 }
 
 /**
- * HTTPS in clear from outside (ADR 0092): after each slice, the memory
- * search advances for at most TLS_PUMP_MS (so the phone keeps running), and
+ * HTTPS in clear from outside (ADR 0092): after each slice (SLICE_MS of the
+ * guest), the memory search advances for at most TLS_PUMP_MS, a quarter of
+ * the Worker's time, so the phone keeps answering (at 12 ms, half of it, the
+ * guest ran at 41% of its speed and adb answered in 2.2 s instead of 0.6 s);
  * the state goes to the page when it changes (at most every 700 ms).
  */
-const TLS_PUMP_MS = 12;
+const TLS_PUMP_MS = 4;
 const tls = { on: false, posted: '', at: 0, searchMs: 0, pumps: 0 };
 function tlsTick(force = false) {
   if (!tls.on) {
@@ -1981,7 +1983,7 @@ function tlsTick(force = false) {
   }
   const t0 = performance.now();
   let busy;
-  while ((busy = m.tlsPump(1 << 20)) && performance.now() - t0 < TLS_PUMP_MS) tls.pumps++;
+  while ((busy = m.tlsPump(256 << 10)) && performance.now() - t0 < TLS_PUMP_MS) tls.pumps++;
   tls.searchMs += performance.now() - t0;
   // A search goes on even while the guest waits for input.
   if (busy) setTimeout(() => wake?.(), 20);
