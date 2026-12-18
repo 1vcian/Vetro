@@ -14,9 +14,13 @@
 //! - [`inspector`]: the network inspector model (requests with
 //!   timing) and the [`har`] 1.2 export.
 //! - [`view`]: inspector list and detail as JSON for the web app.
+//! - [`tls`]: TLS plaintext as conversations for the inspector;
+//!   [`tls13`]: TLS 1.3 records decrypted with secrets found in the app's
+//!   memory from outside (ADR 0092).
 //!
-//! Everything is deterministic (no host clock, sorted tables) and
-//! dependency-free: it compiles for `wasm32-unknown-unknown`.
+//! Everything is deterministic (no host clock, sorted tables) and compiles
+//! for `wasm32-unknown-unknown`; the only dependencies are the RustCrypto
+//! primitives of [`tls13`].
 
 pub mod body;
 pub mod capture;
@@ -30,6 +34,7 @@ pub mod json;
 pub mod packet;
 pub mod pcapng;
 pub mod tls;
+pub mod tls13;
 pub mod view;
 
 pub use capture::{Capture, Direction, Frame};

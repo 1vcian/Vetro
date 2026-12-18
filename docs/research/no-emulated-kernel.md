@@ -1,5 +1,13 @@
 # Research — Android without an emulated kernel? (2026-12-04)
 
+> **Update, 2026-12-18.** The comparison with `unkernel` and `wasmdroid`
+> that the update below asks for is in
+> [`wasm-kernel-compare.md`](wasm-kernel-compare.md): how they work, what
+> would happen to each Vetro capability on their architecture, Vetro
+> measured with a tool that measures any such page from the outside, and a
+> criterion for a prototype. wasmdroid's public demo could not be measured
+> automatically (its human check stops an automated browser).
+
 > **Update, 2026-12-10.** The prior art read for variant 2 below (two early
 > ports, both without a working MMU) was incomplete. `unkernel`
 > (<https://github.com/pithings/unkernel>, public since 2026-11-12) is the
