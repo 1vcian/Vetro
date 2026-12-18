@@ -25,8 +25,11 @@
 // --settings, fractions of the screen), one scroll in Settings, Home (the
 // page's Home button), the drawer again, an app (a tap at --app), Home; then
 // 15 s quiet and the browser's CPU over 30 s of idle (no captures then), and
-// its memory. An app or Settings is settled after 6 s without a change (a
-// splash screen can stay 3 s and more before the app's first frame).
+// its memory. An app or Settings is settled after 12 s without a change (a
+// splash screen can stay 3 s and more before the app's first frame: Clock's
+// stayed 8 to 10 s on Vetro, 2026-12-18; 6 s until then, which ended Clock's
+// action on its splash screen). A tap that opens something is tapped again
+// only after 15 s without a change (open()).
 // --explore stops after the first drawer, to find the icons' places.
 //
 // The network bytes are the DevTools protocol's (the page, its frames and its
@@ -257,19 +260,25 @@ async function tap(fx, fy) {
   await mouse('mouseReleased', at(fx, fy), 0);
 }
 /**
- * A tap that opens something: tapped again (at most twice) when 2 s after a
- * tap nothing changed more than 30% of the screen, since a tap on a drawer
- * icon is sometimes taken as a press and nothing opens (seen on Vetro,
- * 2026-12-10 and 2026-12-18). The action is timed from the first tap; the
- * retries are counted in the result.
+ * A tap that opens something: tapped again (at most twice) only when
+ * RETRY_MS after a tap nothing changed more than 30% of the screen. Until
+ * 2026-12-18 the wait was 2 s, and the retries were wrong: on Vetro every
+ * first tap on a drawer icon did start the app (the guest's log has the
+ * launcher's `START` 0.1 s of guest time after the tap's UP), but a cold app
+ * takes 4 to 10 s to show (Settings and Clock on the M2 Pro: `Displayed` +4.5
+ * s of guest time, the guest up to 5 s behind the real clock meanwhile;
+ * tools/research/drawer-taps.mjs), so the tool tapped again into an app that
+ * was already opening. The action is timed from the first tap; the retries
+ * are counted in the result.
  */
+const RETRY_MS = 15_000;
 async function open(fx, fy) {
   let tries = 0;
   for (;;) {
     const t = now();
     await tap(fx, fy);
     tries++;
-    await sleep(2000);
+    while (now() - t < RETRY_MS && !changes.some((c) => c.t > t && c.diff > 0.3)) await sleep(200);
     if (tries >= 3 || changes.some((c) => c.t > t && c.diff > 0.3)) return { retries: tries - 1, lastTap: t };
   }
 }
@@ -403,13 +412,13 @@ try {
   await act('app drawer', () => swipe(0.5, 0.85, 0.5, 0.25));
   if (EXPLORE) throw Object.assign(new Error('explore'), { done: true });
   if (SETTINGS) {
-    await act('Settings', () => open(...SETTINGS), { stillMs: 6000, limitMs: 45_000 });
+    await act('Settings', () => open(...SETTINGS), { stillMs: 12_000, limitMs: 60_000 });
     await act('scroll Settings', () => swipe(0.6, 0.8, 0.6, 0.3, 400), { stillMs: 1000 });
   }
   await act('home', () => ev(site.home));
   if (APP) {
     await act('app drawer again', () => swipe(0.5, 0.85, 0.5, 0.25));
-    await act('app', () => open(...APP), { stillMs: 6000, limitMs: 45_000 });
+    await act('app', () => open(...APP), { stillMs: 12_000, limitMs: 60_000 });
     await act('home again', () => ev(site.home));
   }
   // Idle, without the captures (they cost the browser CPU themselves).
