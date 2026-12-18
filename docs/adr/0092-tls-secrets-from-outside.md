@@ -140,6 +140,52 @@ allocates with `malloc`), a host-time budget per search, and no new search
 until records that are still closed arrive. The density per MiB on Android
 is not measured yet; it is the first number the next unit takes.
 
+### In the browser on Android (unit 2)
+
+- **The socket tap** (`vetro-machine::socktap`). The first slice used the
+  syscall hooks of ADR 0027, which exist only in the single-core loop. The
+  phone in the browser runs its cores in parallel Workers (ADR 0042), so the
+  bytes are now taken by a tap that every core runs: at an SVC from EL0 for
+  a read/write family syscall it remembers the call by SP_EL1, in a table
+  shared by the cores (a thread that sleeps in `read` may return on another
+  core); at the return to EL0 it copies the bytes, only for a socket it
+  follows (first bytes out a ClientHello) or for a write that starts with
+  one. SVC and ERET always run in the interpreter, so the JIT is untouched.
+  The events go to one queue; the machine's Worker feeds them to
+  `TlsSecretTracer` after each quantum (`vetro_run`).
+- **Off unless asked.** The Network panel's **Decrypt HTTPS** turns it on
+  (`vetro_tls_set`); off, each interpreter step tests one `bool` the core
+  already holds (the single-core loop also keeps its plain-step fast path
+  only while the tap is off), and nothing else runs. The tap never writes
+  into the guest, so a recording made with it on replays identically with
+  it off; recording itself is refused with the cores in parallel (ADR 0042),
+  as before. Nothing of it is in snapshots: after a restore it is off.
+- **The kernel profile** is the Memory Scanner's (kallsyms and BTF of the
+  boot image's kernel). On Android the sockets of Java code are IPv6
+  sockets with IPv4-mapped addresses: `Linux::socket_endpoints` now reads
+  `skc_v6_daddr`/`skc_v6_rcv_saddr` when the BTF has them (the first
+  Android run showed 0.0.0.0:0 for every connection).
+- **A paced search** (`TlsSecretTracer::work`). A search is queued when
+  records arrive that the known secrets cannot open, and runs in pieces of
+  1 MiB from the Worker's loop, at most 12 ms per slice, so the phone keeps
+  running; it goes on while the guest is idle. Order: the native heap
+  (`[heap]`, `[anon:scudo:*]`, `[anon:libc_malloc]`, PartitionAlloc), the
+  other anonymous regions, file data, and last the Java heap, graphics
+  buffers and stacks; the 8-byte aligned offsets of every region first,
+  then the other offsets of the anonymous regions. Pages never touched cost
+  a page-table walk and do not count. A search stops at 128 MiB read or
+  160 000 candidates (its time budget, counted in work so it does not depend
+  on the host), and a connection is searched again only when new records it
+  cannot open have arrived, at most four times. Once the server's
+  application data is readable, the handshake-secret role is no longer
+  tried (it doubled each candidate's cost for nothing visible).
+- **What the visitor sees.** A line per TLS connection (process, server,
+  status: decrypted n/n, searching x of y MiB, secrets not found after
+  N MiB, the process ended before its search, not supported: ...), the
+  decrypted requests in the list marked **TLS** and in the HAR, and two
+  exports: the key log and the pcapng with the key log inside. The key log
+  stays in the page until exported (`docs/user/privacy.md`).
+
 ## Rejected alternatives
 
 - **A CA in the guest and a TLS-terminating sinkhole** (ADR 0029/0030): it
