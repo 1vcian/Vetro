@@ -227,13 +227,20 @@ was consistent: ready in 16.3 s (download 8.7 s) and 7.5 s, the drawer
 settled in 1.0 and 1.2 s, Settings 2.9 / 5.3 s and 2.6 / 4.9 s (first
 change / settled), the install 8.3 s.
 
-**The first half minute of a first visit.** The steps above come a minute
-or more after the phone appears. Right after it appears on a first visit,
-the rest of the disk is still downloading, and an app opened then is
-slower: on the live demo page, Minesweeper took 16 to 22 s when opened 3 s
-after the phone appeared, and about 6 s half a minute later (the same Mac,
-2026-12-09). Later visits do not have this wait: the disk is already in the
-browser.
+**The first app of a first visit.** The steps above come a minute or more
+after the phone appears. On a first visit the phone's disk is not in the
+browser yet: the first app opened reads its files, and Android's shared
+ones, from the network one piece after another, and that wait, not the
+line's speed, makes it slow. On the live demo page (the same Mac,
+2026-12-18), Minesweeper opened 3 s after the phone appeared took 20.8 s,
+9.4 s of it waiting for the disk; opened 30 s after, 12.4 s (7.5 s); on a
+later visit, with the disk in the browser, 9.8 s. The rest of those
+seconds is the phone still settling after its start (it is the same on
+later visits). A list of the pieces these apps need, fetched right after
+the phone starts, takes the disk wait out: 13.4 s at 3 s and 3.8 s at 30 s
+in the same runs
+([ADR 0090](https://github.com/1vcian/Vetro/blob/main/docs/adr/0090-first-half-minute-of-a-first-visit.md);
+the list is used once it is published next to the demo phone).
 
 **Against the Android SDK emulator.** On an M2 Pro Mac on 2026-11-27
 ([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M4.md)),

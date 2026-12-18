@@ -302,6 +302,31 @@ test('prefetch list: checks', () => {
   eq(prefetchBlocks({ format: 'x' }, disk).why, 'not a prefetch list', 'format');
 });
 
+test('prefetch list of image 160cb2d\'s demo phone (ADR 0090)', () => {
+  // Made from three first visits of Vetro Live (tools/aosp/first-half-minute.mjs
+  // --trace, prefetch-list.mjs); published next to the demo phone, it takes
+  // the first visit's disk wait out of opening Minesweeper and Flowit.
+  const version = 'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d';
+  const dir = new URL(`../../tools/aosp/prefetch-lists/${version}/`, import.meta.url);
+  // The demo phone's key, as the Downloads page lists its mirror on the bucket.
+  const downloads = readFileSync(new URL('../../web/site/downloads/data.json', import.meta.url), 'utf8');
+  const key = new RegExp(`/${version}/apps/demo/snapshots/([0-9a-f]{32})\\.snap`).exec(downloads)?.[1];
+  check(!!key, 'the demo phone of 160cb2d on the Downloads page');
+  const list = JSON.parse(readFileSync(new URL(`apps/demo/snapshots/${key}.blocks.json`, dir), 'utf8'));
+  eq(list.key, key, 'the list names the phone it is for');
+  // SHA-256 of the image's web/disk.json (the page's disk identity); the disk is 16177430528 bytes.
+  const disk = { sha256: '886259161b87cdd623dc4e75c28c6eb3e2e20e1b5fb9104fe077c76cedc653fb', blockSize: 1 << 20, blocks: Math.ceil(16177430528 / (1 << 20)) };
+  const used = prefetchBlocks(list, disk);
+  eq(used.why, undefined, 'the page uses it');
+  eq(used.blocks.length, list.blocks.length, 'every block inside the disk, none twice');
+  check(list.blocks.length <= 200, `small enough for a slow line (${list.blocks.length} MiB)`);
+  const at = new Map(list.blocks.map((b, i) => [b, i]));
+  for (const f of readdirSync(new URL('traces/', dir))) {
+    const trace = JSON.parse(readFileSync(new URL(`traces/${f}`, dir), 'utf8'));
+    eq(trace.filter((b) => !at.has(b)), [], `${f}: every block the visit fetched is in the list`);
+  }
+});
+
 /**
  * A fake of the browser's OPFS (navigator.storage.getDirectory()) as a
  * dedicated Worker sees it: directories, files, and sync access handles

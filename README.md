@@ -114,11 +114,12 @@ same tool on the same Mac (2026-12-09, one first and one later visit) gave
 consistent figures: ready in 16.3 s (download 8.7 s) and 7.5 s, Settings
 settled in 5.3 and 4.9 s, the install 8.3 s.
 
-The steps above come a minute or more after the phone appears. Right after
-it appears on a first visit, the rest of the disk is still downloading, and
-an app opened in that first half minute is slower: on the live demo page,
-Minesweeper took 16 to 22 s when opened 3 s after the phone appeared, and
-about 6 s half a minute later (the same Mac, 2026-12-09).
+The steps above come a minute or more after the phone appears. On a first
+visit the first app opened also waits for its files to arrive from the
+network, one piece after another: on the live demo page Minesweeper took
+20.8 s when opened 3 s after the phone appeared, 9.4 s of it that wait, and
+9.8 s on a later visit (the same Mac, 2026-12-18; [ADR 0090](docs/adr/0090-first-half-minute-of-a-first-visit.md)
+fetches those pieces right after the start).
 
 For scale, on the same Mac model on 2026-11-27, the Android SDK emulator
 (hardware virtualization with HVF, a separate install) showed Minesweeper's
