@@ -15,9 +15,10 @@
 // - The key leaves the address bar once read (web/app/local-key.mjs).
 // - The layout of the embedded phone: the screen at the display's aspect
 //   ratio, a thin strip right under it with Power; Back, Home and Recents in
-//   the strip when Android draws none (a portrait phone draws them, Connect's
-//   960 x 600 screen does not). Back and Home are VNC keys, Recents goes
-//   through adb.
+//   the strip only when Android draws none (systemNavBar: a portrait screen
+//   draws them, and so does Connect's 960 x 600 screen at 160 dpi, a 600 dp
+//   tablet with its taskbar, since Connect 0.1.1; an 800 x 480 landscape
+//   screen does not). Back and Home are VNC keys, Recents goes through adb.
 // - Rotation (ADR 0081 amendment): when the status says the display is turned
 //   (rotation 3, then 1) the 960 x 600 frame is shown upright in a portrait
 //   box, the keys stay, and a tap where the visitor sees it reaches the
@@ -220,7 +221,7 @@ async function viewer(cdp, connect, path, ids) {
   check(Math.abs(screen.w / screen.h - 360 / 640) < 0.02, `${path}: portrait screen box ${screen.w}x${screen.h}, not 9:16`);
   check(Math.abs(c.w / c.h - 360 / 640) < 0.02 && c.w > screen.w - 3, `${path}: the picture fills the screen (${c.w}x${c.h} in ${screen.w}x${screen.h})`);
   const bar = await box(ids.bar);
-  check(bar.shown && Math.abs(bar.y - (screen.y + screen.h)) < 2 && bar.h <= 44 && Math.abs(bar.w - screen.w) < 3,
+  check(bar.shown && Math.abs(bar.y - (screen.y + screen.h)) < 2 && bar.h <= ids.barMax && Math.abs(bar.w - screen.w) < 3,
     `${path}: the strip is right under the screen and as wide (${JSON.stringify({ bar, screen })})`);
   check((await box(ids.power)).shown, `${path}: Power in the strip`);
   check(!(await box(ids.nav)).shown, `${path}: no Back/Home/Recents in portrait`);
@@ -255,18 +256,40 @@ async function viewer(cdp, connect, path, ids) {
   check(await page.eval('location.hash') === '', `${path}: the key is still in the address: ${await page.eval('location.href')}`);
 
   // Landscape, Connect's own screen (the display reconnects with another
-  // size): Back, Home and Recents in the strip, at its middle.
-  state.width = 960;
-  state.height = 600;
-  state.port = state.port === 5999 ? 6000 : 5999;
-  c = await picture(960, 600);
-  const wide = await box(ids.screen);
-  check(Math.abs(wide.w / wide.h - 960 / 600) < 0.02, `${path}: landscape screen box ${wide.w}x${wide.h}, not 16:10`);
-  const strip = await box(ids.bar);
-  check(Math.abs(strip.y - (wide.y + wide.h)) < 2 && Math.abs(strip.w - wide.w) < 3, `${path}: the strip under the landscape screen`);
+  // size): 960 x 600 at Connect's 160 dpi is 600 dp wide at its smallest, a
+  // tablet, and Android draws its own taskbar with Back, Home and Recents
+  // (systemNavBar in web/app/rotation.mjs, the rule the browser's phone
+  // follows too: tests/web/unit.mjs, "light at 160 dpi is a tablet"). The
+  // page's keys stay hidden (e959bb6, Connect 0.1.1: lcd_density 160,
+  // hardware.sku tablet); the strip and Power stay.
+  const keys = () => page.eval('document.documentElement.dataset.keys ?? null');
+  const landscape = async (w, h) => {
+    state.width = w;
+    state.height = h;
+    state.port = state.port === 5999 ? 6000 : 5999;
+    c = await picture(w, h);
+    const wide = await box(ids.screen);
+    check(Math.abs(wide.w / wide.h - w / h) < 0.02, `${path}: landscape screen box ${wide.w}x${wide.h}, not ${w}:${h}`);
+    const strip = await box(ids.bar);
+    check(Math.abs(strip.y - (wide.y + wide.h)) < 2 && Math.abs(strip.w - wide.w) < 3, `${path}: the strip under the ${w}x${h} screen`);
+    check((await box(ids.power)).shown, `${path}: Power in the strip in landscape`);
+    return strip;
+  };
+  await landscape(960, 600);
+  check(await keys() === 'system', `${path}: 960x600 at 160 dpi: data-keys ${await keys()}, not 'system' (Android's taskbar)`);
+  for (const id of [ids.back, ids.home, ids.recents]) {
+    check(!(await box(id)).shown, `${path}: #${id} shown on a 960x600 screen, where Android draws its own keys`);
+  }
+  console.log(`${path}: landscape 960x600 (a 600 dp tablet): Android's own keys, none on the page`);
+
+  // A landscape screen too small for Android's taskbar (480 dp at its
+  // smallest: a phone turned): the page's Back, Home and Recents in the
+  // strip; Back and Home are VNC keys, Recents goes through adb.
+  const strip = await landscape(800, 480);
+  check(await keys() === 'page', `${path}: 800x480 at 160 dpi: data-keys ${await keys()}, not 'page'`);
   for (const id of [ids.back, ids.home, ids.recents]) {
     const b = await box(id);
-    check(b.shown && b.y >= strip.y && b.y + b.h <= strip.y + strip.h + 1, `${path}: #${id} in the strip in landscape (${JSON.stringify(b)})`);
+    check(b.shown && b.y >= strip.y && b.y + b.h <= strip.y + strip.h + 1, `${path}: #${id} in the strip on an 800x480 screen (${JSON.stringify(b)})`);
   }
   await page.waitFor(`${path}: buttons enabled`, () => page.eval(`!document.getElementById('${ids.back}').disabled`), 10_000);
   const click = async (id) => {
@@ -282,7 +305,8 @@ async function viewer(cdp, connect, path, ids) {
   await page.waitFor(`${path}: Home as a VNC key`, async () => state.vnc.some((e) => e.key === 0x1008ff18 && !e.down), 5000);
   await click(ids.recents);
   await page.waitFor(`${path}: Recents through adb`, async () => state.adb.includes('/machine/adb/open'), 5000);
-  console.log(`${path}: landscape: Back and Home sent as keys, Recents through adb, all in the strip`);
+  console.log(`${path}: landscape 800x480 (480 dp): Back and Home sent as keys, Recents through adb, all in the strip`);
+  await landscape(960, 600);
 
   // Rotation: the frame stays 960 x 600; the screen is shown turned.
   const shownCanvas = () => page.eval(`(() => { const r = document.querySelector('#${ids.screen} canvas').getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height}; })()`);
@@ -296,7 +320,7 @@ async function viewer(cdp, connect, path, ids) {
     check(Math.abs(shown.w / shown.h - 600 / 960) < 0.02 && shown.w > tall.w - 3 && shown.h > tall.h - 3,
       `${path}: rotation ${rotation}: the turned picture fills the box (${JSON.stringify({ shown, tall })})`);
     check(await page.eval(`document.querySelector('#${ids.screen} canvas').width`) === 960, `${path}: the frame stays physical`);
-    check((await box(ids.back)).shown, `${path}: rotation ${rotation}: Back, Home and Recents stay (Android draws none on this screen)`);
+    check(!(await box(ids.back)).shown && await keys() === 'system', `${path}: rotation ${rotation}: the page shows Back, Home and Recents, but Android draws its own (portrait, 600 dp)`);
     // A tap where the visitor sees (u, v) reaches the physical point.
     const [u, v] = [0.25, 0.1];
     state.touches.length = 0;
@@ -328,8 +352,10 @@ run(async () => {
   const profile = mkdtempSync(join(tmpdir(), 'vetro-viewer-'));
   const { proc, cdp } = await launch(chrome, profile);
   try {
-    await viewer(cdp, connect, '/machine/', { screen: 'screen', bar: 'bar', nav: 'nav', power: 'wake', back: 'back', home: 'home', recents: 'recents' });
-    await viewer(cdp, connect, '/machine/app/', { screen: 'local-display', bar: 'controls', nav: 'nav', power: 'power', back: 'nav-back', home: 'nav-home', recents: 'nav-recents' });
+    // barMax: Connect's own page keeps its thin strip; the workspace uses
+    // the browser emulator's glass control bar since e959bb6 (Connect 0.1.1).
+    await viewer(cdp, connect, '/machine/', { screen: 'screen', bar: 'bar', barMax: 44, nav: 'nav', power: 'wake', back: 'back', home: 'home', recents: 'recents' });
+    await viewer(cdp, connect, '/machine/app/', { screen: 'local-display', bar: 'controls', barMax: 64, nav: 'nav', power: 'power', back: 'nav-back', home: 'nav-home', recents: 'nav-recents' });
   } finally {
     await closeChrome(proc, cdp, profile);
     connect.close();

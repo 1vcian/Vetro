@@ -244,6 +244,8 @@ run(async () => {
   const profile = mkdtempSync(join(tmpdir(), 'vetro-online-chrome-'));
   const { proc, cdp } = await launch(chrome, profile);
   let ok = false;
+  // Stops the Vetro Connect sampler of step 2 (set there; idempotent).
+  let pyStop = async () => {};
   try {
     const t0 = Date.now();
     const { page } = await openPage(cdp, url);
@@ -274,6 +276,30 @@ run(async () => {
     // ---- 2. The browser app loads a real HTTPS page --------------------------
     const tb = Date.now();
     const pyBefore = py && (await py.counters());
+    // Vetro Connect gives only totals: their changes, every 250 ms from the
+    // intent, stand in for the Node gateway's per-connection timeline (the
+    // hello out, the server's flight in, then the client's finish, or the
+    // connection closed first). Printed with the diag lines, kept in the
+    // measurements (ADR 0094).
+    let pySampling = !!py;
+    const pyTimeline = [];
+    const pySampler = py && (async () => {
+      let last = null;
+      while (pySampling) {
+        const c = await py.counters().catch(() => null);
+        const k = c && [c.conns, c.conns_total, c.bytes_to_remote, c.bytes_to_guest, c.errors].join();
+        if (c && k !== last && pyTimeline.length < 300) {
+          pyTimeline.push(`${Date.now() - tb} open ${c.conns} new ${c.conns_total - pyBefore.conns_total} >${c.bytes_to_remote - pyBefore.bytes_to_remote} <${c.bytes_to_guest - pyBefore.bytes_to_guest} errors ${c.errors - pyBefore.errors}`);
+          last = k;
+        }
+        await new Promise((ok) => setTimeout(ok, 250));
+      }
+    })();
+    pyStop = async () => {
+      pySampling = false;
+      await pySampler;
+      m.py_timeline = pyTimeline;
+    };
     await shell('am start -a android.intent.action.VIEW -d https://example.com/ -n org.chromium.webview_shell/.WebViewBrowserActivity');
     const https = await page.waitFor('an HTTPS exchange with example.com through the gateway', async () => {
       if (py) return pyExchange(py, pyBefore);
@@ -311,6 +337,10 @@ run(async () => {
       for (const c of conns.filter((x) => x.name === 'example.com').slice(0, 8)) {
         console.log(`diag example.com: ${c.ip}:${c.port} ${c.at - tb} ms after the intent: ${c.events.join(', ')}`);
       }
+      if (py) {
+        await pyStop();
+        for (const l of pyTimeline.slice(0, 60)) console.log(`diag Vetro Connect totals (ms after the intent): ${l}`);
+      }
       for (const [what, cmd] of [
         ['screen text', `sed 's/></>\\n</g' /data/local/tmp/ui.xml | grep -oE '(text|content-desc)="[^"]+"' | head -n 30`],
         ['focus', 'dumpsys window | grep -m1 mCurrentFocus; date'],
@@ -322,6 +352,7 @@ run(async () => {
       throw e;
     });
     check(seen, 'page text');
+    if (py) await pyStop();
     m.browser_ms = Date.now() - tb;
     await shot(page, 'online-browser.png');
     console.log(`browser: "Example Domain" shown ${secs(m.browser_ms)} s after the intent (target/aosp/online-browser.png)`);
@@ -373,6 +404,7 @@ run(async () => {
     console.log(`gateway: ${m.connections} connections, client ${JSON.stringify({ state: g.state, lanes: g.lanes, lanesOpened: g.lanesOpened, framesIn: g.framesIn, framesOut: g.framesOut })}, machine ${JSON.stringify(g.machine)}`);
     ok = true;
   } finally {
+    await pyStop();
     m.end = new Date().toISOString();
     m.ports = [...new Set(conns.map((c) => c.port))];
     writeFileSync(join(out, 'online-measurements.json'), JSON.stringify(m, null, 2));

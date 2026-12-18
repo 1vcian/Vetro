@@ -61,8 +61,22 @@ run(async () => {
     console.log(`start from the snapshot: ready ${(boot.ms / 1000).toFixed(1)} s after the page opened (read ${boot.times.readSnapshot?.toFixed(0)} ms, ` +
       `restore ${boot.times.restore?.toFixed(0)} ms), first frame at ${(firstFrame / 1000).toFixed(1)} s`);
     await sleep(5000);
-    const c0 = await page.eval(CENTRE);
-    check(colorSeen(c0, BLU) || colorSeen(c0, ARANCIONE), `the test app is not on screen (centre ${c0}): run android-chrome.mjs with this profile first`);
+    let c0 = await page.eval(CENTRE);
+    if (!colorSeen(c0, BLU) && !colorSeen(c0, ARANCIONE)) {
+      // android-chrome.mjs's second start now ends elsewhere (navigation
+      // keys, the web page, Settings for the wheel), and its last save may
+      // come with the screen off: the screen woken and the test app opened
+      // through adb (the restore's own times above are unchanged).
+      await page.waitFor('adb', async () => (await page.eval('window.vetroAndroid.state()')).adb.state === 'ready', 20 * 60_000);
+      await page.eval("window.vetroAndroid.shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -n it.vetro.tocco/.Main')");
+      c0 = await page.waitFor('the test app on screen', async () => {
+        const c = await page.eval(CENTRE);
+        return colorSeen(c, BLU) || colorSeen(c, ARANCIONE) ? c : null;
+      }, 3 * 60_000).catch(() => c0);
+      res.app_reopened = true;
+      console.log(`the profile's snapshot did not show the test app: woken and opened with adb (centre ${c0})`);
+    }
+    check(colorSeen(c0, BLU) || colorSeen(c0, ARANCIONE), `the test app is not on screen (centre ${c0}), not even after opening it with adb: run android-chrome.mjs with this profile first`);
 
     // At rest.
     const samples = [];
