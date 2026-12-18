@@ -339,17 +339,31 @@ const focus = async () => (await sh('dumpsys window | grep -m1 mCurrentFocus')).
  */
 const front = async () => `${await focus()} ${(await sh('dumpsys activity activities | grep -m1 topResumedActivity')).trim()}`;
 /**
- * Settings' icon in the app drawer, guest pixels: its place on the default
- * profile, tablet-light (960x600), whose drawer is a sheet in the middle of
- * the screen (Settings is the sixth icon of the first row: bounds
- * 690,111-795,249, `uiautomator dump`, image 160cb2d, 2026-12-18). Until
- * 2026-12-18 the default was 10% and 47% of the screen, the place on the old
- * `light` profile's full-screen drawer: on tablet-light that is the
- * wallpaper left of the sheet, so the tap opened nothing and the path fell
- * back to `am start` (docs/progress/M4.md, 2026-12-10). --settings X,Y for
- * another profile.
+ * Settings' icon in the open app drawer, guest pixels: read from the drawer
+ * itself (`uiautomator dump`, the item whose label is exactly "Settings", not
+ * "microG Settings"), so the tap follows the profile's layout; the icon's
+ * middle is a third of the way down the item (the icon over its label).
+ * The dump runs after the drawer's action has settled and is followed by 3 s
+ * of quiet before the tap. --settings X,Y overrides it. If the dump has no
+ * such item: the place on the default profile, tablet-light (960x600, a sheet
+ * in the middle of the screen, bounds 690,111-795,249, image 160cb2d,
+ * 2026-12-18). Until 2026-12-18 the tap went to 10% and 47% of the screen,
+ * the place on the old `light` profile's full-screen drawer: the wallpaper
+ * beside tablet-light's sheet (the tap closed the drawer) and microG
+ * Settings on phone-light, so the path fell back to `am start`
+ * (docs/progress/M4.md, 2026-12-10 and 2026-12-18).
  */
-const settingsAt = (W, H) => (arg('settings', '') || `${Math.round(W * 0.774)},${Math.round(H * 0.265)}`).split(',').map(Number);
+async function settingsAt(W, H) {
+  if (arg('settings', '')) return { at: arg('settings').split(',').map(Number), from: '--settings' };
+  const dump = await sh('uiautomator dump /data/local/tmp/live-ui.xml >/dev/null 2>&1; cat /data/local/tmp/live-ui.xml', 90_000);
+  const m = /text="Settings"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(dump);
+  await sleep(3000);
+  if (m) {
+    const [x0, y0, x1, y1] = m.slice(1).map(Number);
+    return { at: [Math.round((x0 + x1) / 2), Math.round(y0 + (y1 - y0) * 0.35)], from: `uiautomator, bounds ${x0},${y0} ${x1},${y1}` };
+  }
+  return { at: [Math.round(W * 0.774), Math.round(H * 0.265)], from: 'tablet-light default (not in the dump)' };
+}
 
 /**
  * A CPU profile of the machine's Worker for `secs` seconds (a second DevTools
@@ -775,7 +789,10 @@ async function firstAction() {
     done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: 60_000 }));
   }
   if (FIRST === 'settings' && done[0].doneMs !== null) {
-    const [sx, sy] = settingsAt(W, H);
+    const icon = await settingsAt(W, H);
+    result.settingsIcon = icon;
+    log(`Settings' icon at ${icon.at} (${icon.from})`);
+    const [sx, sy] = icon.at;
     await ev('window.__vetroSplash = false');
     // Settled = its window shown after the splash screen (`doneMs`), not the splash.
     done.push(await timed('open Settings', () => tap(sx, sy), { minChange: 0.3, limitMs: 90_000, until: SETTINGS_SHOWN }));
@@ -925,8 +942,11 @@ try {
   result.endConditions = READY_ENDS ? 'ready (web/first-action c24eaeb)' : 'first change (main)';
   await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: READY_ENDS ? DRAWER_READY : LIGHT, limitMs: LONG });
   // 3. Settings from the drawer: its icon's place in Launcher3's grid
-  // (settingsAt: --settings X,Y in guest pixels, tablet-light's by default).
-  const [sx, sy] = settingsAt(W, H);
+  // (settingsAt: read from the open drawer, or --settings X,Y in guest pixels).
+  const icon = await settingsAt(W, H);
+  result.settingsIcon = icon;
+  log(`Settings' icon at ${icon.at} (${icon.from})`);
+  const [sx, sy] = icon.at;
   if (READY_ENDS) await ev('window.__vetroSplash = false');
   await timed('open Settings', () => tap(sx, sy), READY_ENDS ? { minChange: 0.3, limitMs: 120_000, check: front, until: SETTINGS_SHOWN } : { minChange: 0.3, limitMs: 30_000, check: front });
   // The icon is not always there (on the hosted runners' runs of 2026-11-15
