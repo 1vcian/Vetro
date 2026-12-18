@@ -320,8 +320,8 @@ run(async () => {
       longestSearchingMs: longest,
     };
     console.log(`while searching: ${JSON.stringify(responsiveness)}`);
-    const conns = st.connections.map((c) => `${c.process}: ${c.status}`);
-    console.log(`connections: ${conns.length}; ${conns.join(' | ').slice(0, 1500)}`);
+    const connLines = st.connections.map((c) => `${c.process}: ${c.status} (${c.candidates ?? 0} candidates, ${Math.round((c.searchedBytes ?? 0) / 1048576)} MiB)`);
+    console.log(`connections: ${connLines.length}; ${connLines.join(' | ').slice(0, 2500)}`);
     const measurements = {
       responsiveness,
       results,
