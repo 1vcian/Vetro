@@ -444,6 +444,69 @@ fn snapshot_rebuilds_objects_and_the_guest_goes_on() {
     assert!(other.gfx.gl.log.is_empty(), "{:?}", other.gfx.gl.log);
 }
 
+/// Fills each read op's bytes with the low byte of the object it reads (the
+/// op's first argument), so every item's contents say where they came from.
+struct ById;
+
+impl GlExecutor for ById {
+    fn execute(&mut self, words: &[u32], _blob: &[u8], out: &mut [u8]) {
+        let (mut i, mut o) = (0, 0);
+        while i < words.len() {
+            let n = (words[i] & 0xffff) as usize;
+            let (code, a) = (CODES[(words[i] >> 16) as usize].0, &words[i + 1..i + n]);
+            let len = match code {
+                Code::ReadTexture => a[7],
+                Code::ReadTextureLevel => a[5],
+                Code::ReadBufferData => a[2],
+                _ => 0,
+            } as usize;
+            out[o..o + len].fill(a[0] as u8);
+            o += len;
+            i += n;
+        }
+        assert_eq!(o, out.len(), "every read byte accounted for");
+    }
+}
+
+/// A save reads back one item per batch (ADR 0088 step 2) and writes each
+/// item with the bytes read from its own object: colour buffers, texture
+/// levels, buffers and surfaces, none of them another's or zeros (ADR 0096:
+/// the snapshot test's phase B once fed one item's bytes to the first batch
+/// and zeros to the rest, which a fill the same for every item cannot see).
+#[test]
+fn a_save_writes_each_item_with_its_own_bytes() {
+    let (mut gu, _log) = guest();
+    crate::guest::scene(&mut gu);
+    crate::guest::scene_churn(&mut gu);
+    gu.gfx.flush_ops();
+    gu.gfx.gl.set_executor(Box::new(ById));
+    let mut w = vetro_snapshot::Writer::new();
+    gu.gfx.save_state(&mut w);
+    let bytes = w.into_bytes();
+    let c = crate::snapshot::Contents::read(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
+    let gl = &gu.gfx.gl;
+    let own = |what: &str, id: u32, b: &[u8]| {
+        assert!(
+            !b.is_empty() && b.iter().all(|&x| x == id as u8),
+            "{what} (object {id}): {:?}",
+            &b[..b.len().min(8)]
+        );
+    };
+    assert!(!c.cbs.is_empty() && !c.levels.is_empty() && !c.bufs.is_empty() && !c.surfs.is_empty());
+    for (h, b) in &c.cbs {
+        own("colour buffer", gl.cbs[h].id, b);
+    }
+    for (&(tex, _, _), b) in &c.levels {
+        own("texture level", tex, b);
+    }
+    for (&id, b) in &c.bufs {
+        own("buffer", id, b);
+    }
+    for (h, b) in &c.surfs {
+        own("surface", gl.surfaces[h].color, b);
+    }
+}
+
 /// A deferred save (ADR 0046) of the renderer: the writer keeps what the
 /// executor read back as it is, and the assembler makes of it the file a
 /// normal save writes. `save_bytes_hint` is exactly what the save's

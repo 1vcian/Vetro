@@ -156,17 +156,23 @@ run(async () => {
     // Snapshot with GPU resources: phase A in WebGL gives the read-back
     // contents, phase B (Rust) saves with them and restores into a new
     // renderer, which the guest then uses to redraw; replayed on a fresh
-    // WebGL2 context, the window must be the expected one.
+    // WebGL2 context, the window must be the expected one. A save reads back
+    // one item per batch (ADR 0088 step 2): phase A hands over every one of
+    // the save's batches, in order (ADR 0096; the last batch alone gave
+    // phase B one item's bytes and zeros for the rest).
     execFileSync('cargo', ['run', '-q', '-p', 'vetro-gfxstream', '--example', 'snapshot', '--', 'save', out], { cwd: root, stdio: 'inherit' });
     const outs = await page.eval(`(async () => {
       const { WebGlExecutor, replayRecording } = await import('/app/gl.mjs');
       const exec = new WebGlExecutor(new OffscreenCanvas(64, 64), (b) => b.close());
       const bytes = new Uint8Array(await (await fetch('/data/snap-a.bin')).arrayBuffer());
-      let last = null;
-      replayRecording(exec, bytes, { onBatch: (o) => { last = o.slice(); } });
+      const { from } = await (await fetch('/data/snap-a-save.json')).json();
+      const reads = [];
+      let batches = 0;
+      replayRecording(exec, bytes, { onBatch: (o, i) => { batches++; if (i >= from) for (const b of o) reads.push(b); } });
       exec.gl.getExtension('WEBGL_lose_context')?.loseContext();
-      return { bytes: Array.from(last ?? []), log: exec.log };
+      return { bytes: reads, batches: batches - from, log: exec.log };
     })()`);
+    check(outs.batches > 1, `phase A: ${outs.batches} readback batch(es), expected one per item`);
     check(outs.log.length === 0, `executor errors in phase A: ${outs.log.join('\n')}`);
     writeFileSync(join(out, 'snap-outs.bin'), Uint8Array.from(outs.bytes));
     execFileSync('cargo', ['run', '-q', '-p', 'vetro-gfxstream', '--example', 'snapshot', '--', 'restore', out, join(out, 'snap-outs.bin')], { cwd: root, stdio: 'inherit' });
