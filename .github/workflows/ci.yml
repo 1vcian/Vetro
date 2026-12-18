@@ -198,14 +198,23 @@ jobs:
           set -o pipefail
           tools/wasm-boot.sh --jit 2>&1 | tee wasm-boot.log
           grep -A4 '^==> timings' wasm-boot.log | sed 's/^/::notice title=boot timings::/'
+      # The arm runner has no browser: Google Chrome stable for arm64 from
+      # Google's signed apt repository, so web-test.sh's Chrome tests run
+      # here instead of saying SKIP (ADR 0094).
+      - name: Google Chrome (arm64)
+        timeout-minutes: 10
+        run: tools/ci-chrome.sh
       # M5: the web app and the vetro-wasm device API in Node: disk
       # via HTTP Range (same instructions and same log as a local disk),
-      # framebuffer and inputs; the app in headless Chrome if the runner has it.
-      - name: Web app (Node, headless Chrome if available)
-        timeout-minutes: 60
+      # framebuffer and inputs; the app in headless Chrome.
+      - name: Web app (Node and headless Chrome)
+        timeout-minutes: 120
         run: |
           set -o pipefail
           tools/web-test.sh 2>&1 | tee web-test.log
+        env:
+          # A missing Chrome is a failure, not a SKIP (ADR 0094).
+          VETRO_REQUIRE_BROWSER: "1"
       - if: failure()
         run: |
           for f in boot-build.log boot-test.log boot-jit.log wasm-boot.log web-test.log; do

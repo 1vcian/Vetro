@@ -566,13 +566,41 @@ async function guestCpu(label) {
  * --guest-phases: the guest's own log of the install and the opening (the
  * package manager, ART's dexopt, the activity manager's process starts and
  * launch times), with monotonic timestamps comparable to guestCpu's uptime.
+ *
+ * The guest only dumps its log to a file and sends it; the lines are picked
+ * here. The same pick done in the guest (`logcat -d ... | grep -E PAT`, the
+ * pattern below) kept the guest's CPU busy for 125-140 s at ~400 MIPS on
+ * one core and more than 180 s on two (CI run 50342176885, all four
+ * `&cpus=2` jobs; ADR 0094): the shell answered, late, and the eval's limit
+ * ended the run. Each step's time and guest cost is kept (guestLogCost).
  */
+const GUEST_LOG_PAT = /dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey/;
+const GUEST_LOG_FILE = '/data/local/tmp/vetro-live-guestlog.txt';
+async function guestStep(what, cmd, ms) {
+  waitingFor(`adb shell: ${what}`);
+  const s0 = await stats();
+  const t = Date.now();
+  const out = await dog.limit(page.eval(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), ms, `adb shell: ${what}`)
+    .catch(async (e) => {
+      const c = costs(s0, await stats().catch(() => null));
+      throw new Error(`${e.message} (meanwhile the guest ran ${c.guestS?.toFixed(1)} s at ${c.mips?.toFixed(0)} MIPS)`);
+    });
+  const c = costs(s0, await stats());
+  return { out: out.stdout ?? '', cost: { what, ms: Date.now() - t, guestS: c.guestS, mips: c.mips, steps: c.steps } };
+}
 async function guestLog() {
-  const pat = 'dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey';
-  const out = await sh(`logcat -d -v monotonic -b main,system,events,crash | grep -E '${pat}' | tail -n 600`, 300_000);
+  const dump = await guestStep('logcat -d to a file',
+    `logcat -d -v monotonic -b main,system,events,crash > ${GUEST_LOG_FILE}; wc -l -c < ${GUEST_LOG_FILE}`, 300_000);
+  const read = await guestStep('the log file read', `cat ${GUEST_LOG_FILE}; rm -f ${GUEST_LOG_FILE}`, 300_000);
+  const all = read.out.split('\n');
+  const out = all.filter((l) => GUEST_LOG_PAT.test(l)).slice(-600);
+  const [lines, bytes] = dump.out.trim().split(/\s+/).map(Number);
+  (result.guestLogCost ??= []).push({ lines, bytes, read: read.out.length, steps: [dump.cost, read.cost] });
+  log(`guest log: ${lines} lines, ${(bytes / 2 ** 20).toFixed(1)} MiB; dump ${dump.cost.ms} ms (guest ${dump.cost.guestS?.toFixed(1)} s, ${dump.cost.mips?.toFixed(0)} MIPS), `
+    + `read ${read.cost.ms} ms (guest ${read.cost.guestS?.toFixed(1)} s, ${read.cost.mips?.toFixed(0)} MIPS); ${out.length} lines kept`);
   // Called after the first opening and at the end: the lines of both, once.
   const seen = new Set(result.guestLog ?? []);
-  result.guestLog = [...(result.guestLog ?? []), ...out.split('\n').filter((l) => l && !seen.has(l))];
+  result.guestLog = [...(result.guestLog ?? []), ...out.filter((l) => l && !seen.has(l))];
   save();
 }
 

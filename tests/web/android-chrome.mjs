@@ -51,6 +51,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { findChrome, launch, openPage } from './chrome.mjs';
 import { colorSeen } from '../../web/node/android.mjs';
+import { parseProfile, profileExpect } from '../../web/node/profiles.mjs';
 import { measureTaps, median } from './taps.mjs';
 
 if (process.env.VETRO_ANDROID !== '1') {
@@ -401,10 +402,16 @@ async function session(chrome, profile, url, kind) {
     misure[prebuilt ? 'adb_prebuilt_ms' : 'adb_ms'] = Date.now() - t0;
     console.log(`adb ready ${secs(Date.now() - t0)} s after the page opened`);
     console.log(`adb timings (ms): ${JSON.stringify((await page.eval(ANDROID_STATE)).adb.times ?? null)}`);
+    // The serial is the device profile's (ADR 0035): the page's own profile
+    // (the default one is tablet-light since ADR 0089, VETROTABLET1), read
+    // from the same file the page loaded.
+    const started = (await page.eval(ANDROID_STATE)).profile;
+    check(started?.id, `the page reports no device profile: ${JSON.stringify(started)}`);
+    const serial = profileExpect(parseProfile(readFileSync(join(root, `web/app/profiles/${started.id}.json`), 'utf8'))).serial;
     const devices = await page.eval('window.vetroAndroid.devices()');
-    check(devices[0]?.serial === 'VETRO00001', `adb devices: ${JSON.stringify(devices)}`);
-    const sh = await page.eval("window.vetroAndroid.shell('getprop sys.boot_completed; getprop ro.product.model')");
-    check(sh.stdout.startsWith('1\n'), `adb shell: ${JSON.stringify(sh)}`);
+    check(devices.length === 1 && devices[0].serial === serial, `adb devices: ${JSON.stringify(devices)}, expected the ${started.id} profile's serial ${serial}`);
+    const sh = await page.eval("window.vetroAndroid.shell('getprop sys.boot_completed; getprop ro.serialno; getprop ro.product.model')");
+    check(sh.stdout.startsWith(`1\n${serial}\n`), `adb shell: ${JSON.stringify(sh)}, expected boot completed and serial ${serial}`);
     console.log(`adb after the restore: ${JSON.stringify(devices)}, shell ${JSON.stringify(sh.stdout)}`);
     // After the prebuilt run the second start checks the restore and adb,
     // then how fast the test app answers taps (reported, not enforced).
