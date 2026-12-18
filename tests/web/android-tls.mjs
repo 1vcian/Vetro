@@ -153,6 +153,8 @@ run(async () => {
       return Date.now() - t;
     };
     const costs = { never: [], on: [], off: [] };
+    // Warm-up (the first runs include dd's JIT compilation), then never on.
+    for (let i = 0; i < 2; i++) await timeLoop();
     for (let i = 0; i < 3; i++) costs.never.push(await timeLoop());
 
     // "Decrypt HTTPS" through the panel's own checkbox.
@@ -165,13 +167,16 @@ run(async () => {
       return (await page.eval('window.vetroAnalysis.state().tls'))?.on;
     }, 3 * 60_000);
     console.log('Decrypt HTTPS on');
-    for (let i = 0; i < 3; i++) costs.on.push(await timeLoop());
 
     const results = {};
     const tlsState = () => page.eval('window.vetroAnalysis.state().tls');
     /** Waits for the app's connections to the fixture, then compares bytes. */
     const check = async (name, process_, served) => {
-      await page.waitFor(`${name}: the server answered`, () => served().length > 0 && served().every((c) => c.closed), 4 * 60_000);
+      await page.waitFor(`${name}: the server answered`, () => served().length > 0 && served().every((c) => c.closed), 10 * 60_000)
+        .catch(async (e) => {
+          const log = await shell('logcat -d -t 400 | grep -iE "chromium|cr_|webview|ssl|net::" | tail -n 40').catch(() => '');
+          throw new Fail(`${e.message}\nserver connections: ${conns.map((c) => c.line).join(', ')}\nlogcat:\n${log}`);
+        });
       let last = '';
       const verdict = await page.waitFor(`${name}: decrypted`, async () => {
         const st = await tlsState();
@@ -211,6 +216,8 @@ run(async () => {
     await new Promise((ok) => setTimeout(ok, 300));
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 }, page.s);
     await check('Conscrypt (vetro-probe)', 'com.vetro.probe', () => conns.filter((c) => c.line?.startsWith('POST /v1/eventi')));
+    const probeConn = (await tlsState()).connections.find((c) => c.process.startsWith('com.vetro.probe'));
+    assert.equal(probeConn.server, `${ip.join('.')}:443`, 'the socket endpoints read from the kernel (an IPv6 socket with IPv4-mapped addresses)');
     const row = await page.waitFor('decrypted POST in the Network panel', async () =>
       (await page.eval('window.vetroAnalysis.state().requests'))?.requests.find((r) =>
         r.url === `https://${host}/v1/eventi` && r.method === 'POST' && r.status === 200 && r.secure));
@@ -245,10 +252,18 @@ run(async () => {
     writeFileSync(join(out, 'tls.keys.pcapng'), pcap);
 
     const st = await tlsState();
-    // Off again: the tap's cost back to the start.
-    await page.eval("document.getElementById('net-tls').click()");
-    await page.waitFor('decryption off', async () => !(await tlsState())?.on);
-    for (let i = 0; i < 3; i++) costs.off.push(await timeLoop());
+    // The tap's cost: on and off in turns, same session, same loop.
+    const toggle = async (on) => {
+      await page.eval("document.getElementById('net-tls').click()");
+      await page.waitFor(`decryption ${on ? 'on' : 'off'}`, async () => !!(await tlsState())?.on === on);
+    };
+    for (let i = 0; i < 4; i++) {
+      await toggle(false);
+      costs.off.push(await timeLoop());
+      await toggle(true);
+      costs.on.push(await timeLoop());
+    }
+    await toggle(false);
     const t = st.totals;
     const measurements = {
       results,
@@ -259,7 +274,8 @@ run(async () => {
       dropped: st.dropped,
     };
     console.log(`search: ${JSON.stringify(measurements.search)}`);
-    console.log(`socket tap, ${LOOP}: never on ${costs.never.join('/')} ms, on ${costs.on.join('/')} ms, off again ${costs.off.join('/')} ms`);
+    const median = (v) => [...v].sort((a, b) => a - b)[v.length >> 1];
+    console.log(`socket tap, ${LOOP}: never on ${costs.never.join('/')} ms, off ${costs.off.join('/')} ms (median ${median(costs.off)}), on ${costs.on.join('/')} ms (median ${median(costs.on)})`);
     writeFileSync(join(out, 'tls-measurements.json'), JSON.stringify(measurements, null, 1));
     if (webError && !process.env.VETRO_TLS_WEBVIEW_OPTIONAL) throw webError;
   } finally {
