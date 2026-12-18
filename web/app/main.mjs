@@ -80,6 +80,7 @@ import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
+import { Lifecycle, previousEnd, resumedText, resumeLabel, SESSION_KEY, sessionMarker, SILENT_TEXT } from './lifecycle.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
 
 const $ = (id) => document.getElementById(id);
@@ -259,6 +260,82 @@ function saveRefusedText(since) {
 }
 const STORAGE_WARNING = 'This phone is close to what this page can hold: large installs may not be saved, and a very large one may stop it.';
 const STORAGE_FULL_TEXT = 'This page cannot hold more of the phone\'s storage, so the phone stopped before a write that did not fit. Reload the page to resume from the last saved phone.';
+
+// ---- Page lifecycle (ADR 0091) ------------------------------------------------
+
+/** The machine's state as the page knows it (lifecycle.mjs), once the machine lock is held. */
+let lifecycle = null;
+/** How the previous page on this site ended ('discarded', 'ended', or null), read at the start. */
+let previousPage = null;
+/** This visitor's last save in this browser (ISO: restored, or made in this visit), or null. */
+let lastOwnSaveIso = null;
+/** This page set the running marker (SESSION_KEY) and has not cleared it. */
+let markerSet = false;
+/** localStorage, which may be unavailable (blocked, a sandboxed frame): then no marker. */
+const local = {
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  del: (k) => { try { localStorage.removeItem(k); } catch {} },
+};
+
+function showLifecycle() {
+  vetroState.lifecycle = { ...lifecycle.snapshot(), previous: previousPage };
+  progressNote('silent', lifecycle.state === 'silent' ? SILENT_TEXT : null);
+}
+
+/** What the state machine asks for, then the page's view of it. */
+function lifecycleTick() {
+  if (!lifecycle) return;
+  for (const a of lifecycle.tick(performance.now())) {
+    if (a.type === 'ping') worker?.postMessage({ type: 'ping' });
+    else if (a.type === 'save') worker?.postMessage({ type: 'save', why: a.why });
+  }
+  showLifecycle();
+}
+
+/**
+ * Called with the machine lock held, before the Worker starts: how the
+ * previous page ended, the running marker set, the browser's lifecycle
+ * events followed.
+ */
+function startLifecycle() {
+  if (lifecycle) return;
+  previousPage = previousEnd(local.get(SESSION_KEY), document.wasDiscarded);
+  local.set(SESSION_KEY, sessionMarker(new Date().toISOString()));
+  markerSet = true;
+  lifecycle = new Lifecycle({ now: performance.now(), hidden: document.visibilityState === 'hidden' });
+  const on = (f) => () => {
+    f(performance.now());
+    lifecycleTick();
+  };
+  document.addEventListener('visibilitychange', on((t) => lifecycle.visibility(document.visibilityState === 'hidden', t)));
+  document.addEventListener('freeze', on((t) => lifecycle.freeze(t)));
+  document.addEventListener('resume', on((t) => lifecycle.resume(t)));
+  // A page that goes away cleanly clears the marker; one kept in the
+  // back/forward cache and shown again sets it again.
+  addEventListener('pagehide', () => {
+    if (markerSet) local.del(SESSION_KEY);
+  });
+  addEventListener('pageshow', (e) => {
+    if (e.persisted && markerSet) local.set(SESSION_KEY, sessionMarker(new Date().toISOString()));
+  });
+  setInterval(lifecycleTick, 1000);
+  showLifecycle();
+}
+
+/** The machine stopped for good: the state, and the button that reloads it. */
+function machineStopped(reason) {
+  if (!lifecycle) return;
+  lifecycle.stop(reason, performance.now());
+  // Stopped in view of the visitor: the next start is not an abrupt end.
+  local.del(SESSION_KEY);
+  markerSet = false;
+  const b = $('resume');
+  b.textContent = resumeLabel(lastOwnSaveIso);
+  b.hidden = false;
+  showLifecycle();
+}
+$('resume').addEventListener('click', () => location.reload());
 
 // ---- Embedded phone (ADR 0052) ------------------------------------------------
 
@@ -1433,6 +1510,10 @@ async function start() {
     // foreground may ask for; above it the save is refused as when the heap
     // has no room (tests/web/android-save.mjs).
     saveLimit: Number(q.get('savelimit') ?? 0) * 2 ** 20,
+    // A test knob (ADR 0091): `?automin=S`, the ceiling between the page's
+    // own saves in seconds (default AUTO_SAVE_MIN_MS), so a test need not
+    // wait ten minutes after the save at the start.
+    autoSaveMinMs: q.has('automin') ? Number(q.get('automin')) * 1000 : null,
     // A test knob (ADR 0088, amendment): `?cowlimit=N`, at most N more
     // written disk clusters; a write past them stops the phone, unsaved
     // (tests/web/android-save.mjs --full).
@@ -1594,6 +1675,7 @@ async function start() {
     progress('Vetro is already running in another tab or window of this site. Close it, then reload this page.', undefined, 'error');
     return;
   }
+  if (config.opfs) startLifecycle();
   // The profile warning stays under the line (it changes within seconds).
   if (android && vetroState.profileWarning) progressNote('profile', `${vetroState.profileWarning}.`);
   progress(android ? (vetroState.profileWarning ? `${vetroState.profileWarning}. Starting the phone…` : 'Starting the phone…') : 'Starting Linux…', null);
@@ -1618,6 +1700,7 @@ async function start() {
   worker = new Worker(new URL('./worker.mjs', import.meta.url), { type: 'module' });
   worker.onmessage = (e) => {
     const msg = e.data;
+    lifecycle?.heard(performance.now());
     if (panels.onMessage(msg) && msg.type !== 'replay-started' && msg.type !== 'replay-ended') return;
     if (onAndroidMessage(msg)) return;
     switch (msg.type) {
@@ -1721,6 +1804,13 @@ async function start() {
         if (msg.input) perf.input = msg.input;
         break;
       case 'restored': {
+        lastOwnSaveIso = msg.prebuilt ? null : msg.savedAt ?? null;
+        lifecycle?.ready(performance.now());
+        // ADR 0091: the previous page ended without closing (a discard, a crash).
+        if (previousPage) {
+          progressNote('previous', resumedText(previousPage, lastOwnSaveIso));
+          setTimeout(() => progressNote('previous', null), 60_000);
+        }
         vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null, apps: msg.apps ?? null, front: msg.front ?? null };
         if (msg.progress) {
           androidState.phases = msg.progress.map((p) => ({ ...p, wallMs: undefined }));
@@ -1746,12 +1836,15 @@ async function start() {
         break;
       }
       case 'cold':
+        lifecycle?.ready(performance.now());
         vetroState.boot = { mode: 'cold', ms: performance.now() - startedAt, times: msg.times, android: msg.android };
         // A cold boot shows the phone starting; the app is installed after it.
         uncover();
         break;
       case 'snapshot':
         vetroState.snapshots.push({ ...msg, at: performance.now() - startedAt });
+        lastOwnSaveIso = msg.savedAt ?? new Date().toISOString();
+        lifecycle?.saved(performance.now());
         if (vetroState.saveRefused) {
           // Saved again: the refusal's note goes (the warning stays if there was one).
           vetroState.saveRefused = null;
@@ -1780,6 +1873,7 @@ async function start() {
         if (!vetroState.saveRefused) progressNote('save', STORAGE_WARNING);
         break;
       case 'busy':
+        lifecycle?.setBusy(!!msg.text, performance.now());
         // The Worker is saving the snapshot: the guest is stopped meanwhile.
         $('screen-busy').textContent = msg.text ?? '';
         $('screen-busy').hidden = !msg.text;
@@ -1801,6 +1895,7 @@ async function start() {
         break;
       }
       case 'started':
+        lifecycle?.ready(performance.now());
         if (!msg.restored && !android) progress('Ready: the shell is in the console');
         // `demo=1` with no app (ADR 0052, amendment of 2026-12-03): the demo
         // phone restored, its apps running behind the launcher.
@@ -1817,17 +1912,20 @@ async function start() {
         setStatus(`machine stopped: ${msg.reason} after ${msg.steps} instructions`);
         if (msg.storageFull) progress(STORAGE_FULL_TEXT, undefined, 'error');
         else progress(`Vetro stopped (${msg.reason}). Reload the page to start it again.`, undefined, 'error');
+        machineStopped(msg.reason);
         break;
       case 'error':
         setStatus(`error: ${msg.text.split('\n')[0]}`);
         progress(`Something went wrong: ${msg.text.split('\n')[0]}. Reload the page to try again.`, undefined, 'error');
         console.error(msg.text);
+        machineStopped(msg.text.split('\n')[0]);
         break;
     }
   };
   worker.onerror = (e) => {
     setStatus(`error in the Worker: ${e.message}`);
     progress(`Something went wrong: ${e.message}. Reload the page to try again.`, undefined, 'error');
+    machineStopped(`the Worker failed: ${e.message}`);
   };
   worker.postMessage({ type: 'start', config });
 }

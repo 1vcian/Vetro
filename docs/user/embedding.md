@@ -135,6 +135,15 @@ addEventListener('message', (e) => {
 A later save that works clears the phone's own note; no message is posted
 for it.
 
+The phone also saves itself every 30 minutes while the visitor uses it,
+and when your page has been in the background for 20 seconds (in both
+cases only if the visitor did something since the last save, and at least
+10 minutes after its last save). If the
+browser ends the page (a discarded background tab, a crash), the next
+visit says so on the phone's note and resumes its last save; a phone that
+stops shows a **Resume from the last save** button in the frame. No
+message is posted to your page for these.
+
 ## What visitors get
 
 - The first visit downloads the ready-made phone (about 0.7 GB, once), then

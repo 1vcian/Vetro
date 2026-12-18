@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
 import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
 import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
+import { HIDDEN_SAVE_MS, Lifecycle, PERIOD_MS, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
 import { VOLUME_KEYS } from '../../web/app/keymap.mjs';
 import { DEV } from '../../web/node/vetro.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
@@ -38,7 +39,7 @@ import {
 import { parseRange, serve } from '../../tools/web-serve.mjs';
 import { absAxis, BUTTONS, evdevCode } from '../../web/app/keymap.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
-import { autoSaveDue, fromBase64, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
 import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
@@ -90,6 +91,261 @@ test('automatic snapshots wait for the guest at rest', () => {
   check(!autoSaveDue({ why: 'app installed', sinceInputMs: q - 1, sinceRequestMs: q, busy: 0.1 }), 'inputs');
   // A guest that never rests still gets its snapshot.
   check(autoSaveDue({ why: 'home screen', sinceInputMs: 0, sinceRequestMs: SAVE_DEFER_MAX_MS, busy: 1 }), 'deferred at most');
+});
+
+test('page lifecycle: the machine states and their transitions (web/app/lifecycle.mjs, ADR 0091)', () => {
+  const states = (l) => l.log.map((x) => x.to);
+  // Starting, then ready in a visible page: running; hidden and back.
+  let l = new Lifecycle({ now: 0 });
+  eq(l.state, 'starting', 'a new machine is starting');
+  eq(l.tick(100_000), [], 'nothing asked for while starting');
+  l.visibility(true, 10);
+  eq(l.state, 'starting', 'hidden while starting: still starting');
+  l.ready(20);
+  eq(l.state, 'hidden', 'ready in a hidden page: hidden');
+  l.visibility(false, 30);
+  eq(l.state, 'running', 'shown: running');
+  l.visibility(true, 40);
+  l.visibility(false, 50);
+  eq(states(l), ['hidden', 'running', 'hidden', 'running'], 'transitions logged');
+  // Frozen and resumed, by visibility; a freeze while starting or stopped is ignored.
+  l.freeze(60);
+  eq(l.state, 'frozen', 'frozen');
+  eq(l.tick(1e9), [], 'nothing asked for while frozen');
+  l.visibility(true, 70);
+  eq(l.state, 'frozen', 'hidden while frozen: still frozen');
+  l.resume(80);
+  eq(l.state, 'hidden', 'resumed in a hidden page: hidden');
+  check(new Lifecycle({ now: 0 }).freeze(1) === undefined, 'freeze while starting');
+  // Stopped is final.
+  l.stop('a core was lost', 90);
+  for (const f of [() => l.visibility(false, 91), () => l.resume(92), () => l.ready(93), () => l.heard(94), () => l.freeze(95)]) f();
+  eq([l.state, l.reason], ['stopped', 'a core was lost'], 'stopped stays stopped');
+  eq(l.tick(1e9), [], 'nothing asked for once stopped');
+});
+
+test('page lifecycle: a hidden page asks for one save, a silent Worker is noticed, pings while visible (web/app/lifecycle.mjs, ADR 0091)', () => {
+  const saves = (acts) => acts.filter((a) => a.type === 'save').map((a) => a.why);
+  let l = new Lifecycle({ now: 0 });
+  l.ready(0);
+  eq(l.tick(0), [{ type: 'ping' }], 'a ping at once');
+  eq(l.tick(PING_MS - 1), [], 'not before PING_MS');
+  eq(l.tick(PING_MS), [{ type: 'ping' }], 'then every PING_MS');
+  l.visibility(true, 10_000);
+  eq(l.tick(10_000 + HIDDEN_SAVE_MS - 1), [], 'hidden for less than HIDDEN_SAVE_MS: no save, no ping');
+  eq(saves(l.tick(10_000 + HIDDEN_SAVE_MS)), ['page hidden'], 'hidden long enough: one save');
+  eq(saves(l.tick(10_000 + 10 * HIDDEN_SAVE_MS)), [], 'only one per hidden period');
+  l.visibility(false, 500_000);
+  l.visibility(true, 500_100);
+  eq(saves(l.tick(500_100 + HIDDEN_SAVE_MS)), ['page hidden'], 'hidden again: one more');
+  // The Worker silent while visible: noticed after SILENT_MS, gone with its next message.
+  l = new Lifecycle({ now: 0 });
+  l.ready(0);
+  l.tick(SILENT_MS - 1);
+  eq(l.state, 'running', 'quiet for less than SILENT_MS');
+  l.tick(SILENT_MS);
+  eq(l.state, 'silent', 'silent after SILENT_MS');
+  l.heard(SILENT_MS + 1);
+  eq(l.state, 'running', 'any message: running again');
+  // Not while it saves in the foreground, not while hidden, and a fresh
+  // grace period once the page is shown again or resumed.
+  l.setBusy(true, 100_000);
+  l.tick(100_000 + 10 * SILENT_MS);
+  eq(l.state, 'running', 'a foreground save is not silence');
+  l.setBusy(false, 500_000);
+  l.visibility(true, 500_000);
+  l.tick(500_000 + 10 * SILENT_MS);
+  eq(l.state, 'hidden', 'hidden: not checked');
+  l.visibility(false, 1_000_000);
+  l.tick(1_000_000 + SILENT_MS - 1);
+  eq(l.state, 'running', 'shown again: a new grace period');
+  l.freeze(1_100_000);
+  l.resume(2_000_000);
+  l.tick(2_000_000 + SILENT_MS - 1);
+  eq(l.state, 'running', 'resumed: a new grace period');
+  // A silent machine hidden is hidden; shown again, running with a new grace period.
+  l.tick(2_000_000 + SILENT_MS);
+  eq(l.state, 'silent', 'silent');
+  l.visibility(true, 2_100_000);
+  eq(l.state, 'hidden', 'silent then hidden: hidden');
+  // A periodic save, when enabled, while visible only, counted from the last save.
+  l = new Lifecycle({ now: 0, periodMs: 600_000 });
+  l.ready(0);
+  l.saved(100_000);
+  eq(saves(l.tick(650_000)), [], 'not before a period from the last save');
+  eq(saves(l.tick(700_000)), ['periodic'], 'a period after the last save');
+  l.visibility(true, 800_000);
+  eq(saves(l.tick(800_000 + 600_000)), ['page hidden'], 'hidden: the hidden save, not a periodic one');
+  eq(saves(new Lifecycle({ now: 0 }).tick(1e12)), [], 'no periodic save while starting');
+  const d = new Lifecycle({ now: 0 });
+  d.ready(0);
+  eq([saves(d.tick(PERIOD_MS - 1)), saves(d.tick(PERIOD_MS))], [[], ['periodic']], 'the default period');
+  eq(saves(new Lifecycle({ now: 0, periodMs: Infinity }).tick(1e12)), [], 'Infinity: no periodic save');
+});
+
+test('page lifecycle: how the previous page ended, and what the visitor is told (web/app/lifecycle.mjs, ADR 0091)', () => {
+  eq(previousEnd(null, false), null, 'no marker: closed cleanly, or the first visit');
+  eq(previousEnd(sessionMarker('2026-12-18T10:00:00Z'), false), 'ended', 'the marker left set: it ended abruptly');
+  eq(previousEnd(null, true), 'discarded', 'a discarded tab reloaded');
+  eq(previousEnd(sessionMarker('2026-12-18T10:00:00Z'), true), 'discarded', 'discarded wins');
+  eq(previousEnd('{not json', false), null, 'an unreadable marker is ignored');
+  eq(resumedText(null, '2026-12-18T10:00:00Z'), null, 'nothing to say after a clean end');
+  check(/closed this tab while it was in the background/.test(resumedText('discarded', '2026-12-18T10:00:00Z')) && /resumed from its last save/.test(resumedText('discarded', '2026-12-18T10:00:00Z')), 'a discard, resumed from a save');
+  check(/ended without closing/.test(resumedText('ended', null)) && /ready-made/.test(resumedText('ended', null)), 'an abrupt end with no save of the visitor\'s');
+  check(/^Resume from the last save \(/.test(resumeLabel('2026-12-18T10:00:00Z')) && resumeLabel(null) === 'Start again', 'the resume button');
+  // An automatic save only if something reached the machine after the last
+  // saved state, never in place of a pending one.
+  check(lifecycleSaveWanted({ lastChangeAt: 10, lastSaveAt: 5, pending: false }), 'an input after the save');
+  check(!lifecycleSaveWanted({ lastChangeAt: 4, lastSaveAt: 5, pending: false }), 'nothing since');
+  check(!lifecycleSaveWanted({ lastChangeAt: -Infinity, lastSaveAt: -Infinity, pending: false }), 'nothing ever');
+  check(!lifecycleSaveWanted({ lastChangeAt: 10, lastSaveAt: 5, pending: true }), 'a save already pending keeps its reason');
+  // The ceiling: nothing written yet in this page (a restore is not a
+  // write): at once; then no sooner than AUTO_SAVE_MIN_MS after the last write.
+  eq(lifecycleSaveWait({ now: 1000, lastWrittenAt: -Infinity }), 0, 'the first save of a page: at once');
+  eq(lifecycleSaveWait({ now: 60_000, lastWrittenAt: 0 }), AUTO_SAVE_MIN_MS - 60_000, 'a minute after a save: the rest of the ceiling');
+  eq(lifecycleSaveWait({ now: AUTO_SAVE_MIN_MS, lastWrittenAt: 0 }), 0, 'past the ceiling: now');
+  eq(lifecycleSaveWait({ now: 6000, lastWrittenAt: 0, minMs: 5000 }), 0, 'a shorter ceiling (?automin=)');
+  // Worst case: saves of 724 MiB, as often as the ceiling allows.
+  check((3_600_000 / AUTO_SAVE_MIN_MS) * 724 / 1024 <= 4.3, 'at most about 4.3 GiB an hour of automatic saves');
+});
+
+/**
+ * An OPFS directory (as a Worker sees it, with `move`) that dies at its
+ * `killAt`-th operation: that one and every later one throw, as nothing
+ * runs in a killed page. `restart()` is the next page: the files as they
+ * were left, none open.
+ */
+class KillableDir {
+  files = new Map();
+  ops = 0;
+  killAt = Infinity;
+  dead = false;
+  op() {
+    if (this.dead || ++this.ops >= this.killAt) {
+      this.dead = true;
+      throw Object.assign(new Error('killed'), { killed: true });
+    }
+  }
+  restart() {
+    this.dead = false;
+    this.killAt = Infinity;
+    for (const f of this.files.values()) f.open = false;
+  }
+  async *keys() {
+    this.op();
+    yield* [...this.files.keys()];
+  }
+  async removeEntry(name) {
+    this.op();
+    if (!this.files.has(name)) throw Object.assign(new Error(`${name}: not found`), { name: 'NotFoundError' });
+    this.files.delete(name);
+  }
+  async getFileHandle(name, { create = false } = {}) {
+    this.op();
+    if (!this.files.has(name)) {
+      if (!create) throw Object.assign(new Error(`${name}: not found`), { name: 'NotFoundError' });
+      this.files.set(name, { bytes: new Uint8Array(0), open: false });
+    }
+    const dir = this;
+    const f = this.files.get(name);
+    return {
+      async move(to) {
+        dir.op();
+        const from = [...dir.files].find(([, x]) => x === f)?.[0];
+        if (from === undefined) throw Object.assign(new Error('gone'), { name: 'NotFoundError' });
+        dir.files.delete(from);
+        dir.files.set(to, f);
+      },
+      async createSyncAccessHandle() {
+        dir.op();
+        if (f.open) throw Object.assign(new Error('already open'), { name: 'NoModificationAllowedError' });
+        f.open = true;
+        return {
+          getSize: () => (dir.op(), f.bytes.length),
+          read(buf, { at = 0 } = {}) {
+            dir.op();
+            const n = Math.max(0, Math.min(buf.length, f.bytes.length - at));
+            buf.set(f.bytes.subarray(at, at + n));
+            return n;
+          },
+          write(buf, { at = 0 } = {}) {
+            dir.op();
+            if (at + buf.length > f.bytes.length) {
+              const g = new Uint8Array(at + buf.length);
+              g.set(f.bytes);
+              f.bytes = g;
+            }
+            f.bytes.set(buf, at);
+            return buf.length;
+          },
+          truncate(n) {
+            dir.op();
+            const g = new Uint8Array(n);
+            g.set(f.bytes.subarray(0, n));
+            f.bytes = g;
+          },
+          flush: () => dir.op(),
+          close() {
+            f.open = false;
+            dir.op();
+          },
+        };
+      },
+    };
+  }
+}
+
+test('a save killed at any step leaves the previous snapshot or the new one, never neither (web/node/persist.mjs, ADR 0091)', async () => {
+  const fill = (n, v) => new Uint8Array(n).fill(v);
+  const saves = {
+    // The foreground save (Machine.snapshotSaveTo through saveStream).
+    stream: (store) => store.saveStream('p', { gen: 'new' }, (write) => {
+      write(fill(1500, 2), 0);
+      write(fill(500, 2), 1500);
+      return 2000;
+    }),
+    // The deferred save (ADR 0046: the saver Worker writes, then finish).
+    target: async (store) => {
+      const t = await store.saveTarget('p');
+      t.file.write(fill(2000, 2), { at: 0 });
+      t.file.write(fill(100, 9), { at: 2000 });
+      await t.finish({ gen: 'new' }, 2000);
+    },
+  };
+  for (const [name, save] of Object.entries(saves)) {
+    let outcomes = new Set();
+    for (let k = 1; k < 500; k++) {
+      const dir = new KillableDir();
+      await new SnapshotStore(dir, null).saveStream('p', { gen: 'old' }, (write) => (write(fill(1000, 1), 0), 1000));
+      dir.ops = 0;
+      dir.killAt = k;
+      try {
+        await save(new SnapshotStore(dir, null));
+      } catch (e) {
+        if (!dir.dead) throw e;
+      }
+      const killed = dir.dead;
+      dir.restart();
+      // The next page.
+      const store = new SnapshotStore(dir, null);
+      const meta = await store.loadMeta('p');
+      check(meta?.gen === 'old' || meta?.gen === 'new', `${name}, killed at step ${k}: the saved phone is gone (${JSON.stringify(meta)}; files ${[...dir.files.keys()]})`);
+      const r = await store.openReader('p');
+      const got = new Uint8Array(r.size);
+      r.readAt(got, 0);
+      r.close();
+      check(r.size === meta.size && got.every((b) => b === (meta.gen === 'old' ? 1 : 2)), `${name}, killed at step ${k}: the ${meta.gen} snapshot's bytes`);
+      check(!dir.files.has('p.next'), `${name}, killed at step ${k}: the swap's leftover is gone after the load`);
+      const listed = (await store.entries()).map((e) => e.key);
+      eq(listed, ['p'], `${name}, killed at step ${k}: one snapshot listed`);
+      outcomes.add(meta.gen);
+      if (!killed) {
+        eq(meta.gen, 'new', `${name}: not killed, the new snapshot`);
+        break;
+      }
+    }
+    eq([...outcomes].sort(), ['new', 'old'], `${name}: both outcomes met across the kill points`);
+  }
 });
 
 test('parseRange', () => {

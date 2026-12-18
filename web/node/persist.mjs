@@ -225,8 +225,67 @@ export class SnapshotStore {
     await this.#dir.removeEntry(name).catch(() => {});
   }
 
+  /**
+   * Puts the complete new file `<key>.new` (handle `fh`) in place of
+   * snapshot `key`, with its metadata `meta` (with `size`). OPFS has no
+   * atomic replace, so the metadata goes first to `<key>.next`: a page
+   * killed between two steps (a discard, a crash: ADR 0091) leaves enough
+   * for `#recover` to finish the swap, and the previous snapshot is
+   * removed only once the new one is whole and described.
+   */
+  async #swap(key, fh, meta) {
+    const text = new TextEncoder().encode(JSON.stringify(meta));
+    await this.#write(`${key}.next`, text);
+    await this.#remove(`${key}.json`);
+    await this.#remove(`${key}.snap`);
+    await fh.move(`${key}.snap`);
+    await this.#write(`${key}.json`, text);
+    await this.#remove(`${key}.next`);
+  }
+
+  /** The length of file `name`, or null if it is missing or cannot be opened. */
+  async #size(name) {
+    try {
+      const h = await (await this.#dir.getFileHandle(name)).createSyncAccessHandle();
+      try {
+        return h.getSize();
+      } finally {
+        h.close();
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A swap (`#swap`) cut short: with `<key>.next` there, the newer save is
+   * finished if its file is whole (`<key>.new`, or already moved to
+   * `<key>.snap` with its metadata not yet whole); otherwise the leftover
+   * goes and the previous snapshot stays as it was.
+   */
+  async #recover(key) {
+    if (this.#mem) return;
+    const raw = await this.#read(`${key}.next`);
+    if (!raw) return;
+    let next = null;
+    try {
+      next = JSON.parse(new TextDecoder().decode(raw));
+    } catch {}
+    if (Number.isInteger(next?.size)) {
+      if ((await this.#size(`${key}.new`)) === next.size) {
+        await this.#swap(key, await this.#dir.getFileHandle(`${key}.new`), next);
+        return;
+      }
+      // No `.new` with `.next` there: it was moved, so `.snap` is the new
+      // file and its metadata (missing, or cut short) is `.next`.
+      if ((await this.#size(`${key}.snap`)) === next.size) await this.#write(`${key}.json`, raw);
+    }
+    await this.#remove(`${key}.next`);
+  }
+
   /** { meta, bytes } for the key, or null (missing or incomplete). */
   async load(key) {
+    await this.#recover(key);
     const m = await this.#read(`${key}.json`);
     if (!m) return null;
     let meta;
@@ -246,6 +305,7 @@ export class SnapshotStore {
    * the bytes are read with `readInto` or `openReader` right where needed.
    */
   async loadMeta(key) {
+    await this.#recover(key);
     const m = await this.#read(`${key}.json`);
     if (!m) return null;
     let meta;
@@ -308,6 +368,7 @@ export class SnapshotStore {
     if (!this.#mem) {
       // Into a new file, then in place of the old one: if the save fails
       // (memory exhausted, page closed) the previous snapshot stays.
+      await this.#remove(`${key}.next`);
       const fh = await this.#dir.getFileHandle(`${key}.new`, { create: true });
       if (typeof fh.move === 'function') {
         const h = await fh.createSyncAccessHandle();
@@ -328,10 +389,7 @@ export class SnapshotStore {
             h.close();
           } catch {}
         }
-        await this.#remove(`${key}.json`);
-        await this.#remove(`${key}.snap`);
-        await fh.move(`${key}.snap`);
-        await this.#write(`${key}.json`, new TextEncoder().encode(JSON.stringify({ ...meta, size })));
+        await this.#swap(key, fh, { ...meta, size });
         return size;
       }
       await this.#remove(`${key}.new`);
@@ -383,6 +441,7 @@ export class SnapshotStore {
         abort: async () => {},
       };
     }
+    await this.#remove(`${key}.next`);
     const fh = await this.#dir.getFileHandle(`${key}.new`, { create: true });
     const movable = typeof fh.move === 'function';
     if (!movable) await this.#remove(`${key}.json`);
@@ -404,12 +463,10 @@ export class SnapshotStore {
           close();
         }
         if (movable) {
-          await this.#remove(`${key}.json`);
-          await this.#remove(`${key}.snap`);
-          await fh.move(`${key}.snap`);
-        } else {
-          await this.#remove(`${key}.new`);
+          await this.#swap(key, fh, { ...meta, size });
+          return size;
         }
+        await this.#remove(`${key}.new`);
         await this.#write(`${key}.json`, new TextEncoder().encode(JSON.stringify({ ...meta, size })));
         return size;
       },
@@ -475,9 +532,18 @@ export class SnapshotStore {
    * null if missing, `{}` if unreadable).
    */
   async entries() {
-    const names = [];
+    let names = [];
     if (this.#mem) names.push(...this.#mem.keys());
-    else for await (const name of this.#dir.keys()) names.push(name);
+    else {
+      for await (const name of this.#dir.keys()) names.push(name);
+      // A swap cut short is finished first (ADR 0091).
+      const cut = names.map((n) => /^(.+)\.next$/.exec(n)?.[1]).filter(Boolean);
+      for (const key of cut) await this.#recover(key);
+      if (cut.length) {
+        names = [];
+        for await (const name of this.#dir.keys()) names.push(name);
+      }
+    }
     const out = new Map();
     for (const name of names) {
       const m = /^(.+?)(\.part)?\.json$/.exec(name);
@@ -495,6 +561,8 @@ export class SnapshotStore {
   }
 
   async remove(key) {
+    await this.#remove(`${key}.next`);
+    await this.#remove(`${key}.new`);
     await this.#remove(`${key}.json`);
     await this.#remove(`${key}.snap`);
     await this.#remove(`${key}.part.json`);
@@ -589,4 +657,33 @@ export function autoSaveDue({ why, sinceInputMs, sinceRequestMs, busy }) {
   if (why === 'requested') return true;
   if (sinceRequestMs >= SAVE_DEFER_MAX_MS) return true;
   return sinceInputMs >= SAVE_QUIET_MS && busy < SAVE_BUSY_MAX;
+}
+
+/**
+ * ADR 0091: the ceiling on what the saves the page asks for on its own write
+ * to the visitor's disk. One is taken no sooner than this after the last
+ * save written by this page (of any kind): a save is the phone's whole RAM
+ * (724 MiB for the default tablet phone), so at most six an hour, about
+ * 4.3 GiB, however often the tab is switched.
+ */
+export const AUTO_SAVE_MIN_MS = 10 * 60_000;
+
+/**
+ * How long a save the page asked for on its own still waits for the ceiling
+ * (0: it may be taken now). `lastWrittenAt`: when the state of the last save
+ * this page wrote was taken (-Infinity: none yet; a restore is not a write).
+ */
+export function lifecycleSaveWait({ now, lastWrittenAt, minMs = AUTO_SAVE_MIN_MS }) {
+  return Math.max(0, lastWrittenAt + minMs - now);
+}
+
+/**
+ * Whether a save the page asks for on its own (ADR 0091: `page hidden`,
+ * `periodic`) is taken: only if something reached the machine (an input, an
+ * adb command) after the state the last save or restore holds
+ * (`lastChangeAt` > `lastSaveAt`, page-independent ms of the Worker), and
+ * never in place of a save already pending (`pending`: its reason stays).
+ */
+export function lifecycleSaveWanted({ lastChangeAt, lastSaveAt, pending }) {
+  return !pending && lastChangeAt > lastSaveAt;
 }

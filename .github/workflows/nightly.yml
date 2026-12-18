@@ -119,6 +119,58 @@ jobs:
             target/aosp/drawer-taps/*
           if-no-files-found: ignore
 
+  # The page lifecycle (ADR 0091), in headless Chrome from the prebuilt
+  # snapshot: what a save costs on the default phone (bytes, wall time, the
+  # machine's thread, taps while it runs), then the page hidden, frozen
+  # (Page.setWebLifecycleState), its renderer crashed, a core's Worker dead
+  # and the machine's Worker gone: what the page says, and that the saved
+  # phone is resumed. The numbers are in the notices.
+  android-lifecycle:
+    # Long (up to two hours): by hand, or on a push of a branch named
+    # android-run/lifecycle-*; the other android-run/* pushes skip it.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/android-run/lifecycle-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - run: tools/wasm-threads.sh
+      - name: Test APK (Android SDK of the runner)
+        run: |
+          plat=$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)
+          bt=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/tocco/build.sh
+      - name: Prebuilt snapshot for this vetro-wasm
+        run: node tools/aosp/prebuilt-key.mjs --require
+      - name: The page lifecycle in Chrome
+        run: |
+          set -o pipefail
+          node tests/web/android-lifecycle.mjs 2>&1 | tee lifecycle.log
+        env:
+          VETRO_ANDROID: "1"
+          VETRO_WEB_PORT: "8080"
+      - if: always()
+        run: |
+          notice() { echo "::notice title=$1::$(awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"; }
+          [ -s lifecycle.log ] && grep -E '^(first start|adb ready|save |quiet save|taps:|hidden|frozen|after the crash|core|machine Worker|worker:|-- |[a-z]+ FAILED)' lifecycle.log | cut -c1-600 | notice "Lifecycle" || true
+          [ -f target/aosp/lifecycle.json ] && tr -d '\n ' < target/aosp/lifecycle.json | cut -c1-3900 | notice "Lifecycle JSON" || true
+      - if: failure()
+        run: |
+          [ -s lifecycle.log ] && echo "::error title=lifecycle.log::$(grep -vE '^\s*$' lifecycle.log | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-lifecycle
+          path: |
+            target/aosp/lifecycle.json
+            lifecycle.log
+          if-no-files-found: ignore
+
   # Android online (ADR 0048), in headless Chrome: the app with the Node
   # gateway (relay/src/node.mjs) started by the test on the runner, on the
   # real internet. From the prebuilt snapshot: the uplink goes online, the
