@@ -3496,6 +3496,23 @@ impl Tx {
             // accesses too (ADR 0042).
             Insn::Barrier if self.sys.is_some_and(|s| s.parallel) => {
                 self.f.atomic_fence();
+                // ISB (any CRm): the core's context synchronization point
+                // (ADR 0093). If another core wrote code this core has
+                // translated since its last drain, the run ends after the
+                // ISB and the stale translations go before the next
+                // instruction; otherwise one atomic load and a branch.
+                if self.word & 0xffff_f0ff == 0xd503_30df {
+                    let f = &mut self.f;
+                    f.local_get(L_STATE).local_get(L_STATE).i64_load(area::ISBS).i64_const(1).op(op::I64_ADD);
+                    f.i64_store(area::ISBS);
+                    f.local_get(L_STATE).i64_atomic_load_n(4, area::CODE_DIRTY).op(op::I32_WRAP_I64);
+                    f.if_(BLOCK_EMPTY);
+                    f.local_get(L_STATE)
+                        .i32_const(crate::state::DETAIL_ISB as i32)
+                        .i32_store(off::EXIT_DETAIL);
+                    self.exit_const(STOP, self.pc.wrapping_add(4), self.index + 1);
+                    self.f.end();
+                }
             }
             Insn::Nop | Insn::Barrier | Insn::CacheMaint | Insn::Wfi | Insn::Wfe | Insn::Yield => {}
             Insn::Mrs { reg: SysReg::Nzcv, rt } => {

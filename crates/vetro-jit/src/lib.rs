@@ -34,7 +34,7 @@ pub use engine::{Engine, Host};
 pub use profile::Profile;
 pub use share::CodeShare;
 pub use state::JitState;
-pub use sys::{Clock, Next, SysJit, SysJitConfig, SysJitDyn, SysJitStats, SysPhys, SysRun, Why};
+pub use sys::{Clock, CodeSink, Next, SysJit, SysJitConfig, SysJitDyn, SysJitStats, SysPhys, SysRun, Why};
 
 /// Exit codes of a block (docs/specs/jit.md).
 pub const NEXT: u32 = 0;
