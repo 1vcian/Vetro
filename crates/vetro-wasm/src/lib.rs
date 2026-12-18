@@ -120,7 +120,10 @@ use display::WebDisplay;
 /// `vetro_host.lazy_fetch`.
 /// 28: virtio-snd audio playback: device bit `SND`, `vetro_audio_take`,
 /// `vetro_audio_rate`.
-pub const ABI_VERSION: u32 = 28;
+/// 29: HTTPS in clear from outside (ADR 0092): `vetro_tls_set`,
+/// `vetro_tls_pump`, `vetro_tls_state`, `vetro_tls_keylog`,
+/// `vetro_tls_streams`, `vetro_inspect_pcapng_keys`.
+pub const ABI_VERSION: u32 = 29;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;

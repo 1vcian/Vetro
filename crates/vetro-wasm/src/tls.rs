@@ -35,7 +35,7 @@ impl Vm {
             return;
         }
         let tracer = &mut t.tracer;
-        self.m.linux(kernel, |lx| tracer.feed(events, dropped, lx));
+        self.m.linux_unlocked(kernel, |lx| tracer.feed(events, dropped, lx));
     }
 
     /// A number that changes whenever the decrypted data may have changed
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn vetro_tls_pump(vm: *mut Vm, budget: u64) -> u32 {
     vm.tls_feed();
     let (Some(t), Some(kernel)) = (vm.tls.as_mut(), vm.memscan.kernel.as_ref()) else { return 0 };
     let tracer = &mut t.tracer;
-    u32::from(vm.m.linux(kernel, |lx| tracer.work(lx, budget)))
+    u32::from(vm.m.linux_unlocked(kernel, |lx| tracer.work(lx, budget)))
 }
 
 /// The state as JSON: on, the search in progress, the totals and one entry

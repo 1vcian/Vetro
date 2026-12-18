@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 28;
+export const ABI_VERSION = 29;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
@@ -1255,7 +1255,6 @@ export class Machine {
   /** Turns the decryption on or off: { ok: true } or { error }. */
   tlsSet(on) {
     const x = this.#x;
-    if (!x.vetro_tls_set) return { error: 'not in this WASM build' };
     return this.#json(x.vetro_tls_set(this.#vm, on ? 1 : 0)) ?? { error: 'empty response' };
   }
 
@@ -1266,7 +1265,7 @@ export class Machine {
 
   /** { on, busy, dropped, totals, searching, connections: [{ client, server, process, status, ... }] }. */
   tlsState() {
-    return this.#x.vetro_tls_state ? this.#json(this.#x.vetro_tls_state(this.#vm)) : { on: false, connections: [] };
+    return this.#json(this.#x.vetro_tls_state(this.#vm));
   }
 
   /** The key log (SSLKEYLOGFILE text) of the connections decrypted. */

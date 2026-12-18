@@ -615,9 +615,16 @@ impl Machine {
     /// The machine read-only (registers and RAM), to read the guest
     /// between one quantum and the next.
     pub fn with_guest<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
-        // The RAM is outside the devices' lock (the cores read it without):
-        // a long read from outside (a memory search, ADR 0092) does not
-        // hold the other cores' device accesses.
+        let b = self.board.borrow();
+        f(&GuestView { cpu: &self.cpu, ram: &b.ram, steps: self.steps })
+    }
+
+    /// Like [`Machine::with_guest`], without taking the devices' lock: the
+    /// RAM as the cores read it, while they may be running (ADR 0092). For a
+    /// long read whose result does not depend on a consistent moment (the
+    /// TLS memory search: a candidate counts only if it opens a record), so
+    /// the other cores' device accesses are not held for its duration.
+    pub fn with_guest_unlocked<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
         f(&GuestView { cpu: &self.cpu, ram: self.board.ram(), steps: self.steps })
     }
 

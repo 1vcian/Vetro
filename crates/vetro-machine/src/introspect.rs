@@ -24,6 +24,15 @@ impl Machine {
             f(&Linux::new(g, kernel, &regs))
         })
     }
+
+    /// [`Machine::linux`] without the devices' lock
+    /// ([`Machine::with_guest_unlocked`]): for the TLS memory search.
+    pub fn linux_unlocked<R>(&self, kernel: &Kernel, f: impl FnOnce(&Linux<'_, GuestView<'_>>) -> R) -> R {
+        self.with_guest_unlocked(|g| {
+            let regs = g.cpu_regs();
+            f(&Linux::new(g, kernel, &regs))
+        })
+    }
 }
 
 /// A breakpoint that was hit.

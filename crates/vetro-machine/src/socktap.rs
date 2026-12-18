@@ -42,6 +42,7 @@ pub const SYS_RECVFROM: u64 = 207;
 pub const SYS_SENDMSG: u64 = 211;
 pub const SYS_RECVMSG: u64 = 212;
 pub const SYS_EXECVE: u64 = 221;
+const MSG_PEEK: u64 = 2;
 
 /// Bytes taken from one syscall at most (a TLS record is at most ~16 KiB;
 /// a read of more is cut and the connection says so).
@@ -228,6 +229,11 @@ impl SockTap {
                         tap.push(TapEvent::Exit { clock, ttbr0 }, 0);
                     }
                 }
+                // `recv(..., MSG_PEEK)` leaves the bytes in the socket: the
+                // next read returns them again (Chromium peeks one byte to
+                // check that an idle socket is still open).
+                SYS_RECVFROM if args[3] & MSG_PEEK != 0 => {}
+                SYS_RECVMSG if args[2] & MSG_PEEK != 0 => {}
                 _ if is_io(nr) => {
                     let mut p = tap.pending.lock().unwrap_or_else(|e| e.into_inner());
                     // Threads that died inside a syscall: never more than a few.

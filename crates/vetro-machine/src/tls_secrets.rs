@@ -438,7 +438,21 @@ impl TlsSecretTracer {
 
     /// Starts the next queued search.
     fn start<M: PhysMem + ?Sized>(&mut self, lx: &Linux<'_, M>) -> bool {
-        while let Some(key) = self.queue.pop_front() {
+        loop {
+            // Apps first (a process with a package: uid >= 10000); the
+            // system's own connections only when no app waits.
+            let app = self.queue.iter().position(|k| {
+                self.open
+                    .get(k)
+                    .or_else(|| self.closed.iter().rev().find(|c| (c.ttbr0, c.fd) == *k))
+                    .is_some_and(|c| c.party.package.is_some())
+            });
+            let Some(key) = (match app {
+                Some(i) => self.queue.remove(i),
+                None => self.queue.pop_front(),
+            }) else {
+                break;
+            };
             let limit = self.limits.bytes_per_search;
             let Some(task) = self.process(lx, key.0) else {
                 if let Some(c) = self.conn_mut(key) {

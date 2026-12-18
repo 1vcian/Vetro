@@ -39,7 +39,7 @@ linear memory (two 1 GiB machines) they come out negative.
 
 ## Exports
 
-Version: `vetro_abi_version() -> u32`, currently **28** (`ABI_VERSION`, `crates/vetro-wasm/src/lib.rs`). It changes with every
+Version: `vetro_abi_version() -> u32`, currently **29** (`ABI_VERSION`, `crates/vetro-wasm/src/lib.rs`). It changes with every
 incompatible change to the signatures or codes below; the JS loader
 (`web/node/vetro.mjs`) checks it.
 
@@ -102,6 +102,10 @@ incompatible change to the signatures or codes below; the JS loader
   restore (ADR 0078).
 - 28: virtio-snd stereo playback (`DEV.SND = 128`, `vetro_audio_take`,
   `vetro_audio_rate`).
+- 29 (ADR 0092): HTTPS in clear from outside: `vetro_tls_set`,
+  `vetro_tls_pump`, `vetro_tls_state`, `vetro_tls_keylog`,
+  `vetro_tls_streams`, `vetro_inspect_pcapng_keys`; the inspector list and
+  HAR include the decrypted exchanges (`secure: true`) while it is on.
 
 ### Memory
 
@@ -404,6 +408,12 @@ execution.
 | `vetro_inspect_request` | `(vm, index: u32) -> usize` | the detail of request `index` in JSON (`exchange_json`); 0 if there is none |
 | `vetro_inspect_har` | `(vm, epoch_us: u64) -> usize` | the HAR 1.2 (`epoch_us`: Unix µs of guest time 0) |
 | `vetro_inspect_pcapng` | `(vm, epoch_us: u64) -> usize` | the pcapng of the frames |
+| `vetro_inspect_pcapng_keys` | `(vm, epoch_us: u64) -> usize` | ABI 29: the pcapng with the TLS key log in a Decryption Secrets Block |
+| `vetro_tls_set` | `(vm, on: u32) -> usize` | ABI 29 (ADR 0092): turns the decryption on (loads the kernel profile from guest RAM if the Memory Scanner has none, turns the socket tap on) or off (tap off, connections and secrets forgotten); JSON `{"ok":true}` or `{"error":...}` |
+| `vetro_tls_pump` | `(vm, budget: u64) -> u32` | ABI 29: takes the tap's events and advances the memory search by about `budget` bytes; 1 if a search remains |
+| `vetro_tls_state` | `(vm) -> usize` | ABI 29: JSON `{on, busy, dropped, totals, searching, connections: [{client, server, pid, process, package, host, suite, records, bytes, searches, searching, secrets, status}]}` |
+| `vetro_tls_keylog` | `(vm) -> usize` | ABI 29: the key log (NSS `SSLKEYLOGFILE` text) |
+| `vetro_tls_streams` | `(vm) -> usize` | ABI 29: JSON `[{client, server, process, toServer, fromServer}]`, the decrypted bytes in base64 (tests) |
 | `vetro_timeline_input` | `(vm, kind: u32, weak: u32, text, len)` | annotates a user input that the machine does not recognise by itself (file manager command: `kind` 4) at the current instruction |
 | `vetro_timeline_effect` | `(vm, kind: u32, text, len) -> u32` | annotates an effect (file changed: `kind` 3) at the current instruction; 0 if the kind does not exist |
 | `vetro_timeline_json` | `(vm, window_us: u64) -> usize` | the timeline in JSON with the network effects of the capture; attribution window `window_us` (0 = 3 s) |

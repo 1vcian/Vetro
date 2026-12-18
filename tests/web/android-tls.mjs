@@ -65,8 +65,8 @@ function resolveFixture(q) {
   return Uint8Array.from([...header, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, ...ip]);
 }
 
-function response(status, type, body) {
-  return Buffer.concat([Buffer.from(`HTTP/1.1 ${status}\r\nContent-Type: ${type}\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n`), body]);
+function response(status, type, body, connection) {
+  return Buffer.concat([Buffer.from(`HTTP/1.1 ${status}\r\nContent-Type: ${type}\r\nContent-Length: ${body.length}\r\nConnection: ${connection}\r\n\r\n`), body]);
 }
 
 run(async () => {
@@ -81,25 +81,37 @@ run(async () => {
     cert: readFileSync(join(probeDir, 'out/res/raw/fixture.pem')),
     minVersion: 'TLSv1.3',
   }, (sock) => {
-    const c = { in: [], out: [], line: null, closed: false };
+    // Requests one after the other on the connection. The page is answered
+    // with keep-alive: Chromium keeps the connection (and its TLS session)
+    // open in its pool, as it does with real servers.
+    const c = { in: [], out: [], lines: [], line: null, closed: false };
     conns.push(c);
     let buf = Buffer.alloc(0);
     sock.on('data', (d) => {
       c.in.push(d);
       buf = Buffer.concat([buf, d]);
-      if (c.line !== null) return;
-      const end = buf.indexOf('\r\n\r\n');
-      if (end < 0) return;
-      const head = buf.subarray(0, end).toString('latin1');
-      const len = Number(/\r\ncontent-length:\s*(\d+)/i.exec(head)?.[1] ?? 0);
-      if (buf.length < end + 4 + len) return;
-      c.line = head.split('\r\n')[0];
-      const path = c.line.split(' ')[1];
-      const r = path === '/v1/eventi' ? response('200 OK', 'application/json', jsonBody)
-        : path === '/page' ? response('200 OK', 'text/html; charset=utf-8', pageBody)
-          : response('404 Not Found', 'text/plain', Buffer.from('not here\n'));
-      c.out.push(r);
-      sock.end(r);
+      for (;;) {
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        const head = buf.subarray(0, end).toString('latin1');
+        const len = Number(/\r\ncontent-length:\s*(\d+)/i.exec(head)?.[1] ?? 0);
+        if (buf.length < end + 4 + len) return;
+        buf = buf.subarray(end + 4 + len);
+        const line = head.split('\r\n')[0];
+        c.lines.push(line);
+        c.line ??= line;
+        const path = line.split(' ')[1];
+        if (path === '/v1/eventi') {
+          const r = response('200 OK', 'application/json', jsonBody, 'close');
+          c.out.push(r);
+          sock.end(r);
+          return;
+        }
+        const r = path === '/page' ? response('200 OK', 'text/html; charset=utf-8', pageBody, 'keep-alive')
+          : response('404 Not Found', 'text/plain', Buffer.from('not here\n'), 'keep-alive');
+        c.out.push(r);
+        sock.write(r);
+      }
     });
     sock.on('error', () => {});
     sock.on('close', () => (c.closed = true));
@@ -173,15 +185,33 @@ run(async () => {
       return (await page.eval('window.vetroAnalysis.state().tls'))?.on;
     }, 3 * 60_000);
     console.log('Decrypt HTTPS on');
+    // What a visitor sees while searches run: the guest's speed and the
+    // adb round trip, sampled every 2 s, with and without a search going on.
+    const samples = [];
+    let sampling = true;
+    const sampler = (async () => {
+      while (sampling) {
+        const t = Date.now();
+        try {
+          const st = await page.state();
+          const tl = await tlsState();
+          const a0 = Date.now();
+          await shell('true');
+          samples.push({ t, searching: !!tl?.searching, mips: st?.stats?.mips ?? null, adbMs: Date.now() - a0 });
+        } catch {}
+        await new Promise((ok) => setTimeout(ok, 2000));
+      }
+    })();
 
     const results = {};
     const tlsState = () => page.eval('window.vetroAnalysis.state().tls');
     /** Waits for the app's connections to the fixture, then compares bytes. */
     const check = async (name, process_, served) => {
-      await page.waitFor(`${name}: the server answered`, () => served().length > 0 && served().every((c) => c.closed), 10 * 60_000)
+      // Answered: closed (the probe) or with the response sent (keep-alive).
+      await page.waitFor(`${name}: the server answered`, () => served().length > 0 && served().every((c) => c.closed || c.out.length >= c.lines.length), 10 * 60_000)
         .catch(async (e) => {
           const log = await shell('logcat -d -t 2000 | grep -iE "vetro-webpage|net::|ERR_|ssl|cr_net|dns" | tail -n 40').catch(() => '');
-          throw new Fail(`${e.message}\nserver connections: ${conns.map((c) => c.line).join(', ')}\nlogcat:\n${log}`);
+          throw new Fail(`${e.message}\nserver connections: ${conns.map((c) => c.lines.join(' + ')).join(', ')}\nlogcat:\n${log}`);
         });
       let last = '';
       const verdict = await page.waitFor(`${name}: decrypted`, async () => {
@@ -236,7 +266,7 @@ run(async () => {
     assert.match(await shell(`am start -W -a android.intent.action.VIEW -d https://${host}/page -n it.vetro.webpage/.Main`), /Status: ok/i);
     let webError = null;
     try {
-      await check('WebView (Chromium BoringSSL)', 'it.vetro.webpage', () => conns.slice(before).filter((c) => c.line?.startsWith('GET /page')));
+      await check('WebView (Chromium BoringSSL)', 'it.vetro.webpage', () => conns.slice(before).filter((c) => c.lines.some((l) => l.startsWith('GET /page'))));
     } catch (e) {
       webError = e;
       console.log(`WebView: ${e.message}`);
@@ -257,6 +287,8 @@ run(async () => {
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, 'tls.keys.pcapng'), pcap);
 
+    sampling = false;
+    await sampler;
     const st = await tlsState();
     // The tap's cost: on and off in turns, same session, same loop.
     const toggle = async (on) => {
@@ -271,7 +303,27 @@ run(async () => {
     }
     await toggle(false);
     const t = st.totals;
+    const med = (v) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : null);
+    const during = samples.filter((x) => x.searching);
+    const idle = samples.filter((x) => !x.searching);
+    // The longest stretch of consecutive samples with a search going on.
+    let run = 0;
+    let longest = 0;
+    for (let i = 0; i < samples.length; i++) {
+      run = samples[i].searching ? run + (i ? samples[i].t - samples[i - 1].t : 0) : 0;
+      longest = Math.max(longest, run);
+    }
+    const responsiveness = {
+      samples: samples.length,
+      searching: { n: during.length, mips: med(during.map((x) => x.mips)), adbMs: med(during.map((x) => x.adbMs)), adbMaxMs: Math.max(0, ...during.map((x) => x.adbMs)) },
+      notSearching: { n: idle.length, mips: med(idle.map((x) => x.mips)), adbMs: med(idle.map((x) => x.adbMs)) },
+      longestSearchingMs: longest,
+    };
+    console.log(`while searching: ${JSON.stringify(responsiveness)}`);
+    const conns = st.connections.map((c) => `${c.process}: ${c.status}`);
+    console.log(`connections: ${conns.length}; ${conns.join(' | ').slice(0, 1500)}`);
     const measurements = {
+      responsiveness,
       results,
       webview: webError ? webError.message.split('\n')[0] : 'ok',
       search: { ...t, mib: +(t.bytes / 1048576).toFixed(1), candidatesPerMiB: Math.round(t.candidates / Math.max(1, t.bytes / 1048576)),
