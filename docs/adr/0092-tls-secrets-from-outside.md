@@ -176,6 +176,12 @@ is not measured yet; it is the first number the next unit takes.
   in Docker to the same bytes (`tools/analysis/tls-check.sh`, tshark's
   `follow,tls,yaml`, whose output names the peer of every chunk; the peer is
   matched to the client by its port).
+  The capture is taken only after every connection has closed at the
+  gateway: `s_server`'s HTTP/1.0 response has no length and ends with the
+  close, and without the close in the capture tshark decoded two responses
+  of three (a flaky failure, run 50354424206). With the fix the session ran
+  six times in one job without a failure (run 50377967102: the boot test
+  plus `VETRO_TLS_RUNS=5`).
 
 ## Consequences
 
