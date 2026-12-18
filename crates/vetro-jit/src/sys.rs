@@ -286,6 +286,11 @@ pub struct SysJitStats {
     pub published: u64,
     pub adopted_modules: u64,
     pub adopted: u64,
+    /// Cores in parallel (ADR 0093): `ISB`s the regions executed, and those
+    /// that left the run because another core had written code this core
+    /// had translated.
+    pub isbs: u64,
+    pub isb_stops: u64,
 }
 
 /// Why an access reached the host (`SysJitStats::ld_why`/`st_why`, ADR 0060).
@@ -960,6 +965,8 @@ pub struct SysJit<E: Engine> {
     parallel: bool,
     /// Set by another core to end the current run ([`SysJit::set_abort`]).
     abort: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Where the address of the code flag is published ([`SysJit::set_code_sink`]).
+    code_sink: Option<CodeSink>,
     /// Steps of the current run the regions added to the shared clock.
     flushed: u64,
     /// The registry of the code shared with the other cores in parallel
@@ -1256,6 +1263,7 @@ impl<E: Engine> SysJit<E> {
             yields: false,
             parallel: false,
             abort: None,
+            code_sink: None,
             flushed: 0,
             share: None,
             adopted: HashMap::new(),
@@ -1389,6 +1397,29 @@ impl<E: Engine> SysJit<E> {
     pub fn limit_addr(&mut self) -> usize {
         let at = self.cache.at + off::LIMIT as usize;
         self.engine.memory()[at..].as_mut_ptr().addr()
+    }
+
+    /// Host address of the code flag (`area::CODE_DIRTY`, an aligned u32,
+    /// ADR 0093): whoever adds a page to this JIT's list of written code
+    /// pages stores 1 there, and a translated `ISB` of a core in parallel
+    /// leaves the run when it finds it set.
+    pub fn code_flag_addr(&mut self) -> usize {
+        let at = self.cache.at + area::CODE_DIRTY as usize;
+        self.engine.memory()[at..].as_mut_ptr().addr()
+    }
+
+    /// Where to publish the address of the code flag ([`code_flag_addr`](Self::code_flag_addr),
+    /// ADR 0093): called with the address now, again whenever the engine's
+    /// memory is replaced (a reset; 0 before the old memory goes), and with 0
+    /// when the sink is replaced or the JIT is dropped. `None`: nothing published.
+    pub fn set_code_sink(&mut self, sink: Option<CodeSink>) {
+        if let Some(old) = self.code_sink.take() {
+            old(0);
+        }
+        if let Some(new) = sink {
+            new(self.code_flag_addr());
+            self.code_sink = Some(new);
+        }
     }
 
     /// Forgets the software TLB's write entries: another core now has
@@ -1637,6 +1668,14 @@ impl<E: Engine> SysJit<E> {
 
     /// Discards the blocks of the written pages.
     fn drain(&mut self, phys: &mut dyn SysPhys) {
+        // The code flag first, then the list (ADR 0093): a page added after
+        // the take raises the flag again; one added before is in the list.
+        let at = self.cache.at + area::CODE_DIRTY as usize;
+        let flag = &mut self.engine.memory()[at..at + 4];
+        // SAFETY: an aligned u32 of the engine's memory, which other threads
+        // only store to atomically (`Ram::touch`).
+        unsafe { std::sync::atomic::AtomicU32::from_ptr(flag.as_mut_ptr().cast()) }
+            .store(0, std::sync::atomic::Ordering::SeqCst);
         phys.take_code_dirty(&mut self.dirty);
         if self.dirty.is_empty() {
             return;
@@ -1970,10 +2009,18 @@ impl<E: Engine> SysJit<E> {
         if shared.is_some() {
             self.flushed += state::read_u64(m, at, area::TIME_FLUSHED);
         }
+        let isbs = state::read_u64(m, at, area::ISBS);
+        if isbs != 0 {
+            self.cache.stats.isbs += isbs;
+            state::write_u64(m, at, area::ISBS, 0);
+        }
         let next = match code {
             NEXT => Flow::Go,
             STOP => {
                 self.cache.stats.stops += 1;
+                if state::read_u32(m, at, off::EXIT_DETAIL) == state::DETAIL_ISB {
+                    self.cache.stats.isb_stops += 1;
+                }
                 self.drain(phys);
                 Flow::Go
             }
@@ -2303,6 +2350,10 @@ impl<E: Engine> SysJit<E> {
         if let Some(k) = &mut self.counts {
             k.harvest(&mut self.engine);
         }
+        // The code flag lives in the memory about to be replaced (ADR 0093).
+        if let Some(sink) = &self.code_sink {
+            sink(0);
+        }
         self.engine.reset();
         self.engine.reserve(self.cfg.state_addr as usize + area::SIZE as usize);
         if let Some(k) = &mut self.counts {
@@ -2310,6 +2361,9 @@ impl<E: Engine> SysJit<E> {
         }
         self.ram_key = None;
         self.init_area();
+        if let Some(sink) = self.code_sink.clone() {
+            sink(self.code_flag_addr());
+        }
         self.new_epoch();
         // The waiting blocks count again in the pages.
         let c = &mut self.cache;
@@ -2337,6 +2391,18 @@ fn entries_of<M>(block: &Region, module: &Rc<Mod<M>>, slot: u32) -> Entries<M> {
     es.into()
 }
 
+/// Receives the host address of a JIT's code flag (0: withdrawn), ADR 0093.
+pub type CodeSink = std::sync::Arc<dyn Fn(usize) + Send + Sync>;
+
+impl<E: Engine> Drop for SysJit<E> {
+    fn drop(&mut self) {
+        // Nobody may store to the flag once the memory is gone.
+        if let Some(sink) = self.code_sink.take() {
+            sink(0);
+        }
+    }
+}
+
 /// The system-mode JIT as an object (for `vetro-machine`, which
 /// does not know the engine).
 pub trait SysJitDyn {
@@ -2361,6 +2427,12 @@ pub trait SysJitDyn {
     fn limit_addr(&mut self) -> usize {
         0
     }
+    /// Address of the code flag ([`SysJit::code_flag_addr`]), 0 if none.
+    fn code_flag_addr(&mut self) -> usize {
+        0
+    }
+    /// Where the code flag is published ([`SysJit::set_code_sink`]).
+    fn set_code_sink(&mut self, _sink: Option<CodeSink>) {}
     /// Forgets the software TLB's write entries ([`SysJit::flush_writes`]).
     fn flush_writes(&mut self) {}
     fn profile(&self) -> Option<&Profile> {
@@ -2413,6 +2485,12 @@ impl<E: Engine> SysJitDyn for SysJit<E> {
     }
     fn limit_addr(&mut self) -> usize {
         SysJit::limit_addr(self)
+    }
+    fn code_flag_addr(&mut self) -> usize {
+        SysJit::code_flag_addr(self)
+    }
+    fn set_code_sink(&mut self, sink: Option<CodeSink>) {
+        SysJit::set_code_sink(self, sink)
     }
     fn flush_writes(&mut self) {
         SysJit::flush_writes(self)

@@ -293,7 +293,7 @@ pub struct Ram {
     /// Per consumer (a core's JIT), the written code pages it has not taken
     /// yet: a set, so a core that takes nothing for long (parked with CPU
     /// hotplug, ADR 0074) holds each page once, at most every page of RAM.
-    dirty: Vec<Mutex<std::collections::BTreeSet<u64>>>,
+    dirty: Vec<Mutex<CodeList>>,
     consumers: AtomicUsize,
     /// The deferred save's write trap (ADR 0046).
     trap: Trap,
@@ -308,6 +308,15 @@ pub struct Ram {
     lazy_trace: Mutex<Vec<u32>>,
     /// The counters of the last lazy restore once it completed.
     lazy_last: Mutex<LazyStats>,
+}
+
+/// One consumer's written code pages and its code flag (ADR 0093).
+#[derive(Default)]
+struct CodeList {
+    pages: std::collections::BTreeSet<u64>,
+    /// Host address of the consumer's JIT's code flag, 0 = none
+    /// ([`Ram::set_code_flag`]).
+    flag: usize,
 }
 
 /// How the pieces of a lazily restored RAM are fetched: blocking, on the
@@ -378,7 +387,7 @@ impl Ram {
             bytes: Store::new(size),
             code: (0..pages.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             watched: AtomicUsize::new(0),
-            dirty: (0..n.max(1)).map(|_| Mutex::new(std::collections::BTreeSet::new())).collect(),
+            dirty: (0..n.max(1)).map(|_| Mutex::new(CodeList::default())).collect(),
             consumers: AtomicUsize::new(1),
             trap: Trap {
                 bits: (0..pages.div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
@@ -830,7 +839,7 @@ impl Ram {
     pub fn set_consumers(&self, n: usize) {
         let n = n.clamp(1, self.dirty.len());
         for d in &self.dirty[1..] {
-            lock(d).clear();
+            lock(d).pages.clear();
         }
         self.consumers.store(n, Ordering::SeqCst);
     }
@@ -932,8 +941,23 @@ impl Ram {
     /// Like [`take_code_dirty`](Self::take_code_dirty) for consumer `i`.
     pub fn take_code_dirty_for(&self, i: usize, out: &mut Vec<u64>) {
         let mut d = lock(&self.dirty[i]);
-        if !d.is_empty() {
-            out.extend(core::mem::take(&mut *d));
+        if !d.pages.is_empty() {
+            out.extend(core::mem::take(&mut d.pages));
+        }
+    }
+
+    /// Publishes (`addr` != 0) or withdraws (0) consumer `i`'s code flag
+    /// (ADR 0093): the host address of an aligned u32 (in its JIT's
+    /// memory) to which every page added to its list stores 1, under the
+    /// list's lock. Once this returns with 0, nobody stores to the old one.
+    pub fn set_code_flag(&self, i: usize, addr: usize) {
+        if let Some(d) = self.dirty.get(i) {
+            let mut d = lock(d);
+            d.flag = addr;
+            if addr != 0 && !d.pages.is_empty() {
+                // SAFETY: as in `touch`.
+                unsafe { AtomicU32::from_ptr(addr as *mut u32) }.store(1, Ordering::SeqCst);
+            }
         }
     }
 
@@ -953,7 +977,14 @@ impl Ram {
                 self.watched.fetch_sub(1, Ordering::SeqCst);
                 let page = (map::RAM_BASE >> 12) + i as u64;
                 for d in &self.dirty[..self.consumers.load(Ordering::SeqCst)] {
-                    lock(d).insert(page);
+                    let mut d = lock(d);
+                    d.pages.insert(page);
+                    if d.flag != 0 {
+                        // SAFETY: a published code flag (`set_code_flag`):
+                        // an aligned u32 that stays valid until it is
+                        // withdrawn under this same lock.
+                        unsafe { AtomicU32::from_ptr(d.flag as *mut u32) }.store(1, Ordering::SeqCst);
+                    }
                 }
                 hit = true;
             }
@@ -1974,6 +2005,34 @@ mod tests {
     use super::*;
     use vetro_platform::gic::*;
     use vetro_platform::timer::CTL_ENABLE;
+
+    /// ADR 0093: a write to a watched page raises the code flag of every
+    /// consumer that has published one (also one published with pages
+    /// already pending), and none after it was withdrawn.
+    #[test]
+    fn a_written_code_page_raises_the_published_code_flags() {
+        let ram = Ram::with_consumers(1 << 20, 2);
+        ram.set_consumers(2);
+        let flags = [AtomicU32::new(0), AtomicU32::new(0)];
+        let addr = |i: usize| flags[i].as_ptr().addr();
+        ram.set_code_flag(0, addr(0));
+        let page = map::RAM_BASE >> 12;
+        assert!(ram.watch_code(page));
+        assert_eq!(ram.write_watched(map::RAM_BASE + 8, &[1]), Some(true));
+        assert_eq!(flags[0].load(Ordering::SeqCst), 1, "published: raised");
+        assert_eq!(flags[1].load(Ordering::SeqCst), 0, "not published: untouched");
+        // Consumer 1 publishes with a page pending: raised at once.
+        ram.set_code_flag(1, addr(1));
+        assert_eq!(flags[1].load(Ordering::SeqCst), 1);
+        // Withdrawn: no store any more.
+        let mut out = Vec::new();
+        ram.take_code_dirty_for(0, &mut out);
+        flags[0].store(0, Ordering::SeqCst);
+        ram.set_code_flag(0, 0);
+        assert!(ram.watch_code(page));
+        assert_eq!(ram.write_watched(map::RAM_BASE + 8, &[2]), Some(true));
+        assert_eq!(flags[0].load(Ordering::SeqCst), 0, "withdrawn: untouched");
+    }
 
     /// A consumer that takes nothing for long (a core parked with CPU
     /// hotplug, ADR 0074) holds each written code page once: the same page
