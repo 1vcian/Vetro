@@ -130,7 +130,8 @@ run(async () => {
     await s.page.type('echo LC-LATE-$((6*7))');
     at = await s.page.until('LC-LATE-42', at);
     const savedAt = (await s.page.state()).snapshots.at(-1).savedAt;
-    await cdp.send('Page.crash', {}, s.page.s).catch(() => {});
+    // The renderer dies: no answer comes.
+    cdp.send('Page.crash', {}, s.page.s).catch(() => {});
     await sleep(2000);
     await cdp.send('Target.closeTarget', { targetId: s.targetId }).catch(() => {});
     s = await open(cdp, url);
