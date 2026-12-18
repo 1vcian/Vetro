@@ -111,10 +111,20 @@ run(async () => {
     await cdp.send('Page.setWebLifecycleState', { state: 'frozen' }, s.page.s);
     await sleep(5000);
     await cdp.send('Page.setWebLifecycleState', { state: 'active' }, s.page.s);
+    // Chrome hides a page it freezes and does not show it again when it
+    // becomes active: the window shown again, as a visitor coming back does
+    // (the console is drawn in animation frames, which a hidden page has none of).
+    const visAfterFreeze = await s.page.eval('document.visibilityState');
+    if (visAfterFreeze === 'hidden') {
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+      await sleep(500);
+      await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+      await s.page.waitFor('the page shown after the freeze', async () => ((await s.page.eval('document.visibilityState')) === 'visible') || null, 10_000);
+    }
     await s.page.waitFor('resumed', async () => ((await lifecycle(s.page))?.log.some((x) => x.to === 'frozen') && ['running', 'hidden'].includes((await lifecycle(s.page)).state)) || null, 30_000);
     await s.page.type('echo LC-FROZEN-$((6*7))');
     at = await s.page.until('LC-FROZEN-42', at);
-    console.log(`frozen, then resumed: ${JSON.stringify((await lifecycle(s.page)).log.slice(-2).map((x) => `${x.from}->${x.to}`))}, the shell answers`);
+    console.log(`frozen, then resumed (visibility right after: ${visAfterFreeze}): ${JSON.stringify((await lifecycle(s.page)).log.slice(-2).map((x) => `${x.from}->${x.to}`))}, the shell answers`);
 
     // 4. A crash after one more line: the hidden save comes back, and the page says so.
     await s.page.type('echo LC-LATE-$((6*7))');
