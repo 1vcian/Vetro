@@ -1,0 +1,34 @@
+#!/bin/sh
+# Wireshark's own TLS decryption of a pcapng whose Decryption Secrets Block
+# holds the key log (ADR 0092), in the container of check.sh:
+#   tls-check.sh FILE.pcapng
+# Lines produced:
+#   TSHARK-REQUEST method uri   HTTP requests decoded inside TLS
+#   TSHARK-RESPONSE code        HTTP responses decoded inside TLS
+#   FOLLOW n C|S hex            decrypted bytes of TCP stream n (follow,tls,raw),
+#                               from the client (C) or from the server (S)
+set -eu
+IMAGE="${VETRO_ANALYSIS_IMAGE:-vetro-analysis-tools:latest}"
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ $# -ne 1 ]; then
+  echo "usage: $0 FILE.pcapng" >&2
+  exit 2
+fi
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  docker build -q -t "$IMAGE" "$here" >&2
+fi
+pcap_dir="$(cd "$(dirname "$1")" && pwd -P)"
+pcap="$pcap_dir/$(basename "$1")"
+# shellcheck disable=SC2016
+exec docker run --rm -i -v "$pcap_dir:$pcap_dir:ro" -e PCAP="$pcap" "$IMAGE" sh -eu -c '
+tshark -n -r "$PCAP" -Y http.request -T fields -e http.request.method -e http.request.uri \
+  | sed "s/^/TSHARK-REQUEST /; s/\t/ /"
+tshark -n -r "$PCAP" -Y http.response -T fields -e http.response.code | sed "s/^/TSHARK-RESPONSE /"
+last=$(tshark -n -r "$PCAP" -Y tcp -T fields -e tcp.stream | sort -n | tail -n 1)
+[ -n "$last" ] || exit 0
+for i in $(seq 0 "$last"); do
+  tshark -n -r "$PCAP" -q -z "follow,tls,raw,$i" | awk -v s="$i" "
+    /^\t[0-9a-f]+\$/ { sub(/^\t/, \"\"); print \"FOLLOW \" s \" S \" \$0; next }
+    /^[0-9a-f]+\$/ { print \"FOLLOW \" s \" C \" \$0 }"
+done
+'
