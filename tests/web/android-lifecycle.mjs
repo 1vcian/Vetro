@@ -163,7 +163,8 @@ async function measure(page, cdp) {
 async function hidden(page, cdp, targetId) {
   const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId });
   // A tap first: a save when hidden is taken only if something changed.
-  await measureTaps(page, cdp, 1, { limitMs: 60_000 });
+  const tap = await measureTaps(page, cdp, 1, { limitMs: 60_000 });
+  check(tap[0]?.polled_ms != null, 'the tap before hiding did not reach the app');
   const g0 = await guestSecs(page);
   const n0 = await page.eval('window.vetroState.snapshots.length');
   const t0 = Date.now();
@@ -217,7 +218,8 @@ async function frozen(page, cdp, targetId) {
 async function crash(cdp, url, page, targetId) {
   const last = (await page.state()).snapshots.at(-1);
   // A tap after the last save: what a crash loses.
-  await measureTaps(page, cdp, 1, { limitMs: 60_000 });
+  const tap = await measureTaps(page, cdp, 1, { limitMs: 60_000 });
+  check(tap[0]?.polled_ms != null, 'the tap before the crash did not reach the app');
   // The renderer dies: no answer comes.
   cdp.send('Page.crash', {}, page.s).catch(() => {});
   await sleep(3000);
@@ -234,15 +236,12 @@ async function crash(cdp, url, page, targetId) {
 }
 
 async function coreDies(cdp, url, s) {
-  await sleep(5000);
-  const cores = [...s.workers].filter(([, u]) => u.includes('core-worker'));
+  // The precondition: a core in its own Worker (a phase that cannot run fails, it is not skipped).
+  await s.page.waitFor('cores in parallel', async () => ((await s.page.state())?.stats?.parallelCores ?? 0) >= 2 || null, 5 * 60_000);
+  const core = await s.page.waitFor('a core Worker attached', async () => [...s.workers].find(([, u]) => u.includes('core-worker'))?.[0] ?? null, 60_000)
+    .catch(() => { throw new Fail(`no core Worker to kill (Workers: ${JSON.stringify([...s.workers.values()])})`); });
   res.core = { workers: [...s.workers.values()] };
-  if (!cores.length) {
-    console.log(`core: no core Worker attached (Workers: ${JSON.stringify([...s.workers.values()])})`);
-    res.core.attached = false;
-    return s;
-  }
-  await cdp.send('Runtime.evaluate', { expression: "setTimeout(() => { throw new Error('lifecycle test: the core Worker dies'); }, 0); 1" }, cores[0][0]);
+  await cdp.send('Runtime.evaluate', { expression: "setTimeout(() => { throw new Error('lifecycle test: the core Worker dies'); }, 0); 1" }, core);
   const t = Date.now();
   const stopped = await s.page.waitFor('the page says the machine stopped', async () => {
     const st = await s.page.state();
@@ -266,11 +265,7 @@ async function coreDies(cdp, url, s) {
 async function workerGone(cdp, s) {
   await sleep(5000);
   const machine = [...s.workers].find(([, u]) => /\/worker\.mjs/.test(u));
-  if (!machine) {
-    res.worker = { attached: false, workers: [...s.workers.values()] };
-    console.log(`worker: the machine Worker is not attached (${JSON.stringify([...s.workers.values()])})`);
-    return;
-  }
+  if (!machine) throw new Fail(`the machine Worker is not attached (${JSON.stringify([...s.workers.values()])})`);
   await cdp.send('Runtime.evaluate', { expression: 'setTimeout(() => close(), 0); 1' }, machine[0]).catch(() => {});
   await sleep(WORKER_GONE_S * 1000);
   const st = await s.page.state();
@@ -288,7 +283,9 @@ run(async () => {
   // `automin=5` (ADR 0091): the ceiling between the page's own saves cut to
   // 5 s, so the hidden save does not wait ten minutes after the saves of
   // the measurements.
-  const url = `${srv.url}/app/?manifest=${encodeURIComponent(manifest)}&automin=5${process.env.VETRO_APP_QUERY ?? ''}`;
+  // `cpus=2`: a core in a Worker of its own even on a 4-thread runner
+  // (where the page would bring one core online), for the dead-core phase.
+  const url = `${srv.url}/app/?manifest=${encodeURIComponent(manifest)}&automin=5&cpus=2${process.env.VETRO_APP_QUERY ?? ''}`;
   res.manifest = manifest;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-lifecycle-'));
   const { proc, cdp } = await launch(chrome, profile);
