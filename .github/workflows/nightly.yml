@@ -111,7 +111,7 @@ jobs:
   android-lifecycle:
     if: github.event.schedule != '0 4 * * 0' && !startsWith(github.ref, 'refs/heads/android-snapshot/')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - run: rustup show active-toolchain || rustup toolchain install

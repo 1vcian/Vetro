@@ -30,10 +30,12 @@
 export const HIDDEN_SAVE_MS = 20_000;
 /**
  * A periodic save while the page is visible: every this long, when the
- * visitor did something since the last save (ADR 0091, decided from the
- * measured cost). Infinity: none.
+ * visitor did something since the last save, deferred saves only (ADR 0091:
+ * on the default tablet phone a save writes 724 MiB in about 9 s of the
+ * saver Worker and holds the machine's thread about 0.2 s at its start;
+ * taps during it were not slower). Infinity: none.
  */
-export const PERIOD_MS = Infinity;
+export const PERIOD_MS = 10 * 60_000;
 /** The Worker is pinged this often while the page is visible. */
 export const PING_MS = 5000;
 /**

@@ -25,7 +25,7 @@ import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
 import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
 import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
-import { HIDDEN_SAVE_MS, Lifecycle, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
+import { HIDDEN_SAVE_MS, Lifecycle, PERIOD_MS, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
 import { VOLUME_KEYS } from '../../web/app/keymap.mjs';
 import { DEV } from '../../web/node/vetro.mjs';
 import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
@@ -176,10 +176,11 @@ test('page lifecycle: a hidden page asks for one save, a silent Worker is notice
   eq(saves(l.tick(700_000)), ['periodic'], 'a period after the last save');
   l.visibility(true, 800_000);
   eq(saves(l.tick(800_000 + 600_000)), ['page hidden'], 'hidden: the hidden save, not a periodic one');
-  eq(saves(new Lifecycle({ now: 0 }).tick(1e12)), [], 'no periodic save by default (starting)');
+  eq(saves(new Lifecycle({ now: 0 }).tick(1e12)), [], 'no periodic save while starting');
   const d = new Lifecycle({ now: 0 });
   d.ready(0);
-  eq(saves(d.tick(1e12)), [], 'no periodic save by default');
+  eq([saves(d.tick(PERIOD_MS - 1)), saves(d.tick(PERIOD_MS))], [[], ['periodic']], 'the default period');
+  eq(saves(new Lifecycle({ now: 0, periodMs: Infinity }).tick(1e12)), [], 'Infinity: no periodic save');
 });
 
 test('page lifecycle: how the previous page ended, and what the visitor is told (web/app/lifecycle.mjs, ADR 0091)', () => {

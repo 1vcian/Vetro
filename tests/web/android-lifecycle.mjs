@@ -13,20 +13,20 @@
 //    after Save state is clicked (while the save runs); a quiet save. For
 //    each save: bytes written, wall time, time on the machine's thread.
 //    These numbers choose ADR 0091's defaults.
-// 2. hidden: the window minimised (the page hidden), then shown again. What
-//    the page saw (`visibilitychange`), whether the guest ran meanwhile, and
-//    whether a save followed.
-// 3. frozen: `Page.setWebLifecycleState` frozen for FREEZE_S, then active.
-//    Whether the guest ran while frozen, and that the phone answers after.
-// 4. crash: the tab's renderer crashed (`Page.crash`, as an out-of-memory
-//    kill or a discard ends a page without `pagehide`), the page opened again
-//    in a new tab: which save it resumed from, and what the page said.
+// 2. hidden: a tap, then the window minimised (the page hidden) for
+//    HIDDEN_S: a `page hidden` save follows; shown again, `running`.
+// 3. frozen: `Page.setWebLifecycleState` frozen for FREEZE_S, then active
+//    and shown again: the states went through `frozen`, the phone answers.
+// 4. crash: a tap, then the tab's renderer crashed (`Page.crash`, as an
+//    out-of-memory kill or a discard ends a page without `pagehide`), the
+//    page opened again in a new tab: the visitor's save is resumed and the
+//    page says the last visit ended without closing.
 // 5. core: one core's Worker throws (an uncaught error after its core
-//    started, as a crash of that Worker would be): what the page says, and
-//    that a new page resumes the last save.
+//    started, as a crash of that Worker would be): `stopped`, the resume
+//    button; clicked, the saved phone is back.
 // 6. worker: the machine's own Worker ends without an error (`close()`, as
-//    a Worker the browser stops does): what the page says within
-//    WORKER_GONE_S.
+//    a Worker the browser stops does): within WORKER_GONE_S the page is
+//    `silent` and says so.
 //
 // Results on stdout and in target/aosp/lifecycle.json.
 
@@ -50,7 +50,7 @@ const secs = (ms) => (ms / 1000).toFixed(1);
 const ANDROID_STATE = "window.vetroAndroid ? window.vetroAndroid.state() : { phases: [], adb: { state: 'none' } }";
 const HIDDEN_S = Number(process.env.VETRO_HIDDEN_S ?? 60);
 const FREEZE_S = Number(process.env.VETRO_FREEZE_S ?? 30);
-const WORKER_GONE_S = Number(process.env.VETRO_WORKER_GONE_S ?? 60);
+const WORKER_GONE_S = Number(process.env.VETRO_WORKER_GONE_S ?? 75);
 const res = { start: new Date().toISOString() };
 
 /** Every lifecycle event the page sees, in `window.__lc` (installed before the page's scripts). */
@@ -162,6 +162,8 @@ async function measure(page, cdp) {
 
 async function hidden(page, cdp, targetId) {
   const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId });
+  // A tap first: a save when hidden is taken only if something changed.
+  await measureTaps(page, cdp, 1, { limitMs: 60_000 });
   const g0 = await guestSecs(page);
   const n0 = await page.eval('window.vetroState.snapshots.length');
   const t0 = Date.now();
@@ -181,15 +183,25 @@ async function hidden(page, cdp, targetId) {
   const snaps = (await page.state()).snapshots.slice(n0);
   res.hidden = { how, visibility_while_hidden: vis, visibility_after: await page.eval('document.visibilityState'), guest_secs: g1 - g0, wall_secs: (Date.now() - t0) / 1000, events: lc, saves: snaps.map((s) => ({ why: s.why, size: s.size })) };
   console.log(`hidden (${how}): visibility ${vis}, guest ran ${(g1 - g0).toFixed(1)} s in ${HIDDEN_S + 2} s, ${snaps.length} save(s) ${JSON.stringify(snaps.map((s) => s.why))}; events ${JSON.stringify(lc.slice(-6))}`);
+  check(vis === 'hidden', `the minimised page is ${vis}`);
+  const save = snaps.find((x) => x.why === 'page hidden');
+  check(save, 'no save while the page was hidden');
+  console.log(`hidden save: ${(save.size / 2 ** 20).toFixed(0)} MiB, ${save.background ? `in the background, saver ${secs(save.writeMs)} s` : `in the foreground, ${secs(save.saveMs + save.writeMs)} s`}`);
+  check((await page.eval('window.vetroState.lifecycle.state')) === 'running', 'shown again: not running');
 }
 
-async function frozen(page, cdp) {
+async function frozen(page, cdp, targetId) {
   const g0 = await guestSecs(page);
   const t0 = Date.now();
   await cdp.send('Page.setWebLifecycleState', { state: 'frozen' }, page.s);
   await sleep(FREEZE_S * 1000);
   await cdp.send('Page.setWebLifecycleState', { state: 'active' }, page.s);
   const tBack = Date.now();
+  // Chrome leaves a page it froze hidden: shown again, as a visitor coming back.
+  const { windowId } = await cdp.send('Browser.getWindowForTarget', { targetId });
+  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
+  await sleep(500);
+  await cdp.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
   await sleep(3000);
   const g1 = await guestSecs(page);
   const sh = await page.eval("window.vetroAndroid.shell('echo alive')");
@@ -197,12 +209,17 @@ async function frozen(page, cdp) {
   res.frozen = { guest_secs: g1 - g0, wall_secs: (Date.now() - t0) / 1000, shell_ms: Date.now() - tBack, shell: sh.stdout, events: lc.slice(-6), visibility: await page.eval('document.visibilityState'), progress: await page.eval('window.vetroState.progress') };
   console.log(`frozen ${FREEZE_S} s: guest ran ${(g1 - g0).toFixed(1)} s in ${secs(Date.now() - t0)} s wall; adb shell ${JSON.stringify(sh.stdout)} ${secs(Date.now() - tBack)} s after the resume; events ${JSON.stringify(lc.slice(-4))}`);
   check(sh.stdout.includes('alive'), 'the phone does not answer after the freeze');
+  const lcState = await page.eval('window.vetroState.lifecycle');
+  res.frozen.lifecycle = lcState;
+  check(lcState.log.some((x) => x.to === 'frozen') && lcState.state === 'running', `the machine's states: ${JSON.stringify(lcState.log.slice(-4))}, now ${lcState.state}`);
 }
 
 async function crash(cdp, url, page, targetId) {
   const last = (await page.state()).snapshots.at(-1);
-  // A tap after the last save: lost by a crash unless something saved it.
-  await cdp.send('Page.crash', {}, page.s).catch(() => {});
+  // A tap after the last save: what a crash loses.
+  await measureTaps(page, cdp, 1, { limitMs: 60_000 });
+  // The renderer dies: no answer comes.
+  cdp.send('Page.crash', {}, page.s).catch(() => {});
   await sleep(3000);
   await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
   const again = await open(cdp, url);
@@ -211,6 +228,7 @@ async function crash(cdp, url, page, targetId) {
   res.crash = { mode: boot.mode, prebuilt: boot.prebuilt, last_save_why: last?.why ?? null, progress: st.progress, note: st.progressNote ?? null, events: await again.page.eval('window.__lc') };
   console.log(`after the crash: ${boot.mode} (${boot.prebuilt ? 'ready-made' : 'saved'} phone), the page says ${JSON.stringify(st.progress)} / ${JSON.stringify(st.progressNote ?? null)}`);
   check(boot.mode === 'snapshot' && !boot.prebuilt, 'after the crash the saved phone was not resumed');
+  check(st.lifecycle?.previous === 'ended' && /ended without closing/.test(st.progressNote ?? ''), `after the crash the page does not say the last visit ended: ${JSON.stringify(st.lifecycle?.previous)}, ${JSON.stringify(st.progressNote)}`);
   await waitAdb(again.page);
   return again;
 }
@@ -234,13 +252,15 @@ async function coreDies(cdp, url, s) {
   res.core = { ...res.core, attached: true, stopped, after_ms: Date.now() - t, progress: st.progress, note: st.progressNote ?? null,
     resume_button: await s.page.eval("(() => { const b = document.getElementById('resume'); return b ? !b.hidden : null; })()") };
   console.log(`core Worker died: after ${secs(Date.now() - t)} s the page says ${JSON.stringify(st.progress)}; stopped ${JSON.stringify(stopped)}`);
-  await cdp.send('Target.closeTarget', { targetId: s.targetId }).catch(() => {});
-  const again = await open(cdp, url);
-  const boot = await waitRestored(again.page, 'start after the core died');
+  check(st.lifecycle?.state === 'stopped' && res.core.resume_button, `after the core died: state ${st.lifecycle?.state}, resume button ${res.core.resume_button}`);
+  // The page's own way back.
+  await s.page.eval("document.getElementById('resume').click()");
+  await sleep(3000);
+  const boot = await waitRestored(s.page, 'start after Resume');
   res.core.resumed = { mode: boot.mode, prebuilt: boot.prebuilt };
-  check(boot.mode === 'snapshot' && !boot.prebuilt, 'after the core died the saved phone was not resumed');
-  await waitAdb(again.page);
-  return again;
+  check(boot.mode === 'snapshot' && !boot.prebuilt, 'after Resume the saved phone was not resumed');
+  await waitAdb(s.page);
+  return s;
 }
 
 async function workerGone(cdp, s) {
@@ -256,6 +276,7 @@ async function workerGone(cdp, s) {
   const st = await s.page.state();
   res.worker = { attached: true, progress: st.progress, note: st.progressNote ?? null, stopped: st.stopped, lifecycle: st.lifecycle ?? null };
   console.log(`machine Worker closed: ${WORKER_GONE_S} s later the page says ${JSON.stringify(st.progress)} / ${JSON.stringify(st.progressNote ?? null)}`);
+  check(st.lifecycle?.state === 'silent' && /has not answered/.test(st.progressNote ?? ''), `the closed Worker is not noticed: ${st.lifecycle?.state}`);
 }
 
 run(async () => {
@@ -285,7 +306,7 @@ run(async () => {
     let s = await firstSession(cdp, url);
     await phase('measure', () => measure(s.page, cdp));
     await phase('hidden', () => hidden(s.page, cdp, s.targetId));
-    await phase('frozen', () => frozen(s.page, cdp));
+    await phase('frozen', () => frozen(s.page, cdp, s.targetId));
     await phase('crash', async () => {
       s = await crash(cdp, url, s.page, s.targetId);
     });
