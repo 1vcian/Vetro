@@ -132,7 +132,7 @@ pub unsafe extern "C" fn vetro_tls_state(vm: *mut Vm) -> usize {
         let (opened, total) = c.session.counts();
         let _ = write!(
             out,
-            "{{\"client\":\"{}\",\"server\":\"{}\",\"pid\":{},\"process\":{},\"package\":{},\"host\":{},\"suite\":{},\"records\":[{opened},{total}],\"bytes\":[{},{}],\"searches\":{},\"searching\":{},\"secrets\":{},\"status\":{}}}",
+            "{{\"client\":\"{}\",\"server\":\"{}\",\"pid\":{},\"process\":{},\"package\":{},\"host\":{},\"suite\":{},\"records\":[{opened},{total}],\"bytes\":[{},{}],\"searches\":{},\"candidates\":{},\"searchedBytes\":{},\"searching\":{},\"secrets\":{},\"status\":{}}}",
             c.client,
             c.server,
             c.party.pid,
@@ -143,6 +143,8 @@ pub unsafe extern "C" fn vetro_tls_state(vm: *mut Vm) -> usize {
             c.bytes.0,
             c.bytes.1,
             c.searches,
+            c.searched.0,
+            c.searched.1,
             c.searching(),
             c.session.labels().len(),
             quote(&c.status())

@@ -81,6 +81,8 @@ pub struct Conn {
     pub party: Party,
     pub session: Tls13Session,
     pub searches: u32,
+    /// Candidates tried and bytes of memory read for it, all searches.
+    pub searched: (u64, u64),
     /// Bytes of the socket in each direction (to the server, from it).
     pub bytes: (u64, u64),
     /// Guest clock of the first and last bytes.
@@ -341,6 +343,7 @@ impl TlsSecretTracer {
                     party,
                     session: Tls13Session::new(),
                     searches: 0,
+                    searched: (0, 0),
                     bytes: (0, 0),
                     clock: (clock, clock),
                     fresh: false,
@@ -418,6 +421,8 @@ impl TlsSecretTracer {
                 // in it are aligned addresses.
                 c.session.search_offsets(&buf, &mut st, aligned);
                 c.searching = Some((read, total));
+                c.searched.0 += st.candidates;
+                c.searched.1 += mapped;
                 satisfied = !c.session.wants_secrets();
             }
             self.totals.bytes += mapped;
