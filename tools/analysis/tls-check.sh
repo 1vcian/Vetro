@@ -14,6 +14,12 @@
 #                               decrypted data in base64. YAML, not raw:
 #                               it names the peer of every chunk.
 set -eu
+# Wireshark's TCP reassembly with out-of-order segments allowed: without it,
+# tshark (4.2 and 4.4) sometimes stops a TLS stream after its first 16 KiB
+# record although the capture has every segment once and in order (seen on
+# a capture of run 50400936410: 16 384 bytes of 51 045 without the option,
+# all with it). Users opening the file in Wireshark need the same setting
+# (docs/user/https.md).
 IMAGE="${VETRO_ANALYSIS_IMAGE:-vetro-analysis-tools:latest}"
 here="$(cd "$(dirname "$0")" && pwd)"
 if [ $# -ne 1 ]; then
@@ -27,17 +33,18 @@ pcap_dir="$(cd "$(dirname "$1")" && pwd -P)"
 pcap="$pcap_dir/$(basename "$1")"
 # shellcheck disable=SC2016
 exec docker run --rm -i -v "$pcap_dir:$pcap_dir:ro" -e PCAP="$pcap" "$IMAGE" sh -eu -c '
-tshark -n -r "$PCAP" -Y http.request -T fields -e http.request.method -e http.request.uri \
+ts() { tshark -o tcp.reassemble_out_of_order:TRUE "$@"; }
+ts -n -r "$PCAP" -Y http.request -T fields -e http.request.method -e http.request.uri \
   | sed "s/^/TSHARK-REQUEST /; s/\t/ /"
-tshark -n -r "$PCAP" -Y http.response -T fields -e http.response.code | sed "s/^/TSHARK-RESPONSE /"
-tshark -n -r "$PCAP" -Y http.response -T fields -e tcp.stream -e http.response.code \
+ts -n -r "$PCAP" -Y http.response -T fields -e http.response.code | sed "s/^/TSHARK-RESPONSE /"
+ts -n -r "$PCAP" -Y http.response -T fields -e tcp.stream -e http.response.code \
   | sed "s/^/TSHARK-RESPONSE-STREAM /; s/\t/ /g"
-tshark -n -r "$PCAP" -Y "tcp.flags.fin == 1 || tcp.flags.reset == 1 || tls.alert_message" -T fields \
+ts -n -r "$PCAP" -Y "tcp.flags.fin == 1 || tcp.flags.reset == 1 || tls.alert_message" -T fields \
   -e tcp.stream -e frame.number -e ip.src -e tcp.flags.str -e tls.alert_message.desc \
   | sed "s/^/TSHARK-END /; s/\t/ /g"
-last=$(tshark -n -r "$PCAP" -Y tcp -T fields -e tcp.stream | sort -n | tail -n 1)
+last=$(ts -n -r "$PCAP" -Y tcp -T fields -e tcp.stream | sort -n | tail -n 1)
 [ -n "$last" ] || exit 0
 for i in $(seq 0 "$last"); do
-  tshark -n -r "$PCAP" -q -z "follow,tls,yaml,$i" | sed "s/^/FOLLOW $i /"
+  ts -n -r "$PCAP" -q -z "follow,tls,yaml,$i" | sed "s/^/FOLLOW $i /"
 done
 '

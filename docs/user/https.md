@@ -25,6 +25,11 @@ ones the [Memory scanner](memory-scanner.md) uses). From then on:
 - **Export key log** downloads the session secrets in the `SSLKEYLOGFILE`
   format, and **Export pcapng + keys** downloads the network capture with
   the secrets inside, which Wireshark opens and decrypts with no other file.
+  Turn on **Allow subdissector to reassemble TCP streams out of order**
+  (Preferences, Protocols, TCP; or `tshark -o
+  tcp.reassemble_out_of_order:TRUE`): without it Wireshark sometimes stops
+  following a connection after its first 16 KB of data, although every
+  packet is in the file.
 
 Only connections opened after you tick the box are followed. Untick it to
 stop: the phone then runs exactly as before, and the secrets are forgotten.
