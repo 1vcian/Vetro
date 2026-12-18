@@ -851,15 +851,85 @@ fn multi_copy_atomicity() {
 }
 
 /// Peterson's lock (two-core mutual exclusion, the Dekker family): each core
-/// sets its flag, gives the turn to the other, DMB ISH, waits while the other
-/// has its flag up and the turn, DMB ISH, increments a plain counter
-/// (LDR/ADD/STR), DMB ISH, lowers its flag; 16 times per iteration. Without
-/// the store-to-load order of the first DMB both cores enter at once and
-/// increments are lost.
+/// sets its flag, DMB ISH, gives the turn to the other, DMB ISH, waits while
+/// the other has its flag up and the turn, DMB ISH, increments a plain
+/// counter (LDR/ADD/STR), DMB ISH, lowers its flag; 16 times per iteration.
+///
+/// Both barriers before the wait are needed on Arm: the second orders the
+/// two stores before the loads (store buffering), the first orders the flag
+/// before the turn. Without the first, the turn can reach the other core
+/// before the flag: core A writes the turn, core B writes its flag and the
+/// turn (now A's), reads A's flag still 0 and enters; A's flag arrives, A
+/// reads B's flag 1 but the turn is A's (B wrote it last), so A enters too.
+/// The Arm memory model allows it (two stores to different locations are
+/// not ordered without a barrier); `PETERSON_UNORDERED` is that version, run
+/// and only recorded: it lost one increment in 64000 in V8 on an arm64
+/// runner (CI run 50356996757, 2026-12-18), where the hardware reorders the
+/// stores; x86 (TSO) and the interpreter (a fence after every instruction)
+/// never do.
 ///
 /// Flags at R+0x90000 and R+0x90040, the turn at R+0x90080, the counter at
-/// R+0x900c0 (x16 = 1, x13 = this core).
-const PETERSON: [u32; 23] = [
+/// R+0x900c0 (x16 = 1, x13 = this core). Source:
+///
+/// ```text
+///     add x6, x20, #0x90, lsl #12
+///     mov x7, #1
+///     sub x7, x7, x13              // the other core
+///     add x2, x6, x13, lsl #6      // &flag[me]
+///     add x3, x6, x7, lsl #6       // &flag[other]
+///     mov x8, #16
+/// again:
+///     str x16, [x2]                // flag[me] = 1
+///     dmb ish
+///     str x7, [x6, #0x80]          // turn = other
+///     dmb ish
+/// spin:
+///     ldr x4, [x3]
+///     cbz x4, enter
+///     ldr x4, [x6, #0x80]
+///     cmp x4, x7
+///     b.eq spin
+/// enter:
+///     dmb ish
+///     ldr x4, [x6, #0xc0]          // counter += 1
+///     add x4, x4, #1
+///     str x4, [x6, #0xc0]
+///     dmb ish
+///     str xzr, [x2]                // flag[me] = 0
+///     subs x8, x8, #1
+///     b.ne again
+///     ret
+/// ```
+const PETERSON: [u32; 24] = [
+    0x91424286, // add x6, x20, #0x90, lsl #12 // =0x90000
+    0xd2800027, // mov x7, #0x1                // =1
+    0xcb0d00e7, // sub x7, x7, x13
+    0x8b0d18c2, // add x2, x6, x13, lsl #6
+    0x8b0718c3, // add x3, x6, x7, lsl #6
+    0xd2800208, // mov x8, #0x10               // =16
+    0xf9000050, // str x16, [x2]
+    0xd5033bbf, // dmb ish
+    0xf90040c7, // str x7, [x6, #0x80]
+    0xd5033bbf, // dmb ish
+    0xf9400064, // ldr x4, [x3]
+    0xb4000084, // cbz x4, 0x3c <enter>
+    0xf94040c4, // ldr x4, [x6, #0x80]
+    0xeb07009f, // cmp x4, x7
+    0x54ffff80, // b.eq 0x28 <spin>
+    0xd5033bbf, // dmb ish
+    0xf94060c4, // ldr x4, [x6, #0xc0]
+    0x91000484, // add x4, x4, #0x1
+    0xf90060c4, // str x4, [x6, #0xc0]
+    0xd5033bbf, // dmb ish
+    0xf900005f, // str xzr, [x2]
+    0xf1000508, // subs x8, x8, #0x1
+    0x54fffe01, // b.ne 0x18 <again>
+    0xd65f03c0, // ret
+];
+
+/// [`PETERSON`] without the barrier between the flag and the turn (the
+/// version that lost an increment in V8 on arm64): only recorded.
+const PETERSON_UNORDERED: [u32; 23] = [
     0x91424286, // add x6, x20, #0x90, lsl #12 // =0x90000
     0xd2800027, // mov x7, #0x1                // =1
     0xcb0d00e7, // sub x7, x7, x13
@@ -898,6 +968,27 @@ fn petersons_lock_excludes() {
                 "Peterson: lost increments ({engine}, {n} iterations, skew {skew})"
             );
         }
+    }
+}
+
+/// [`PETERSON_UNORDERED`]: lost increments are allowed by the architecture
+/// (the flag and the turn may reach the other core in either order); only
+/// recorded. On x86 (TSO) and with the interpreter none are expected.
+#[test]
+fn petersons_lock_without_the_store_order_is_recorded() {
+    let _limit = TimeLimit::new("Peterson without the store order", SHAPE_LIMIT);
+    for engine in ENGINES {
+        let jits = engines(engine, 2);
+        let mut lost = 0;
+        for (n, skew) in SCHEDULES {
+            let mut m = common::machine(
+                &[&PETERSON_UNORDERED, &PETERSON_UNORDERED],
+                Setup { n, skew, mode: 0, param: 0 },
+            );
+            run_on(&mut m, &jits);
+            lost += 2 * 16 * n - common::word(&m, common::R + 0x9_00c0);
+        }
+        eprintln!("Peterson without the store order ({engine}): {lost} increments lost");
     }
 }
 
