@@ -72,6 +72,35 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --target wasm32-unknown-unknown --workspace --exclude vetro-cli --exclude vetro-diff --exclude vetro-isa-tests --exclude vetro-linux-tests --exclude vetro-jit-native
 
+  # Temporary (ADR 0092 follow-up): tshark on the capture kept by run
+  # 50400936410, where Wireshark decrypted only the first 16 KiB of stream 2.
+  tls-diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: tls-captures
+          run-id: 50400936410
+          github-token: ${{ github.token }}
+          path: caps
+      - run: sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tshark
+      - name: tshark on stream 2
+        run: |
+          set -x
+          tshark --version | head -1
+          f=caps/tls.pcapng
+          tshark -n -r "$f" -q -z expert 2>&1 | tail -40
+          tshark -n -r "$f" -Y "tcp.stream == 2" -T fields -e frame.number -e tcp.seq -e tcp.len -e tls.record.content_type -e tls.record.length -e _ws.expert.message 2>&1 | head -80
+          for opt in "" "-2" "-o tcp.reassemble_out_of_order:TRUE" "-2 -o tcp.reassemble_out_of_order:TRUE" "-o tcp.analyze_sequence_numbers:FALSE"; do
+            n=$(tshark -n -r "$f" $opt -q -z follow,tls,raw,2 | grep -E '^\s+[0-9a-f]+$' | tr -d ' \t\n' | wc -c)
+            echo "OPTIONS [$opt]: stream 2 server bytes decrypted: $((n / 2))"
+          done
+          tshark -n -r "$f" -o "tls.debug_file:/tmp/tls-debug.txt" -q -z follow,tls,raw,2 >/dev/null
+          grep -nE "ssl_decrypt_record|decrypt_ssl3_record|dissect_ssl3_record|failed|error|desegment|reassembl" /tmp/tls-debug.txt | tail -80
+
   # Linux arm64 binaries (BusyBox, C programs) compared with QEMU. Runs on
   # an arm64 runner: the Alpine container that compiles the binaries is native.
   linux:
