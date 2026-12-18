@@ -9,7 +9,8 @@
 // bodies as "0 B"); the GPL sources are there and the kernel tarball put back
 // together from its pieces has the declared sha256; the prebuilt Android
 // snapshot the site announces, if any, is the one for its vetro-wasm; the
-// user guide (docs/user as HTML in docs/) is there and linked; the Downloads
+// user guide (docs/user as HTML in docs/) is there and linked; the prefetch
+// lists the app ships are served next to it (ADR 0090); the Downloads
 // page (ADR 0073) renders every file of its data.json (Vetro Connect, the
 // phone image, the ready-made phones, the sources) with links to the release
 // the data names, and is linked from the landing page and the guide (the
@@ -179,6 +180,23 @@ run(async () => {
         foreign: [...document.querySelectorAll('script[src], link[href], img[src], iframe[src]')].map((e) => e.src || e.href).filter((u) => !u.startsWith(location.origin)),
         crypto: [...document.querySelectorAll('.crypto-item')].map((e) => [e.querySelector('.c-name')?.textContent, e.querySelector('code')?.textContent, e.querySelector('img')?.getAttribute('src')]),
         wide: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })()`), 30_000);
+    // ADR 0090: the prefetch lists the site ships, as the app's Worker asks
+    // for them (`prefetch/<path>` next to app/worker.mjs): served, and the
+    // module naming them is the site's.
+    const lists = await page.eval(`(async () => {
+      const worker = new URL('app/worker.mjs', location.href);
+      const { SITE_PREFETCH_LISTS: names } = await import(new URL('prefetch/lists.mjs', worker).href);
+      const got = [];
+      for (const rel of names) {
+        const r = await fetch(new URL('prefetch/' + rel, worker));
+        const j = r.ok ? await r.json().catch(() => null) : null;
+        got.push([rel, r.status, j?.format ?? null, j && rel.endsWith('/' + j.key + '.blocks.json')]);
+      }
+      return got;
+    })()`);
+    check(lists.length > 0, 'the site ships no prefetch list (web/app/prefetch/lists.mjs)');
+    for (const [rel, status, format, named] of lists) check(status === 200 && format === 'vetro-prefetch' && named, `app/prefetch/${rel}: status ${status}, format ${format}, key in its name ${named}`);
+    console.log(`prefetch lists served by the site: ${lists.length}`);
     // Bitcoin and Monero: the address and its QR code, served by the site.
     check(JSON.stringify(links.crypto.map((c) => c[0])) === '["Bitcoin","Monero"]' && links.crypto.every((c) => c[1]?.length > 30), `support in crypto: ${JSON.stringify(links.crypto)}`);
     for (const [, , src] of links.crypto) check(existsSync(join(site, src)), `the landing page's ${src} is not in the site`);

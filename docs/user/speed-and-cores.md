@@ -227,20 +227,29 @@ was consistent: ready in 16.3 s (download 8.7 s) and 7.5 s, the drawer
 settled in 1.0 and 1.2 s, Settings 2.9 / 5.3 s and 2.6 / 4.9 s (first
 change / settled), the install 8.3 s.
 
-**The first app of a first visit.** The steps above come a minute or more
-after the phone appears. On a first visit the phone's disk is not in the
-browser yet: the first app opened reads its files, and Android's shared
-ones, from the network one piece after another, and that wait, not the
-line's speed, makes it slow. On the live demo page (the same Mac,
-2026-12-18), Minesweeper opened 3 s after the phone appeared took 20.8 s,
-9.4 s of it waiting for the disk; opened 30 s after, 12.4 s (7.5 s); on a
-later visit, with the disk in the browser, 9.8 s. The rest of those
-seconds is the phone still settling after its start (it is the same on
-later visits). A list of the pieces these apps need, fetched right after
-the phone starts, takes the disk wait out: 13.4 s at 3 s and 3.8 s at 30 s
-in the same runs
-([ADR 0090](https://github.com/1vcian/Vetro/blob/main/docs/adr/0090-first-half-minute-of-a-first-visit.md);
-the list is used once it is published next to the demo phone).
+**The first minute of a first visit.** The steps above come a minute or
+more after the phone appears. On a first visit the phone's disk is not in
+the browser yet: what the first actions need is read from the network one
+piece after another, and that wait, not the line's speed, is what made
+them slow. The page now fetches those pieces in the background right after
+the phone appears (about 160 to 240 MiB more on a first visit, see below).
+Measured on the same Mac with it, first visits on 2026-12-18 (runs without
+it in brackets):
+
+- the demo page's Minesweeper, 3 s after the phone appeared: 10.0 and
+  13.4 s (16.8 and 20.8 s); 30 s after: 3.8 s (12.4 s); a later visit:
+  9.8 and 11.2 s;
+- the tablet and the phone, tapping at once: the app drawer settled in 1.9
+  and 1.6 s (2.8 to 3.1 s); an app tapped in the drawer first answered in
+  8.7 and 5.5 s (10.9 and 10.1 s); Minesweeper installed from the Apps
+  panel in 20.2 and 21.4 s (24.0 and 27.4 s) and opened in 5.6 s (6.0 and
+  10.7 s).
+
+What remains in those first seconds is the phone still settling after its
+start, the same on later visits. The extra download is the part of the
+disk these actions read; on a slow or metered line it is that much more
+data, fetched while the phone is idle
+([ADR 0090](https://github.com/1vcian/Vetro/blob/main/docs/adr/0090-first-half-minute-of-a-first-visit.md)).
 
 **Against the Android SDK emulator.** On an M2 Pro Mac on 2026-11-27
 ([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M4.md)),

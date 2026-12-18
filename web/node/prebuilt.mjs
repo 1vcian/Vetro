@@ -393,6 +393,29 @@ export function prefetchDue(noPrefetch, now = Date.now()) {
 }
 
 /**
+ * The prefetch list shipped with the site for a phone (ADR 0090), or null:
+ * `blocksUrl` is where the bucket would have it (`prebuiltBlocksUrl` of the
+ * folder that served the phone: the image's own phones and an app's or the
+ * demo's share a key and differ by folder), `version` the image's directory
+ * name, `lists` the site's (web/app/prefetch/lists.mjs). Returns the list's
+ * path from `version` on when the site has it, whatever server or mirror
+ * serves the image; null otherwise (then nothing is asked from the site).
+ */
+export function sitePrefetchList(blocksUrl, version, lists) {
+  if (typeof blocksUrl !== 'string' || typeof version !== 'string' || !version) return null;
+  let path;
+  try {
+    path = new URL(blocksUrl).pathname;
+  } catch {
+    return null;
+  }
+  const at = path.lastIndexOf(`/${version}/`);
+  if (at < 0) return null;
+  const rel = path.slice(at + 1);
+  return lists.includes(rel) ? rel : null;
+}
+
+/**
  * What a prebuilt snapshot's info file says about its prefetch list: its
  * `prefetch` field, written by the phone maker since 2026-12-04, true when
  * `<key>.blocks.json` is published next to the snapshot, false when it is

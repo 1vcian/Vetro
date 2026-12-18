@@ -1,8 +1,7 @@
-# ADR 0090 — The first half minute of a first visit: a prefetch list for the demo phone
+# ADR 0090 — The first half minute of a first visit: prefetch lists shipped with the site
 
-- Status: proposed (M10, 2026-12-18). The list is made and checked; it takes
-  effect once it is published next to the demo phone and the phone's info
-  file says so (a bucket upload, not done by this branch).
+- Status: accepted (M10, 2026-12-18). The lists ship with the site; no file
+  on the bucket changes.
 - Builds on ADR 0014 and 0044 (the disk on demand, prefetch lists), 0052
   (the demo phone of Vetro Live), 0084 (the first action after a restore).
 
@@ -68,35 +67,71 @@ visits in all.
 
 ## Decision
 
-A prefetch list (ADR 0044) for the demo phone, made from those three
-traces (`tools/aosp/prefetch-list.mjs`): 157 blocks, 157 MiB,
-`tools/aosp/prefetch-lists/<version>/apps/demo/snapshots/4fb6b9a2….blocks.json`,
-with the traces beside it. The page already fetches a published list into
-the disk cache after the restore, two requests at a time, behind the
-guest's own requests; nothing in the page changes. Publishing it:
+**Prefetch lists (ADR 0044) shipped with the site**, one per ready-made
+phone of the default image, and the page looks one up for the phone it is
+restoring. No file on the bucket changes: the phones' info files are
+released artefacts (their SHA-256 is on the Downloads page and equals the
+GitHub release assets), and they say `"prefetch": false`, so the bucket
+path is not used for them.
 
-- the list to `aosp/<version>/apps/demo/snapshots/` (`upload-prefetch.sh`
-  with `VETRO_PREFETCH_FOLDER=apps/demo/snapshots`, new);
-- the phone's info file stamped `"prefetch": true`
-  (`stamp-prefetch.mjs`: only that field changes) and uploaded again,
-  otherwise the page does not ask for the list. The stamped file differs
-  from the GitHub release asset `ready-phone-light-4core-demo-4fb6b9a2.json`
-  (SHA-256 c759e56f… there, c87ee500… stamped), which the Downloads page
-  lists with the bucket copy as its mirror: the release and the page's data
-  need the same note or the same update.
+- The lists: `web/app/prefetch/<image version>/<folder>snapshots/<key>.blocks.json`,
+  the same path as on the bucket under `aosp/` (folder '' for an image's
+  own phones, `apps/<id>/` for an app's or the demo's: the demo phone and
+  the plain phone-light phone share key `4fb6b9a2…` and differ by folder),
+  named in `web/app/prefetch/lists.mjs`. The traces each was made from are
+  in `tools/aosp/prefetch-traces/` at the same path.
+- The lookup, `sitePrefetchList(blocksUrl, version, lists)`
+  (web/node/prebuilt.mjs): the bucket URL the page would use for the
+  phone's list, cut at the image's version directory, must be a path the
+  site names; any server or mirror of the bucket gives the same answer.
+- The order in `startPrefetch` (web/app/worker.mjs): `?prefetchlist=`
+  first, then the site's list, then the bucket's exactly as before (asked
+  only when the info file does not say false, a 404 remembered for a
+  week). The site is asked only for a list it names: no request that can
+  404. The list's disk hash, block size and range are checked as for any
+  list (`prefetchBlocks`).
+- Image 160cb2d's lists: the demo phone 157 MiB (three first visits of
+  Vetro Live), tablet-light `7d11bd86…` 231 MiB (four first visits of
+  Vetro Analysis: the path after adb, the drawer and Settings tapped at
+  +3 s twice, the catalog install at +3 s), phone-light `4fb6b9a2…` 242 MiB
+  (two: the drawer and an icon tapped at +3 s, the catalog install at
+  +3 s).
 
-## Results (with the list given by `?prefetchlist=data:…`, the page unchanged)
+**What it costs: a first visit downloads about 157 MiB (Vetro Live) or
+231-242 MiB (Vetro Analysis) more**, in the background after the phone
+shows, on top of the 728 MiB phone. Most of it is what these actions read
+anyway; it is extra for a visitor who does little. On a fast line it is
+gone in 10-15 s. Not measured on slow lines; from the design: at 20
+Mbit/s 231 MiB takes about 100 s of the line, at 50 Mbit/s about 40 s.
+The page fetches it only while the guest waits for no block, two requests
+of at most 4 MiB at a time, so a block the guest asks for meanwhile waits
+at most for those (about 3 s at 20 Mbit/s). On a metered line it is
+22-33% more data than the phone itself. The pages and the guide that say
+"about 0.7 GB" count the phone only (the getting-started guide now says
+about 0.2 GB more in the background).
+
+## Results
+
+### Vetro Live's demo phone (the list given by `?prefetchlist=data:…`, the page otherwise unchanged)
 
 First visit, the same Mac and line, seconds from the tap to the app settled
 (in brackets the disk wait inside it):
 
 | Opened | without the list | with the list | later visit |
 |---|---|---|---|
-| Minesweeper 3 s after the phone shows | 20.8 (9.4) | 13.4 (0.5) | 9.8, 11.2 (0.1) |
+| Minesweeper 3 s after the phone shows | 20.8 (9.4); 16.8 (7.4)* | 13.4 (0.5); 10.0 (0.6)* | 9.8, 11.2 (0.1) |
 | Minesweeper at +10 s | 15.9 (8.7) | 10.0 (0.1) | |
 | Minesweeper at +30 s | 12.4 (7.5) | 3.8 (0.0) | |
 | Flowit at +3 s | 26.0 (12.7) | 18.2 (0.4) | |
 | Volume panel, first change | 3.0 at +55 s, 3.7 at +59 s (1.2-1.4) | 4.2 at +25 s (0.0) | |
+
+\* a second pair by the coordinator, 17:26-17:28 the same day, the same
+tool and Mac (108 blocks from the network without the list, 155 prefetched
+with it). The absolute seconds vary between runs; the disk wait is what the
+list removes.
+
+These times include waiting for adb (the embed API opens the app with
+`am start`), ready 6-8 s after the phone shows.
 
 The list's fetch starts 3-4 s after the phone shows and is complete 12.2
 and 13.7 s after it (155 blocks at about 150 Mbit/s: two requests in
@@ -113,23 +148,60 @@ window of finding 4 (the guest 17 s behind the clock), so it is not
 comparable with the baseline's +55 s: its own disk wait went from 1.2-1.4 s
 to 0.
 
+### Vetro Analysis: the tablet (default) and the phone, tapping at once
+
+`tools/aosp/live-path.mjs --first-action settings|app --first-at 3` with
+the host's GPU (`VETRO_CHROME_GPU=host`, new): real taps and swipes on the
+screen 3 s after it shows, not waiting for adb (except the install, which
+needs it). The runs with the lists went through the site's lookup itself:
+the live site served at http://127.0.0.1:8080/Vetro/ by a local proxy that
+answered `app/worker.mjs`, `node/prebuilt.mjs` and `app/prefetch/**` from
+this branch and everything else from https://1vcian.me/Vetro/ (the
+bucket's CORS allows that origin); the proxy's log shows the page asking
+for `lists.mjs` and the phone's list, and nothing else under `prefetch/`.
+One first visit per cell, seconds (disk wait in brackets):
+
+| first action at +3 s | tablet, no list | tablet, list | phone, no list | phone, list |
+|---|---|---|---|---|
+| app drawer (swipe up), settled | 2.8 (1.3), 3.1 (2.1) | 1.9 (0.0) | 3.0 (1.6) | 1.6 (0.0) |
+| icon tapped in the drawer, first response | 10.9 (20.6 in its 90 s window) | 8.7 (1.9) | 10.1 (16.8) | 5.5 (0.0) |
+| Minesweeper installed from the Apps panel | 24.0 (11.3) | 20.2 (7.7) | 27.4 (14.7) | 21.4 (7.9) |
+| then opened | 6.0 (0.5) | 5.6 (0.0) | 10.7 (2.5) | 5.6 (0.0) |
+
+The icon was Settings on the tablet (`--settings 742,168`; the default
+spot closes the tablet's drawer) and microG Settings on the phone (the
+tool's default spot); the tool could not tell when their window replaced
+the splash screen on these layouts, so the row is the first change after
+the tap. The install still waits 7.7-7.9 s for the disk with the list:
+its first minute writes the package and runs dexopt while the list is
+still arriving. For scale, the same actions a minute or more after the
+phone shows (tablet, the full path, no list): the drawer 0.8 s settled,
+the install 8.7 s (disk wait 1.6 s), Minesweeper 6.9 s.
+
 ## What it does not fix, and the next image
 
 - The 10-13 s left at +3 s and +10 s are adb and the slow restored guest,
   the same on later visits (ADR 0084): opening an app without adb (a
   request of vetro-files, as the cores' since image c60d1ad) and the JIT's
   cold start are their own work.
-- Every ready-made phone of the next image should ship its list, made from
-  first visits of its own (`first-half-minute.mjs --trace` for the demo and
-  app phones; `live-path.mjs --trace` for the plain phone), and its info
-  file stamped before release, so no release asset has to change later.
-- The plain phone of 160cb2d (`snapshots/4fb6b9a2…`, the same machine key)
-  and the tablet phones have no list; they were not measured here.
+- Every ready-made phone of the next image should get its list, made
+  from first visits of its own (`first-half-minute.mjs --trace` for the
+  demo and app phones, `live-path.mjs --first-action … --trace` for the
+  plain ones), either shipped with the site as here or published next to
+  the phone with its info file stamped before the release
+  (`upload-prefetch.sh`, which now takes `VETRO_PREFETCH_FOLDER` for app
+  and demo folders).
+- The app phones of 160cb2d (`apps/<id>/`, opened by `?app=`) have no list.
 - A faster prefetch (more requests in flight on a fast line) would bring
   the list in sooner than 12-14 s after the phone shows; at 700 Mbit/s it would save at most the
   0.5 s of disk wait left, so it is not done.
 
 ## Rejected
+
+- **Publishing the lists on the bucket and stamping the phones' info files
+  `"prefetch": true`** (the path ADR 0044 designed): the info files are
+  released artefacts listed with their SHA-256; the owner keeps releases
+  as published.
 
 - **A larger read-ahead on demand** (more than 1 block after each miss):
   every visitor would download more on every miss, on slow lines too; the

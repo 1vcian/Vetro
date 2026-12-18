@@ -66,8 +66,9 @@ import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateS
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
 import {
   downloadPrebuilt, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
-  DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
+  DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, sitePrefetchList, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
+import { SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
 
 import {
   BUCKET_AOSP, checkUrl, ghCommand, guideTable, imageAssetName, withGuideTable, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
@@ -302,28 +303,46 @@ test('prefetch list: checks', () => {
   eq(prefetchBlocks({ format: 'x' }, disk).why, 'not a prefetch list', 'format');
 });
 
-test('prefetch list of image 160cb2d\'s demo phone (ADR 0090)', () => {
-  // Made from three first visits of Vetro Live (tools/aosp/first-half-minute.mjs
-  // --trace, prefetch-list.mjs); published next to the demo phone, it takes
-  // the first visit's disk wait out of opening Minesweeper and Flowit.
-  const version = 'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d';
-  const dir = new URL(`../../tools/aosp/prefetch-lists/${version}/`, import.meta.url);
-  // The demo phone's key, as the Downloads page lists its mirror on the bucket.
-  const downloads = readFileSync(new URL('../../web/site/downloads/data.json', import.meta.url), 'utf8');
-  const key = new RegExp(`/${version}/apps/demo/snapshots/([0-9a-f]{32})\\.snap`).exec(downloads)?.[1];
-  check(!!key, 'the demo phone of 160cb2d on the Downloads page');
-  const list = JSON.parse(readFileSync(new URL(`apps/demo/snapshots/${key}.blocks.json`, dir), 'utf8'));
-  eq(list.key, key, 'the list names the phone it is for');
-  // SHA-256 of the image's web/disk.json (the page's disk identity); the disk is 16177430528 bytes.
-  const disk = { sha256: '886259161b87cdd623dc4e75c28c6eb3e2e20e1b5fb9104fe077c76cedc653fb', blockSize: 1 << 20, blocks: Math.ceil(16177430528 / (1 << 20)) };
-  const used = prefetchBlocks(list, disk);
-  eq(used.why, undefined, 'the page uses it');
-  eq(used.blocks.length, list.blocks.length, 'every block inside the disk, none twice');
-  check(list.blocks.length <= 200, `small enough for a slow line (${list.blocks.length} MiB)`);
-  const at = new Map(list.blocks.map((b, i) => [b, i]));
-  for (const f of readdirSync(new URL('traces/', dir))) {
-    const trace = JSON.parse(readFileSync(new URL(`traces/${f}`, dir), 'utf8'));
-    eq(trace.filter((b) => !at.has(b)), [], `${f}: every block the visit fetched is in the list`);
+test('prefetch lists shipped with the site: lookup and contents (web/node/prebuilt.mjs, web/app/prefetch, ADR 0090)', () => {
+  const v = 'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d';
+  const key = '4fb6b9a2c85dc2cefd4b15e50f1ee653';
+  const lists = [`${v}/apps/demo/snapshots/${key}.blocks.json`];
+  const cdn = `https://cdn.1vcian.me/aosp/${v}/`;
+  // The demo phone and the image's own phone share the key: the folder tells them apart.
+  eq(sitePrefetchList(prebuiltBlocksUrl(`${cdn}apps/demo/`, key), v, lists), lists[0], 'the demo phone: its list');
+  eq(sitePrefetchList(prebuiltBlocksUrl(`${cdn}manifest.json`, key), v, lists), null, 'the plain phone, same key: not the demo\'s list');
+  eq(sitePrefetchList(prebuiltBlocksUrl(`${cdn}apps/flowit/`, key), v, lists), null, 'another app\'s folder: none');
+  eq(sitePrefetchList(prebuiltBlocksUrl(`http://127.0.0.1:8080/mirror/aosp/${v}/apps/demo/`, key), v, lists), lists[0], 'a mirror of the bucket: the same list');
+  eq(sitePrefetchList(prebuiltBlocksUrl(`${cdn}apps/demo/`, 'f'.repeat(32)), v, lists), null, 'another key: none');
+  eq(sitePrefetchList(prebuiltBlocksUrl(`https://cdn.1vcian.me/aosp/other/apps/demo/`, key), v, lists), null, 'another image: none');
+  eq(sitePrefetchList('not a url', v, lists), null, 'not a URL');
+  eq(sitePrefetchList(prebuiltBlocksUrl(`${cdn}apps/demo/`, key), '', lists), null, 'no version');
+  // What the site ships: every list named, every one named shipped, each valid for its phone.
+  const dir = join(root, 'web/app/prefetch');
+  const files = [];
+  const walk = (d) => { for (const e of readdirSync(join(dir, d), { withFileTypes: true })) { const p = d ? `${d}/${e.name}` : e.name; if (e.isDirectory()) walk(p); else if (p.endsWith('.blocks.json')) files.push(p); } };
+  walk('');
+  eq(files.sort(), [...SITE_PREFETCH_LISTS].sort(), 'web/app/prefetch/lists.mjs names exactly the lists shipped');
+  // SHA-256 of each image's web/disk.json (the page's disk identity) and its size in bytes.
+  const disks = { [v]: { sha256: '886259161b87cdd623dc4e75c28c6eb3e2e20e1b5fb9104fe077c76cedc653fb', size: 16177430528 } };
+  const downloads = readFileSync(join(root, 'web/site/downloads/data.json'), 'utf8');
+  for (const rel of SITE_PREFETCH_LISTS) {
+    const [version, ...rest] = rel.split('/');
+    const k = rest.at(-1).replace('.blocks.json', '');
+    check(!!disks[version], `${rel}: an image this test knows`);
+    check(downloads.includes(`/${version}/${rest.slice(0, -1).join('/')}/${k}.snap`), `${rel}: a published phone (the Downloads page lists it)`);
+    const list = JSON.parse(readFileSync(join(dir, rel), 'utf8'));
+    eq(list.key, k, `${rel}: names the phone it is for`);
+    const used = prefetchBlocks(list, { sha256: disks[version].sha256, blockSize: 1 << 20, blocks: Math.ceil(disks[version].size / (1 << 20)) });
+    eq(used.why, undefined, `${rel}: the page uses it`);
+    eq(used.blocks.length, list.blocks.length, `${rel}: every block inside the disk, none twice`);
+    check(list.blocks.length <= 400, `${rel}: ${list.blocks.length} MiB`);
+    // The first visits it was made from: every block they fetched is in it.
+    const traces = join(root, 'tools/aosp/prefetch-traces', rel.replace('.blocks.json', ''));
+    const at = new Set(list.blocks);
+    const tf = readdirSync(traces);
+    check(tf.length > 0, `${rel}: its traces are kept`);
+    for (const f of tf) eq(JSON.parse(readFileSync(join(traces, f), 'utf8')).filter((b) => !at.has(b)), [], `${rel}: ${f} covered`);
   }
 });
 
@@ -3166,8 +3185,9 @@ test('no requests that can only fail: no prebuilt lookup without WebGL2, a missi
   check(prefetchDue(new Date(now - PREFETCH_RECHECK_MS).toISOString(), now), 'a week later: asked again (a list published since is found)');
   check(prefetchDue('2027-01-01T00:00:00Z', now), 'a time in the future (clock changed): asked');
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n(\s*\/\/.*\n)*\s*const given = cfg\.android\?\.prefetchList \?\? null;\n\s*if \(!given && !prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first (unless ?prefetchlist= gives one)');
-  check(w.includes("if (res.status === 404) store?.saveNoPrefetch(key, new Date().toISOString())"), 'a 404 is recorded next to the phone (not only in its next save: a phone restored as downloaded is never saved again)');
+  check(/async function startPrefetch\(layout\) \{\n\s*const key = phoneKey;\n(\s*\/\/.*\n)*\s*const given = cfg\.android\?\.prefetchList \?\? null;\n(.*\n){1,4}\s*const site = sitePrefetchList\(bucket, android\.manifest\.version, SITE_PREFETCH_LISTS\);\n\s*if \(!given && !site && !prefetchDue\(await store\?\.loadNoPrefetch\(key\)/.test(w), 'the restore checks it first (unless ?prefetchlist= or the site gives one, ADR 0090)');
+  check(w.includes('const url = given ?? (site ? new URL(`prefetch/${site}`, import.meta.url).href : bucket);'), 'order: ?prefetchlist=, the site\'s list, the bucket\'s (ADR 0090)');
+  check(w.includes("if (res.status === 404 && url === bucket) store?.saveNoPrefetch(key, new Date().toISOString())"), 'a 404 of the bucket\'s list is recorded next to the phone (not only in its next save: a phone restored as downloaded is never saved again)');
   const store = SnapshotStore.memory();
   await store.save('k', { size: 1 }, new Uint8Array(1));
   eq(await store.loadNoPrefetch('k'), null, 'nothing recorded');
