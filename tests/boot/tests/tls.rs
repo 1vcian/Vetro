@@ -484,6 +484,17 @@ fn https_plaintext_from_outside_with_secrets_found_in_memory() {
     if !openssl_ok() {
         return skip_or_fail("VETRO_REQUIRE_GUEST_KERNEL", "openssl (s_server) not on the host");
     }
+    // VETRO_TLS_RUNS: the session that many times (a check that it is
+    // stable, e.g. of the capture's timing).
+    let runs: usize = std::env::var("VETRO_TLS_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    for run in 0..runs {
+        eprintln!("TLS session {} of {runs}", run + 1);
+        session(&image, &initrd, &client);
+    }
+}
+
+/// One session: boot, the three suites, the checks, Wireshark.
+fn session(image: &Path, initrd: &Path, client: &Path) {
     let dir = repo_root().join("target/guest-kernel");
     let server = start_server(&PathBuf::from(&dir).join("tls-server"));
 
@@ -524,6 +535,18 @@ fn https_plaintext_from_outside_with_secrets_found_in_memory() {
     }
     let (_, _) = r.command("sleep 1", at);
     assert_eq!(r.gw.connects, 3);
+    // The capture is taken once every connection has closed at the gateway
+    // (both FINs went through virtio-net): s_server's HTTP/1.0 response has
+    // no length and ends with the close, so a capture without the close
+    // leaves tshark a response it cannot complete (a flaky count of decoded
+    // responses, run 50354424206).
+    let limit = r.m.steps + PHASE_BUDGET;
+    while !r.gw.links.is_empty() {
+        assert!(r.m.steps < limit, "connections still open at the gateway: {}", r.gw.links.len());
+        r.m.run(QUANTUM);
+        r.log.extend(r.m.console_output());
+        r.pump();
+    }
 
     let tracer = r.m.tracer_mut::<TlsSecretTracer>().expect("the tracer");
     let conns: Vec<_> = tracer.connections().collect();
