@@ -101,6 +101,10 @@ pub struct JitState {
 /// follows the new regime within the run (a YIELD after unmasking leaves it 0).
 pub const DETAIL_REGIME: u32 = 3;
 
+/// `exit_detail` of a STOP after an `ISB` that found code written by another
+/// core since the last drain (`area::CODE_DIRTY`, ADR 0093).
+pub const DETAIL_ISB: u32 = 4;
+
 /// Field offsets (bytes from the start of the structure).
 pub mod off {
     pub const X: u32 = 0;
@@ -205,9 +209,18 @@ pub mod area {
     /// `NEXT` exits of the regions by kind (`translate::Exit`, u64 each, ADR
     /// 0049), with `SysJitConfig::names`.
     pub const EXITS: u32 = CHAIN_CALLS + 8;
+    /// Cores in parallel (ADR 0093): non-zero when another core (or a
+    /// device) wrote a page whose code this core has translated since its
+    /// last drain (u32, set by the writer through `Ram::set_code_flag`'s
+    /// address, cleared by the host before it drains). A translated `ISB`
+    /// reads it and leaves the run if it is set.
+    pub const CODE_DIRTY: u32 = EXITS + 8 * 8;
+    /// `ISB`s executed by the regions of cores in parallel (u64, zeroed by
+    /// the host after every run).
+    pub const ISBS: u32 = CODE_DIRTY + 8;
     /// Total bytes of the area: the software TLB tables, the clock of several
-    /// cores, the chain and exit counters.
-    pub const SIZE: u32 = EXITS + 8 * 8;
+    /// cores, the chain and exit counters, the code flag and the ISB count.
+    pub const SIZE: u32 = ISBS + 8;
 
     /// Slot of `va` in every software TLB table: `(va >> 12) & (TLB_ENTRIES -
     /// 1)`. (Folding higher bits in took fewer conflicts but grew every

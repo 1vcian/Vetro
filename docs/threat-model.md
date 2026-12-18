@@ -163,14 +163,15 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
   pages) and no periodic save: a crash loses the session since the last save.
 - Disk pieces fetched by HTTP Range are not checked against a hash. The
   page's SHA-256 lists are not signed.
-- Code modified across cores: with the cores in parallel and the JIT, a
-  core can run its stale translation of code another core rewrote, even
-  after the required `DC CVAU; DSB ISH; IC IVAU; DSB ISH` on the writer and
-  an `ISB` on the reader: an `ISB` does not drop the stale code, which goes
-  only at that core's next JIT run.
-  [`cross_core_code.rs`](../crates/vetro-machine/tests/cross_core_code.rs)
-  shows it (red until it is fixed; ADR 0093 is to decide the fix). The
-  interpreter passes the same test.
+- Code modified across cores is tested for the architecture's required
+  sequence only (the writer's `DC CVAU; DSB ISH; IC IVAU; DSB ISH`, the
+  reader's `ISB`:
+  [`cross_core_code.rs`](../crates/vetro-machine/tests/cross_core_code.rs),
+  `tests/web/cross-core.mjs`); [ADR 0093](adr/0093-isb-drops-stale-code.md)
+  fixed the JIT running stale code after the `ISB`. Without an `ISB` a core
+  may run old code until its next JIT run, which the architecture allows.
+  Concurrent modification and execution of the same instruction is not
+  tested.
 - Store-exclusive accepts ABA (a compare-and-exchange against the loaded
   value), like QEMU ([`crates/vetro-cpu/src/exec.rs`](../crates/vetro-cpu/src/exec.rs) lines 542-544):
   a STXR succeeds after another core wrote the location back to the value

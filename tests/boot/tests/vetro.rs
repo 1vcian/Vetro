@@ -111,6 +111,15 @@ fn boot_parallel(image: &[u8], initrd: &[u8], jit: Option<u32>, cpus: u32) -> Bo
                             other => panic!("core {}: {other:?}", c.index()),
                         }
                     }
+                    if let Some(st) = c.jit_stats() {
+                        eprintln!(
+                            "core {} JIT: {} ISBs, {} left the run for code another core wrote (ADR 0093); {} runs",
+                            c.index(),
+                            st.isbs,
+                            st.isb_stops,
+                            st.runs
+                        );
+                    }
                     c.drop_jit();
                     c
                 })
@@ -121,6 +130,12 @@ fn boot_parallel(image: &[u8], initrd: &[u8], jit: Option<u32>, cpus: u32) -> Bo
         let cores: Vec<_> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
         let executed: Vec<u64> = cores.iter().map(|c| c.executed()).collect();
         r.m.stop_parallel(cores);
+        if let Some(st) = r.m.jit_stats() {
+            eprintln!(
+                "core 0 JIT: {} ISBs, {} left the run for code another core wrote (ADR 0093); {} runs",
+                st.isbs, st.isb_stops, st.runs
+            );
+        }
         (b, executed)
     });
     eprintln!("parallel: instructions of cores 1..: {executed:?}");

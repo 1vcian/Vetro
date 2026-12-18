@@ -41,6 +41,15 @@
 //! `f` is at the parameter address: alone in its page (R+0x8000), or in
 //! the page that also holds the harness and the bodies both cores are
 //! running (R+0xf00).
+//!
+//! Red before ADR 0093 with the reader on the JIT (in 3 to 6% of the
+//! iterations of the configurations where it showed, Apple M2 Pro,
+//! 2026-12-18; at iterations 1 and 13 in CI run 50326249355): the reader ran
+//! its stale translation after its `ISB`, which was only a fence. Since then
+//! a translated `ISB` leaves the run when another core wrote code this core
+//! has translated. With 1200 iterations per configuration, a 3% rate gives
+//! a green run by chance with probability below 1e-15.
+//! `tests/web/cross-core.mjs` runs the same in V8 with Workers.
 
 mod common;
 
