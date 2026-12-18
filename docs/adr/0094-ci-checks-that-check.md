@@ -118,14 +118,30 @@ local server would hide it.
     one item at a time); at b32220b~1 that check passes;
   - `relay/test/connect-viewer.mjs`: "#back in the strip in landscape"
     (hidden) since e959bb6 (Connect's glass controls); it passes at
-    e959bb6~1.
-  Both are reported for their owners; the boot job stays red until they are
-  fixed or the tests are changed by a decision that the new behaviour is
-  wanted.
-- `tests/web/browser-*.mjs` scripts run only on the build VM before
-  (audio, navigation keys, taps, Settings entries, rotation, an older image)
-  and the `android-*.mjs` diagnostics run nowhere now that the VM is gone.
-  Not changed here.
+    e959bb6~1. The hiding is deliberate (below); the test now asserts it
+    (green on both runners, run 50361405399).
+  The gl.mjs one is reported for its owner; the boot job stays red until it
+  is fixed.
+- The phone tests that ran only on the build VM have a home on hosted
+  runners, on demand only: `.github/workflows/phone-tests.yml` (a branch
+  `phone-tests/<name>`, or `phone-tests/<name>--a,b` for some of them, or a
+  manual dispatch; ci.yml ignores those branches). The app is served on
+  port 8080 and the phone read from the bucket, as the VM's
+  `tools/remote/with-app.sh` did with its mirror; a test whose profile has
+  no ready-made phone fails at once, saying so. Three stay out: 
+  `browser-navkeys.mjs` (the light profile, which has no phone on image
+  160cb2d, whose landscape default is a 600 dp tablet with Android's own
+  taskbar), `browser-older-image.mjs` (needs two published images; one is),
+  `android.mjs` (boots from the build's own files, not the published
+  image).
+- `relay/test/connect-viewer.mjs` asserts Connect 0.1.1's layout (e959bb6,
+  deliberate: its CSS says the page's keys hide "when Android draws its own
+  tablet taskbar (160 dpi -> data-keys='system')", by `systemNavBar`, the
+  rule the browser's phone follows): no page keys on the 960 x 600 screen at
+  160 dpi, turned or not; the keys, and Back/Home as VNC keys and Recents
+  through adb, on an 800 x 480 landscape screen (480 dp); the workspace's
+  bar is the emulator's control bar (up to 64 px), Connect's own page keeps
+  its 44 px strip.
 - The Vetro Connect (python) variant gives only totals; their changes every
   250 ms from the intent now stand in for the per-connection timeline
   (`py_timeline`, printed with the diag lines): its red on 2026-12-18
