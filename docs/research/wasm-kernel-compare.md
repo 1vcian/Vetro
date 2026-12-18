@@ -84,7 +84,8 @@ profile per run, a first visit then a later visit on the same profile,
 three runs, the Mac's own connection (no bandwidth limit), the shared
 lock of the Mac's one phone held for each run, each profile deleted
 afterwards. Vetro: `https://1vcian.me/Vetro/app/` as served that day,
-its default profile (a 1280 x 800 tablet, 4 cores). The tool reads
+its default profile (`tablet-light`, a 960 x 600 tablet, 4 cores; this
+section said 1280 x 800 until corrected the same day). The tool reads
 nothing inside the machine: the screen is the page's largest canvas,
 captured every 80 to 110 ms; a change is more than 0.2% of its pixels
 changing; "settled" is the last change before a quiet of 1.5 s (6 s for
@@ -98,25 +99,35 @@ Start is not in them. Summary made by
 | Downloaded before the phone shows | 713 MiB (each run) | 2 MiB | blocked at the human check; 2 MiB loaded before it |
 | Page load to the home screen shown, settled | 11.8, 14.0, 12.1 s; **12.1 s** | 2.1, 2.7, 2.6 s; **2.6 s** | blocked (their figure: restore touchable 3.4 to 3.6 s after Start, M5 Pro) |
 | App drawer (swipe up): first change; settled | 0.17 s; 1.78, 1.84, 1.80 s, **1.80 s** | 0.18 s; 1.86, 1.84, 1.94 s, **1.86 s** | blocked (theirs: 54 to 57 frames per second in the drawer) |
-| Settings, tap in the drawer: settled after the tap that opened it | 3.17, 4.61, 3.31 s; **3.31 s** | 4.17, 4.65, 3.59 s; **4.17 s** | blocked |
+| Settings, tap in the drawer: settled after the first tap (the one that opened it, see below) | 7.42, 8.87, 7.57 s; **7.57 s** | 6.38, 6.78, 5.85 s; **6.38 s** | blocked |
 | One scroll in Settings: settled | 0.61, 0.75, 0.73 s | (one run missed), 0.71, 0.94 s | blocked |
 | Home (the page's key): settled | 1.32, 1.60, 1.47 s | 1.43, 1.72 s (one run missed) | blocked |
-| Clock, tap in the drawer | splash at 0.4 to 0.8 s after the tap that opened it, then no first frame of the app within 6 s (every run) | the same in two runs; in the third, three taps opened nothing | blocked (theirs: Firefox's window over its icon in 0.4 to 0.7 s) |
+| Clock, tap in the drawer | splash at 0.4 to 0.8 s after the tap, then no first frame of the app within 6 s (every run): a cold start, 8.6 to 9.9 s to its first frame (see below) | the same | blocked (theirs: Firefox's window over its icon in 0.4 to 0.7 s) |
 | Memory, all Chrome processes (phys_footprint) | 4094, 3970, 3948 MiB; **3970 MiB** (renderer 3479) | 3982, 3952, 3724 MiB; **3952 MiB** | blocked (theirs: 5.9 to 6.8 GiB peak at a restore, M5 Pro) |
 | CPU at idle on the home screen, 30 s | 23, 20, 23% of one core | 18, 24, 19% of one core | blocked |
 | Network in the whole visit | 919 MiB | 2 to 5 MiB | 7 MiB in six minutes before giving up |
 | Browser storage used | 2373 MiB | 2263 MiB | - |
 
-**What broke, Vetro (fact).** A tap on an icon in the app drawer was
-taken as a press and opened nothing: Settings needed two taps more in
-every first visit and one more in every later visit; Clock needed one more
-in three of six visits, and in one later visit three taps did not open it. (The same as the open item of 2026-12-10 in
-`docs/progress/M4.md`; the tool taps again after 2 s and times from the
-tap that opened it.) Clock showed its splash screen and no first frame of
-the app within 6 s in every run, and earlier runs of the day show it still
-on its splash 4 s later: either Clock is slow to start on Vetro or it
-hangs on its splash. Neither was looked into further: product work, not
-this study's.
+**What broke, Vetro: corrected (fact).** As first written: "a tap on an
+icon in the app drawer was taken as a press and opened nothing: Settings
+needed two taps more in every first visit and one more in every later
+visit; Clock needed one more in three of six visits". That was the tool,
+not Vetro. The same day, from inside the guest
+(`tools/research/drawer-taps.mjs`, docs/progress/M4.md 2026-12-18 "drawer
+taps"): every tap through the page on a drawer icon reached Android at the
+icon (DOWN and UP 9 to 121 ms of guest time apart for a 100 ms click) and
+opened the app: 13 of 13 (7 in a headed window on the live site, Settings
+and Clock; 6 in the new drawer case of `tests/web/browser-taps.mjs`); where
+the guest's log was read, the launcher's `START` came 0.08 to 0.13 s of
+guest time after the UP. A cold Settings or Clock then takes 4 to 10 s to show
+its first frame (Clock: `Displayed` +4.5 s of guest time, the guest up to
+5 s behind the real clock meanwhile), and the tool tapped again 2 s after a
+tap with no large change: its retries fell on an app already opening. The
+Settings rows above are therefore timed from the first tap (`settledMs`
+of the runs' JSON); the earlier figures, 3.31 s and 4.17 s, were from the
+last retry. Clock is slow to start, not stuck: the tool's 6 s quiet ended
+the action on its splash screen, which stays 8 to 10 s. The tool now waits
+15 s before tapping again and 12 s of quiet for an app.
 
 **Against Vetro's own figures.** README "Speed and cores" (2026-12-10,
 headless Chrome with SwiftShader, `live-path.mjs`) gives 15.0 and 15.4 s
@@ -142,7 +153,7 @@ fetches the snapshot and the image's front (about 400 MB, their README)
 before Start and the rest after.
 
 **Not comparable even once measured.** The phones differ: Vetro's default
-is a 1280 x 800 landscape tablet of AOSP 15 with microG; wasmdroid's is a
+is a 960 x 600 landscape tablet of AOSP 15 with microG; wasmdroid's is a
 1080-wide portrait phone of LineageOS 24 (Android 17), with other apps
 (Clock and Settings are in both). Their cold boot is about one minute; a
 cold boot of Vetro was not timed on this Mac (13 to 28 minutes on the
@@ -331,7 +342,7 @@ the Mac was refused in this study, below).
   30-minute limit, the profile deleted. `tools/research/tab-compare-summary.mjs
   DIR...`: the table above. Vetro's runs:
   `tools/research/tab-compare.sh vetro DIR --settings 0.771,0.279 --app 0.225,0.279`
-  (Settings and Clock in the drawer of the 1280 x 800 tablet).
+  (Settings and Clock in the drawer of the 960 x 600 tablet).
 - The tool's first versions were wrong in three ways, found on Vetro and
   fixed before the runs above: a byte-exact screen comparison saw a
   change every 0.3 s at a still home screen (now 0.2% of the pixels); the
