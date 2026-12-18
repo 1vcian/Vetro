@@ -173,17 +173,6 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release -p vetro-boot-tests -- --nocapture --test-threads=1 2>&1 | tee boot-test.log
-      # Temporary (ADR 0092 follow-up): the TLS session five times in a row,
-      # to show the capture-timing fix of tls.rs is stable. Removed after.
-      - name: TLS from outside, five sessions
-        timeout-minutes: 60
-        if: needs.changes.outputs.boot == 'true'
-        run: |
-          set -o pipefail
-          cargo test --release -p vetro-boot-tests --test tls -- --nocapture 2>&1 | tee tls-repeat.log
-          grep -E '^(TLS session|memory searches)' tls-repeat.log | sed 's/^/::notice title=TLS repeat::/'
-        env:
-          VETRO_TLS_RUNS: "5"
       # M4 (ADR 0013): the same boot with the system-mode JIT
       # (wasmtime) must give the same instructions and the same log, byte for
       # byte, as the interpreter (the test runs both and compares them).
