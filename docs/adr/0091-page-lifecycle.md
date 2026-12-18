@@ -1,6 +1,7 @@
 # ADR 0091 — The page lifecycle: machine states, saves when the page is hidden, and a way back after a crash
 
-- Status: proposed (M6, 2026-12-18, branch `web/page-lifecycle`). Amends
+- Status: accepted (M6, 2026-12-18, branch `web/page-lifecycle`; every
+  phase proved in CI, see "What proves each phase"). Amends
   ADR 0046 (deferred saves: who may ask for one) and ADR 0088 (a refused
   save: unchanged, also for the saves added here). No change to the
   snapshot format (version 4) or to vetro-wasm.
@@ -219,6 +220,34 @@ about 4.3 GiB an hour.
 
 The browser tests run with `?automin=5`: they check that the hidden save
 happens, not the ten-minute wait, which the unit test covers.
+
+## What proves each phase
+
+Linux: the Linux demo with two cores in headless Chrome,
+`tests/web/browser-lifecycle.mjs`, ci run 50343405605 (74181ef), `pages`
+job, step "Page lifecycle in the browser". Android: the default tablet
+phone with `&cpus=2` in headless Chrome, `tests/web/android-lifecycle.mjs`,
+nightly run 50343669561 (`android-run/lifecycle-4`, b83bc2e). Both with
+`?automin=5`.
+
+| Phase | Linux (run 50343405605) | Android (run 50343669561) |
+|---|---|---|
+| Started: `running`, saved | yes | yes (the ready-made phone, the install's save) |
+| Hidden: `page hidden` save after a change | yes, 11,963,376 bytes | yes, 723 MiB |
+| Frozen, resumed, shown again: the machine answers | yes, the shell | yes, adb "alive" 4.4 s after the resume |
+| Renderer crashed, page opened again: the visitor's save resumed, "ended without closing" note | yes (the hidden save, the later line absent) | yes, with the save's time |
+| A core Worker dies: `stopped`, the resume button, the save back | yes | yes (noticed after 0.2 s) |
+| After Resume, no "ended" note | yes | not asserted |
+| The machine Worker closes silently: `silent` and its note | yes | yes, after 75 s |
+| Save costs (the measurements above) | - | run 50324072289 (one core online) |
+
+Not proved by a browser run: the ten-minute ceiling's wait (only the unit
+test: the browser runs use `?automin=5`), the periodic save (unit test
+only: 30 minutes is longer than the runs), a real browser freeze of the
+Workers (CDP's freeze did not freeze them), a real discard
+(`document.wasDiscarded`: unit-tested text only; the crash stands in for
+it), and the kill-safe swap in a real OPFS (unit test with a fake OPFS
+killed at every operation).
 
 ## Not done here
 
