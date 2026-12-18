@@ -31,12 +31,12 @@ stop: the phone then runs exactly as before, and the secrets are forgotten.
 
 ## What it costs
 
-Nothing while it is off. While it is on, the phone pays a small cost on
-the system calls that read and write (measured on the
-[development page](https://github.com/1vcian/Vetro/blob/main/docs/adr/0092-tls-secrets-from-outside.md)),
-and each new connection costs a search of the app's memory, done in small
-pieces between the phone's own work so the phone keeps running. The status
-line shows the search while it runs.
+Nothing while it is off. While it is on, each new connection costs a search
+of the app's memory. Most searches end in under a second, but a search can
+take up to about a minute, and the phone runs slower while it goes on (the
+status line says so, with its progress). Apps are searched before the
+phone's own system connections. The details and the measurements are in
+the [design notes](https://github.com/1vcian/Vetro/blob/main/docs/adr/0092-tls-secrets-from-outside.md).
 
 ## What is covered
 
@@ -45,18 +45,20 @@ line shows the search while it runs.
 - Apps that use the **platform's TLS** (Conscrypt, the system's BoringSSL):
   `HttpsURLConnection`, OkHttp and the libraries built on them. Tested on
   the current image.
-- The method does not depend on the TLS library, so apps that bring their
-  own copy (WebView and Chromium-based browsers, Cronet, Flutter) may work
-  too; the [design notes](https://github.com/1vcian/Vetro/blob/main/docs/adr/0092-tls-secrets-from-outside.md)
-  say which have been tested.
+- Apps that show web pages with the **WebView** (Chromium's own copy of
+  BoringSSL). Tested on the current image.
+- The method does not depend on the TLS library, so Chromium-based
+  browsers, Cronet and Flutter apps may work too, but they have not been
+  tested yet.
 
 ## What is not covered (yet)
 
 - TLS 1.2 and older: the connection says `not supported`.
 - QUIC and HTTP/3 (used by Chromium towards some servers): not TLS over
   TCP, not decrypted.
-- A connection whose app had already ended when its memory was to be
-  searched (very short-lived processes).
+- A connection whose app had already ended, or closed it and wiped its
+  TLS state, before the search reached it (short connections while many
+  others are being searched).
 - Connections that were already open when you ticked the box.
 
 The status line of each connection says which case it is.
