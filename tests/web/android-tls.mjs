@@ -233,7 +233,7 @@ run(async () => {
     const before = conns.length;
     const wi = await evaluate('webpage install', `window.vetroAndroid.install(Uint8Array.from(atob('${webApk}'), c => c.charCodeAt(0)).buffer, 'webpage.apk')`);
     assert.equal(wi.info.package, 'it.vetro.webpage');
-    assert.match(await shell(`am start -W -n it.vetro.webpage/.Main --es url https://${host}/page`), /Status: ok/i);
+    assert.match(await shell(`am start -W -a android.intent.action.VIEW -d https://${host}/page -n it.vetro.webpage/.Main`), /Status: ok/i);
     let webError = null;
     try {
       await check('WebView (Chromium BoringSSL)', 'it.vetro.webpage', () => conns.slice(before).filter((c) => c.line?.startsWith('GET /page')));

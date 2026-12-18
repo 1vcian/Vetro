@@ -706,10 +706,14 @@ impl Tls13Session {
             }
         }
         // As the handshake secret: proved by the server's first encrypted
-        // record (EncryptedExtensions).
+        // record (EncryptedExtensions). Not once the server's application
+        // data is readable: the handshake records would add nothing to the
+        // plaintext, and this role doubles a candidate's cost.
         if self.handshake_secret.is_none()
+            && !self.server.epochs.iter().any(|e| e.label == Label::Server0)
             && let Some(th) = self.hello_hash.clone()
-            && let Some(first) = self.server.plain.iter().position(Option::is_none)
+            && self.server.plain.first().is_some_and(Option::is_none)
+            && let Some(first) = Some(0)
             && let Some(s_hs) = suite.derive_secret(candidate, "s hs traffic", &th)
             && let Some(keys) = Keys::new(suite, &s_hs)
             && let Some(inner) = keys.open(0, &self.server.records[first])
@@ -737,6 +741,14 @@ impl Tls13Session {
         let aligned = self.search_pass(mem, stats, true);
         let rest = self.wants_secrets() && self.search_pass(mem, stats, false);
         aligned || rest
+    }
+
+    /// One of the two passes of [`Tls13Session::search`]: the 8-byte
+    /// aligned offsets, or the others (for a caller that searches all its
+    /// memory aligned first).
+    pub fn search_offsets(&mut self, mem: &[u8], stats: &mut SearchStats, aligned: bool) -> bool {
+        stats.bytes += mem.len() as u64;
+        self.search_pass(mem, stats, aligned)
     }
 
     fn search_pass(&mut self, mem: &[u8], stats: &mut SearchStats, aligned: bool) -> bool {

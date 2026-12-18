@@ -60,8 +60,12 @@ public class Main extends Activity {
             }
         });
         setContentView(w);
-        // `--es url https://...`: that page instead of the built-in one.
-        String url = getIntent().getStringExtra("url");
+        // `-d https://...` (or `--es url https://...`): that page instead of
+        // the built-in one.
+        String url = getIntent().getDataString();
+        if (url == null) {
+            url = getIntent().getStringExtra("url");
+        }
         if (url != null) {
             Log.i("vetro-webpage", "loading " + url);
             w.loadUrl(url);

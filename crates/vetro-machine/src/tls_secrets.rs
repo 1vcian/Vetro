@@ -12,7 +12,9 @@
 //!   is queued: the native heap first (`[heap]`, `[anon:scudo:*]`,
 //!   `[anon:libc_malloc]`: TLS libraries allocate with `malloc`), then the
 //!   other anonymous regions, file data, and last the Java heap and the
-//!   stacks. The search advances by a byte budget per call
+//!   stacks; the 8-byte aligned offsets of every region first, then the
+//!   other offsets of the anonymous regions. The search advances by a byte
+//!   budget per call
 //!   ([`TlsSecretTracer::work`]), so the host keeps the phone running and
 //!   shows progress; it gives up after [`Limits::bytes_per_search`]. A
 //!   connection is searched again only after new records it cannot open.
@@ -44,11 +46,15 @@ pub struct Limits {
     pub searches_per_connection: u32,
     /// Bytes of memory read in one search, at most.
     pub bytes_per_search: u64,
+    /// Candidates tried in one search, at most: the search's time budget,
+    /// counted in work rather than in host time so it does not depend on
+    /// the host (about 2 s natively, 5 s in the browser).
+    pub candidates_per_search: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { searches_per_connection: 4, bytes_per_search: 192 << 20 }
+        Limits { searches_per_connection: 4, bytes_per_search: 128 << 20, candidates_per_search: 160_000 }
     }
 }
 
@@ -146,7 +152,11 @@ impl Conn {
 struct Job {
     key: (u64, u32),
     mm: u64,
-    regions: Vec<(u64, u64)>,
+    /// (start, end, aligned offsets only): every region with the aligned
+    /// offsets, then the anonymous ones (native heap first) with the others.
+    regions: Vec<(u64, u64, bool)>,
+    /// Candidates tried so far.
+    candidates: u64,
     /// Region and offset inside it.
     at: (usize, u64),
     read: u64,
@@ -367,7 +377,8 @@ impl TlsSecretTracer {
                 return false;
             }
             let Some(job) = self.job.as_mut() else { return false };
-            let (Some(space), Some(&(start, end))) = (lx.user_space(job.mm), job.regions.get(job.at.0))
+            let (Some(space), Some(&(start, end, aligned))) =
+                (lx.user_space(job.mm), job.regions.get(job.at.0))
             else {
                 self.finish(false);
                 continue;
@@ -405,16 +416,20 @@ impl TlsSecretTracer {
             if let Some(c) = self.conn_mut(key) {
                 // `buf` starts at a multiple of 8 in memory: aligned offsets
                 // in it are aligned addresses.
-                c.session.search(&buf, &mut st);
+                c.session.search_offsets(&buf, &mut st, aligned);
                 c.searching = Some((read, total));
                 satisfied = !c.session.wants_secrets();
             }
             self.totals.bytes += mapped;
             self.totals.candidates += st.candidates;
             self.totals.found += u64::from(st.found);
+            let tried = self.job.as_mut().map_or(0, |j| {
+                j.candidates += st.candidates;
+                j.candidates
+            });
             if satisfied {
                 self.finish(true);
-            } else if read >= total || ended {
+            } else if read >= total || ended || tried >= self.limits.candidates_per_search {
                 self.finish(false);
             }
         }
@@ -434,8 +449,12 @@ impl TlsSecretTracer {
             let mut vmas: Vec<(u8, Vma)> =
                 lx.vmas(task.mm).into_iter().filter_map(|v| Some((rank(&v)?, v))).collect();
             vmas.sort_by_key(|(r, v)| (*r, v.start));
-            let regions: Vec<(u64, u64)> = vmas.iter().map(|(_, v)| (v.start, v.end)).collect();
-            let total = regions.iter().map(|(a, b)| b - a).sum::<u64>().min(limit);
+            let regions: Vec<(u64, u64, bool)> = vmas
+                .iter()
+                .map(|(_, v)| (v.start, v.end, true))
+                .chain(vmas.iter().filter(|(r, _)| *r <= 1).map(|(_, v)| (v.start, v.end, false)))
+                .collect();
+            let total = regions.iter().map(|(a, b, _)| b - a).sum::<u64>().min(limit);
             let Some(c) = self.conn_mut(key) else { continue };
             if !c.session.wants_secrets() {
                 continue;
@@ -445,7 +464,16 @@ impl TlsSecretTracer {
             c.gave_up = None;
             c.searching = Some((0, total));
             self.totals.searches += 1;
-            self.job = Some(Job { key, mm: task.mm, regions, at: (0, 0), read: 0, total, tail: Vec::new() });
+            self.job = Some(Job {
+                key,
+                mm: task.mm,
+                regions,
+                candidates: 0,
+                at: (0, 0),
+                read: 0,
+                total,
+                tail: Vec::new(),
+            });
             return true;
         }
         false
