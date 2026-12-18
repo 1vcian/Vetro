@@ -103,12 +103,12 @@ Candidate performance, analysis, reliability, and UX work tracked after the init
 Things found while auditing the documentation, measuring on an M2 Pro Mac and answering an outside architectural review, just before the first public launch. They are candidates, not commitments; the same rule applies (measure first, write down when to stop). The gaps themselves are stated for readers in [`docs/threat-model.md`](../threat-model.md) ("Known gaps") and [`docs/fidelity.md`](../fidelity.md).
 
 ### Correctness and verification
-- **Self-modifying code across cores:** a test where one core writes code that another core has already translated (today the tests are single-core), and a decision on whether an `ISB` should drop another core's stale code at once instead of at that core's next run.
-- **More litmus shapes:** Dekker, load buffering and others, with varied scheduling; today there are four (`crates/vetro-machine/tests/litmus.rs`).
-- **Exclusives:** `STXR` is a compare-and-exchange on the loaded value, so ABA is accepted. Evaluate a stricter scheme and its cost.
+- **Self-modifying code across cores:** the test exists (`crates/vetro-machine/tests/cross_core_code.rs`, 2026-12-18) and fails with the JIT: after the required sequence and an `ISB`, the reader can still run its stale translation. To decide (ADR 0093): how an `ISB` (or the write) drops another core's stale code at once instead of at that core's next run.
+- **More litmus shapes:** done natively on 2026-12-18 (`crates/vetro-machine/tests/litmus.rs`: load buffering, coherence, 2+2W, S, R, IRIW, WRC, Peterson's lock, with skewed schedules and mixed engines). Still to do: the same shapes in V8 (`tests/web/litmus.mjs` runs the first four).
+- **Exclusives:** `STXR` is a compare-and-exchange on the loaded value, so ABA is accepted (now pinned down by a cross-core test in `litmus.rs`). Evaluate a stricter scheme and its cost.
 - **Real hardware:** a comparison with a hypervisor (KVM or HVF) or a board, beyond the 21 LTP tests run natively.
 - **Interrupts, timers, devices:** targeted tests against an oracle (today unit tests and boot logs).
-- **Snapshots:** fixtures of older format versions and a test that they are refused cleanly.
+- **Snapshots:** synthesised fixtures of older format versions, truncated and damaged files are refused cleanly (`crates/vetro-machine/tests/snapshot_versions.rs`, 2026-12-18). Still open: migration of older versions, and a real fuzzer of the parser.
 - **Introspection:** turn the silent fallbacks (the length of `comm`, the maple-tree type values, unreadable memory read as an empty list) into an explicit "kernel layout not supported" error, with plausibility checks.
 - **Record and replay:** disk data coming from the browser and GPU read-backs are not in the log; replay with cores in parallel needs a design.
 - **Apps:** a reference app suite compared with an oracle (today the checks are functional only).

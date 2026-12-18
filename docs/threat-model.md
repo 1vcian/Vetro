@@ -156,16 +156,27 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
 
 - No fuzzing of the instruction decoder, the virtio devices, the snapshot
   parser, the APK parser or the gateway protocol. There are no fuzz targets
-  in the repository.
+  in the repository. The snapshot parser has a deterministic test of
+  truncated and damaged files (`crates/vetro-machine/tests/snapshot_versions.rs`:
+  refused with an error, no panic), which is not a fuzzer.
 - No handling of the browser's page lifecycle (background tabs, discarded
   pages) and no periodic save: a crash loses the session since the last save.
 - Disk pieces fetched by HTTP Range are not checked against a hash. The
   page's SHA-256 lists are not signed.
-- No cross-core self-modifying-code test. With the cores in parallel, an ISB
-  does not drop another core's stale translated code until that core's next
-  run.
+- Code modified across cores: with the cores in parallel and the JIT, a
+  core can run its stale translation of code another core rewrote, even
+  after the required `DC CVAU; DSB ISH; IC IVAU; DSB ISH` on the writer and
+  an `ISB` on the reader: an `ISB` does not drop the stale code, which goes
+  only at that core's next JIT run.
+  [`cross_core_code.rs`](../crates/vetro-machine/tests/cross_core_code.rs)
+  shows it (red until it is fixed; ADR 0093 is to decide the fix). The
+  interpreter passes the same test.
 - Store-exclusive accepts ABA (a compare-and-exchange against the loaded
-  value), like QEMU ([`crates/vetro-cpu/src/exec.rs`](../crates/vetro-cpu/src/exec.rs) lines 542-544).
+  value), like QEMU ([`crates/vetro-cpu/src/exec.rs`](../crates/vetro-cpu/src/exec.rs) lines 542-544):
+  a STXR succeeds after another core wrote the location back to the value
+  the LDXR saw, or wrote that same value, where the architecture requires a
+  failure. `store_exclusive_is_a_compare_and_exchange` in
+  [`litmus.rs`](../crates/vetro-machine/tests/litmus.rs) pins this down.
 - Verification against real hardware is limited to 21 LTP tests run natively.
 - Introspection reads failures as empty results, not errors, and has some
   fixed fallbacks when BTF lacks a field
