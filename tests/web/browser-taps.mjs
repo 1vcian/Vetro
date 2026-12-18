@@ -23,6 +23,20 @@
 // entry: 20 of 20 taps by default, the lengths in turn (7 of 50 ms, 7 of
 // 100 ms, 6 of 200 ms).
 //
+// VETRO_TAPS_TARGET=drawer: a visitor's tap on an app drawer icon instead
+// (docs/progress/M4.md, 2026-12-18): the app's default profile (tablet-light,
+// its drawer a sheet in the middle of the screen); before each tap Settings
+// is stopped (a first visit's cold start), Home pressed, the drawer opened
+// with a drag up through the page (CDP mouse press, moves, release, as a
+// mouse does) and left to settle 2.5 s; then the tap on Settings' icon,
+// found once with `uiautomator dump` in the drawer and checked with an
+// `input tap` there. It opened when Settings is the top resumed activity
+// (`dumpsys activity activities`) within 90 s: not the focused window,
+// which on this profile is the taskbar's tip ("Do more with the Taskbar",
+// a window named `Taskbar Overlay`) after the first app opened from the
+// launcher. Criterion: every tap opens Settings, 6 of 6 by default (2 at
+// each length).
+//
 // Heavy (a phone in Chrome): on the build VM only, through its queue
 // (tools/remote/README.md), the phone from the VM's mirror:
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 45 -- tools/remote/with-app.sh --build \
@@ -47,8 +61,9 @@ import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 
 const args = process.argv.slice(2);
 const outDir = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
-const PROFILE = process.env.VETRO_TAPS_PROFILE ?? 'phone-light';
-const N = Number(process.env.VETRO_TAPS_N ?? 20);
+const DRAWER = process.env.VETRO_TAPS_TARGET === 'drawer';
+const PROFILE = process.env.VETRO_TAPS_PROFILE ?? (DRAWER ? 'tablet-light' : 'phone-light');
+const N = Number(process.env.VETRO_TAPS_N ?? (DRAWER ? 6 : 20));
 const LENGTHS = (process.env.VETRO_TAPS_LENGTHS ?? '50,100,200').split(',').map(Number);
 const UIA = process.env.VETRO_TAPS_UIAUTOMATOR === '1';
 // Entries of phone-light's Settings home page (540x960): Apps, Network &
@@ -79,6 +94,106 @@ function recentTouches(text) {
     .filter(Boolean).map((m) => ({ action: m[1], x: Number(m[2]), y: Number(m[3]), age: Number(m[4]) }));
 }
 
+/**
+ * The drawer case (VETRO_TAPS_TARGET=drawer, see the top): taps through the
+ * page on Settings' icon in the app drawer, each from a cold Settings.
+ */
+async function drawerTaps({ cdp, page, ev, sh, shot, fb, results, save }) {
+  const OPEN = 90_000;
+  const PKG = 'com.android.settings';
+  /** The top resumed activity's line, or ''. */
+  const resumed = async () => (await sh('dumpsys activity activities | grep -m1 topResumedActivity')).trim();
+  const waitOpen = async (t0) => {
+    for (;;) {
+      if ((await resumed()).includes(`${PKG}/`)) return Date.now() - t0;
+      if (Date.now() - t0 > OPEN) return null;
+      await sleep(1500);
+    }
+  };
+  const L = await ev(`(() => { const r = document.getElementById('screen').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`);
+  const css = (gx, gy) => ({ x: L.x + (L.w * gx) / fb.w, y: L.y + (L.h * gy) / fb.h });
+  const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { type, ...p, button: 'left', buttons, clickCount: 1 }, page.s);
+  // The drawer's light sheet below the middle of the screen (Launcher3; the home screen's wallpaper is dark).
+  const LIGHT = `(() => { const c = document.getElementById('screen'); const d = c.getContext('2d').getImageData(c.width >> 1, (c.height * 3) >> 2, 1, 1).data; return (d[0] + d[1] + d[2]) / 3 > 180; })()`;
+  /** Settings stopped, Home, the drawer dragged open through the page and settled; false if it did not open. */
+  const drawer = async () => {
+    await sh(`am force-stop ${PKG}; input keyevent KEYCODE_HOME`);
+    await sleep(3000);
+    const n = 10;
+    const [x, y0, y1] = [fb.w * 0.5, fb.h * 0.85, fb.h * 0.25];
+    await mouse('mousePressed', css(x, y0));
+    for (let i = 1; i <= n; i++) {
+      await sleep(30);
+      await mouse('mouseMoved', css(x, y0 + ((y1 - y0) * i) / n));
+    }
+    await mouse('mouseReleased', css(x, y1), 0);
+    const t = Date.now();
+    while (!(await ev(LIGHT).catch(() => false))) {
+      if (Date.now() - t > 30_000) return false;
+      await sleep(500);
+    }
+    await sleep(2500);
+    return true;
+  };
+  check(await drawer(), 'the app drawer opens (a drag up through the page)');
+  const dump = await sh('uiautomator dump /data/local/tmp/taps-ui.xml >/dev/null 2>&1; cat /data/local/tmp/taps-ui.xml');
+  const m = /text="Settings"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(dump);
+  check(m, "Settings' icon is in the drawer (uiautomator dump)");
+  const [x0, y0, x1, y1] = m.slice(1).map(Number);
+  // The icon's middle: the item is the icon over its label.
+  const AT = [Math.round((x0 + x1) / 2), Math.round(y0 + (y1 - y0) * 0.35)];
+  results.at = AT;
+  log(`Settings' icon: bounds ${x0},${y0} ${x1},${y1}; tapped at ${AT}`);
+  await shot('drawer');
+  // The control: `input tap` there (in the guest, not through the page) opens Settings.
+  check(await drawer(), 'the app drawer opens again');
+  const tc = Date.now();
+  await sh(`input tap ${AT[0]} ${AT[1]}`);
+  const control = await waitOpen(tc);
+  results.control.push({ at: AT, ms: [control] });
+  log(`control: input tap at ${AT} ${control === null ? `did NOT open Settings (${await resumed()})` : `opened Settings in ${control} ms`}`);
+  check(control !== null, 'input tap on the icon opens Settings');
+  save();
+  const at = css(...AT);
+  const hit = await ev(`document.elementFromPoint(${at.x}, ${at.y})?.id ?? null`);
+  check(hit === 'screen', `the tap's point is on the screen canvas (${hit})`);
+  for (let i = 0; i < N; i++) {
+    const hold = LENGTHS[i % LENGTHS.length];
+    if (Date.now() - t00 > MINUTES * 60_000) {
+      log(`time limit (${MINUTES} min) reached: ${results.taps.length} of ${N} taps sent`);
+      break;
+    }
+    if (!(await drawer())) {
+      results.taps.push({ hold, outcome: 'no drawer' });
+      log(`tap ${i + 1}: the drawer did not open`);
+      await shot(`no-drawer-${i + 1}`);
+      continue;
+    }
+    const t = Date.now();
+    await mouse('mousePressed', at);
+    await sleep(hold);
+    await mouse('mouseReleased', at, 0);
+    const real = Date.now() - t;
+    const ms = await waitOpen(t);
+    const q = recentTouches(await sh('dumpsys input'));
+    const down = q.filter((e) => e.action === 'DOWN').at(-1);
+    const up = q.filter((e) => e.action === 'UP').at(-1);
+    const guestMs = down && up ? down.age - up.age : null;
+    const outcome = ms === null ? 'missed' : 'opened';
+    results.taps.push({ hold, real, outcome, open_ms: ms, guest_down_up_ms: guestMs, down: down ?? null, up: up ?? null });
+    save();
+    log(`drawer tap ${i + 1} (${hold} ms, real ${real} ms): ${outcome}${ms === null ? ` (${await resumed()})` : ` in ${ms} ms`}; the guest saw DOWN to UP in ${guestMs ?? '?'} ms${down ? ` at (${down.x}, ${down.y})` : ''}`);
+    if (outcome !== 'opened') await shot(`missed-drawer-${i + 1}`);
+  }
+  const sent = results.taps.length;
+  const ok = results.taps.filter((t) => t.outcome === 'opened').length;
+  results.summary = { sent, ok };
+  save();
+  check(sent === N, `${sent} of ${N} drawer taps sent in the time limit`);
+  check(ok === sent, `${ok} of ${sent} taps on Settings' drawer icon opened Settings`);
+  log(`PASS: ${ok} of ${sent} taps on Settings' drawer icon opened Settings`);
+}
+
 run(async () => {
   const chrome = findChrome();
   if (!chrome) {
@@ -88,7 +203,10 @@ run(async () => {
   }
   if (outDir) mkdirSync(outDir, { recursive: true });
   const srv = process.env.VETRO_APP_URL ? null : await serve({ mounts: appMounts(), port: 8080 });
-  const base = srv ? `${srv.url}/app/?cpus=1` : `${process.env.VETRO_APP_URL}&cpus=1`;
+  // One core (the slow host of the criterion); the drawer case keeps the
+  // app's default cores, as a visitor's.
+  const cpus = DRAWER ? '' : 'cpus=1';
+  const base = srv ? `${srv.url}/app/?${cpus}` : `${process.env.VETRO_APP_URL}&${cpus}`;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-taps-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
   const results = { profile: PROFILE, uiautomator: UIA, at: null, lengths: LENGTHS, n: N, control: [], taps: [] };
@@ -152,6 +270,10 @@ run(async () => {
     // The screen stays on for the whole run (a long run would otherwise
     // reach the screen-off timeout between taps).
     await sh('svc power stayon true; input keyevent KEYCODE_WAKEUP');
+    if (DRAWER) {
+      await drawerTaps({ cdp, page, ev, sh, shot, fb, results, save });
+      return;
+    }
     await sh('am start -W -n com.android.settings/.Settings');
     if ((await waitFocus('home', 3 * 60_000)) === null) throw new Fail(`Settings not in front (${await focus()})`);
     await sleep(8000);
