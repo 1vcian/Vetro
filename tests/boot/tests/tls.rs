@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use vetro_analysis::introspect::Kernel;
 use vetro_analysis::net::pcapng::{self, PcapngOptions, SECRETS_TLS_KEY_LOG};
-use vetro_analysis::net::{Capture, Direction};
+use vetro_analysis::net::{Capture, Direction, NetworkAnalysis};
 use vetro_boot_tests::*;
 use vetro_machine::tls_secrets::{TlsSecretTracer, plaintext};
 use vetro_machine::vetro_net::relay::{MAX_DATA, WINDOW};
@@ -613,6 +613,28 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
         !cap.frames().iter().any(|f| f.data.windows(needle.len()).any(|w| w == needle)),
         "plaintext on the wire"
     );
+    // The capture itself (what a user opens in Wireshark): frames in time
+    // order, and for each connection every byte its socket moved, once, with
+    // no hole, and both FINs.
+    assert!(cap.frames().windows(2).all(|w| w[0].at_us <= w[1].at_us), "frames out of time order");
+    let wire = NetworkAnalysis::from_frames(cap.frames());
+    for c in &conns {
+        let f = wire
+            .flows
+            .tcp
+            .iter()
+            .find(|f| f.client == c.client && f.server == c.server)
+            .unwrap_or_else(|| panic!("{} -> {} not in the capture", c.client, c.server));
+        assert_eq!(
+            (f.client_data.bytes.len() as u64, f.server_data.bytes.len() as u64),
+            c.bytes,
+            "{} -> {}: bytes in the capture against bytes through the socket",
+            c.client,
+            c.server
+        );
+        assert_eq!((f.client_data.missing, f.server_data.missing), (0, 0), "holes in the capture");
+        assert!(f.client_data.fin && f.server_data.fin, "both FINs in the capture");
+    }
     let pcap = pcapng::write_with_secrets(cap.frames(), &PcapngOptions::default(), &keylog);
     let back = pcapng::read(&pcap).expect("readable pcapng");
     assert_eq!(back.secrets, [(SECRETS_TLS_KEY_LOG, keylog.as_bytes().to_vec())]);
@@ -624,13 +646,12 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
     // Wireshark, with nothing but the pcapng.
     if let Some((follow, reqs, codes, notes)) = wireshark(&pcap_path, 3) {
         assert_eq!(reqs, vec!["GET /page.txt"; 3], "requests tshark decrypted");
-        // The count of responses tshark's HTTP dissector reports is not
-        // checked: s_server's HTTP/1.0 response has no length, and the
-        // dissector reported two of three in some runs although the stream
-        // was decrypted completely (runs 50354424206, 50382124445). What this
-        // test exists for is below, strictly: tshark's decryption of every
-        // stream, with nothing but the pcapng, gives our bytes. The count and
-        // how each stream ends are printed; a short count keeps the pcapng.
+        // A short count of responses was the symptom of tshark stopping a
+        // stream after its first 16 KiB record (runs 50354424206,
+        // 50382124445, 50400936410): tls-check.sh now lets tshark reassemble
+        // out-of-order TCP segments, which follows those streams to the end.
+        // Before the assertion, a short count keeps its pcapng and says how
+        // each stream ends.
         eprintln!("tshark: {} responses ({codes:?}); {}", codes.len(), notes.join("; "));
         if codes.len() != 3 {
             let n = SHORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -642,6 +663,7 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
                 keep.display()
             );
         }
+        assert_eq!(codes, vec!["200"; 3], "responses tshark decrypted: {}", notes.join("; "));
         for (i, ((f, (req, resp)), port)) in follow.iter().zip(&convs).zip(&client_ports).enumerate() {
             let (c, s) = (f.side(*port, true), f.side(*port, false));
             let context = || {
