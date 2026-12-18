@@ -114,6 +114,25 @@ jobs:
   # The kernel is rebuilt only if the configuration or scripts change.
   # With only web/ changed, only the kernel (from the cache) and the web tests
   # run; kselftest (the longest) only if the guest kernel changes.
+  # TEMPORARY (quality/peterson-v8): Peterson's lock in V8 on arm64, both
+  # versions, many runs. Reverted before merge.
+  peterson-stress:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: tools/with-limit.sh 40 tools/wasm-threads.sh
+      - run: |
+          set -o pipefail
+          tools/with-limit.sh 70 node tests/web/cross-core.mjs --peterson-stress 40 2>&1 | tee stress.log
+          grep stress stress.log | sed 's/^/::notice title=peterson stress::/'
+
   boot:
     needs: changes
     if: needs.changes.outputs.boot == 'true' || needs.changes.outputs.web == 'true'
