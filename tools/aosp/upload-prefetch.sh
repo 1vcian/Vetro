@@ -9,6 +9,9 @@
 # true DIR/<key>.json) and upload it again (VETRO_REPLACE=1
 # tools/aosp/upload-snapshot.sh, same snapshot); until then the page, told
 # `"prefetch": false`, does not ask for the list.
+# A phone of an app or of the demo (ADR 0052) lives in its own folder:
+# VETRO_PREFETCH_FOLDER=apps/<id>/snapshots (default `snapshots`), e.g. the
+# demo phone's list of ADR 0090 with VETRO_PREFETCH_FOLDER=apps/demo/snapshots.
 # Usage: VETRO_AOSP_VERSION=<version> tools/aosp/upload-prefetch.sh DIR/<key>.blocks.json
 # Credentials in ~/.config/vetro/r2.env, never printed.
 set -eu
@@ -23,7 +26,10 @@ key="$(basename "$list" .blocks.json)"
 export AWS_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" AWS_DEFAULT_REGION=auto
 unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY
 s3() { aws --endpoint-url "$R2_ENDPOINT" "$@"; }
-prefix="aosp/$VETRO_AOSP_VERSION/snapshots"
+folder="${VETRO_PREFETCH_FOLDER:-snapshots}"
+printf '%s' "$folder" | grep -Eq '^(snapshots|apps/[a-z0-9_-]+/snapshots)$' \
+  || { echo "VETRO_PREFETCH_FOLDER: snapshots or apps/<id>/snapshots, not $folder" >&2; exit 1; }
+prefix="aosp/$VETRO_AOSP_VERSION/$folder"
 s3 s3api head-object --bucket "$R2_BUCKET" --key "$prefix/$key.json" > /dev/null \
   || { echo "ERROR: $prefix/$key.json is not on R2" >&2; exit 1; }
 sha="$(shasum -a 256 "$list" | cut -d' ' -f1)"

@@ -116,6 +116,7 @@ interface in `docs/specs/`.
 | [0087](0087-saved-phone-keeps-its-image.md) | A saved phone keeps its image when the default image changes | accepted | M5, 2026-12-05 |
 | [0088](0088-a-save-without-room-is-refused.md) | A save the heap cannot hold is refused, and a trap stops the phone visibly | accepted | M4, 2026-12-06 |
 | [0089](0089-sound-tablet-default-and-project-domains.md) | Sound, the tablet as the default profile, and the project's own domains | accepted, recorded after the change | M5/M10, 2026-12-08 (recorded 2026-12-10) |
+| [0090](0090-first-half-minute-of-a-first-visit.md) | The first half minute of a first visit: prefetch lists shipped with the site | accepted | M10, 2026-12-18 |
 | [0091](0091-page-lifecycle.md) | The page lifecycle: machine states, saves when the page is hidden, and a way back after a crash | proposed | M6, 2026-12-18 |
 | [0092](0092-tls-secrets-from-outside.md) | HTTPS in clear from outside: TLS secrets found in the app's memory | proposed | M7, 2026-12-18 |
 | [0093](0093-isb-drops-stale-code.md) | An ISB drops the code another core rewrote | accepted | M4, 2026-12-18 |

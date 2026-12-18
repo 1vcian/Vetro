@@ -393,6 +393,54 @@ export function prefetchDue(noPrefetch, now = Date.now()) {
 }
 
 /**
+ * The prefetch list shipped with the site for a phone (ADR 0090), or null:
+ * `blocksUrl` is where the bucket would have it (`prebuiltBlocksUrl` of the
+ * folder that served the phone: the image's own phones and an app's or the
+ * demo's share a key and differ by folder), `version` the image's directory
+ * name, `lists` the site's (web/app/prefetch/lists.mjs). Returns the list's
+ * path from `version` on when the site has it, whatever server or mirror
+ * serves the image; null otherwise (then nothing is asked from the site).
+ */
+export function sitePrefetchList(blocksUrl, version, lists) {
+  if (typeof blocksUrl !== 'string' || typeof version !== 'string' || !version) return null;
+  let path;
+  try {
+    path = new URL(blocksUrl).pathname;
+  } catch {
+    return null;
+  }
+  const at = path.lastIndexOf(`/${version}/`);
+  if (at < 0) return null;
+  const rel = path.slice(at + 1);
+  return lists.includes(rel) ? rel : null;
+}
+
+/**
+ * The slowest line (Mbit/s, the rate the ready-made phone itself was just
+ * downloaded at) on which the site's prefetch list is fetched (ADR 0090,
+ * "Slow lines").
+ */
+export const SITE_PREFETCH_MIN_MBPS = 40;
+
+/**
+ * Why this visit fetches no prefetch list in the background (ADR 0090), or
+ * null when it may: `saveData` the browser asks to save data
+ * (`navigator.connection.saveData`: no list at all); `download` `{ bytes,
+ * ms }` the ready-made phone downloaded on this visit (null on a later
+ * visit or a lazy restore: the site's list is for the visit that downloads
+ * the phone, on a line fast enough). `site`: the question is about the
+ * site's list (the rate rule applies); otherwise only Save-Data does.
+ */
+export function prefetchWhyNot({ saveData = false, download = null, site = false, minMbps = SITE_PREFETCH_MIN_MBPS } = {}) {
+  if (saveData) return 'the browser asks to save data';
+  if (!site) return null;
+  if (!download || !(download.bytes > 0) || !(download.ms > 0)) return 'no phone downloaded on this visit';
+  const mbps = (download.bytes * 8) / (download.ms * 1000);
+  if (mbps < minMbps) return `the phone arrived at ${mbps.toFixed(0)} Mbit/s, under ${minMbps}`;
+  return null;
+}
+
+/**
  * What a prebuilt snapshot's info file says about its prefetch list: its
  * `prefetch` field, written by the phone maker since 2026-12-04, true when
  * `<key>.blocks.json` is published next to the snapshot, false when it is

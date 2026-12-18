@@ -125,6 +125,8 @@ import { AdbClient } from '../node/adb.mjs';
 import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
 import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
+import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
+import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
@@ -276,6 +278,8 @@ let deferredRest = null;
 let rotationStarted = null;
 /** The prebuilt snapshot's JIT hint, fetched while the snapshot downloads (ADR 0064). */
 let prebuiltHint = null;
+/** The ready-made phone downloaded on this visit, `{ bytes, ms }` (ADR 0090: its rate decides the prefetch). */
+let phoneDownload = null;
 /** Metadata of the last snapshot saved or restored in this session. */
 let lastSnapshot = null;
 /**
@@ -1184,21 +1188,32 @@ async function forgetRetiredImages() {
  * Blocks already cached are skipped, so later sessions cost nothing. No list
  * (404) or another disk: nothing happens, and the phone's store remembers it
  * (`saveNoPrefetch`): its restores in the next days do not ask again (each
- * 404 is a red line in the browser's console).
+ * 404 is a red line in the browser's console). A list the site ships for
+ * the phone (ADR 0090, web/app/prefetch/lists.mjs) comes before the bucket's.
  */
 async function startPrefetch(layout) {
   const key = phoneKey;
   // ?prefetchlist=URL (a measurement knob, ADR 0084): this list instead of
   // the published one, even where the info file says there is none.
   const given = cfg.android?.prefetchList ?? null;
-  if (!given && !prefetchDue(await store?.loadNoPrefetch(key).catch(() => null))) return;
+  // ADR 0090: none when the browser asks to save data (Save-Data).
+  const off = given ? null : prefetchWhyNot({ saveData: !!self.navigator?.connection?.saveData });
+  if (off) return status(`prefetch list not used: ${off}`);
   const base = prebuiltFrom ?? cfg.android?.prebuiltBase ?? android.manifestUrl;
-  const url = given ?? prebuiltBlocksUrl(base, snapKey);
+  const bucket = prebuiltBlocksUrl(base, snapKey);
+  // ADR 0090: else the list the site ships for this phone, on the visit that
+  // downloaded the phone on a line fast enough; else the bucket's.
+  const shipped = sitePrefetchList(bucket, android.manifest.version, SITE_PREFETCH_LISTS);
+  const slow = shipped ? prefetchWhyNot({ download: phoneDownload, site: true }) : null;
+  if (slow) status(`the site's prefetch list not used: ${slow}`);
+  const site = slow ? null : shipped;
+  if (!given && !site && !prefetchDue(await store?.loadNoPrefetch(key).catch(() => null))) return;
+  const url = given ?? (site ? new URL(`prefetch/${site}`, import.meta.url).href : bucket);
   try {
     // Not awaited by the start; still bounded, like every small file.
     const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {
       const res = await fetch(url, { cache: 'no-cache', signal });
-      if (res.status === 404) store?.saveNoPrefetch(key, new Date().toISOString()).catch(() => {});
+      if (res.status === 404 && url === bucket) store?.saveNoPrefetch(key, new Date().toISOString()).catch(() => {});
       return res.ok ? res.json() : null;
     });
     if (!json) return;
@@ -1311,6 +1326,7 @@ async function fetchPrebuilt(times, found) {
     const meta = { ...info.meta, image: android.manifest.version, from: base };
     meta.size = await target.finish(meta);
     times.prebuilt = performance.now() - t0;
+    phoneDownload = { bytes: r.bytes, ms: r.ms };
     post({ type: 'prebuilt', state: 'done', size: info.size, bytes: r.bytes, ms: times.prebuilt, resumedFrom: r.resumedFrom, retries: r.retries });
     return meta;
   } catch (e) {

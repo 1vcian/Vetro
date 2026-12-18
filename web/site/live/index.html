@@ -178,7 +178,7 @@
         <div class="poster" id="poster">
           <p class="warn" id="warn" role="alert" hidden></p>
           <button class="btn primary" id="start" type="button">Start the phone</button>
-          <p>The first start downloads the phone once (about 0.7 GB), then resumes in seconds. Desktop Chrome or Edge with 8 GB of memory.</p>
+          <p>The first start downloads the phone once (about 0.7 GB, then up to about 0.2 GB more in the background), then resumes in seconds. Desktop Chrome or Edge with 8 GB of memory.</p>
         </div>
       </div>
     </div>
@@ -287,8 +287,8 @@
     if (mobile || fewGB) {
       const warn = document.getElementById('warn');
       warn.textContent = mobile
-        ? 'Phones and tablets are not supported: the phone needs a desktop computer with Chrome or Edge and 8 GB of memory. Starting it here downloads about 0.7 GB and will probably fail.'
-        : `This computer reports about ${navigator.deviceMemory} GB of memory; the phone needs 8 GB and may not start. Starting it downloads about 0.7 GB.`;
+        ? 'Phones and tablets are not supported: the phone needs a desktop computer with Chrome or Edge and 8 GB of memory. Starting it here downloads about 0.7 GB, then up to about 0.2 GB more, and will probably fail.'
+        : `This computer reports about ${navigator.deviceMemory} GB of memory; the phone needs 8 GB and may not start. Starting it downloads about 0.7 GB, then up to about 0.2 GB more.`;
       warn.hidden = false;
       document.getElementById('start').textContent = 'Start anyway';
     }
