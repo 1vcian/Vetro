@@ -17,6 +17,9 @@ const SHB: u32 = 0x0A0D_0D0A;
 const IDB: u32 = 1;
 const SPB: u32 = 3;
 const EPB: u32 = 6;
+const DSB: u32 = 0x0000_000A;
+/// Decryption Secrets Block type: an NSS key log (`SSLKEYLOGFILE`).
+pub const SECRETS_TLS_KEY_LOG: u32 = 0x544c_534b;
 const BYTE_ORDER_MAGIC: u32 = 0x1A2B_3C4D;
 pub const LINKTYPE_ETHERNET: u16 = 1;
 
@@ -54,6 +57,13 @@ fn block(out: &mut Vec<u8>, kind: u32, body: &[u8]) {
 
 /// Writes the capture as pcapng.
 pub fn write(frames: &[Frame], opts: &PcapngOptions) -> Vec<u8> {
+    write_with_secrets(frames, opts, "")
+}
+
+/// Writes the capture as pcapng with a TLS key log in a Decryption Secrets
+/// Block before the packets (ADR 0092): Wireshark and tshark decrypt the
+/// TLS connections with no other file. An empty key log writes no block.
+pub fn write_with_secrets(frames: &[Frame], opts: &PcapngOptions, keylog: &str) -> Vec<u8> {
     let mut out = Vec::new();
     // Section Header Block.
     let mut b = Vec::new();
@@ -74,6 +84,14 @@ pub fn write(frames: &[Frame], opts: &PcapngOptions) -> Vec<u8> {
     option(&mut b, 9, &[6]); // if_tsresol: 10^-6
     option(&mut b, 0, &[]);
     block(&mut out, IDB, &b);
+    if !keylog.is_empty() {
+        let mut b = Vec::new();
+        b.extend(SECRETS_TLS_KEY_LOG.to_le_bytes());
+        b.extend((keylog.len() as u32).to_le_bytes());
+        b.extend(keylog.as_bytes());
+        b.resize(b.len().next_multiple_of(4), 0);
+        block(&mut out, DSB, &b);
+    }
     for f in frames {
         let ts = opts.epoch_us.saturating_add(f.at_us);
         let mut b = Vec::with_capacity(32 + f.data.len());
@@ -127,6 +145,8 @@ pub struct Interface {
 pub struct PcapngFile {
     pub interfaces: Vec<Interface>,
     pub frames: Vec<Frame>,
+    /// Decryption Secrets Blocks: (secrets type, data).
+    pub secrets: Vec<(u32, Vec<u8>)>,
 }
 
 /// Reads back a pcapng file.
@@ -204,6 +224,12 @@ pub fn read(data: &[u8]) -> Result<PcapngFile, PcapngError> {
                 }
                 out.frames.push(Frame { at_us, dir, data: bytes.to_vec() });
             }
+            DSB => {
+                let field = |i: usize| u32_at(le, body, i).ok_or_else(|| PcapngError("short DSB".into()));
+                let (kind, len) = (field(0)?, field(4)? as usize);
+                let Some(data) = body.get(8..8 + len) else { return err("DSB: truncated secrets") };
+                out.secrets.push((kind, data.to_vec()));
+            }
             SPB => {
                 let orig = u32_at(le, body, 0).ok_or_else(|| PcapngError("short SPB".into()))? as usize;
                 let bytes = &body[4..(4 + orig).min(body.len())];
@@ -277,6 +303,28 @@ mod tests {
         assert_eq!(&epb[16..20], &0u32.to_le_bytes(), "low timestamp");
         let f = read(&bytes).unwrap();
         assert_eq!(f.frames[0].at_us, 1 << 33);
+    }
+
+    #[test]
+    fn tls_key_log_in_a_decryption_secrets_block() {
+        let log = "CLIENT_TRAFFIC_SECRET_0 00ff 0102\n";
+        let bytes = write_with_secrets(&frames(), &PcapngOptions::default(), log);
+        assert_eq!(bytes.len() % 4, 0);
+        let f = read(&bytes).unwrap();
+        assert_eq!(f.frames, frames());
+        assert_eq!(f.secrets, [(SECRETS_TLS_KEY_LOG, log.as_bytes().to_vec())]);
+        // The block comes after the interface and before the first packet.
+        let shb_len = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        let idb_len = u32::from_le_bytes(bytes[shb_len + 4..shb_len + 8].try_into().unwrap()) as usize;
+        let dsb = &bytes[shb_len + idb_len..];
+        assert_eq!(&dsb[0..4], &[0x0A, 0, 0, 0]);
+        assert_eq!(&dsb[8..12], b"KSLT", "secrets type 0x544c534b, little-endian");
+        assert_eq!(&dsb[12..16], &(log.len() as u32).to_le_bytes());
+        // No key log, no block: the same bytes as `write`.
+        assert_eq!(
+            write_with_secrets(&frames(), &PcapngOptions::default(), ""),
+            write(&frames(), &PcapngOptions::default())
+        );
     }
 
     #[test]
