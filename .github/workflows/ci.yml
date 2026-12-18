@@ -173,6 +173,28 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release -p vetro-boot-tests -- --nocapture --test-threads=1 2>&1 | tee boot-test.log
+      # Temporary (ADR 0092 follow-up): the TLS session thirty times in a
+      # row, to show tls.rs stable; the sessions where tshark's HTTP
+      # dissector counts fewer responses keep their pcapng (artifact below).
+      - name: TLS from outside, thirty sessions
+        timeout-minutes: 150
+        if: needs.changes.outputs.boot == 'true'
+        run: |
+          set -o pipefail
+          cargo test --release -p vetro-boot-tests --test tls -- --nocapture 2>&1 | tee tls-repeat.log
+          echo "::notice title=TLS repeat::$(grep -c '^TLS session' tls-repeat.log) sessions, $(grep -c '^TLS-SHORT-COUNT' tls-repeat.log) with a short tshark count"
+          grep -E '^(TLS-SHORT-COUNT|tshark:)' tls-repeat.log | head -n 40 | sed 's/^/::notice title=TLS repeat::/' || true
+        env:
+          VETRO_TLS_RUNS: "30"
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tls-captures
+          path: |
+            target/guest-kernel/tls.pcapng
+            target/guest-kernel/tls-short-*.pcapng
+            target/guest-kernel/tls.keys
+          if-no-files-found: ignore
       # M4 (ADR 0013): the same boot with the system-mode JIT
       # (wasmtime) must give the same instructions and the same log, byte for
       # byte, as the interpreter (the test runs both and compares them).
