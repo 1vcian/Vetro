@@ -221,7 +221,7 @@ async function viewer(cdp, connect, path, ids) {
   check(Math.abs(screen.w / screen.h - 360 / 640) < 0.02, `${path}: portrait screen box ${screen.w}x${screen.h}, not 9:16`);
   check(Math.abs(c.w / c.h - 360 / 640) < 0.02 && c.w > screen.w - 3, `${path}: the picture fills the screen (${c.w}x${c.h} in ${screen.w}x${screen.h})`);
   const bar = await box(ids.bar);
-  check(bar.shown && Math.abs(bar.y - (screen.y + screen.h)) < 2 && bar.h <= 44 && Math.abs(bar.w - screen.w) < 3,
+  check(bar.shown && Math.abs(bar.y - (screen.y + screen.h)) < 2 && bar.h <= ids.barMax && Math.abs(bar.w - screen.w) < 3,
     `${path}: the strip is right under the screen and as wide (${JSON.stringify({ bar, screen })})`);
   check((await box(ids.power)).shown, `${path}: Power in the strip`);
   check(!(await box(ids.nav)).shown, `${path}: no Back/Home/Recents in portrait`);
@@ -352,8 +352,10 @@ run(async () => {
   const profile = mkdtempSync(join(tmpdir(), 'vetro-viewer-'));
   const { proc, cdp } = await launch(chrome, profile);
   try {
-    await viewer(cdp, connect, '/machine/', { screen: 'screen', bar: 'bar', nav: 'nav', power: 'wake', back: 'back', home: 'home', recents: 'recents' });
-    await viewer(cdp, connect, '/machine/app/', { screen: 'local-display', bar: 'controls', nav: 'nav', power: 'power', back: 'nav-back', home: 'nav-home', recents: 'nav-recents' });
+    // barMax: Connect's own page keeps its thin strip; the workspace uses
+    // the browser emulator's glass control bar since e959bb6 (Connect 0.1.1).
+    await viewer(cdp, connect, '/machine/', { screen: 'screen', bar: 'bar', barMax: 44, nav: 'nav', power: 'wake', back: 'back', home: 'home', recents: 'recents' });
+    await viewer(cdp, connect, '/machine/app/', { screen: 'local-display', bar: 'controls', barMax: 64, nav: 'nav', power: 'power', back: 'nav-back', home: 'nav-home', recents: 'nav-recents' });
   } finally {
     await closeChrome(proc, cdp, profile);
     connect.close();

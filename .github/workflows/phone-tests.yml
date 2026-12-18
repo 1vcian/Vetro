@@ -4,7 +4,8 @@ name: phone-tests
 # 2026-12, ADR 0094), on GitHub's hosted runners, on demand only: never on
 # an ordinary push. Two ways to start them:
 #   - push a branch named phone-tests/<anything> (ci.yml ignores those
-#     names): every test below, on that commit;
+#     names): every test below, on that commit; phone-tests/<anything>--a,b
+#     runs only the tests named a and b;
 #   - run the workflow by hand (workflow_dispatch) with the tests' names
 #     (space-separated; empty: every test).
 # Where the VM gave a test its page and the bucket's mirror
@@ -40,12 +41,12 @@ jobs:
             serve: true
             limit: 40
             run: VETRO_AUDIO_PROFILE=tablet-light node tests/web/browser-audio.mjs
-          # Android's own navigation keys on a landscape phone (ADR 0081).
-          - name: navkeys
-            profile: light
-            serve: true
-            limit: 40
-            run: VETRO_NAVKEYS_PROFILE=light node tests/web/browser-navkeys.mjs --shots target/phone-tests/navkeys
+          # Not here: tests/web/browser-navkeys.mjs (Android's own keys on a
+          # landscape phone, the light profile: no ready-made phone on image
+          # 160cb2d, whose landscape default is a 600 dp tablet with a
+          # taskbar), tests/web/browser-older-image.mjs (needs two published
+          # images; one is), tests/web/android.mjs (boots the image from the
+          # build's own files, target/aosp, not the published one). ADR 0094.
           # Short taps on a slow host open what they press.
           - name: taps
             profile: phone-light
@@ -65,9 +66,9 @@ jobs:
             serve: true
             limit: 40
             run: VETRO_ROTATE_PROFILE=phone-light node tests/web/browser-rotation.mjs --shots target/phone-tests/rotation
-          # Rotation on pages that do not expect it (its profile: light).
+          # Rotation on pages that do not expect it (the landscape default).
           - name: rotation-pages
-            profile: light
+            profile: tablet-light
             serve: true
             limit: 50
             run: node tests/web/browser-rotation-pages.mjs
@@ -114,7 +115,9 @@ jobs:
       - id: want
         env:
           TESTS: ${{ inputs.tests }}
+          REF: ${{ github.ref_name }}
         run: |
+          case "$REF" in *--*) [ -n "$TESTS" ] || TESTS=$(printf '%s' "${REF##*--}" | tr ',' ' ') ;; esac
           if [ -z "$TESTS" ] || printf ' %s ' "$TESTS" | grep -q " ${{ matrix.name }} "; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
       - if: steps.want.outputs.run == 'true'
         uses: actions/checkout@v5
@@ -167,6 +170,7 @@ jobs:
           manifest=$(node -e "import('./web/node/android.mjs').then((m) => console.log(m.DEFAULT_MANIFEST))")
           catalog=$(node -e "import('./web/node/catalog.mjs').then((m) => console.log(m.CATALOG_URL))")
           export VETRO_MIRROR_QUERY="manifest=$manifest&catalog=$catalog"
+          export VETRO_ANDROID_MANIFEST="$manifest"
           export VETRO_RUN_TMP="$RUNNER_TEMP"
           tools/with-limit.sh ${{ matrix.limit }} bash -eo pipefail -c "$RUN" 2>&1 | tee target/phone-tests/${{ matrix.name }}.log
       - if: always() && steps.want.outputs.run == 'true'
