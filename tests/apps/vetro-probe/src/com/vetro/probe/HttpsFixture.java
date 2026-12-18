@@ -63,7 +63,16 @@ public class HttpsFixture extends Activity {
             try (OutputStream body = conn.getOutputStream()) {
                 body.write("{\"event\":\"tap\",\"fixture\":1}".getBytes(StandardCharsets.UTF_8));
             }
-            return conn.getResponseCode();
+            int code = conn.getResponseCode();
+            // The whole body: every record of the response goes through the
+            // app's TLS (the out-of-band decryption test compares it).
+            try (InputStream in = code < 400 ? conn.getInputStream() : conn.getErrorStream()) {
+                byte[] buf = new byte[8192];
+                while (in != null && in.read(buf) > 0) {
+                    // discard
+                }
+            }
+            return code;
         } finally {
             conn.disconnect();
         }

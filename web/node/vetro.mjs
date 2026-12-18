@@ -1250,6 +1250,40 @@ export class Machine {
     return this.#result(this.#x.vetro_inspect_pcapng(this.#vm, BigInt(epochUs)));
   }
 
+  // ---- HTTPS in clear from outside (ADR 0092) --------------------------------
+
+  /** Turns the decryption on or off: { ok: true } or { error }. */
+  tlsSet(on) {
+    const x = this.#x;
+    if (!x.vetro_tls_set) return { error: 'not in this WASM build' };
+    return this.#json(x.vetro_tls_set(this.#vm, on ? 1 : 0)) ?? { error: 'empty response' };
+  }
+
+  /** Advances the memory search by about `budget` bytes; true if work remains. */
+  tlsPump(budget) {
+    return this.#x.vetro_tls_pump(this.#vm, BigInt(budget)) === 1;
+  }
+
+  /** { on, busy, dropped, totals, searching, connections: [{ client, server, process, status, ... }] }. */
+  tlsState() {
+    return this.#x.vetro_tls_state ? this.#json(this.#x.vetro_tls_state(this.#vm)) : { on: false, connections: [] };
+  }
+
+  /** The key log (SSLKEYLOGFILE text) of the connections decrypted. */
+  tlsKeylog() {
+    return utf8.decode(this.#result(this.#x.vetro_tls_keylog(this.#vm)));
+  }
+
+  /** The decrypted bytes of each connection: [{ client, server, process, toServer, fromServer }] (base64). */
+  tlsStreams() {
+    return this.#json(this.#x.vetro_tls_streams(this.#vm)) ?? [];
+  }
+
+  /** The pcapng of the capture with the key log inside (Uint8Array). */
+  inspectPcapngKeys(epochUs = 0) {
+    return this.#result(this.#x.vetro_inspect_pcapng_keys(this.#vm, BigInt(epochUs)));
+  }
+
   /** Annotates a user input (kind in TIMELINE_INPUT) at the current instruction. */
   timelineInput(kind, label, weak = false) {
     const x = this.#x;

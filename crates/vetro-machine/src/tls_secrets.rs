@@ -1,37 +1,38 @@
 //! TLS secrets found from outside the guest (ADR 0092): the encrypted
 //! records of each TLS connection, as the app's own socket syscalls carry
-//! them, and the secrets that open them, searched in the app's memory.
+//! them ([`crate::socktap`]), and the secrets that open them, searched in
+//! the app's memory.
 //!
-//! - **What it watches.** The EL0 syscalls that move bytes on a socket
-//!   (`write`, `sendto`, `writev`, `sendmsg` and their reads), on return,
-//!   with the byte count the kernel reports. A socket becomes a connection
-//!   when its first bytes out are a TLS ClientHello; the 4-tuple comes from
-//!   the kernel's `struct sock` (`Linux::socket_endpoints`).
-//! - **When it searches.** When an encrypted record arrives that the
-//!   secrets known cannot open, the process's writable memory is searched
-//!   ([`Tls13Session::search`]): every random-looking window is tried, and
-//!   only one that authenticates a captured record is kept. A few searches
-//!   per connection at most ([`Limits`]).
+//! - **What it reads.** The tap's events: bytes through a socket whose
+//!   first bytes out were a TLS ClientHello, per process (address space)
+//!   and fd. The 4-tuple comes from the kernel's `struct sock`
+//!   (`Linux::socket_endpoints`), the process name from its command line.
+//! - **When it searches.** When encrypted records arrive that the secrets
+//!   known cannot open, a search of that process's writable private memory
+//!   is queued: the native heap first (`[heap]`, `[anon:scudo:*]`,
+//!   `[anon:libc_malloc]`: TLS libraries allocate with `malloc`), then the
+//!   other anonymous regions, file data, and last the Java heap and the
+//!   stacks. The search advances by a byte budget per call
+//!   ([`TlsSecretTracer::work`]), so the host keeps the phone running and
+//!   shows progress; it gives up after [`Limits::bytes_per_search`]. A
+//!   connection is searched again only after new records it cannot open.
 //! - **What it needs from the guest.** Nothing that depends on the TLS
-//!   library or its version: no symbols, no structure offsets. A
-//!   connection it cannot open says why ([`Conn::status`]).
+//!   library or its version: no symbols, no structure offsets. A connection
+//!   it cannot open says why ([`Conn::status`]).
 //!
-//! Nothing writes into the guest, nothing is loaded into it: the guest
-//! runs exactly as without the tracer (the search runs while the machine is
-//! stopped between two instructions, and costs host time only).
+//! Nothing writes into the guest, nothing is loaded into it.
 
-use std::collections::BTreeMap;
-use std::net::SocketAddrV4;
-use std::rc::Rc;
+use std::collections::{BTreeMap, VecDeque};
+use std::net::{Ipv4Addr, SocketAddrV4};
 
-use vetro_analysis::introspect::linux::{VM_MAYSHARE, VM_WRITE};
+use vetro_analysis::introspect::linux::{VM_MAYSHARE, VM_WRITE, Vma};
 use vetro_analysis::introspect::mem::ttbr_base;
-use vetro_analysis::introspect::{Kernel, Linux, PhysMem};
+use vetro_analysis::introspect::{Linux, PhysMem, Task};
 use vetro_analysis::net::tls13::{Party, SearchStats, Tls13Session};
 use vetro_analysis::net::{TlsConversation, TlsMessage};
 
 use crate::analysis::ProcessNames;
-use crate::hooks::{Event, GuestView, Tracer};
+use crate::socktap::{TapEvent, client_hello};
 
 /// The library label of the conversations it produces.
 pub const LIBRARY: &str = "TLS 1.3 (secrets from memory)";
@@ -41,15 +42,13 @@ pub const LIBRARY: &str = "TLS 1.3 (secrets from memory)";
 pub struct Limits {
     /// Memory searches per connection.
     pub searches_per_connection: u32,
-    /// Bytes of memory read in one search.
+    /// Bytes of memory read in one search, at most.
     pub bytes_per_search: u64,
-    /// Bytes taken from one syscall.
-    pub bytes_per_syscall: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { searches_per_connection: 8, bytes_per_search: 256 << 20, bytes_per_syscall: 1 << 20 }
+        Limits { searches_per_connection: 4, bytes_per_search: 192 << 20 }
     }
 }
 
@@ -57,14 +56,14 @@ impl Default for Limits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Totals {
     pub searches: u64,
+    /// Searches that ended without the secrets they were looking for.
+    pub gave_up: u64,
     /// Bytes of guest memory looked at.
     pub bytes: u64,
     /// Windows tried as secrets.
     pub candidates: u64,
     /// Secrets accepted.
     pub found: u64,
-    /// Host time spent searching (not deterministic; 0 on wasm32).
-    pub host_us: u64,
 }
 
 /// A TLS connection of a guest process.
@@ -78,6 +77,18 @@ pub struct Conn {
     pub searches: u32,
     /// Bytes of the socket in each direction (to the server, from it).
     pub bytes: (u64, u64),
+    /// Guest clock of the first and last bytes.
+    pub clock: (u64, u64),
+    /// Records it could not open arrived since its last search started.
+    fresh: bool,
+    /// The last search ended without what it looked for: bytes it read.
+    gave_up: Option<u64>,
+    /// A syscall moved more than the tap keeps.
+    cut: bool,
+    /// The search in progress: (bytes read, bytes to read).
+    searching: Option<(u64, u64)>,
+    /// The process was gone when its search was to start.
+    ended: bool,
 }
 
 impl Conn {
@@ -87,17 +98,43 @@ impl Conn {
         if let Some(why) = self.session.unsupported() {
             return format!("not supported: {why}");
         }
+        if self.cut {
+            return "not supported: a read or write larger than the tap keeps (1 MiB)".into();
+        }
         let suite = self.session.suite.map_or("?", |s| s.name());
+        if let Some((done, of)) = self.searching {
+            return format!(
+                "searching memory for the secrets: {} of {} MiB",
+                done >> 20,
+                of.max(1 << 20) >> 20
+            );
+        }
         if total == 0 {
             return format!("handshake ({suite})");
         }
-        if opened == 0 {
+        if self.ended && opened < total {
             return format!(
-                "secrets not found ({} searches, {total} records closed, {suite})",
+                "not decrypted: the process ended before its memory was searched; {opened}/{total} records ({suite})"
+            );
+        }
+        if let Some(read) = self.gave_up
+            && opened < total
+        {
+            return format!(
+                "secrets not found: {} MiB of memory searched in {} searches; {opened}/{total} records decrypted ({suite})",
+                read >> 20,
                 self.searches
             );
         }
+        if opened < total && self.session.wants_secrets() {
+            return format!("waiting for a memory search; {opened}/{total} records decrypted ({suite})");
+        }
         format!("decrypted {opened}/{total} records ({suite}, {} searches)", self.searches)
+    }
+
+    /// Being searched right now.
+    pub fn searching(&self) -> bool {
+        self.searching.is_some()
     }
 
     pub fn conversation(&self) -> TlsConversation {
@@ -105,8 +142,30 @@ impl Conn {
     }
 }
 
+/// A search in progress: the regions of one process, read in pieces.
+struct Job {
+    key: (u64, u32),
+    mm: u64,
+    regions: Vec<(u64, u64)>,
+    /// Region and offset inside it.
+    at: (usize, u64),
+    read: u64,
+    total: u64,
+    /// The end of the previous piece, so windows across two pieces are seen.
+    tail: Vec<u8>,
+}
+
+/// Bytes read per piece at most.
+const PIECE: u64 = 1 << 20;
+/// Overlap between pieces: the longest secret, a multiple of 8 so the
+/// aligned offsets of a piece are aligned in memory.
+const OVERLAP: usize = 48;
+
+/// The connections and their searches. The caller keeps the kernel profile
+/// and gives a [`Linux`] view to [`TlsSecretTracer::feed`] and
+/// [`TlsSecretTracer::work`].
+#[derive(Default)]
 pub struct TlsSecretTracer {
-    pub kernel: Rc<Kernel>,
     names: ProcessNames,
     /// Open connections by (ttbr0, fd).
     open: BTreeMap<(u64, u32), Conn>,
@@ -114,30 +173,44 @@ pub struct TlsSecretTracer {
     pub closed: Vec<Conn>,
     pub limits: Limits,
     pub totals: Totals,
+    /// Tap events dropped (queue full).
+    pub dropped: u64,
+    queue: VecDeque<(u64, u32)>,
+    job: Option<Job>,
+    /// Processes by ttbr0.
+    procs: BTreeMap<u64, Task>,
 }
 
-const SYS_CLOSE: u64 = 57;
-const SYS_READ: u64 = 63;
-const SYS_WRITE: u64 = 64;
-const SYS_READV: u64 = 65;
-const SYS_WRITEV: u64 = 66;
-const SYS_EXIT_GROUP: u64 = 94;
-const SYS_SENDTO: u64 = 206;
-const SYS_RECVFROM: u64 = 207;
-const SYS_SENDMSG: u64 = 211;
-const SYS_RECVMSG: u64 = 212;
-const SYS_EXECVE: u64 = 221;
+/// Search order of a region (lower first); `None`: not searched.
+fn rank(v: &Vma) -> Option<u8> {
+    if v.flags & VM_WRITE == 0 || v.flags & VM_MAYSHARE != 0 {
+        return None;
+    }
+    let n = v.name.as_str();
+    Some(
+        if n == "[heap]"
+            || n.starts_with("[anon:scudo")
+            || n.starts_with("[anon:libc_malloc")
+            || n.contains("partition_alloc")
+        {
+            0
+        } else if n.contains("dalvik")
+            || n.starts_with("[stack")
+            || n.contains("gralloc")
+            || n.contains("dmabuf")
+        {
+            3
+        } else if v.file == 0 {
+            1
+        } else {
+            2
+        },
+    )
+}
 
 impl TlsSecretTracer {
-    pub fn new(kernel: Kernel) -> Self {
-        TlsSecretTracer {
-            kernel: Rc::new(kernel),
-            names: ProcessNames::default(),
-            open: BTreeMap::new(),
-            closed: Vec::new(),
-            limits: Limits::default(),
-            totals: Totals::default(),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Every connection seen, closed ones first.
@@ -156,209 +229,256 @@ impl TlsSecretTracer {
         self.connections().map(|c| c.session.keylog()).collect()
     }
 
+    /// A search is in progress or queued.
+    pub fn busy(&self) -> bool {
+        self.job.is_some() || !self.queue.is_empty()
+    }
+
     fn close(&mut self, key: (u64, u32)) {
         if let Some(c) = self.open.remove(&key) {
+            // A search in progress goes on: the process's memory may still
+            // hold the secrets.
             self.closed.push(c);
         }
     }
 
-    fn close_process(&mut self, ttbr0: u64) {
-        let keys: Vec<_> = self.open.range((ttbr0, 0)..=(ttbr0, u32::MAX)).map(|(k, _)| *k).collect();
-        for k in keys {
-            self.close(k);
+    fn conn_mut(&mut self, key: (u64, u32)) -> Option<&mut Conn> {
+        if self.open.contains_key(&key) {
+            return self.open.get_mut(&key);
         }
+        self.closed.iter_mut().rev().find(|c| (c.ttbr0, c.fd) == key)
     }
-}
 
-/// The bytes of an `iovec` array, up to `total`.
-fn gather<M: PhysMem + ?Sized>(lx: &Linux<'_, M>, iov: u64, count: u64, total: usize) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(total);
-    for i in 0..count.min(1024) {
-        if out.len() >= total {
-            break;
+    /// The process of an address space.
+    fn process<M: PhysMem + ?Sized>(&mut self, lx: &Linux<'_, M>, ttbr0: u64) -> Option<Task> {
+        if let Some(t) = self.procs.get(&ttbr0) {
+            return Some(t.clone());
         }
-        let base = lx.space.u64(lx.mem, iov + 16 * i)?;
-        let len = lx.space.u64(lx.mem, iov + 16 * i + 8)? as usize;
-        let take = len.min(total - out.len());
-        let at = out.len();
-        out.resize(at + take, 0);
-        if !lx.space.read(lx.mem, base, &mut out[at..]) {
-            return None;
-        }
-    }
-    Some(out)
-}
-
-/// The bytes a socket syscall moved: (to the server side of the fd, data).
-fn moved<M: PhysMem + ?Sized>(
-    lx: &Linux<'_, M>,
-    nr: u64,
-    args: &[u64; 6],
-    n: usize,
-) -> Option<(bool, Vec<u8>)> {
-    let out = matches!(nr, SYS_WRITE | SYS_SENDTO | SYS_WRITEV | SYS_SENDMSG);
-    let data = match nr {
-        SYS_WRITE | SYS_SENDTO | SYS_READ | SYS_RECVFROM => {
-            let mut b = vec![0u8; n];
-            lx.space.read(lx.mem, args[1], &mut b).then_some(b)?
-        }
-        SYS_WRITEV | SYS_READV => gather(lx, args[1], args[2], n)?,
-        SYS_SENDMSG | SYS_RECVMSG => {
-            let iov = lx.space.u64(lx.mem, args[1] + 16)?;
-            let count = lx.space.u64(lx.mem, args[1] + 24)?;
-            gather(lx, iov, count, n)?
-        }
-        _ => return None,
-    };
-    Some((out, data))
-}
-
-/// A ClientHello record at the start of a stream.
-fn client_hello(data: &[u8]) -> bool {
-    data.len() >= 6 && data[0] == 22 && data[1] == 3 && data[5] == 1
-}
-
-/// Searches the writable private memory of `mm` (heap and anonymous
-/// regions first).
-fn search<M: PhysMem + ?Sized>(lx: &Linux<'_, M>, mm: u64, s: &mut Tls13Session, limit: u64) -> SearchStats {
-    let mut st = SearchStats::default();
-    let Some(space) = lx.user_space(mm) else { return st };
-    let mut vmas: Vec<_> =
-        lx.vmas(mm).into_iter().filter(|v| v.flags & VM_WRITE != 0 && v.flags & VM_MAYSHARE == 0).collect();
-    vmas.sort_by_key(|v| (v.name != "[heap]", v.file != 0, v.name == "[stack]", v.start));
-    let mut budget = limit;
-    for v in vmas {
-        if budget == 0 || !s.wants_secrets() {
-            break;
-        }
-        let len = (v.end - v.start).min(budget);
-        budget -= len;
-        let mut buf = vec![0u8; len as usize];
-        for (i, page) in buf.chunks_mut(4096).enumerate() {
-            // A page not mapped (never touched) stays zero.
-            let _ = space.read(lx.mem, v.start + 4096 * i as u64, page);
-        }
-        s.search(&buf, &mut st);
-    }
-    st
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn clock() -> Option<std::time::Instant> {
-    Some(std::time::Instant::now())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn clock() -> Option<std::time::Instant> {
-    None
-}
-
-impl Tracer for TlsSecretTracer {
-    fn event(&mut self, ev: &Event<'_>, g: &GuestView<'_>) {
-        match ev {
-            Event::SyscallEnter(e) if e.nr == SYS_CLOSE => {
-                self.close((ttbr_base(e.ttbr0), e.args[0] as u32));
-            }
-            Event::SyscallEnter(e) if matches!(e.nr, SYS_EXIT_GROUP | SYS_EXECVE) => {
-                let ttbr0 = ttbr_base(e.ttbr0);
-                self.close_process(ttbr0);
-                let kernel = self.kernel.clone();
-                let regs = g.cpu_regs();
-                let lx = Linux::new(g, &kernel, &regs);
-                if let Some(t) = lx.current(g.cpu.sys.tpidr_el1).and_then(|a| lx.task(a)) {
-                    self.names.forget(t.tgid);
-                }
-            }
-            Event::SyscallExit { entry: e, ret, .. }
-                if matches!(
-                    e.nr,
-                    SYS_READ
-                        | SYS_WRITE
-                        | SYS_READV
-                        | SYS_WRITEV
-                        | SYS_SENDTO
-                        | SYS_RECVFROM
-                        | SYS_SENDMSG
-                        | SYS_RECVMSG
-                ) =>
+        self.procs.clear();
+        for t in lx.processes() {
+            if t.mm != 0
+                && let Some(s) = lx.user_space(t.mm)
             {
-                let n = *ret as i64;
-                if n <= 0 {
-                    return;
-                }
-                let n = (n as usize).min(self.limits.bytes_per_syscall);
-                let (ttbr0, fd) = (ttbr_base(e.ttbr0), e.args[0] as u32);
-                let key = (ttbr0, fd);
-                let known = self.open.contains_key(&key);
-                // A new connection only from a socket whose first bytes out
-                // are a ClientHello.
-                if !known && !matches!(e.nr, SYS_WRITE | SYS_SENDTO | SYS_WRITEV | SYS_SENDMSG) {
-                    return;
-                }
-                let kernel = self.kernel.clone();
-                let regs = g.cpu_regs();
-                let lx = Linux::new(g, &kernel, &regs);
-                if !known {
-                    let Some((_, data)) = moved(&lx, e.nr, &e.args, n.min(6)) else { return };
-                    if !client_hello(&data) {
-                        return;
+                self.procs.insert(ttbr_base(s.ttbr0), t);
+            }
+        }
+        self.procs.get(&ttbr0).cloned()
+    }
+
+    /// Takes the tap's events, in order (`dropped`: the tap's count of
+    /// events it could not queue).
+    pub fn feed<M: PhysMem + ?Sized>(&mut self, events: Vec<TapEvent>, dropped: u64, lx: &Linux<'_, M>) {
+        self.dropped = dropped;
+        for ev in events {
+            match ev {
+                TapEvent::Close { ttbr0, fd, .. } => self.close((ttbr0, fd)),
+                TapEvent::Exit { ttbr0, .. } => {
+                    let keys: Vec<_> =
+                        self.open.range((ttbr0, 0)..=(ttbr0, u32::MAX)).map(|(k, _)| *k).collect();
+                    for k in keys {
+                        self.close(k);
                     }
-                    let Some(task) = lx.current(g.cpu.sys.tpidr_el1).and_then(|a| lx.task(a)) else { return };
-                    // Endpoints unreadable (no socket layout in the kernel
-                    // profile, not IPv4): the connection is still followed,
-                    // with 0.0.0.0:0 saying "unknown".
-                    let unknown = SocketAddrV4::new(std::net::Ipv4Addr::UNSPECIFIED, 0);
-                    let (client, server) = lx.socket_endpoints(task.addr, fd).unwrap_or((unknown, unknown));
-                    let p = self.names.party(&lx, &task);
-                    let party = Party {
+                    if let Some(t) = self.procs.remove(&ttbr0) {
+                        self.names.forget(t.tgid);
+                    }
+                }
+                TapEvent::Io { clock, ttbr0, fd, out, data, cut, .. } => {
+                    self.io(lx, (ttbr0, fd), clock, out, &data, cut);
+                }
+            }
+        }
+    }
+
+    fn io<M: PhysMem + ?Sized>(
+        &mut self,
+        lx: &Linux<'_, M>,
+        key: (u64, u32),
+        clock: u64,
+        out: bool,
+        data: &[u8],
+        cut: bool,
+    ) {
+        if !self.open.contains_key(&key) {
+            if !out || !client_hello(data) {
+                return;
+            }
+            let unknown = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
+            let task = self.process(lx, key.0);
+            // Endpoints unreadable (no socket layout, not IPv4, already
+            // closed): followed anyway, as 0.0.0.0:0.
+            let (client, server) =
+                task.as_ref().and_then(|t| lx.socket_endpoints(t.addr, key.1)).unwrap_or((unknown, unknown));
+            let party = match &task {
+                Some(t) => {
+                    let p = self.names.party(lx, t);
+                    Party {
                         pid: p.pid,
                         tid: p.tid,
                         package: p.package().map(str::to_string),
                         process: p.process,
                         library: LIBRARY.into(),
-                    };
-                    self.open.insert(
-                        key,
-                        Conn {
-                            ttbr0,
-                            fd,
-                            client,
-                            server,
-                            party,
-                            session: Tls13Session::new(),
-                            searches: 0,
-                            bytes: (0, 0),
-                        },
-                    );
+                    }
                 }
-                let Some((to_server, data)) = moved(&lx, e.nr, &e.args, n) else { return };
-                let at_us = g.steps / 100;
-                let limits = self.limits;
-                let Some(c) = self.open.get_mut(&key) else { return };
-                if to_server {
-                    c.bytes.0 += data.len() as u64;
-                } else {
-                    c.bytes.1 += data.len() as u64;
-                }
-                let closed = c.session.push(to_server, at_us, &data);
-                if closed == 0 || !c.session.wants_secrets() || c.searches >= limits.searches_per_connection {
-                    return;
-                }
-                let Some(task) = lx.current(g.cpu.sys.tpidr_el1).and_then(|a| lx.task(a)) else { return };
-                c.searches += 1;
-                let t0 = clock();
-                let st = search(&lx, task.mm, &mut c.session, limits.bytes_per_search);
-                let tot = &mut self.totals;
-                tot.searches += 1;
-                tot.bytes += st.bytes;
-                tot.candidates += st.candidates;
-                tot.found += u64::from(st.found);
-                if let Some(t0) = t0 {
-                    tot.host_us += t0.elapsed().as_micros() as u64;
+                None => Party { library: LIBRARY.into(), ..Party::default() },
+            };
+            self.open.insert(
+                key,
+                Conn {
+                    ttbr0: key.0,
+                    fd: key.1,
+                    client,
+                    server,
+                    party,
+                    session: Tls13Session::new(),
+                    searches: 0,
+                    bytes: (0, 0),
+                    clock: (clock, clock),
+                    fresh: false,
+                    gave_up: None,
+                    cut: false,
+                    searching: None,
+                    ended: false,
+                },
+            );
+        }
+        let limit = self.limits.searches_per_connection;
+        let Some(c) = self.open.get_mut(&key) else { return };
+        c.cut |= cut;
+        c.clock.1 = clock;
+        if out {
+            c.bytes.0 += data.len() as u64;
+        } else {
+            c.bytes.1 += data.len() as u64;
+        }
+        if c.session.push(out, clock / 100, data) > 0 && c.session.wants_secrets() {
+            c.fresh = true;
+            if c.searching.is_none() && c.searches < limit && !self.queue.contains(&key) {
+                self.queue.push_back(key);
+            }
+        }
+    }
+
+    /// Advances the memory search by about `budget` bytes. True if work
+    /// remains (call again, before or after the next events).
+    pub fn work<M: PhysMem + ?Sized>(&mut self, lx: &Linux<'_, M>, budget: u64) -> bool {
+        let mut left = budget;
+        while left > 0 {
+            if self.job.is_none() && !self.start(lx) {
+                return false;
+            }
+            let Some(job) = self.job.as_mut() else { return false };
+            let (Some(space), Some(&(start, end))) = (lx.user_space(job.mm), job.regions.get(job.at.0))
+            else {
+                self.finish(false);
+                continue;
+            };
+            let from = start + job.at.1;
+            // Whole pages, so every piece starts at a multiple of 8.
+            let want = left.max(4096).next_multiple_of(4096);
+            let len = (end - from).min(PIECE).min(want);
+            if len == 0 || job.read >= job.total {
+                self.finish(false);
+                continue;
+            }
+            let mut buf = std::mem::take(&mut job.tail);
+            let skip = buf.len();
+            buf.resize(skip + len as usize, 0);
+            let mut mapped = 0u64;
+            for (i, page) in buf[skip..].chunks_mut(4096).enumerate() {
+                // A page not mapped (reserved, never touched) stays zero and
+                // does not count against the search's limit.
+                if space.read(lx.mem, from + 4096 * i as u64, page) {
+                    mapped += page.len() as u64;
                 }
             }
-            _ => {}
+            job.read += mapped;
+            job.at.1 += len;
+            left = left.saturating_sub(len);
+            if start + job.at.1 >= end {
+                job.at = (job.at.0 + 1, 0);
+            } else {
+                job.tail = buf[buf.len().saturating_sub(OVERLAP)..].to_vec();
+            }
+            let (key, read, total, ended) = (job.key, job.read, job.total, job.at.0 >= job.regions.len());
+            let mut st = SearchStats::default();
+            let mut satisfied = false;
+            if let Some(c) = self.conn_mut(key) {
+                // `buf` starts at a multiple of 8 in memory: aligned offsets
+                // in it are aligned addresses.
+                c.session.search(&buf, &mut st);
+                c.searching = Some((read, total));
+                satisfied = !c.session.wants_secrets();
+            }
+            self.totals.bytes += mapped;
+            self.totals.candidates += st.candidates;
+            self.totals.found += u64::from(st.found);
+            if satisfied {
+                self.finish(true);
+            } else if read >= total || ended {
+                self.finish(false);
+            }
         }
+        self.busy()
+    }
+
+    /// Starts the next queued search.
+    fn start<M: PhysMem + ?Sized>(&mut self, lx: &Linux<'_, M>) -> bool {
+        while let Some(key) = self.queue.pop_front() {
+            let limit = self.limits.bytes_per_search;
+            let Some(task) = self.process(lx, key.0) else {
+                if let Some(c) = self.conn_mut(key) {
+                    c.ended = true;
+                }
+                continue;
+            };
+            let mut vmas: Vec<(u8, Vma)> =
+                lx.vmas(task.mm).into_iter().filter_map(|v| Some((rank(&v)?, v))).collect();
+            vmas.sort_by_key(|(r, v)| (*r, v.start));
+            let regions: Vec<(u64, u64)> = vmas.iter().map(|(_, v)| (v.start, v.end)).collect();
+            let total = regions.iter().map(|(a, b)| b - a).sum::<u64>().min(limit);
+            let Some(c) = self.conn_mut(key) else { continue };
+            if !c.session.wants_secrets() {
+                continue;
+            }
+            c.searches += 1;
+            c.fresh = false;
+            c.gave_up = None;
+            c.searching = Some((0, total));
+            self.totals.searches += 1;
+            self.job = Some(Job { key, mm: task.mm, regions, at: (0, 0), read: 0, total, tail: Vec::new() });
+            return true;
+        }
+        false
+    }
+
+    fn finish(&mut self, found: bool) {
+        let Some(job) = self.job.take() else { return };
+        let limit = self.limits.searches_per_connection;
+        if !found {
+            self.totals.gave_up += 1;
+        }
+        let mut again = false;
+        if let Some(c) = self.conn_mut(job.key) {
+            c.searching = None;
+            if !found {
+                c.gave_up = Some(job.read);
+            }
+            // Records it still cannot open arrived during the search.
+            again = c.fresh && c.session.wants_secrets() && c.searches < limit;
+        }
+        if again && !self.queue.contains(&job.key) {
+            self.queue.push_back(job.key);
+        }
+    }
+
+    /// The search in progress: (client, server, bytes read, bytes to read).
+    pub fn searching(&self) -> Option<(SocketAddrV4, SocketAddrV4, u64, u64)> {
+        let job = self.job.as_ref()?;
+        let c = self
+            .open
+            .get(&job.key)
+            .or_else(|| self.closed.iter().rev().find(|c| (c.ttbr0, c.fd) == job.key))?;
+        Some((c.client, c.server, job.read, job.total))
     }
 }
 

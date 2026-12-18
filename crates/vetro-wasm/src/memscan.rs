@@ -158,7 +158,7 @@ struct FrozenEntry {
 /// Per-VM memory scanner state.
 #[derive(Default)]
 pub struct MemScanner {
-    kernel: Option<Kernel>,
+    pub(crate) kernel: Option<Kernel>,
     pid: i32,
     val_type: Option<ValType>,
     hits: Vec<Hit>,
@@ -284,7 +284,7 @@ fn cmp_numeric(ty: ValType, cur: &[u8], prev: &[u8]) -> Option<std::cmp::Orderin
 /// Locates the running ARM64 kernel `Image` inside guest physical RAM and loads
 /// its `kallsyms` + `BTF` metadata once (fallback when `vetro_mem_load_kernel`
 /// has not been called with `boot.img`).
-fn ensure_kernel(vm: &mut Vm) -> Result<(), String> {
+pub(crate) fn ensure_kernel(vm: &mut Vm) -> Result<(), String> {
     if vm.memscan.kernel.is_some() {
         return Ok(());
     }

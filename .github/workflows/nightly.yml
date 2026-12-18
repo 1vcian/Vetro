@@ -162,6 +162,55 @@ jobs:
             target/aosp/online-measurements.json
           if-no-files-found: ignore
 
+  # HTTPS in clear from outside on Android (ADR 0092, tests/web/android-tls.mjs):
+  # from the prebuilt snapshot, the Network panel's "Decrypt HTTPS" on, a
+  # Conscrypt app and a WebView app fetch known bodies from a local TLS 1.3
+  # server through the test's gateway; their plaintext must come back byte
+  # for byte. The measurements (search, socket tap) are in the notices.
+  android-tls:
+    if: github.event.schedule != '0 4 * * 0' && !startsWith(github.ref, 'refs/heads/android-snapshot/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - run: tools/wasm-threads.sh
+      - run: npm ci --prefix relay --omit=dev --ignore-scripts --no-audit --no-fund
+      - name: Test APKs (Android SDK of the runner)
+        run: |
+          plat=$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)
+          bt=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/webpage/build.sh
+          BT="$bt" PLATFORM="$ANDROID_HOME/platforms/$plat/android.jar" tests/apps/vetro-probe/build.sh
+      - name: Prebuilt snapshot for this vetro-wasm
+        run: node tools/aosp/prebuilt-key.mjs --require
+      - name: HTTPS decrypted from outside, in Chrome
+        run: |
+          set -o pipefail
+          node tests/web/android-tls.mjs 2>&1 | tee android-tls.log
+        env:
+          VETRO_ANDROID: "1"
+      - if: always()
+        run: |
+          [ -f target/aosp/tls-measurements.json ] && echo "::notice title=Android TLS measurements::$(tr -d '\n' < target/aosp/tls-measurements.json | cut -c1-3000)" || true
+          [ -s android-tls.log ] && grep -E '^(Conscrypt|WebView|Network panel|exports|search|socket tap|Decrypt)' android-tls.log | head -n 12 | sed 's/^/::notice title=Android TLS::/' || true
+      - if: failure() || cancelled()
+        run: |
+          [ -s android-tls.log ] && echo "::error title=android-tls.log::$(grep -vE '^\s*$' android-tls.log | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: android-tls
+          path: |
+            target/aosp/tls-measurements.json
+            target/aosp/tls.keys.pcapng
+          if-no-files-found: ignore
+
   # The owner's path with its measurements (tools/aosp/live-path.mjs), on the
   # app built here, from the prebuilt snapshot, with the accelerated graphics
   # (WebGL2 on Chrome's own SwiftShader: the runner has no GPU): taps, the app

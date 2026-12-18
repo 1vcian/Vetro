@@ -300,6 +300,8 @@ impl ParCore {
     fn stretch(&mut self, cell: &BoardCell, left: u64) -> (u64, Event) {
         let cores = &*cell.cores;
         let slot = &cores.slots[self.idx];
+        // The socket tap (ADR 0092): read once per stretch.
+        let tapped = cell.tap.on();
         let mut done = 0u64;
         while done < left {
             if slot.kick_seen()
@@ -356,6 +358,7 @@ impl ParCore {
             // two cores ran slower than one.
             self.flush_due(cores);
             let old_pc = self.cpu.pc;
+            let old_el = self.cpu.sys.el;
             let ev = {
                 let mut phys =
                     Phys { cell, core: self.idx, consumer: self.idx, waits: &mut self.waits, mmio: false };
@@ -377,6 +380,10 @@ impl ParCore {
             done += 1;
             self.pending += 1;
             self.executed += 1;
+            if tapped && old_el != self.cpu.sys.el {
+                let clock = cores.clock.load(Ordering::Relaxed) + self.pending;
+                cell.tap.after(old_el, &ev, &self.cpu, cell.ram(), clock);
+            }
             if !self.waits.is_empty() {
                 self.wait_acks(cores);
             }

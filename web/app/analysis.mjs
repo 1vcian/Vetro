@@ -185,6 +185,21 @@ export class NetPanel {
     $('net-har').addEventListener('click', () => this.export('har'));
     $('net-pcap').addEventListener('click', () => this.export('pcapng'));
     $('net-clear').addEventListener('click', () => app.call('capture-clear'));
+    // HTTPS in clear from outside (ADR 0092).
+    this.tls = { on: false, connections: [] };
+    $('net-tls').addEventListener('change', async (e) => {
+      const on = e.target.checked;
+      $('net-tls-info').textContent = on ? 'loading the kernel profile…' : '';
+      try {
+        const r = await app.call('tls-set', { on });
+        if (r?.error) throw new Error(r.error);
+      } catch (err) {
+        e.target.checked = false;
+        $('net-tls-info').textContent = `not available: ${err.message}`;
+      }
+    });
+    $('net-keys').addEventListener('click', () => this.export('tls-keylog'));
+    $('net-pcap-keys').addEventListener('click', () => this.export('pcapng-keys'));
     this.body.addEventListener('click', (e) => {
       const tr = e.target.closest('tr[data-i]');
       if (tr) this.select(Number(tr.dataset.i));
@@ -206,6 +221,27 @@ export class NetPanel {
       this.detail = null;
       $('net-detail').replaceChildren();
     }
+  }
+
+  /** The decryption's state from the Worker (`tls` message). */
+  updateTls(state) {
+    this.tls = state;
+    $('net-tls').checked = !!state.on;
+    const conns = state.connections ?? [];
+    const decrypted = conns.filter((c) => c.records[0] > 0).length;
+    $('net-keys').disabled = $('net-pcap-keys').disabled = !conns.some((c) => c.secrets > 0);
+    const s = state.searching;
+    $('net-tls-info').textContent = !state.on ? '' : [
+      `${conns.length} TLS connections, ${decrypted} decrypted`,
+      s ? `searching ${s.client} → ${s.server}: ${Math.round(s.read / 1048576)} of ${Math.round(s.total / 1048576)} MiB` : '',
+      state.dropped ? `${state.dropped} socket events dropped` : '',
+    ].filter(Boolean).join(' · ');
+    const list = $('net-tls-list');
+    list.hidden = !state.on || conns.length === 0;
+    list.replaceChildren(...conns.map((c) => el('li', {
+      text: `${c.process || '?'} (${c.pid}) ${c.host ?? c.server}: ${c.status}`,
+      title: `${c.client} → ${c.server} · ${c.bytes[0]} bytes out, ${c.bytes[1]} in`,
+    })));
   }
 
   visible() {
@@ -233,7 +269,7 @@ export class NetPanel {
       return el('tr', { 'data-i': r.i, class: r.i === this.selected ? 'sel' : '' },
         el('td', { text: r.i }),
         el('td', { text: guestTime(r.timings.startedUs) }),
-        el('td', { class: 'method', text: r.method }),
+        el('td', { class: 'method', text: r.method }, r.secure ? el('span', { class: 'tls-mark', text: ' TLS', title: 'HTTPS decrypted from outside (secrets found in the app\'s memory)' }) : null),
         el('td', { text: r.host, title: r.host }),
         el('td', { class: 'path', text: r.path, title: r.url }),
         el('td', { class: `status s${String(r.status ?? 0)[0]}`, text: r.status ?? '—', title: r.reason ?? 'no response' }),
@@ -268,6 +304,7 @@ export class NetPanel {
       el('div', { class: 'nd-url' }, el('strong', { text: `${r.method} ` }), r.url),
       el('div', { text: `status: ${r.status ?? 'no response'} ${r.reason ?? ''} · ${r.client} → ${r.server}${r.resolvedName ? ` (${r.resolvedName})` : ''} · flow ${r.flow}` }),
       el('div', { text: `start ${guestTime(t.startedUs)} · total ${duration(t.totalUs)}` }),
+      r.secure ? el('div', { class: 'tls-note', text: `HTTPS decrypted from outside: ${r.attribution?.process ?? '?'} (pid ${r.attribution?.pid ?? '?'}), ${r.attribution?.library ?? ''}` }) : null,
       el('div', { class: 'phases' }, ...phases.filter(([, v]) => v !== null).map(([n, v]) =>
         el('span', { class: `ph ph-${n}`, style: `flex-grow:${Math.max(v / total, 0.02)}`, title: `${n}: ${duration(v)}`, text: `${n} ${duration(v)}` }))),
     );
@@ -330,8 +367,10 @@ export class NetPanel {
   async export(what) {
     try {
       const data = await this.app.call(what);
-      const name = `vetro-${stamp()}.${what === 'har' ? 'har' : 'pcapng'}`;
-      download(data, name, what === 'har' ? 'application/json' : 'application/vnd.tcpdump.pcap');
+      const ext = { har: 'har', 'tls-keylog': 'keys.txt', 'pcapng-keys': 'keys.pcapng' }[what] ?? 'pcapng';
+      const mime = what === 'har' ? 'application/json' : what === 'tls-keylog' ? 'text/plain' : 'application/vnd.tcpdump.pcap';
+      const name = `vetro-${stamp()}.${ext}`;
+      download(data, name, mime);
       this.app.state.downloads.push({ what, name, size: data.length });
     } catch (e) {
       this.app.setStatus(`export failed: ${e.message}`);
@@ -1038,6 +1077,8 @@ export class AnalysisPanels {
       detail: () => this.net.detail,
       select: (i) => this.net.select(i),
       mem: () => this.mem,
+      // A read in the Worker (tests: `tls-streams`, ADR 0092).
+      call: (op, args = {}) => this.call(op, args),
     };
   }
 
@@ -1070,6 +1111,10 @@ export class AnalysisPanels {
         this.state.capture = msg.capture;
         this.net.update(msg.requests, msg.capture);
         this.timeline.update(msg.timeline);
+        return true;
+      case 'tls':
+        this.state.tls = msg.state;
+        this.net.updateTls(msg.state);
         return true;
       case 'inspect-reply': {
         const p = this.pending.get(msg.id);

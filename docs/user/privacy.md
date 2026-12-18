@@ -192,6 +192,12 @@ screen and memory at that time; a graphics capture holds the GPU's
 contents (what was on screen, app windows, images and text), the page's
 address and the device profile. Share them with care.
 
+With **Decrypt HTTPS** on ([HTTPS in clear](https.md)), the page also keeps
+a TLS key log: the session secrets of your own emulated phone's
+connections. It stays in the page's memory and never leaves your browser
+unless you export it (**Export key log**, **Export pcapng + keys**); anyone
+with that file and the capture can read those connections in clear.
+
 ## The source code
 
 The emulator and the web app are published at

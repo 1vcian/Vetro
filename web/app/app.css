@@ -1187,6 +1187,25 @@ button.recording {
   border: 1px solid var(--line);
 }
 
+/* HTTPS decrypted from outside (ADR 0092). */
+#net-table .tls-mark {
+  color: #e3b341;
+  font-size: 0.8em;
+  font-weight: 600;
+}
+
+.tls-note {
+  color: #e3b341;
+}
+
+#net-tls-list {
+  margin: 0 0 0.4rem;
+  padding-left: 1.2rem;
+  max-height: 7rem;
+  overflow: auto;
+  font-size: 0.85em;
+}
+
 #net-table {
   border-collapse: collapse;
   width: 100%;
