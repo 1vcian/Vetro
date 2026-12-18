@@ -69,8 +69,21 @@ run. The guest did not stop answering: the tool asked for a minute or two of
 emulated CPU in one command, and with two cores it took longer than the
 limit. (The adb requests of the page are served one at a time, so a probe
 like `echo` behind the slow command could not have told the difference; the
-guest's instruction rate does.) The split measurement is in the progress
-log of 2026-12-18.
+guest's instruction rate does.)
+
+Split, on the same 2.0-2.2 MiB log (16 152-16 634 lines), run 50348108460
+(branch `android-run/cihealth-1`):
+
+| step | one core (`default`) | two cores (`cpus2-2`) |
+|---|---|---|
+| `logcat -d` to a file | 8.2, 7.4 s | 6.7 s |
+| the file read through adb (`cat`) | 3.0, 3.2 s | 3.4 s |
+| `grep -E PATTERN` on the file in the guest (the old pick) | 151, 159 s (~52 G instructions) | 432 s (200 G instructions, 465 MIPS) |
+
+The pick moved to the host: the guest log costs ~11 s instead of 2.5-7
+minutes. The two-core figure is itself a finding (the same single-threaded
+command 2.9 times slower in wall time, with four times the instructions
+counted): reported, not handled here.
 
 **android-online (4).** The test times every example.com connection byte by
 byte (`events`: `>N` bytes out, `<N` in, at ms since it opened). The client
@@ -79,12 +92,12 @@ bytes (`>64`, its handshake finish) after:
 
 | runs | flight → finish |
 |---|---|
-| passed, 2026-12-03 … 2026-12-18 (11 jobs) | 2.3, 3.6, 4.4, 4.5, 4.6, 5.6, 5.9, 5.9, 5.9, 9.1, 9.6 s |
-| failed | 16.4 s (47166494200), 21.1 s (47166494200, `&cpus=1`), 20.0 s (50343410201), 25.7 s (50342176885) |
+| passed, 2026-12-03 … 2026-12-18 (12 jobs) | 2.3, 3.6, 4.4, 4.5, 4.6, 5.6, 5.9, 5.9, 5.9, 9.1, 9.6, 11.0 s |
+| failed | 16.4 s (47166494200), 21.1 s (47166494200, `&cpus=1`), 20.0 s (50343410201), 25.7 s (50342176885), 16.4 s (50349544586) |
 
 Every failure is cut at 15.0 s after the flight (`15007`, `15009`, `15015`,
 `15016 remote end`): the site's rule, applied the same way every time. The
-guest exceeds it in 2 of the 6 node jobs of 2026-12-18. ADR 0075 measured
+guest exceeds it in 3 of the 8 node jobs of 2026-12-18. ADR 0075 measured
 4-9 s on one core on a quiet guest and 22 s when a background burst (the
 network-validation jobs a restored snapshot made offline runs a few
 minutes in) lands on the handshake, and wrote down the fix for later (a
@@ -95,11 +108,29 @@ local server would hide it.
 ## Consequences
 
 - The boot job installs ~140 MB of Chrome (about a minute) and runs the 16
-  Chrome scripts; some may be red now that they run, each one either stale
-  (fixed in the test) or a product finding (reported).
+  Chrome scripts. Run on both runners, each script on its own (run
+  50352174217, branch `android-run/cihealth-web-1`): 14 pass on arm64 and
+  x64 alike; two are red on both, so not because of the arm Chrome, and both
+  since commits that changed the product, not the test (run 50353938181,
+  each test at older commits):
+  - `tests/web/gl.mjs`: "after snapshot and restore the redraw differs in
+    9216 bytes" since b32220b (ADR 0088 step 2, the GPU contents read back
+    one item at a time); at b32220b~1 that check passes;
+  - `relay/test/connect-viewer.mjs`: "#back in the strip in landscape"
+    (hidden) since e959bb6 (Connect's glass controls); it passes at
+    e959bb6~1.
+  Both are reported for their owners; the boot job stays red until they are
+  fixed or the tests are changed by a decision that the new behaviour is
+  wanted.
 - `tests/web/browser-*.mjs` scripts run only on the build VM before
   (audio, navigation keys, taps, Settings entries, rotation, an older image)
   and the `android-*.mjs` diagnostics run nowhere now that the VM is gone.
   Not changed here.
+- The Vetro Connect (python) variant gives only totals; their changes every
+  250 ms from the intent now stand in for the per-connection timeline
+  (`py_timeline`, printed with the diag lines): its red on 2026-12-18
+  (ERR_SOCKET_NOT_CONNECTED on the screen, 4 of 7 jobs) can now be told
+  apart from the same cut. Its first recorded pass: flight at 80.0 s,
+  finish at 85.3 s (run 50349544586).
 - `android-online` stays red about one run in three until the guest's
   handshake fits Cloudflare's 15 s (ADR 0075, "For later").
