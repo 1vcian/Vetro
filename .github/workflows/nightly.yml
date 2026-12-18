@@ -82,6 +82,21 @@ jobs:
           VETRO_WEB_PORT: "8080"
           # M6's criterion is enforced: the second start's first frame in
           # under 15 s (3.6 s on the runner with image bd09e2f, 2026-09-27).
+      # B8 for a visitor's first app (docs/progress/M4.md 2026-12-18): taps
+      # through the page on Settings' icon in the default profile's app
+      # drawer, each from a cold Settings, must all open it.
+      # Its own verdict: it runs even when the step above failed.
+      - name: Taps on an app drawer icon (tests/web/browser-taps.mjs, drawer case)
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          tools/with-limit.sh 40 node tests/web/browser-taps.mjs --out target/aosp/drawer-taps 2>&1 | tee drawer-taps.log
+        env:
+          VETRO_TAPS_TARGET: drawer
+          VETRO_REQUIRE_BROWSER: "1"
+      - if: always()
+        run: |
+          [ -s drawer-taps.log ] && echo "::notice title=Drawer taps::$(grep -E 'icon|control|drawer tap|PASS|FAIL' drawer-taps.log | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: always()
         run: |
           [ -f target/aosp/chrome-measurements.json ] && echo "::notice title=Android measurements::$(tr -d '\n' < target/aosp/chrome-measurements.json | cut -c1-3000)" || true
@@ -100,6 +115,7 @@ jobs:
             target/aosp/*.png
             target/aosp/chrome-measurements.json
             target/aosp/*.vglcap.gz
+            target/aosp/drawer-taps/*
           if-no-files-found: ignore
 
   # Android online (ADR 0048), in headless Chrome: the app with the Node
