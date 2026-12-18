@@ -616,16 +616,16 @@ impl Gfxstream {
 
 /// The first part of a renderer's snapshot: its version and the objects'
 /// contents (color buffers, texture levels, buffers, surfaces).
-struct Contents {
+pub(crate) struct Contents {
     version: u32,
-    cbs: BTreeMap<u32, Vec<u8>>,
-    levels: BTreeMap<(u32, u32, u32), Vec<u8>>,
-    bufs: BTreeMap<u32, Vec<u8>>,
-    surfs: BTreeMap<u32, Vec<u8>>,
+    pub(crate) cbs: BTreeMap<u32, Vec<u8>>,
+    pub(crate) levels: BTreeMap<(u32, u32, u32), Vec<u8>>,
+    pub(crate) bufs: BTreeMap<u32, Vec<u8>>,
+    pub(crate) surfs: BTreeMap<u32, Vec<u8>>,
 }
 
 impl Contents {
-    fn read<I: vetro_snapshot::Input>(r: &mut I) -> Result<Self> {
+    pub(crate) fn read<I: vetro_snapshot::Input>(r: &mut I) -> Result<Self> {
         let version = r.u32()?;
         if !(2..=VERSION).contains(&version) {
             return Err(Error::invalid("gfxstream snapshot version"));
