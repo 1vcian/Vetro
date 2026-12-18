@@ -132,8 +132,9 @@ jobs:
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       # qemu-user: syscall oracle in the introspection test (ADR 0027).
+      # openssl: the HTTPS server of tests/boot/tests/tls.rs (s_server).
       - name: QEMU oracle (system and user)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-user
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-arm qemu-user openssl
       - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@v5
         with:
@@ -148,6 +149,14 @@ jobs:
           key: guest-bins-${{ hashFiles('tools/guest-bins/**', 'tests/linux/c/**') }}
       - name: Guest binaries
         run: test -f target/guest-bins/busybox || tools/guest-bins/build.sh
+      # The guest TLS client of the out-of-band HTTPS test (ADR 0092,
+      # tests/boot/tests/tls.rs): its own cache, so the kernel is not rebuilt.
+      - uses: actions/cache@v5
+        with:
+          path: target/tls-client
+          key: tls-client-${{ hashFiles('tools/analysis/tls-client/**', 'tools/guest-bins/Dockerfile') }}
+      - name: Guest TLS client
+        run: test -f target/tls-client/vetro-tls-client || tools/analysis/tls-client/build.sh
       # kselftest.sh uses the sources extracted by build.sh in the Docker volume:
       # they are built together, and cached together.
       - name: Guest kernel, initramfs and kselftest

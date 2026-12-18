@@ -48,6 +48,7 @@ pub mod profile;
 mod psci;
 pub mod record;
 pub mod tls;
+pub mod tls_secrets;
 
 pub use board::{Board, LazyFetch, LazyIndex, LazyPiece, LazyStats, Ram};
 pub use files::FilesClient;
