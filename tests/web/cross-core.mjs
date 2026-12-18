@@ -20,7 +20,7 @@
 // Every run has a time limit, and a watchdog (watchdog.mjs) fails a stalled
 // test within minutes, saying where it was.
 //
-//   node tests/web/cross-core.mjs [--wasm FILE] [--only smc|litmus]
+//   node tests/web/cross-core.mjs [--wasm FILE] [--only smc|litmus] [--peterson-stress RUNS]
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,7 +41,7 @@ let current = null;
 const wd = watchdog({
   name: 'cross-core.mjs',
   stallMs: 90_000,
-  totalMs: 900_000,
+  totalMs: args.includes('--peterson-stress') ? 3_600_000 : 900_000,
   describe: () => current?.parallelState() ?? '(no machine)',
 });
 
@@ -310,7 +310,38 @@ const WRC_2 = [
   0xd65f03c0, // ret
 ];
 
+// Peterson's lock with a barrier between the flag and the turn (see
+// PETERSON in crates/vetro-machine/tests/litmus.rs for why it is needed).
 const PETERSON = [
+  0x91424286, // add x6, x20, #0x90, lsl #12 // =0x90000
+  0xd2800027, // mov x7, #0x1                // =1
+  0xcb0d00e7, // sub x7, x7, x13
+  0x8b0d18c2, // add x2, x6, x13, lsl #6
+  0x8b0718c3, // add x3, x6, x7, lsl #6
+  0xd2800208, // mov x8, #0x10               // =16
+  0xf9000050, // str x16, [x2]
+  0xd5033bbf, // dmb ish
+  0xf90040c7, // str x7, [x6, #0x80]
+  0xd5033bbf, // dmb ish
+  0xf9400064, // ldr x4, [x3]
+  0xb4000084, // cbz x4, 0x3c <enter>
+  0xf94040c4, // ldr x4, [x6, #0x80]
+  0xeb07009f, // cmp x4, x7
+  0x54ffff80, // b.eq 0x28 <spin>
+  0xd5033bbf, // dmb ish
+  0xf94060c4, // ldr x4, [x6, #0xc0]
+  0x91000484, // add x4, x4, #0x1
+  0xf90060c4, // str x4, [x6, #0xc0]
+  0xd5033bbf, // dmb ish
+  0xf900005f, // str xzr, [x2]
+  0xf1000508, // subs x8, x8, #0x1
+  0x54fffe01, // b.ne 0x18 <again>
+  0xd65f03c0, // ret
+];
+
+// The version without that barrier (lost one increment in 64000 in CI run
+// 50356996757 on arm64): the Arm memory model allows it; only recorded.
+const PETERSON_UNORDERED = [
   0x91424286, // add x6, x20, #0x90, lsl #12 // =0x90000
   0xd2800027, // mov x7, #0x1                // =1
   0xcb0d00e7, // sub x7, x7, x13
@@ -530,13 +561,49 @@ async function litmus(x) {
       check(count === 2 * 16 * n, `${label}: lost increments, ${count} of ${2 * 16 * n}`);
     }
   }
+  for (const [engine, jits] of LITMUS_ENGINES) {
+    let lost = 0;
+    for (const [n, skew] of LITMUS_SCHEDULES) {
+      const [[count]] = await runHarness(x, [PETERSON_UNORDERED, PETERSON_UNORDERED], { n, skew }, jits,
+        `Peterson without the store order (${engine}, ${n} iterations, skew ${skew})`, [[R + 0x9_00c0, 1]]);
+      lost += 2 * 16 * n - count;
+    }
+    console.log(`Peterson without the store order (${engine}): ${lost} increments lost (allowed, recorded)`);
+  }
+}
+
+/**
+ * `--peterson-stress RUNS` (CI experiments): both versions of Peterson's
+ * lock, RUNS times 8192 iterations each (16 acquisitions per core per
+ * iteration), with the engines given; the barriered one must lose nothing.
+ */
+async function petersonStress(x, runs) {
+  for (const [engine, jits] of [['JIT', [true, true]], ['interpreter', [false, false]]]) {
+    for (const [name, body, required] of [['Peterson', PETERSON, true], ['Peterson without the store order', PETERSON_UNORDERED, false]]) {
+      let lost = 0;
+      let bad = 0;
+      const n = 8192;
+      for (let r = 0; r < runs; r++) {
+        const label = `${name} stress (${engine}) #${r}`;
+        const [[count]] = await runHarness(x, [body, body], { n, skew: r % 2 ? 15 : 0 }, jits, label, [[R + 0x9_00c0, 1]]);
+        lost += 2 * 16 * n - count;
+        if (count !== 2 * 16 * n) bad++;
+      }
+      console.log(`${name} stress (${engine}): ${runs} runs of ${2 * 16 * n} increments, ${lost} lost in ${bad} runs`);
+      if (required) check(lost === 0, `${name} stress (${engine}): ${lost} increments lost`);
+    }
+  }
 }
 
 run(async () => {
   if (!existsSync(wasmPath)) throw new Fail(`${wasmPath} missing: tools/wasm-threads.sh`);
   const { exports: x } = await instantiate(readFileSync(wasmPath));
-  if (only !== 'litmus') await smc(x);
-  if (only !== 'smc') await litmus(x);
+  if (args.includes('--peterson-stress')) {
+    await petersonStress(x, Number(args[args.indexOf('--peterson-stress') + 1]));
+  } else {
+    if (only !== 'litmus') await smc(x);
+    if (only !== 'smc') await litmus(x);
+  }
   current = null;
   wd.stop();
 });
