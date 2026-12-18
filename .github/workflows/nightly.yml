@@ -85,7 +85,9 @@ jobs:
       # B8 for a visitor's first app (docs/progress/M4.md 2026-12-18): taps
       # through the page on Settings' icon in the default profile's app
       # drawer, each from a cold Settings, must all open it.
+      # Its own verdict: it runs even when the step above failed.
       - name: Taps on an app drawer icon (tests/web/browser-taps.mjs, drawer case)
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           tools/with-limit.sh 40 node tests/web/browser-taps.mjs --out target/aosp/drawer-taps 2>&1 | tee drawer-taps.log
