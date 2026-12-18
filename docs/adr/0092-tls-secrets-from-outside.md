@@ -119,11 +119,26 @@ the secrets in process memory, the status says "secrets not found".
 
 The guest's own time does not change: the search runs while the machine is
 stopped between two instructions (virtual time is the instruction count), so
-the phone does not see it; the user sees host time. Measured in slice 1 (CI,
-release, see Verification). On Android an app process has hundreds of MB of
-writable memory: the full search must be narrowed before it ships there
-(next unit: native heap regions first, the window of the connection's own
-buffers, a time budget per search).
+the phone does not see it; the user sees host time.
+
+Measured in slice 1 (CI run 50327552995, `boot` job on `ubuntu-24.04-arm`,
+release, native, 2026-12-18), the three connections of `tls.rs` together:
+3 searches (one per connection: the first one found the handshake secret),
+2 MiB of guest memory looked at, 32 704 candidates tried, 3 secrets accepted,
+158 ms of host time: **4.84 µs per candidate**, about 16 000 candidates per
+MiB looked at (the client's heap holds certificates, keys and ciphertext
+buffers, all random-looking).
+
+The same arithmetic for an Android app process, if the search read all of
+its writable private memory (a few hundred MB: Java heap, native heap,
+graphics buffers): at 16 000 candidates per MiB, 300 MiB is about 4.9 million
+candidates, × 4.84 µs ≈ **24 s of host time per search**, natively; in the
+browser (wasm, no AES instructions) a few times more; and a connection may
+need more than one search. That is not usable, and it is why the next unit
+narrows the search before Android: the native heap regions first (BoringSSL
+allocates with `malloc`), a host-time budget per search, and no new search
+until records that are still closed arrive. The density per MiB on Android
+is not measured yet; it is the first number the next unit takes.
 
 ## Rejected alternatives
 
@@ -158,7 +173,9 @@ buffers, a time budget per search).
   response equal byte for byte to what the client sent and the server
   served, and to the client's own `cksum`; four secrets per connection; no
   plaintext in the capture; the pcapng with the key log decrypted by `tshark`
-  in Docker to the same bytes (`tools/analysis/tls-check.sh`).
+  in Docker to the same bytes (`tools/analysis/tls-check.sh`, tshark's
+  `follow,tls,yaml`, whose output names the peer of every chunk; the peer is
+  matched to the client by its port).
 
 ## Consequences
 

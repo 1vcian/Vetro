@@ -5,8 +5,11 @@
 # Lines produced:
 #   TSHARK-REQUEST method uri   HTTP requests decoded inside TLS
 #   TSHARK-RESPONSE code        HTTP responses decoded inside TLS
-#   FOLLOW n C|S hex            decrypted bytes of TCP stream n (follow,tls,raw),
-#                               from the client (C) or from the server (S)
+#   FOLLOW n <line>             tshark's YAML follow of TCP stream n
+#                               (follow,tls,yaml): the peers with their
+#                               host and port, and each packet's peer and
+#                               decrypted data in base64. YAML, not raw:
+#                               it names the peer of every chunk.
 set -eu
 IMAGE="${VETRO_ANALYSIS_IMAGE:-vetro-analysis-tools:latest}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -27,8 +30,6 @@ tshark -n -r "$PCAP" -Y http.response -T fields -e http.response.code | sed "s/^
 last=$(tshark -n -r "$PCAP" -Y tcp -T fields -e tcp.stream | sort -n | tail -n 1)
 [ -n "$last" ] || exit 0
 for i in $(seq 0 "$last"); do
-  tshark -n -r "$PCAP" -q -z "follow,tls,raw,$i" | awk -v s="$i" "
-    /^\t[0-9a-f]+\$/ { sub(/^\t/, \"\"); print \"FOLLOW \" s \" S \" \$0; next }
-    /^[0-9a-f]+\$/ { print \"FOLLOW \" s \" C \" \$0 }"
+  tshark -n -r "$PCAP" -q -z "follow,tls,yaml,$i" | sed "s/^/FOLLOW $i /"
 done
 '

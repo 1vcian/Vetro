@@ -337,15 +337,101 @@ fn kernel_profile() -> Kernel {
     Kernel::load(None, Some(&map), Some(&btf)).expect("kernel profile")
 }
 
-fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len() / 2).map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap()).collect()
-}
-
 /// Wireshark's own decryption of the pcapng: per TCP stream, the bytes
 /// from the client and from the server.
-/// What tshark found: per stream (client bytes, server bytes), the
-/// requests and the response codes.
-type Wireshark = (Vec<(Vec<u8>, Vec<u8>)>, Vec<String>, Vec<String>);
+/// What tshark found: per stream its YAML follow, the requests and the
+/// response codes.
+type Wireshark = (Vec<Follow>, Vec<String>, Vec<String>);
+
+/// One TCP stream as `tshark -z follow,tls,yaml` prints it: the peers with
+/// their ports, and each packet's peer and decrypted bytes (base64).
+#[derive(Default)]
+struct Follow {
+    ports: BTreeMap<u32, u16>,
+    chunks: Vec<(u32, Vec<u8>)>,
+    lines: Vec<String>,
+}
+
+impl Follow {
+    fn parse(lines: Vec<String>) -> Follow {
+        let mut f = Follow { lines, ..Follow::default() };
+        let (mut in_peers, mut peer, mut data): (bool, Option<u32>, Option<String>) = (false, None, None);
+        let flush = |f: &mut Follow, peer: Option<u32>, data: &mut Option<String>| {
+            if let (Some(p), Some(b)) = (peer, data.take()) {
+                f.chunks.push((p, base64(&b)));
+            }
+        };
+        for l in f.lines.clone() {
+            let t = l.trim();
+            let t = t.strip_prefix("- ").unwrap_or(t);
+            if data.is_some() {
+                if !t.is_empty() && t.bytes().all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c)) {
+                    data.as_mut().unwrap().push_str(t);
+                    continue;
+                }
+                flush(&mut f, peer, &mut data);
+            }
+            if t == "peers:" {
+                in_peers = true;
+            } else if t == "packets:" {
+                in_peers = false;
+            } else if let Some(v) = t.strip_prefix("peer: ") {
+                peer = v.trim().parse().ok();
+            } else if let Some(v) = t.strip_prefix("port: ") {
+                if in_peers && let (Some(p), Ok(port)) = (peer, v.trim().parse()) {
+                    f.ports.insert(p, port);
+                }
+            } else if let Some(v) = t.strip_prefix("data: !!binary") {
+                let v = v.trim().trim_start_matches('|').trim().trim_matches('"');
+                data = Some(v.to_string());
+            }
+        }
+        flush(&mut f, peer, &mut data);
+        f
+    }
+
+    /// The bytes sent by the peer whose port is (or is not) `port`.
+    fn side(&self, port: u16, from_it: bool) -> Vec<u8> {
+        self.chunks
+            .iter()
+            .filter(|(p, _)| (self.ports.get(p) == Some(&port)) == from_it)
+            .flat_map(|(_, d)| d.clone())
+            .collect()
+    }
+}
+
+fn base64(s: &str) -> Vec<u8> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => c - b'A',
+        b'a'..=b'z' => c - b'a' + 26,
+        b'0'..=b'9' => c - b'0' + 52,
+        b'+' => 62,
+        _ => 63,
+    };
+    let s: Vec<u8> = s.bytes().filter(|&c| c != b'=').collect();
+    let mut out = Vec::new();
+    for c in s.chunks(4) {
+        let v: Vec<u32> = c.iter().map(|&b| u32::from(val(b))).collect();
+        let n = v.iter().fold(0u32, |a, &x| a << 6 | x) << (6 * (4 - v.len()));
+        out.extend(&n.to_be_bytes()[1..1 + v.len() * 3 / 4]);
+    }
+    out
+}
+
+/// Where two byte strings first differ, for a failure message.
+fn first_difference(ours: &[u8], theirs: &[u8]) -> String {
+    let at = ours.iter().zip(theirs).position(|(a, b)| a != b).unwrap_or(ours.len().min(theirs.len()));
+    let show = |b: &[u8]| {
+        String::from_utf8_lossy(&b[at.min(b.len())..(at + 48).min(b.len())]).escape_debug().to_string()
+    };
+    format!(
+        "ours {} bytes, tshark {} bytes, first difference at offset {at}: ours {:?}, tshark {:?}",
+        ours.len(),
+        theirs.len(),
+        show(ours),
+        show(theirs)
+    )
+}
 
 fn wireshark(pcap: &Path, streams: usize) -> Option<Wireshark> {
     let docker = Command::new("docker").args(["info", "--format", "{{.ServerVersion}}"]).output();
@@ -359,24 +445,22 @@ fn wireshark(pcap: &Path, streams: usize) -> Option<Wireshark> {
         .expect("tools/analysis/tls-check.sh");
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(out.status.success(), "tls-check.sh:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
-    let mut follow = vec![(Vec::new(), Vec::new()); streams];
+    let mut lines = vec![Vec::new(); streams];
     let (mut reqs, mut codes) = (Vec::new(), Vec::new());
     for l in text.lines() {
         if let Some(r) = l.strip_prefix("TSHARK-REQUEST ") {
             reqs.push(r.to_string());
         } else if let Some(r) = l.strip_prefix("TSHARK-RESPONSE ") {
             codes.push(r.to_string());
-        } else if let Some(r) = l.strip_prefix("FOLLOW ") {
-            let mut f = r.split(' ');
-            let (s, side, hex) = (f.next().unwrap(), f.next().unwrap(), f.next().unwrap_or(""));
-            let s: usize = s.parse().unwrap();
-            if s < streams {
-                let e = &mut follow[s];
-                if side == "C" { &mut e.0 } else { &mut e.1 }.extend(unhex(hex));
-            }
+        } else if let Some(r) = l.strip_prefix("FOLLOW ")
+            && let Some((s, rest)) = r.split_once(' ')
+            && let Ok(s) = s.parse::<usize>()
+            && s < streams
+        {
+            lines[s].push(rest.to_string());
         }
     }
-    Some((follow, reqs, codes))
+    Some((lines.into_iter().map(Follow::parse).collect(), reqs, codes))
 }
 
 #[test]
@@ -467,6 +551,7 @@ fn https_plaintext_from_outside_with_secrets_found_in_memory() {
     assert_eq!(conns.len(), 3, "one connection per suite");
     let expected: Vec<u8> = [RESPONSE_HEADER, &page()].concat();
     let mut convs = Vec::new();
+    let mut client_ports = Vec::new();
     for ((c, suite), ck) in conns.iter().zip(SUITES).zip(&guest_cksum) {
         assert_eq!(c.server, SocketAddrV4::new(SERVER, 443));
         assert!(c.party.process.contains("vetro-tls-client"), "{}", c.party.process);
@@ -483,6 +568,7 @@ fn https_plaintext_from_outside_with_secrets_found_in_memory() {
         assert_eq!(keylog.lines().count(), 4, "{suite}: the four secrets\n{keylog}");
         assert_eq!(conv.host.as_deref(), Some("tls.example"));
         convs.push((req, resp));
+        client_ports.push(c.client.port());
     }
     let keylog = tracer.keylog();
 
@@ -509,14 +595,67 @@ fn https_plaintext_from_outside_with_secrets_found_in_memory() {
     if let Some((follow, reqs, codes)) = wireshark(&pcap_path, 3) {
         assert_eq!(reqs, vec!["GET /page.txt"; 3], "requests tshark decrypted");
         assert_eq!(codes, vec!["200"; 3], "responses tshark decrypted");
-        for (i, ((c, s), (req, resp))) in follow.iter().zip(&convs).enumerate() {
-            assert!(c == req, "stream {i}: tshark's request differs");
+        for (i, ((f, (req, resp)), port)) in follow.iter().zip(&convs).zip(&client_ports).enumerate() {
+            let (c, s) = (f.side(*port, true), f.side(*port, false));
+            let context = || {
+                let head: Vec<&str> = f.lines.iter().take(30).map(String::as_str).collect();
+                format!(
+                    "peers {:?}, {} chunks; tshark's follow begins:\n{}",
+                    f.ports,
+                    f.chunks.len(),
+                    head.join("\n")
+                )
+            };
             assert!(
-                s == resp,
-                "stream {i}: tshark's response differs ({} bytes, ours {})",
-                s.len(),
-                resp.len()
+                c == *req,
+                "stream {i}: tshark's request differs: {}\n{}",
+                first_difference(req, &c),
+                context()
+            );
+            assert!(
+                s == *resp,
+                "stream {i}: tshark's response differs: {}\n{}",
+                first_difference(resp, &s),
+                context()
             );
         }
     }
+}
+
+/// The YAML follow parser on the layout tshark prints (peers, then packets
+/// with the peer and the data as a base64 block), and base64 itself.
+#[test]
+fn tshark_yaml_follow_is_read_by_peer() {
+    assert_eq!(base64("R0VUIC8="), b"GET /");
+    assert_eq!(base64("aGk="), b"hi");
+    assert_eq!(base64("YWJj"), b"abc");
+    let yaml = "# Follow: tls,yaml
+# Filter: tcp.stream eq 0
+peers:
+  - peer: 0
+    host: 10.0.2.15
+    port: 40000
+  - peer: 1
+    host: 93.184.215.14
+    port: 443
+packets:
+  - packet: 12
+    peer: 0
+    index: 0
+    timestamp: 1.000000000
+    data: !!binary |
+      R0VUIC9w
+      YWdl
+  - packet: 15
+    peer: 1
+    index: 0
+    timestamp: 1.100000000
+    data: !!binary |
+      SFRUUA==
+";
+    let f = Follow::parse(yaml.lines().map(str::to_string).collect());
+    assert_eq!(f.ports.get(&0), Some(&40000));
+    assert_eq!(f.side(40000, true), b"GET /page");
+    assert_eq!(f.side(40000, false), b"HTTP");
+    assert!(first_difference(b"abcd", b"abXd").contains("offset 2"));
 }
