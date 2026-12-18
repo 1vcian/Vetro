@@ -77,24 +77,36 @@ answered adb 3.6 s later.
    transitions, how the previous page ended).
 2. **A save when the page is hidden.** Hidden for `HIDDEN_SAVE_MS` (20 s),
    the page asks the Worker for a save `page hidden`, once per hidden
-   period. The Worker takes it only if something reached the machine
-   (an input, an adb command) after the state its last save or restore
-   holds (`lifecycleSaveWanted`), and then like the other automatic saves
-   (ADR 0039/0046: after SAVE_QUIET_MS without inputs and with the guest at
-   rest, at most SAVE_DEFER_MAX_MS later; deferred when the saver Worker
-   runs, in the foreground otherwise). A save refused for lack of room is
-   refused as before (ADR 0088): the note and `vetro:save-refused`.
-3. **A periodic save while the page is visible**, every `PERIOD_MS` (10
-   minutes) counted from the last save, under the same rule as 2 (only if
-   something changed; after a pause in the inputs and with the guest at
-   rest, at most a minute later), and **only as a deferred save**: where the
-   saver Worker cannot run (`?bgsave=0`, no Worker) it is skipped, since a
-   save in the foreground stops the phone for seconds while the visitor
-   looks at it. The measured cost (above) allows it: no tap was slower, the
-   machine's thread stops about 0.2 s. Ten minutes bounds what a crash or a
-   close loses while the visitor plays, at 724 MiB written each time: at
-   most about 4.3 GB an hour of the visitor's disk while they keep using
-   the phone, nothing while they do not.
+   period. This is the main protection: Chrome freezes and discards
+   background tabs, not the one in front. The Worker takes it only if
+   something reached the machine (an input, an adb command) after the state
+   its last save or restore holds (`lifecycleSaveWanted`), only past the
+   ceiling (3), and then like the other automatic saves (ADR 0039/0046:
+   after SAVE_QUIET_MS without inputs and with the guest at rest, at most
+   SAVE_DEFER_MAX_MS later; deferred when the saver Worker runs, in the
+   foreground otherwise). A save refused for lack of room is refused as
+   before (ADR 0088): the note and `vetro:save-refused`.
+3. **A ceiling on what the page's own saves write.** A save is the phone's
+   whole RAM, 724 MiB on the default phone (the format has no incremental
+   save). A save the page asks for (hidden or periodic) is taken no sooner
+   than `AUTO_SAVE_MIN_MS` (10 minutes) after the last save this page wrote,
+   of any kind (`lifecycleSaveWait`; a restore is not a write). Asked for
+   within it, it waits in the Worker (`autoWaiting`) and is taken as soon
+   as the ceiling has passed, if something still needs saving then, hidden
+   or not. So the first time the page is hidden after a change, with no
+   save written in the last 10 minutes, the save follows 20 s later; and
+   however often the tab is switched, the page's own saves write at most
+   six a hour, about **4.3 GiB an hour** (6 × 724 MiB), and nothing while
+   the visitor does nothing. Saves the visitor asks for (Save state) and
+   the ones after an install are not limited, and they count as writes for
+   the ceiling. `?automin=S` sets the ceiling in seconds (tests only).
+   **A periodic save while the page is visible**, every `PERIOD_MS` counted
+   from the last save, under the same rules, and **only as a deferred
+   save**: where the saver Worker cannot run (`?bgsave=0`, no Worker) it is
+   skipped, since a save in the foreground stops the phone for seconds
+   while the visitor looks at it. The measured cost (above) allows it: no
+   tap was slower, the machine's thread stops about 0.2 s. `PERIOD_MS` is 30
+   minutes for now; the owner chooses (table below).
 4. **No save at `pagehide`.** A save takes seconds of the saver Worker;
    the page and its Workers are gone within milliseconds of `pagehide`. A
    save started there would be cut short (harmlessly, thanks to 6) and
@@ -114,6 +126,22 @@ answered adb 3.6 s later.
    last. A load (`loadMeta`, `load`, `entries`) that finds `.next` finishes
    the swap if the new file is whole, or keeps the previous snapshot. File
    names only: the snapshot's bytes and its metadata are unchanged.
+   **Order against a power loss.** On both paths the new file is flushed
+   before `.next` is written: the foreground save (`saveStream`) calls the
+   handle's `flush()` after the last chunk and closes it before `#swap`;
+   the deferred save's `finish` (`saveTarget`, called in the saver Worker
+   once every piece is written) truncates the file to its size, calls
+   `flush()` and closes it before `#swap`. The size check therefore sees a
+   file whose bytes were all written and flushed by the browser. `flush()`
+   is what OPFS offers (Chrome persists the file's changes to disk); the
+   directory operations (remove, move) have no flush of their own, so after
+   a power loss the order of those steps on disk is the platform's. If a
+   restore then finds the visitor's snapshot damaged, its checksum fails
+   (`Corrupt`, `vetro-snapshot`): the status line says "snapshot not used",
+   the machine is built again and, with the previous snapshot already
+   gone, the phone **boots from scratch** (Android: the boot images, about
+   15 minutes with one core on a hosted runner); it does not fall back to
+   the ready-made phone. That case is listed under "Not done".
 7. **A silent Worker is noticed.** While the page is visible it pings the
    Worker every `PING_MS` (5 s; the Worker answers `pong` from its event
    loop, between two slices). No message for `SILENT_MS` (45 s) while it
@@ -130,7 +158,24 @@ answered adb 3.6 s later.
 | Setting | Value | Why |
 |---|---|---|
 | `HIDDEN_SAVE_MS` | 20 s | A switch to another tab for a moment costs nothing; Chrome freezes a hidden tab after minutes (5 in Energy Saver) and discards it later still. |
-| `PERIOD_MS` | 10 min | A save writes 724 MiB: every few minutes would be tens of GB an hour of disk writes; ten minutes keeps a crash's loss short and the writes at most about 4.3 GB an hour, only while the visitor uses the phone. |
+| `AUTO_SAVE_MIN_MS` | 10 min | The ceiling: at most about 4.3 GiB an hour of the page's own saves (6 × 724 MiB), whatever the visitor does. |
+| `PERIOD_MS` | 30 min (owner's choice: 10, 30 or off) | See below. |
+| `HIDDEN_SAVE_MS` (repeated) | 20 s | Prompt: the first hidden period after a change is saved at once unless a save was written in the last 10 minutes. |
+
+The periodic save only matters while the page stays in front: a tab put in
+the background is covered by the hidden save. What each choice costs (disk
+written by periodic saves, for a visitor who keeps using the phone in
+front) and protects against (what a crash of the tab, of the browser or of
+the computer, or a close of the tab, loses at most):
+
+| `PERIOD_MS` | Periodic writes while used in front | Lost at most by a crash or a close while in front |
+|---|---|---|
+| 10 min | 6 × 724 MiB ≈ 4.3 GiB an hour (the ceiling) | 10 minutes |
+| 30 min | 2 × 724 MiB ≈ 1.4 GiB an hour | 30 minutes |
+| off (`Infinity`) | none | everything since the last save (install, Save state, or a hidden save) |
+
+With any choice the page's own saves together stay under the ceiling of
+about 4.3 GiB an hour.
 | `PING_MS`, `SILENT_MS` | 5 s, 45 s | The longest step that holds the Worker without saying so is a restore (seconds) or a foreground save (which says `busy`). |
 
 ## Where it runs
@@ -151,7 +196,8 @@ answered adb 3.6 s later.
 - `tests/web/unit.mjs`: the state machine (every transition, one hidden
   save per hidden period, the silent Worker and its grace periods, the
   periodic save when enabled); how the previous page ended and what the
-  visitor is told; `lifecycleSaveWanted`; a save killed at every file
+  visitor is told; `lifecycleSaveWanted`; the ceiling (`lifecycleSaveWait`,
+  and the 4.3 GiB an hour bound); a save killed at every file
   operation, foreground and deferred, leaves the old snapshot or the new
   one with its own bytes, never neither (fails without 6 at the 9th
   operation).
@@ -165,22 +211,32 @@ answered adb 3.6 s later.
   with no "ended" note; the machine's Worker closed: `silent` and its
   note. (The `boot` job's arm runner has no Chrome: every browser test of
   `tools/web-test.sh` SKIPs there, this one included.)
-- `tests/web/android-lifecycle.mjs` (`nightly.yml`, `android-lifecycle`;
-  on `android-run/*` pushes): the measurements above and the same path on
+- `tests/web/android-lifecycle.mjs` (`nightly.yml`, `android-lifecycle`: by
+  hand, or on a push of `android-run/lifecycle-*` only): the measurements above and the same path on
   the default phone (a tap before hiding, then the hidden save; the freeze;
   the crash with the visitor's save resumed and the note; the dead core
   with the resume button; the closed Worker).
 
+The browser tests run with `?automin=5`: they check that the hidden save
+happens, not the ten-minute wait, which the unit test covers.
+
 ## Not done here
+
+Owner's calls, later:
+
+- No `beforeunload` prompt for unsaved changes when the tab is closed
+  (Chrome's generic dialog, also in a frame on someone else's site).
+- No message to an embedding page about the machine's state
+  (`vetro:state`); embedding pages see `vetro:save-refused` as before.
+
+Left for later:
 
 - A lost WebGL context is not restored (the phone would need its GPU
   contents again: a restore of the last save is the way back today).
+- A visitor's snapshot that fails its checksum (above) boots from scratch
+  instead of falling back to the ready-made phone.
 - The freeze of the machine's Worker: CDP's freeze in headless Chrome did
   not freeze it (above), so the browser test checks the page's states and
   that the phone answers afterwards, not what a real frozen Worker does to
   the guest's clock.
-- No `beforeunload` prompt for unsaved changes when the tab is closed:
-  Chrome's generic dialog, and in a frame on someone else's site, is a
-  product call for the owner.
-- No message to an embedding page about the machine's state
-  (`vetro:state`); embedding pages see `vetro:save-refused` as before.
+

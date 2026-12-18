@@ -101,8 +101,9 @@ See [Snapshots and saved data](snapshots-and-data.md).
 ## I closed the tab: did I lose my work?
 
 You keep everything up to the last snapshot. Vetro saves at the home screen,
-after each app install, every 10 minutes while you use it, and when the
-page has been in the background for 20 seconds; **Save state**, under
+after each app install, every 30 minutes while you use it, and when the
+page has been in the background for 20 seconds (these last two at least
+10 minutes apart); **Save state**, under
 **Tools**, saves at any other moment.
 Closing the tab does not save: click **Save state** first to keep your
 latest changes.

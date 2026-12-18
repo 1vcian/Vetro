@@ -660,6 +660,24 @@ export function autoSaveDue({ why, sinceInputMs, sinceRequestMs, busy }) {
 }
 
 /**
+ * ADR 0091: the ceiling on what the saves the page asks for on its own write
+ * to the visitor's disk. One is taken no sooner than this after the last
+ * save written by this page (of any kind): a save is the phone's whole RAM
+ * (724 MiB for the default tablet phone), so at most six an hour, about
+ * 4.3 GiB, however often the tab is switched.
+ */
+export const AUTO_SAVE_MIN_MS = 10 * 60_000;
+
+/**
+ * How long a save the page asked for on its own still waits for the ceiling
+ * (0: it may be taken now). `lastWrittenAt`: when the state of the last save
+ * this page wrote was taken (-Infinity: none yet; a restore is not a write).
+ */
+export function lifecycleSaveWait({ now, lastWrittenAt, minMs = AUTO_SAVE_MIN_MS }) {
+  return Math.max(0, lastWrittenAt + minMs - now);
+}
+
+/**
  * Whether a save the page asks for on its own (ADR 0091: `page hidden`,
  * `periodic`) is taken: only if something reached the machine (an input, an
  * adb command) after the state the last save or restore holds

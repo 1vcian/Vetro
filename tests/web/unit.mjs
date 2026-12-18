@@ -39,7 +39,7 @@ import {
 import { parseRange, serve } from '../../tools/web-serve.mjs';
 import { absAxis, BUTTONS, evdevCode } from '../../web/app/keymap.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
-import { autoSaveDue, fromBase64, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
 import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
@@ -199,6 +199,14 @@ test('page lifecycle: how the previous page ended, and what the visitor is told 
   check(!lifecycleSaveWanted({ lastChangeAt: 4, lastSaveAt: 5, pending: false }), 'nothing since');
   check(!lifecycleSaveWanted({ lastChangeAt: -Infinity, lastSaveAt: -Infinity, pending: false }), 'nothing ever');
   check(!lifecycleSaveWanted({ lastChangeAt: 10, lastSaveAt: 5, pending: true }), 'a save already pending keeps its reason');
+  // The ceiling: nothing written yet in this page (a restore is not a
+  // write): at once; then no sooner than AUTO_SAVE_MIN_MS after the last write.
+  eq(lifecycleSaveWait({ now: 1000, lastWrittenAt: -Infinity }), 0, 'the first save of a page: at once');
+  eq(lifecycleSaveWait({ now: 60_000, lastWrittenAt: 0 }), AUTO_SAVE_MIN_MS - 60_000, 'a minute after a save: the rest of the ceiling');
+  eq(lifecycleSaveWait({ now: AUTO_SAVE_MIN_MS, lastWrittenAt: 0 }), 0, 'past the ceiling: now');
+  eq(lifecycleSaveWait({ now: 6000, lastWrittenAt: 0, minMs: 5000 }), 0, 'a shorter ceiling (?automin=)');
+  // Worst case: saves of 724 MiB, as often as the ceiling allows.
+  check((3_600_000 / AUTO_SAVE_MIN_MS) * 724 / 1024 <= 4.3, 'at most about 4.3 GiB an hour of automatic saves');
 });
 
 /**

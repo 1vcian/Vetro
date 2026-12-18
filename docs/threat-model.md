@@ -158,9 +158,11 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
   parser, the APK parser or the gateway protocol. There are no fuzz targets
   in the repository.
 - The page lifecycle is handled (ADR 0091: a save when the page is hidden
-  and every 10 minutes while it is used, a save swap that survives a kill,
-  the previous page's end said), but nothing is saved when the tab is
-  closed: a crash or a close loses up to the last 10 minutes.
+  and every 30 minutes while it is used, at least 10 minutes apart, a save
+  swap that survives a kill, the previous page's end said), but nothing is
+  saved when the tab is closed: a crash or a close of a tab in front loses
+  up to the last 30 minutes. A visitor's snapshot damaged by a power loss
+  fails its checksum and the phone boots from scratch.
 - Disk pieces fetched by HTTP Range are not checked against a hash. The
   page's SHA-256 lists are not signed.
 - No cross-core self-modifying-code test. With the cores in parallel, an ISB

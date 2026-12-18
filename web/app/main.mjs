@@ -1510,6 +1510,10 @@ async function start() {
     // foreground may ask for; above it the save is refused as when the heap
     // has no room (tests/web/android-save.mjs).
     saveLimit: Number(q.get('savelimit') ?? 0) * 2 ** 20,
+    // A test knob (ADR 0091): `?automin=S`, the ceiling between the page's
+    // own saves in seconds (default AUTO_SAVE_MIN_MS), so a test need not
+    // wait ten minutes after the save at the start.
+    autoSaveMinMs: q.has('automin') ? Number(q.get('automin')) * 1000 : null,
     // A test knob (ADR 0088, amendment): `?cowlimit=N`, at most N more
     // written disk clusters; a write past them stops the phone, unsaved
     // (tests/web/android-save.mjs --full).

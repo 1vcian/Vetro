@@ -83,7 +83,7 @@ run(async () => {
   const { proc, cdp } = await launch(chrome, profile);
   // Non-persistent disks: the Linux demo's disk overlay is saved apart from
   // the snapshot (ADR 0017); without it the snapshot alone is the machine.
-  const q = new URLSearchParams({ os: 'linux', cpus: '2', persist: '0', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
+  const q = new URLSearchParams({ os: 'linux', cpus: '2', persist: '0', automin: '5', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' });
   const url = `${srv.url}/app/?${q}`;
   try {
     // 1. Started, saved at rest.

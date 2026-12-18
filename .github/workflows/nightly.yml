@@ -109,7 +109,9 @@ jobs:
   # and the machine's Worker gone: what the page says, and that the saved
   # phone is resumed. The numbers are in the notices.
   android-lifecycle:
-    if: github.event.schedule != '0 4 * * 0' && !startsWith(github.ref, 'refs/heads/android-snapshot/')
+    # Long (up to two hours): by hand, or on a push of a branch named
+    # android-run/lifecycle-*; the other android-run/* pushes skip it.
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/android-run/lifecycle-')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:

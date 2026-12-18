@@ -127,7 +127,7 @@ import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './r
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
-import { autoSaveDue, DiskOverlay, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
+import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
 import { LazyPhone, lazyIndexUrl, lazyStopText } from '../node/lazy.mjs';
@@ -299,6 +299,13 @@ let saveWhy = 'requested';
  */
 let lastSaveAt = -Infinity;
 let lastChangeAt = -Infinity;
+/**
+ * When the state of the last save this page wrote was taken (any kind; a
+ * restore is not a write), for the ceiling on the page's own saves
+ * (`lifecycleSaveWait`), and such a save waiting for it ({ why }) or null.
+ */
+let lastWrittenAt = -Infinity;
+let autoWaiting = null;
 /** Android state (config.android), or null with the test kernel. */
 let android = null;
 let startT0 = 0;
@@ -705,6 +712,7 @@ async function saveSnapshotBackground(why) {
       lastSnapshot = meta;
       lastOwnSave = meta.savedAt;
       lastSaveAt = Math.max(lastSaveAt, takenAt);
+      lastWrittenAt = Math.max(lastWrittenAt, takenAt);
       post({
         type: 'snapshot', why, savedAt: meta.savedAt, steps: Number(meta.steps), size: r.size, background: true,
         // On this thread (copies) and in the saver (compression and writes, its wall time).
@@ -717,6 +725,20 @@ async function saveSnapshotBackground(why) {
     if (bgSave === bg) bgSave = null;
   });
   return true;
+}
+
+/**
+ * ADR 0091: a save the page asked for on its own (`page hidden`,
+ * `periodic`), past the ceiling: requested only if something reached the
+ * machine after the state the last save or restore holds, then saved like
+ * the other automatic saves (once the inputs pause and the guest rests).
+ */
+function requestAutoSave(why, now) {
+  if (lifecycleSaveWanted({ lastChangeAt: Math.max(lastChangeAt, lastUserInputAt), lastSaveAt, pending: saveRequested || !!bgSave })) {
+    saveRequested = true;
+    saveRequestedAt = now;
+    saveWhy = why;
+  } else post({ type: 'save-skipped', why });
 }
 
 /** Metadata kept with a snapshot (as of now). */
@@ -781,6 +803,7 @@ async function saveSnapshotNow(why) {
   lastSnapshot = meta;
   lastOwnSave = meta.savedAt;
   lastSaveAt = Math.max(lastSaveAt, t0);
+  lastWrittenAt = Math.max(lastWrittenAt, t0);
   post({ type: 'snapshot', why, savedAt: meta.savedAt, steps: Number(m.steps), size, saveMs, writeMs, generations: meta.generations, memory: Math.max(memory, m.memoryBytes) });
 }
 
@@ -2361,6 +2384,13 @@ async function loop() {
     }
     // An automatic snapshot waits for a pause in the user's inputs and for the
     // guest at rest (autoSaveDue).
+    // ADR 0091: a save the page asked for, past the ceiling now, is
+    // requested if something still needs saving.
+    if (autoWaiting && !saveRequested && !bgSave && lifecycleSaveWait({ now, lastWrittenAt, minMs: cfg.autoSaveMinMs ?? undefined }) === 0) {
+      const why = autoWaiting.why;
+      autoWaiting = null;
+      requestAutoSave(why, now);
+    }
     const saveNow = saveRequested && autoSaveDue({ why: saveWhy, sinceInputMs: now - lastUserInputAt, sinceRequestMs: now - saveRequestedAt, busy });
     // A deferred save in progress (ADR 0046): its next pieces once the inputs
     // pause, or when the guest has written too many of the pages it still has
@@ -2456,7 +2486,7 @@ async function loop() {
       status('the guest is waiting for input');
       // A deferred snapshot is saved once the inputs pause (SAVE_QUIET_MS); a
       // save in progress goes on when the saver answers (it wakes the loop).
-      if (!inbox.length && !control.length && !memQueue.length) await rest(saveRequested || bgSave ? SAVE_QUIET_MS : Infinity);
+      if (!inbox.length && !control.length && !memQueue.length) await rest(saveRequested || bgSave || autoWaiting ? SAVE_QUIET_MS : Infinity);
       continue;
     }
     if (stop !== 'Budget') {
@@ -2570,13 +2600,11 @@ onmessage = (e) => {
     } else if (lazyPhone && !lazyPhone.done) {
       // A save waits for a lazily restored phone to arrive whole (saveSnapshot).
       status(`no save (${why}): the phone is still arriving`);
-    } else if (lifecycleSaveWanted({ lastChangeAt: Math.max(lastChangeAt, lastUserInputAt), lastSaveAt, pending: saveRequested || !!bgSave })) {
-      // ADR 0091: asked for by the page (hidden, periodic); saved like the
-      // other automatic saves, once the inputs pause and the guest rests.
-      saveRequested = true;
-      saveRequestedAt = performance.now();
-      saveWhy = why;
-    } else post({ type: 'save-skipped', why });
+    } else if (lifecycleSaveWait({ now: performance.now(), lastWrittenAt, minMs: cfg.autoSaveMinMs ?? undefined }) > 0) {
+      // Within the ceiling: taken once it has passed (the run loop), if
+      // something still needs saving then.
+      autoWaiting = { why };
+    } else requestAutoSave(why, performance.now());
     wake?.();
     return;
   }

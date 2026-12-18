@@ -285,7 +285,10 @@ run(async () => {
   mkdirSync(out, { recursive: true });
   const srv = await serve({ mounts: appMounts(), port: Number(process.env.VETRO_WEB_PORT ?? 8080) });
   const manifest = process.env.VETRO_ANDROID_MANIFEST ?? DEFAULT_MANIFEST;
-  const url = `${srv.url}/app/?manifest=${encodeURIComponent(manifest)}${process.env.VETRO_APP_QUERY ?? ''}`;
+  // `automin=5` (ADR 0091): the ceiling between the page's own saves cut to
+  // 5 s, so the hidden save does not wait ten minutes after the saves of
+  // the measurements.
+  const url = `${srv.url}/app/?manifest=${encodeURIComponent(manifest)}&automin=5${process.env.VETRO_APP_QUERY ?? ''}`;
   res.manifest = manifest;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-lifecycle-'));
   const { proc, cdp } = await launch(chrome, profile);
