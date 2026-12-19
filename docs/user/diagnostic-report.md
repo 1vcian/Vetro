@@ -18,9 +18,12 @@ you choose whether to paste it into
 [an issue on GitHub](https://github.com/1vcian/Vetro/issues), and you can
 delete any line before you do.
 
-An embedded phone (a phone on another website) has no report. Open
-[the app page](https://1vcian.me/Vetro/app/) in the same browser and get it
-there.
+In an embedded phone (Vetro Live, or a phone on another website), the
+button appears on the phone's screen when it shows an error, and the report
+opens inside the phone's frame. The website around the phone does not get
+the report. If that site does not let the frame use the clipboard, Copy
+selects the text so you can copy it with the keyboard; Download works as
+usual.
 
 ## What is in it
 

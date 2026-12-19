@@ -14,6 +14,14 @@
 //   3. unsupported: a browser without WebAssembly SIMD (WebAssembly.validate
 //      answers false before the page's scripts): the notice, no machine,
 //      and the report reachable from the progress line, with the problem's id.
+//   4. unloadable: report.mjs answered with text that does not parse (as a
+//      browser without a syntax it uses would see it): the app still starts
+//      (the shell answers), the unsupported notice still shows, and the
+//      report's footer button stays hidden (no dead button).
+//   5. embedded (ADR 0052) at Vetro Live's size, 360 x 680, in a cross-site
+//      frame of a host page: a missing image makes the line an error; its
+//      button opens the dialog inside the frame, which fits the frame; the
+//      host page receives no message with the report.
 //
 // Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
@@ -26,7 +34,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
-import { closeChrome, findChrome, launch, openPage, Page } from './chrome.mjs';
+import { closeChrome, findChrome, launch, openFramed, openPage, Page, serveHost } from './chrome.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -59,6 +67,30 @@ async function openReport(page, button) {
   return page.waitFor('the report shown', () => page.eval(`(() => { const d = document.getElementById('report');
     const t = document.getElementById('report-text').value;
     return d.open && d.checkVisibility() && t.startsWith('Vetro diagnostic report') ? t : null; })()`), 15_000);
+}
+
+/**
+ * A new tab on `url` where report.mjs answers with text that does not parse;
+ * `before`: a script run before the page's own (as openPage).
+ */
+async function openBrokenReport(cdp, url, before = null) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = new Page(cdp, sessionId);
+  await cdp.send('Page.enable', {}, sessionId);
+  let served = 0;
+  cdp.events.add((method, params, session) => {
+    if (method !== 'Fetch.requestPaused' || session !== sessionId) return;
+    served++;
+    cdp.send('Fetch.fulfillRequest', {
+      requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/javascript' }],
+      body: Buffer.from('export const broken = (?<!x)y; this is not JavaScript\n').toString('base64'),
+    }, sessionId).catch(() => {});
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/app/report.mjs*' }] }, sessionId);
+  if (before) await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: before }, sessionId);
+  await cdp.send('Page.navigate', { url }, sessionId);
+  return { page, targetId, served: () => served };
 }
 
 /** Clicks `id` as a visitor does (a user gesture: the clipboard and downloads ask for one). */
@@ -168,6 +200,54 @@ run(async () => {
     const unsup = await openReport(u.page, 'report-error');
     check(unsup.includes('support: id=simd, fatal=true') && unsup.includes('text: Vetro cannot run in this browser') && !unsup.includes('[run]'), `the unsupported report:\n${unsup}`);
     console.log(`unsupported (no WebAssembly SIMD): the notice, no machine, the report with ${JSON.stringify(blocked.support.map((i) => i.id))}`);
+    await cdp.send('Target.closeTarget', { targetId: u.targetId }).catch(() => {});
+
+    // 4. report.mjs cannot load: the app and the notice do not depend on it.
+    const b = await openBrokenReport(cdp, `${srv.url}/app/?${new URLSearchParams({ os: 'linux', cpus: '1', persist: '0', net: 'offline', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' })}`);
+    await b.page.until('# ');
+    await b.page.type('echo STILL-$((6*7))');
+    await b.page.until('STILL-42');
+    check(b.served() > 0, 'report.mjs was never asked for: the broken answer was not tried');
+    const dead = await b.page.eval("({ footer: document.getElementById('report-open').checkVisibility(), api: !!window.vetroReport })");
+    check(!dead.footer && !dead.api, `with report.mjs broken: ${JSON.stringify(dead)}`);
+    await cdp.send('Target.closeTarget', { targetId: b.targetId }).catch(() => {});
+    const bu = await openBrokenReport(cdp, `${srv.url}/app/?os=linux`, 'WebAssembly.validate = () => false;');
+    await bu.page.waitFor('the unsupported notice with report.mjs broken', () => bu.page.eval(`document.getElementById('unsupported')?.checkVisibility()
+      && document.getElementById('progress-line').dataset.kind === 'error' && !document.getElementById('report-open').checkVisibility() || null`), 30_000);
+    check(bu.served() > 0, 'unsupported: report.mjs was never asked for');
+    console.log('report.mjs broken: the Linux demo starts and answers, the unsupported notice shows, the report\'s buttons stay hidden');
+    await cdp.send('Target.closeTarget', { targetId: bu.targetId }).catch(() => {});
+
+    // 5. Embedded at Vetro Live's size, cross-site: the dialog in the frame, nothing to the host.
+    const host = await serveHost();
+    try {
+      const port = new URL(srv.url).port;
+      const frameUrl = `http://localhost:${port}/app/?embed=1&cpus=1&manifest=${encodeURIComponent(`http://localhost:${port}/none/manifest.json`)}`;
+      const f = await openFramed(cdp, host.url, frameUrl);
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 680, deviceScaleFactor: 1, mobile: false }, f.host.s);
+      await f.host.eval("window.seen = []; addEventListener('message', (e) => { try { window.seen.push(JSON.stringify(e.data)); } catch { window.seen.push(String(e.data)); } }); 1");
+      await f.frame.waitFor('the embedded error line', () => f.frame.eval(`document.documentElement.classList.contains('embed')
+        && document.getElementById('progress-line')?.dataset.kind === 'error' && document.getElementById('report-error').checkVisibility() || null`), 120_000);
+      const embText = await openReport(f.frame, 'report-error');
+      const box = await f.frame.eval(`(() => { const d = document.getElementById('report').getBoundingClientRect(); const t = document.getElementById('report-text');
+        const r = t.getBoundingClientRect(); const v = (id) => document.getElementById(id).checkVisibility();
+        return { w: innerWidth, h: innerHeight, dialog: [d.left, d.top, d.width, d.height].map(Math.round), text: [Math.round(r.width), Math.round(r.height)],
+          wraps: getComputedStyle(t).whiteSpace, wide: t.scrollWidth > t.clientWidth + 1, buttons: ['report-copy', 'report-download', 'report-close'].every(v) }; })()`);
+      check(box.w === 360 && box.h === 680, `the frame is ${box.w} x ${box.h}`);
+      check(box.dialog[0] >= 0 && box.dialog[1] >= 0 && box.dialog[0] + box.dialog[2] <= box.w && box.dialog[1] + box.dialog[3] <= box.h, `the dialog leaves the frame: ${JSON.stringify(box)}`);
+      check(box.text[1] >= 120 && !box.wide && box.buttons, `the dialog in the frame: ${JSON.stringify(box)}`);
+      check(embText.includes('embedded: true') && embText.includes('kind: error'), `the embedded report:\n${embText}`);
+      await click(cdp, f.frame, 'report-copy');
+      const embSaid = await f.frame.waitFor('Copy in the frame', () => f.frame.eval("document.getElementById('report-said').textContent || null"), 10_000);
+      await sleep(1000);
+      const seen = await f.host.eval('window.seen');
+      check(!seen.some((m) => /diagnostic|vetro-report/i.test(m)), `the host page received the report: ${JSON.stringify(seen)}`);
+      console.log(`embedded 360 x 680 (cross-site frame): the error line's button opens the dialog at ${box.dialog.join(', ')} (left, top, width, height), text box ${box.text.join(' x ')}, wrapped; Copy: "${embSaid}"; host page messages after it: ${seen.length}, none with the report`);
+      f.done();
+      await cdp.send('Target.closeTarget', { targetId: f.targetId }).catch(() => {});
+    } finally {
+      await host.close();
+    }
   } finally {
     await closeChrome(proc, cdp, profile);
     await srv.close();

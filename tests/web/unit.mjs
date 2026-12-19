@@ -4469,6 +4469,9 @@ test('diagnostic report: the allow-list, nothing from the guest, free text reduc
   check(scrub('x'.repeat(1000)).length === 300, 'scrub: at most 300 characters');
   check(logLine('3.0 Installing Secret Banking…') === null && logLine('3.0 boot: zygote (40 s of guest time)') === '3.0 boot: zygote (40 s of guest time)', 'logLine: templates only');
   check(LOG_LINES.every((re) => re instanceof RegExp && re.source.startsWith('^')), 'LOG_LINES: anchored');
+  // Safari before 16.4 cannot parse a regex lookbehind: the module must load there (ADR 0095).
+  check(!/\(\?<[=!]/.test(readFileSync(join(root, 'web/app/report.mjs'), 'utf8')), 'report.mjs uses a regex lookbehind');
+  check(/import\('\.\/report\.mjs'\)[^;]*\.catch\(/.test(readFileSync(join(root, 'web/app/start.mjs'), 'utf8')), 'start.mjs must load report.mjs with a caught dynamic import');
 
   // The app never loaded (main.mjs failed, or an unsupported browser before it): still a report.
   const bare = buildReport({ state: null, env: { build: 'dev', origin: 'http://127.0.0.1:8080', path: '/app/', userAgent: 'UA' }, errors: ['TypeError: x is not a function (main.mjs:12)'], now: new Date(0) });

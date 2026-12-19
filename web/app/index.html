@@ -40,7 +40,8 @@
       <progress id="progress-bar" max="1" hidden></progress>
       <!-- A stopped phone (ADR 0091): a reload resumes its last save. -->
       <button id="resume" type="button" hidden>Resume</button>
-      <!-- While the line is an error (ADR 0095): what to attach to a bug report. -->
+      <!-- While the line is an error (ADR 0095): what to attach to a bug report
+           (in an embedded phone too: the dialog opens inside the frame). -->
       <button id="report-error" type="button" hidden>Diagnostic report</button>
       <!-- Why this start is not the usual one (a cold boot, a missing device
            profile): stays while the line above changes (progressNote). -->
@@ -454,7 +455,7 @@
     <a href="../docs/" target="_blank" rel="noopener">User guide</a>
     <a href="https://github.com/1vcian/Vetro" target="_blank" rel="noopener">Source</a>
     <a href="../#support" target="_blank" rel="noopener">Support Vetro</a>
-    <button id="report-open" type="button" class="link-button" title="Show what this page can tell about the problem, to copy into a bug report">Diagnostic report</button>
+    <button id="report-open" type="button" class="link-button" hidden title="Show what this page can tell about the problem, to copy into a bug report">Diagnostic report</button>
   </footer>
 
   <!-- The diagnostic report (ADR 0095, report.mjs): shown whole before it is

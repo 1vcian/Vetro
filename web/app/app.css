@@ -1919,7 +1919,7 @@ html.embed body {
   overflow: hidden;
   background: var(--embed-bg, #000);
 }
-html.embed body > :not(#machine) { display: none !important; }
+html.embed body > :not(#machine):not(#report) { display: none !important; }
 html.embed #machine {
   --bar: 40px;
   --r: var(--screen-ratio, 0.5625);
@@ -2227,7 +2227,11 @@ html.keys-rule.embed[data-keys='page'] .embed-badge-long { display: none; }
 }
 .app-foot .link-button:hover { color: var(--accent); }
 #report-error { pointer-events: auto; padding: 4px 12px; }
-html.embed #report-error { display: none !important; }
+/* Embedded (Vetro Live, other sites): the error line's button opens the
+   dialog inside the frame, which fills the frame; the text wraps. */
+html.embed #report { width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 10px; gap: 8px; }
+html.embed #report-text { height: auto; flex: 1 1 12rem; min-height: 8rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+html.embed #report p { font-size: 12px; }
 #report {
   width: min(860px, calc(100vw - 32px));
   max-height: calc(100vh - 32px);

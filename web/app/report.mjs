@@ -151,8 +151,9 @@ export function scrub(text) {
     .replace(/\?[^\s"'<>()]*=[^\s"'<>()]*/g, '?…')
     // IPv4, then IPv6 (four groups or more, or with `::`).
     .replace(/\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g, '[ip]')
-    .replace(/(?<![\w:])(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}(?![\w:])/gi, '[ip]')
-    .replace(/(?<![\w:])(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?(?![\w:])/gi, (m) => (m === '::' ? m : '[ip]'))
+    // (No lookbehind: Safari before 16.4 cannot parse it; the character before is matched and kept.)
+    .replace(/(^|[^\w:])(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}(?![\w:])/gi, '$1[ip]')
+    .replace(/(^|[^\w:])((?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?)(?![\w:])/gi, (m, pre, ip) => (ip === '::' ? m : `${pre}[ip]`))
     // Inside the guest.
     .replace(/\/(?:data|sdcard|storage|mnt\/sdcard)\/[^\s"'<>(),]*/g, '[guest path]')
     // Java/Android package names (com.example.app, three parts or more).
@@ -464,7 +465,9 @@ export function installReport(g = globalThis) {
     area.scrollTop = 0;
     g.vetroReport.last = current;
   };
-  $('report-open')?.addEventListener('click', open);
+  const footer = $('report-open');
+  footer?.addEventListener('click', open);
+  if (footer) footer.hidden = false;
   $('report-error')?.addEventListener('click', open);
   $('report-close').addEventListener('click', () => dialog.close());
   $('report-copy').addEventListener('click', async () => {

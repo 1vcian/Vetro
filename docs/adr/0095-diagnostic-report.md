@@ -22,9 +22,8 @@ default.
    in the page's footer, which every state of the app page shows (healthy,
    unsupported browser, download failed, Worker died, phone stopped, restore
    refused), and a second one on the progress line whenever that line is an
-   error. Embedded phones (`?embed=1`, ADR 0052) have no footer and no
-   report: the embedding site is not Vetro's, and a visitor of it is told to
-   open the app page (`docs/user/diagnostic-report.md`).
+   error. Embedded phones (`?embed=1`, ADR 0052, Vetro Live) have no footer:
+   there the error line's button is the way in (see the amendment below).
 2. **Shown first, then copied.** The button opens a dialog (`<dialog>`) that
    shows the whole report as plain text, then offers **Copy** and
    **Download** (`vetro-report-<time>.txt`). The visitor reads exactly what he
@@ -84,10 +83,43 @@ default.
    300 characters. Error texts (an uncaught exception, the Worker's error,
    the reason the machine stopped) are not templated: they are scrubbed and
    shown, and the visitor sees them before sending.
-5. **It works when the app does not.** `report.mjs` has no import and is
-   loaded by `start.mjs` before `main.mjs`: if the app's module fails to load
-   or throws, the report still opens, records the error (`error` and
-   `unhandledrejection` of the page), and says the app state is missing.
+5. **It works when the app does not, and never stops it.** `report.mjs` has
+   no import. `start.mjs` loads it with a dynamic `import()` whose failure is
+   caught and which is not awaited, before `main.mjs`: if the app's module
+   fails to load or throws, the report still opens, records the error
+   (`error` and `unhandledrejection` of the page), and says the app state is
+   missing; if `report.mjs` itself cannot load (a failed request, a syntax
+   the browser lacks), the app and the unsupported-browser notice start as
+   before and the report's buttons stay hidden (the footer's is `hidden`
+   until the module has loaded; the error line's is shown only by it). The
+   module uses no regex lookbehind (Safari before 16.4 cannot parse it; a
+   unit test checks).
+
+## Amendment (2026-12-19): the report in an embedded phone
+
+Most visitors meet Vetro at Vetro Live (`/live/`), where the phone is an
+embedded frame: without a report there, the place where problems are most
+likely had none. Chosen: the smallest change that keeps the report inside
+the frame. The error line's button ("Diagnostic report", shown only while the
+line is an error) is shown embedded too, on the frame's note, and opens the
+same dialog inside the frame (the embed rules that hide everything but the
+phone leave `#report` alone). The dialog takes the frame: at Vetro Live's
+size, 360 x 680, it is 344 wide, the text wraps (no sideways scrolling), and
+the buttons stay under it. A healthy embedded phone shows no button (its
+frame has no footer, and a button on the screen would be in the way); the
+failure states are where it is needed.
+
+The embedding page gets nothing: the report is made, shown, copied and
+downloaded inside the frame, and the embed API (`vetro:*` messages) carries
+no part of it. Vetro Live is same-origin with the frame, so Copy uses the
+clipboard there; on another site the clipboard needs that site's
+`allow="clipboard-write"`, otherwise Copy selects the text for the visitor's
+own copy (or the browser's copy command, where it allows it), and Download
+still works unless the site sandboxes the frame without downloads.
+
+Not chosen: the Live page asking its frame for the report. The frame is
+same-origin, so it could read `window.vetroReport`, but that is a second
+path to keep private, and it does not help any other site.
 
 ## Why shown before copied
 
@@ -114,13 +146,18 @@ inside the phone.
   is made, copied and downloaded), stopped (a core Worker dies: the report
   says `stopped` and the error, from the progress line's button), and
   unsupported (WebAssembly SIMD taken away: the notice, the report reachable,
-  the problem's id in it, no machine).
+  the problem's id in it, no machine), unloadable (report.mjs answered with
+  text that does not parse: the Linux demo still starts and answers, the
+  unsupported notice still shows, the report's buttons stay hidden), and
+  embedded (a cross-site frame of 360 x 680 on a host page, a missing image:
+  the error line's button opens the dialog inside the frame and within it,
+  the text wraps, the host page receives no message with the report).
 - `tests/web/pages.mjs`: the built site's `app/index.html` carries the
   commit it was built from.
 
 ## Not done here
 
-- Embedded phones have no report (decision 1).
+- A healthy embedded phone shows no report button (the amendment).
 - The report is not attached to an issue automatically, and there is no
   issue template (`.github/` has none; creating one is the owner's call).
 - The privacy page (`docs/user/privacy.md`) does not mention the report:

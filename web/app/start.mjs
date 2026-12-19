@@ -8,15 +8,12 @@
 // The key leaves the address bar once the workspace has read it
 // (local-key.mjs); a reload finds it again in this tab.
 import { connectLocalUrl, peekLocalKey } from './local-key.mjs';
-// The diagnostic report (ADR 0095) first: it opens even if the app fails to load.
-import { installReport } from './report.mjs';
 
-try {
-  installReport();
-} catch (e) {
-  // The report must never keep the app from starting.
-  console.warn(`diagnostic report: ${e.message ?? e}`);
-}
+// The diagnostic report (ADR 0095), loaded on its own and not awaited: it
+// opens even if the app fails to load, and a report that cannot load (a
+// failed request, a syntax this browser lacks) never keeps the app or the
+// browser notice from starting. Its buttons stay hidden until it has loaded.
+import('./report.mjs').then((m) => m.installReport()).catch((e) => console.warn(`diagnostic report not available: ${e.message ?? e}`));
 
 const gateway = new URLSearchParams(location.search).get('gateway');
 const localKey = peekLocalKey();
