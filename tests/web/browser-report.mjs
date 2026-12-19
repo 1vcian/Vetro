@@ -235,7 +235,7 @@ run(async () => {
           wraps: getComputedStyle(t).whiteSpace, wide: t.scrollWidth > t.clientWidth + 1, buttons: ['report-copy', 'report-download', 'report-close'].every(v) }; })()`);
       check(box.w === 360 && box.h === 680, `the frame is ${box.w} x ${box.h}`);
       check(box.dialog[0] >= 0 && box.dialog[1] >= 0 && box.dialog[0] + box.dialog[2] <= box.w && box.dialog[1] + box.dialog[3] <= box.h, `the dialog leaves the frame: ${JSON.stringify(box)}`);
-      check(box.text[1] >= 120 && !box.wide && box.buttons, `the dialog in the frame: ${JSON.stringify(box)}`);
+      check(box.dialog[2] >= 340 && box.dialog[3] >= 650 && box.text[1] >= 300 && !box.wide && box.buttons, `the dialog in the frame: ${JSON.stringify(box)}`);
       check(embText.includes('embedded: true') && embText.includes('kind: error'), `the embedded report:\n${embText}`);
       await click(cdp, f.frame, 'report-copy');
       const embSaid = await f.frame.waitFor('Copy in the frame', () => f.frame.eval("document.getElementById('report-said').textContent || null"), 10_000);

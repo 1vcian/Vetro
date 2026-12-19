@@ -2229,7 +2229,7 @@ html.keys-rule.embed[data-keys='page'] .embed-badge-long { display: none; }
 #report-error { pointer-events: auto; padding: 4px 12px; }
 /* Embedded (Vetro Live, other sites): the error line's button opens the
    dialog inside the frame, which fills the frame; the text wraps. */
-html.embed #report { width: calc(100vw - 16px); max-height: calc(100vh - 16px); padding: 10px; gap: 8px; }
+html.embed #report { width: calc(100vw - 16px); max-width: none; height: calc(100vh - 16px); max-height: none; padding: 10px; gap: 8px; }
 html.embed #report-text { height: auto; flex: 1 1 12rem; min-height: 8rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
 html.embed #report p { font-size: 12px; }
 #report {

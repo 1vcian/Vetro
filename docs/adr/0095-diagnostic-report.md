@@ -103,9 +103,11 @@ likely had none. Chosen: the smallest change that keeps the report inside
 the frame. The error line's button ("Diagnostic report", shown only while the
 line is an error) is shown embedded too, on the frame's note, and opens the
 same dialog inside the frame (the embed rules that hide everything but the
-phone leave `#report` alone). The dialog takes the frame: at Vetro Live's
-size, 360 x 680, it is 344 wide, the text wraps (no sideways scrolling), and
-the buttons stay under it. A healthy embedded phone shows no button (its
+phone leave `#report` alone). The dialog takes the frame, 8 pixels from
+each edge: at Vetro Live's size, 360 x 680, it is 344 x 664, the text wraps
+(no sideways scrolling) in the space left by the explanation and the buttons
+under it. (A first version left the browser's own dialog limits in place:
+326 x 358 with a text box of 304 x 168, CI run 50433793067.) A healthy embedded phone shows no button (its
 frame has no footer, and a button on the screen would be in the way); the
 failure states are where it is needed.
 
