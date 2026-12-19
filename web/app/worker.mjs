@@ -419,7 +419,29 @@ async function fetchFile(url) {
 }
 
 /** A disk read asked again (ADR 0099), on the status line. */
-const diskRetry = ({ stall, attempt, of }) => status(`disk read asked again: ${stall ? stallText() : 'the connection broke'} (${attempt} of ${of})`);
+const diskRetry = ({ stall, attempt, of }) => {
+  status(`disk read asked again: ${stall ? stallText() : 'the connection broke'} (${attempt} of ${of})`);
+  diskWaitShown(true);
+};
+
+/** Whether the page was told the phone waits for the network (ADR 0099, amendment). */
+let diskWaiting = false;
+function diskWaitShown(on, ms = null) {
+  if (on === diskWaiting) return;
+  diskWaiting = on;
+  post({ type: 'disk-network', waiting: on, ms });
+}
+
+/** The DiskFeeder's network waits: on the status line and the page's note. */
+function diskNetwork({ waiting, attempt, ms }) {
+  if (waiting) {
+    status(`disk reads waiting for the network: nothing could be read for ${(ms / 1000).toFixed(0)} s (try ${attempt})`);
+    diskWaitShown(true);
+  } else {
+    status(`disk reads resumed after ${(ms / 1000).toFixed(0)} s without the network`);
+    diskWaitShown(false, ms);
+  }
+}
 
 async function openDisk(d, i, sources) {
   const source = sources[i] ?? (d.file ? new BlobSource(d.file) : d.layout ? await new LayoutSource(d.layout, { onRetry: diskRetry }).open() : await new RangeSource(d.url, { onRetry: diskRetry }).open());
@@ -582,7 +604,10 @@ async function build(c, sources) {
   feeder?.close();
   m = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
   if (glExec) m.glEnable();
-  feeder = new DiskFeeder(m);
+  // ADR 0099, amendment: a guest read the network cannot serve waits (the
+  // guest's time stopped) instead of an I/O error; `?diskwait=0` (a test
+  // knob) keeps the error.
+  feeder = new DiskFeeder(m, { waitForNetwork: c.diskWait !== false, onNetwork: diskNetwork });
   for (const [i, d] of (c.disks ?? []).entries()) await openDisk(d, i, sources);
 }
 
@@ -2591,6 +2616,11 @@ async function loop() {
         const w = performance.now();
         await feeder.serve();
         clock.paused += performance.now() - w;
+        // A read asked again by its source and then served: the note goes.
+        if (diskWaiting && !feeder.waitingForNetwork) {
+          status('disk reads resumed');
+          diskWaitShown(false, performance.now() - w);
+        }
         continue;
       }
       if (mode === 'replay') {
@@ -2707,6 +2737,8 @@ async function loop() {
         mips,
         disks: feeder.disks.map((d, i) => ({ ...m.diskStats(i), http: d.source.stats, overlay: overlays[i]?.info ?? null })),
         feeder: feeder.stats,
+        // ADR 0099, amendment: the guest's reads that waited for the network.
+        diskNetwork: feeder.network,
         // The blocks fetched from the network, in order (prefetch lists, tools/aosp/live-path.mjs).
         diskTrace: feeder.disks.map((d) => d.trace),
         // ADR 0078: the lazy restore's waits and what is still missing.

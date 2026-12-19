@@ -212,6 +212,9 @@ const progressNotes = new Map();
  * `profile`: a device profile that does not exist). Null removes it.
  * Embedded, a note keeps the frame's note up longer (`embedNote`).
  */
+/** What the page says while the phone waits for a part of its disk (ADR 0099, amendment). */
+export const DISK_WAIT_TEXT = 'Waiting for the network: the phone needs a part of its disk that has not arrived, and is paused until it does. It goes on by itself when the connection is back; reloading the page resumes it from its last save.';
+
 function progressNote(kind, text) {
   if (text) progressNotes.set(kind, text);
   else progressNotes.delete(kind);
@@ -1708,6 +1711,9 @@ async function start() {
     // pieces arrived (a save after a download that failed part-way).
     lazyBgFail: Number(q.get('lazybgfail')) > 0 ? Number(q.get('lazybgfail')) : 0,
     lazyHostCheck: q.get('lazycheck') !== 'module',
+    // A test knob (ADR 0099, amendment): `?diskwait=0`, a disk read the
+    // network cannot serve is an I/O error for the guest, as before.
+    diskWait: q.get('diskwait') !== '0',
     // A test knob (ADR 0099): `?stallms=N`, how long the ready-made phone's
     // download may receive nothing before it is asked again (default
     // STALL_MS, 30 s), so a test need not wait minutes for the give-up.
@@ -1959,6 +1965,14 @@ async function start() {
         break;
       case 'snapshot-key':
         vetroState.snapshotKey = { key: msg.key, parts: msg.parts ?? vetroState.snapshotKey?.parts, legacy: msg.legacy ?? null };
+        break;
+      case 'disk-network':
+        // ADR 0099, amendment: the phone waits for a part of its disk (its
+        // time stopped, nothing lost); said under the progress line until
+        // the reads go on.
+        vetroState.diskWaiting = msg.waiting;
+        progressNote('disk', msg.waiting ? DISK_WAIT_TEXT : null);
+        if (!msg.waiting) setStatus(`the phone resumed: the network is back${msg.ms ? ` after ${(msg.ms / 1000).toFixed(0)} s` : ''}`);
         break;
       case 'older-image':
         // ADR 0087: this start resumed the visitor's phone on an older image;

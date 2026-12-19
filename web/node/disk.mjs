@@ -74,6 +74,8 @@ export class RangeSource {
       } catch (e) {
         if (attempt >= of - 1) {
           if (e.stall) e.message = `${this.url}: ${range}: ${e.message}`;
+          // The network, not the server's answer: worth waiting for (ADR 0099, amendment).
+          e.network = true;
           throw e;
         }
         failure = e;
@@ -107,7 +109,7 @@ export class RangeSource {
     const end = offset + length - 1;
     this.stats.requests++;
     const buf = await this.#get(`bytes=${offset}-${end}`, (res, body) => {
-      if (res.status !== 206) throw new Error(`${this.url}: bytes ${offset}-${end}: status ${res.status}`);
+      if (res.status !== 206) throw Object.assign(new Error(`${this.url}: bytes ${offset}-${end}: status ${res.status}`), { network: res.status >= 500 });
       if (expectedSize !== undefined) {
         const range = res.headers.get('Content-Range');
         if (range?.toLowerCase() !== `bytes ${offset}-${end}/${expectedSize}`) {
@@ -525,9 +527,69 @@ export class DiskFeeder {
   /** Demand fetches running (the prefetch waits for them to end). */
   #demand = 0;
   #idle = [];
+  #waitNetwork;
+  #onNetwork;
+  #pause;
+  /** Since when the guest's reads wait for the network (performance.now()), or null; how many runs wait. */
+  #waitingSince = null;
+  #waitingRuns = 0;
+  /** Network waits: how many, their total and longest time (ADR 0099, amendment). */
+  network = { waits: 0, waitMs: 0, maxWaitMs: 0 };
 
-  constructor(machine) {
+  /**
+   * `waitForNetwork` (default true, ADR 0099 amendment "Disk reads that
+   * wait"): a guest read whose fetch fails on the network (an error, no
+   * answer, a 5xx, after the source's own attempts) is asked again, with a
+   * growing pause (`pause(n)`, ms), for as long as the page lives, while
+   * the guest's time stays stopped; a real phone's flash does not fail when
+   * the Wi-Fi drops. False: an I/O error for the guest, as before.
+   * `onNetwork({ waiting, attempt, ms, error })`: when the wait starts and
+   * at each attempt (`waiting` true), and when the reads go on (`waiting`
+   * false, `ms` the time waited). An answer of the server (a 404, a wrong
+   * Content-Range) is still an I/O error.
+   */
+  constructor(machine, { waitForNetwork = true, onNetwork = () => {}, pause = (n) => Math.min(30_000, 1000 << Math.min(n, 5)) } = {}) {
     this.#m = machine;
+    this.#waitNetwork = waitForNetwork;
+    this.#onNetwork = onNetwork;
+    this.#pause = pause;
+  }
+
+  /** Whether the guest's reads are waiting for the network now. */
+  get waitingForNetwork() {
+    return this.#waitingSince !== null;
+  }
+
+  /** `#fetchRun` for a guest read: network failures waited out (see the constructor). */
+  async #fetchDemand(d, run) {
+    let counted = false;
+    for (let n = 0; ; n++) {
+      try {
+        const blocks = await this.#fetchRun(d, run);
+        if (counted && --this.#waitingRuns === 0) {
+          const ms = performance.now() - this.#waitingSince;
+          this.#waitingSince = null;
+          this.network.waitMs += ms;
+          this.network.maxWaitMs = Math.max(this.network.maxWaitMs, ms);
+          this.#onNetwork({ waiting: false, ms });
+        }
+        return blocks;
+      } catch (e) {
+        if (!this.#waitNetwork || !e?.network) {
+          if (counted && --this.#waitingRuns === 0) this.#waitingSince = null;
+          throw e;
+        }
+        if (!counted) {
+          counted = true;
+          if (this.#waitingRuns++ === 0) {
+            this.#waitingSince = performance.now();
+            this.network.waits++;
+          }
+        }
+        this.#onNetwork({ waiting: true, attempt: n + 1, ms: performance.now() - this.#waitingSince, error: String(e.message ?? e) });
+        await new Promise((ok) => setTimeout(ok, this.#pause(n)));
+      }
+    }
   }
 
   /**
@@ -585,8 +647,9 @@ export class DiskFeeder {
 
   /**
    * Obtains and delivers the requested blocks; returns how many had been
-   * requested (0 = nothing to do). A source error becomes an
-   * I/O error for the guest.
+   * requested (0 = nothing to do). A failure of the network is waited out
+   * (`waitForNetwork`); any other source error becomes an I/O error for the
+   * guest.
    */
   async serve() {
     const wanted = this.#m.diskWanted();
@@ -642,7 +705,7 @@ export class DiskFeeder {
     };
     const fetchRun = async (run) => {
       try {
-        const blocks = await this.#fetchRun(d, run);
+        const blocks = await this.#fetchDemand(d, run);
         run.forEach((b, k) => {
           this.#give(index, d, b, blocks[k]);
           this.stats.fromSource++;
