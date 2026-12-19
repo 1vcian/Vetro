@@ -109,10 +109,17 @@ run(async () => {
       return { exitCode: r.exitCode, text: r.stdout, err: r.stderr };
     };
     const clipLog = () => ev('window.vetroAndroid.state().clipboard');
-    const waitClip = async (n, what) => page.waitFor(what, async () => {
-      const l = await clipLog();
-      return l.length >= n && l[n - 1].result ? l[n - 1] : null;
-    }, 180_000);
+    const waitClip = async (n, what) => {
+      try {
+        return await page.waitFor(what, async () => {
+          const l = await clipLog();
+          return l.length >= n && l[n - 1].result ? l[n - 1] : null;
+        }, 180_000);
+      } catch (e) {
+        log(`${what}: the page's clipboard log ${JSON.stringify(await clipLog().catch(() => null))}; adb ${JSON.stringify(await ev('window.vetroAndroid.state().adb.state').catch(() => null))}`);
+        throw e;
+      }
+    };
     const hostRead = () => ev('navigator.clipboard.readText()');
     const hostWrite = (t) => ev(`navigator.clipboard.writeText(${JSON.stringify(t)}).then(() => true)`);
     const clickButton = async (id) => {

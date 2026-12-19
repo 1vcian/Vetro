@@ -693,12 +693,14 @@ async function copyFromPhone() {
   const entry = { op: 'copy', at: performance.now() };
   clipLog.push(entry);
   const text = adbRequest('clip-get').then((r) => {
+    entry.answered = performance.now() - entry.at;
     if (r.text === undefined) throw new Error(r.empty ? "the phone's clipboard is empty" : "the phone's clipboard holds no text");
     entry.chars = r.text.length;
     entry.ms = r.ms;
     return r.text;
   });
   try {
+    entry.write = 'started';
     await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })]);
     entry.result = 'copied';
     setStatus(`copied ${entry.chars} characters from the phone to your computer`);
