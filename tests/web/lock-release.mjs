@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+// A measurement, not a check (ADR 0091 amendment of 2026-12-19): how long
+// the machine lock (`vetro-machine`, web/app/launch.mjs) and the saved
+// data's OPFS files stay held after a page with a running machine goes away,
+// for each way of leaving it:
+//
+//   reload    Page.reload (the visitor presses F5);
+//   navigate  Page.navigate to another site (about:blank);
+//   close     Target.closeTarget (the tab closed).
+//
+// A probe tab of the same origin queues for the lock before the page is
+// left; when it gets the lock, a Worker of the probe opens every file under
+// the origin's OPFS with an exclusive sync access handle (and closes it at
+// once), again every 50 ms while any is still open elsewhere: the files busy
+// when the lock came, and when the last came free. Times from the moment the
+// page was left.
+//
+// VETRO_LOCK_OS=linux (default): the Linux demo served here (needs
+// target/guest-kernel). VETRO_LOCK_OS=android: the phone at VETRO_APP_URL
+// (phone-tests.yml). VETRO_LOCK_N: rounds per way of leaving (default 8).
+//
+//   node tests/web/lock-release.mjs
+
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { Fail, run } from './lib.mjs';
+import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
+
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+const PROBE = `(() => {
+  const worker = () => {
+    onmessage = async () => {
+      const t0 = Date.now();
+      const first = [];
+      let rounds = 0;
+      for (;;) {
+        const busy = [];
+        const walk = async (d, p) => {
+          for await (const [n, h] of d.entries()) {
+            if (h.kind === 'directory') await walk(h, p + n + '/');
+            else {
+              try { (await h.createSyncAccessHandle()).close(); } catch (e) { if (e.name === 'NoModificationAllowedError') busy.push(p + n); }
+            }
+          }
+        };
+        await walk(await navigator.storage.getDirectory(), '').catch(() => {});
+        if (rounds++ === 0) first.push(...busy);
+        if (!busy.length || Date.now() - t0 > 120000) { postMessage({ free: Date.now(), first, still: busy }); return; }
+        await new Promise((ok) => setTimeout(ok, 50));
+      }
+    };
+  };
+  window.__probe = null;
+  navigator.locks.request('vetro-machine', async () => {
+    const got = Date.now();
+    const w = new Worker(URL.createObjectURL(new Blob(['(' + worker + ')()'], { type: 'text/javascript' })));
+    const files = await new Promise((ok) => { w.onmessage = (e) => ok(e.data); w.postMessage(0); });
+    w.terminate();
+    window.__probe = { got, ...files };
+  });
+  return Date.now();
+})()`;
+
+async function tab(cdp, url) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = new Page(cdp, sessionId);
+  await cdp.send('Page.enable', {}, sessionId);
+  await cdp.send('Page.navigate', { url }, sessionId);
+  return { page, targetId };
+}
+
+const pct = (xs, p) => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.floor(p * s.length))];
+};
+
+run(async () => {
+  const chrome = findChrome();
+  if (!chrome) throw new Fail('Chrome not found (VETRO_CHROME)');
+  const os = process.env.VETRO_LOCK_OS ?? 'linux';
+  const n = Number(process.env.VETRO_LOCK_N ?? 8);
+  let srv = null;
+  let url;
+  if (os === 'linux') {
+    srv = await serve({ mounts: appMounts() });
+    url = `${srv.url}/app/?${new URLSearchParams({ os: 'linux', cpus: '1', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1' })}`;
+  } else {
+    if (!process.env.VETRO_APP_URL) throw new Fail('VETRO_APP_URL');
+    url = process.env.VETRO_APP_URL;
+  }
+  const origin = new URL(url).origin;
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-lock-'));
+  const { proc, cdp } = await launch(chrome, profile);
+  const rows = [];
+  try {
+    const probe = await tab(cdp, `${origin}/lock-probe`);
+    await sleep(1000);
+    for (let i = 0; i < n; i++) {
+      for (const how of ['reload', 'navigate', 'close']) {
+        const a = await tab(cdp, url);
+        const ready = os === 'linux'
+          ? "(() => { const s = window.vetroState; return s?.boot && s.lifecycle?.state === 'running' && s.snapshots.length > 0 && (document.getElementById('console')?.textContent ?? '').includes('# ') ? s.boot.mode : null; })()"
+          : "(() => { const s = window.vetroState; return s?.boot && s.lifecycle?.state === 'running' && window.vetroAndroid?.state().adb.state === 'ready' ? s.boot.mode : null; })()";
+        const mode = await a.page.waitFor('the machine running', () => a.page.eval(ready).catch(() => null), 15 * 60_000);
+        // A few seconds of running, as a visitor's phone would be.
+        await sleep(os === 'linux' ? 3000 : 10_000);
+        await probe.page.eval(PROBE);
+        const t0 = Date.now();
+        if (how === 'reload') await cdp.send('Page.reload', {}, a.page.s);
+        else if (how === 'navigate') await cdp.send('Page.navigate', { url: 'about:blank' }, a.page.s);
+        else await cdp.send('Target.closeTarget', { targetId: a.targetId });
+        const r = await probe.page.waitFor('the probe', () => probe.page.eval('window.__probe'), 300_000);
+        const row = { os, how, round: i, start: mode, lockMs: r.got - t0, filesMs: r.free - t0, busyAtLock: r.first, stillBusy: r.still };
+        rows.push(row);
+        console.log(`ROW ${JSON.stringify(row)}`);
+        if (how !== 'close') await cdp.send('Target.closeTarget', { targetId: a.targetId }).catch(() => {});
+        // The lock free again before the next round.
+        await probe.page.waitFor('the lock free', () => probe.page.eval("navigator.locks.query().then((q) => q.held.length === 0 && q.pending.length === 0)"), 300_000);
+      }
+    }
+  } finally {
+    await closeChrome(proc, cdp, profile);
+    await srv?.close();
+  }
+  for (const how of ['reload', 'navigate', 'close']) {
+    const r = rows.filter((x) => x.how === how);
+    const l = r.map((x) => x.lockMs);
+    const f = r.map((x) => x.filesMs);
+    const gap = r.filter((x) => x.busyAtLock.length).length;
+    console.log(`SUMMARY ${os} ${how}: n=${r.length} lock ms min ${Math.min(...l)} median ${pct(l, 0.5)} p90 ${pct(l, 0.9)} max ${Math.max(...l)}; files free ms median ${pct(f, 0.5)} max ${Math.max(...f)}; files still open when the lock came: ${gap}/${r.length}`);
+  }
+});

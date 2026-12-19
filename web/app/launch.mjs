@@ -82,31 +82,51 @@ export function launchPlan(search) {
 /** The Web Lock held by the page whose machine uses the site's saved data (OPFS). */
 export const MACHINE_LOCK = 'vetro-machine';
 
-/** How long a page waits for the machine lock before saying another page holds it. */
+/** How long a page waits for the machine lock before saying that another page holds it. */
 export const MACHINE_LOCK_WAIT_MS = 4000;
 
 /**
- * Takes the site's machine lock for as long as the page lives: true if this
- * page got it, false if another tab or frame of the same site still holds it
- * after `waitMs`. Two machines on the same saved phone open the same files
- * and the second one breaks (OPFS access handles are exclusive), so the
- * second page says so instead (ADR 0052: an embedded phone and the site in
- * two tabs). The wait covers a page that is going away while this one
- * starts (a reload, a tab just closed, an embedding page switching frames):
- * its lock is released a moment later. Without the Web Locks API (old
- * browsers) the page goes ahead.
+ * What the page says while it waits for the machine lock past
+ * MACHINE_LOCK_WAIT_MS: true whether the other page stays open or is only
+ * going away, and the page starts by itself either way (web/app/report.mjs
+ * knows both lines).
  */
-export function holdMachineLock(locks = globalThis.navigator?.locks, waitMs = MACHINE_LOCK_WAIT_MS) {
+export const MACHINE_WAIT_TEXT = 'Vetro is open in another tab or window of this site, or still closing there. This page starts by itself once that one is closed.';
+export const MACHINE_WAIT_STATUS = 'waiting for another tab of this site to let go of Vetro';
+
+/**
+ * Takes the site's machine lock for as long as the page lives; resolves
+ * true once this page holds it, however long that takes. Two machines on
+ * the same saved phone open the same files and the second one breaks (OPFS
+ * access handles are exclusive), so a page starts its machine only once it
+ * holds the lock (ADR 0052: an embedded phone and the site in two tabs).
+ *
+ * The holder may be a page that is going away (a reload, a tab just closed,
+ * an embedding page switching frames): its lock is released when the
+ * browser has torn it down, usually within a second, sometimes much later
+ * (CI run 50504342709: more than 4 s). Or it may be another tab that stays
+ * open. This page cannot tell the two apart, so it waits for the lock
+ * without a limit (ADR 0091, amendment of 2026-12-19): after `waitMs`
+ * without it, `onWaiting()` is called once (the page says why it has not
+ * started), and the promise resolves when the other page lets go. Without
+ * the Web Locks API (old browsers), or when the browser refuses the
+ * request, the page goes ahead at once.
+ */
+export function holdMachineLock(locks = globalThis.navigator?.locks, waitMs = MACHINE_LOCK_WAIT_MS, onWaiting = null) {
   if (!locks?.request) return Promise.resolve(true);
   return new Promise((done) => {
-    const opts = waitMs > 0 && typeof AbortSignal?.timeout === 'function'
-      ? { signal: AbortSignal.timeout(waitMs) }
-      : { ifAvailable: true };
-    Promise.resolve(locks.request(MACHINE_LOCK, opts, (lock) => {
-      done(Boolean(lock));
+    let got = false;
+    const timer = onWaiting ? setTimeout(() => { if (!got) onWaiting(); }, Math.max(0, waitMs)) : null;
+    Promise.resolve().then(() => locks.request(MACHINE_LOCK, () => {
+      got = true;
+      clearTimeout(timer);
+      done(true);
       // Held until the page goes away.
-      return lock ? new Promise(() => {}) : undefined;
-    })).catch((e) => done(e?.name !== 'AbortError' && e?.name !== 'TimeoutError'));
+      return new Promise(() => {});
+    })).catch(() => {
+      clearTimeout(timer);
+      done(true);
+    });
   });
 }
 

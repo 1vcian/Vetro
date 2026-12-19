@@ -79,7 +79,7 @@ import { FDROID_APK_BASE, FDROID_INDEX_URL, FDROID_REPO } from '../node/fdroid.m
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
 import { stallText } from '../node/stall.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK_WAIT_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { Lifecycle, previousEnd, resumedText, resumeLabel, SESSION_KEY, sessionMarker, SILENT_TEXT } from './lifecycle.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
@@ -1957,11 +1957,19 @@ async function start() {
   // With the phone the serial console is a developer's log: under Tools.
   // The Linux demo's shell is the console: it stays next to the screen.
   if (android) $('tools-body').prepend($('console-box'));
-  // One machine per site on the saved data: a second tab or frame waits.
-  if (config.opfs && !(await holdMachineLock())) {
-    setStatus('another tab of this site is running Vetro');
-    progress('Vetro is already running in another tab or window of this site. Close it, then reload this page.', undefined, 'error');
-    return;
+  // One machine per site on the saved data: a second tab or frame waits
+  // until the page that holds the machine has gone (ADR 0091, amendment of
+  // 2026-12-19), and says so if that takes long; nothing opens the saved
+  // files before.
+  if (config.opfs) {
+    const asked = performance.now();
+    vetroState.machineLock = { waiting: false, waitedMs: null };
+    await holdMachineLock(undefined, MACHINE_LOCK_WAIT_MS, () => {
+      vetroState.machineLock.waiting = true;
+      setStatus(MACHINE_WAIT_STATUS);
+      progress(MACHINE_WAIT_TEXT, null);
+    });
+    vetroState.machineLock = { waiting: false, waitedMs: Math.round(performance.now() - asked) };
   }
   if (config.opfs) startLifecycle();
   // The profile warning stays under the line (it changes within seconds).
