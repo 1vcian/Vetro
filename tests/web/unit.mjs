@@ -542,6 +542,15 @@ test('DiskFeeder: a guest read waits for the network, never an I/O error for it 
     m.wanted = [{ disk: 0, block: 1 }];
     await limited(f.serve(), 'no wait');
     eq(m.failed, [[0, 1]], 'waitForNetwork false: an I/O error');
+    // A source that never answered in this session (a wrong address, CORS): an I/O error, as before.
+    m = new FakeMachine();
+    f = new DiskFeeder(m, { pause: () => 10 });
+    const never = new Flaky(8192, 1);
+    never.answered = false;
+    f.add(never, { blockSize: 4096 });
+    m.wanted = [{ disk: 0, block: 1 }];
+    await limited(f.serve(), 'never answered');
+    eq(m.failed, [[0, 1]], 'a source that never answered: an I/O error');
   } finally {
     console.error = orig;
   }
@@ -569,6 +578,11 @@ test('DiskFeeder: a guest read waits for the network, never an I/O error for it 
     check(busy?.network === true, `a 503: network (${busy?.message})`);
     const gone = await limited(new RangeSource(`${base}/gone/d.img`).read(0, 4096).catch((e) => e), '404');
     check(gone && !gone.network, `a 404: not the network (${gone?.message})`);
+    const src404 = new RangeSource(`${base}/gone/d.img`);
+    await src404.read(0, 4096).catch(() => {});
+    const srcOff = new RangeSource(`${base}/off/d.img`);
+    await srcOff.read(0, 4096).catch(() => {});
+    eq([src404.answered, srcOff.answered], [true, false], 'answered: a server that answered (even a 404), not one never reached');
     console.log(`  offline: the 3 attempts of a disk read used up in ${offMs.toFixed(0)} ms`);
   } finally {
     for (const s of sockets) s.destroy();

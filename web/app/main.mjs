@@ -215,6 +215,10 @@ const progressNotes = new Map();
 /** What the page says while the phone waits for a part of its disk (ADR 0099, amendment). */
 export const DISK_WAIT_TEXT = 'Waiting for the network: the phone needs a part of its disk that has not arrived, and is paused until it does. It goes on by itself when the connection is back; reloading the page resumes it from its last save.';
 
+/** Said for a while once the phone goes on (ADR 0099, amendment). */
+const DISK_RESUMED_TEXT = 'The network is back: the phone resumed.';
+let diskNoteTimer = null;
+
 function progressNote(kind, text) {
   if (text) progressNotes.set(kind, text);
   else progressNotes.delete(kind);
@@ -1971,8 +1975,15 @@ async function start() {
         // time stopped, nothing lost); said under the progress line until
         // the reads go on.
         vetroState.diskWaiting = msg.waiting;
-        progressNote('disk', msg.waiting ? DISK_WAIT_TEXT : null);
-        if (!msg.waiting) setStatus(`the phone resumed: the network is back${msg.ms ? ` after ${(msg.ms / 1000).toFixed(0)} s` : ''}`);
+        clearTimeout(diskNoteTimer);
+        if (msg.waiting) progressNote('disk', DISK_WAIT_TEXT);
+        else {
+          // Said under the progress line for a while (a save starting at the
+          // same moment takes the status line), then gone.
+          progressNote('disk', DISK_RESUMED_TEXT);
+          diskNoteTimer = setTimeout(() => progressNote('disk', null), 15_000);
+          setStatus(`the phone resumed: the network is back${msg.ms ? ` after ${(msg.ms / 1000).toFixed(0)} s` : ''}`);
+        }
         break;
       case 'older-image':
         // ADR 0087: this start resumed the visitor's phone on an older image;

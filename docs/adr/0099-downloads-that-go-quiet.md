@@ -206,6 +206,21 @@ activity; corrected afterwards.)
    sound (the request is repeated after a restore), but it is not needed
    for the way out and is not done.
 9. `?diskwait=0` (a test knob) keeps the I/O error.
+10. **Only a server that has answered is waited for.** A disk whose server
+    never answered in this session (`RangeSource.answered`, or the disk
+    map's own answer for a `LayoutSource`) is a configuration error (a wrong
+    address, a CORS refusal): its failure is an I/O error with its message,
+    as before, unless the browser reports itself offline
+    (`navigator.onLine` false). Run 50465981353 (d97e82c): `android-save`'s
+    "saved" case failed, but on the ready-made phone's download ("downloading
+    the home-screen snapshot", 600 s), before any disk read: the hang of
+    `web/download-hang`, not a wait; its "server COOP/COEP" case is the
+    CORS-refused configuration this item keeps failing.
+11. **The visitor is told the phone resumed** under the progress line ("The
+    network is back: the phone resumed.", 15 s) as well as on the status
+    line, which a save starting at the same moment takes over (run
+    50465981353: `outage-offline-60` and `outage-quiet-300` held everything
+    else; the status went straight to "saving the snapshot").
 
 ## Verification
 

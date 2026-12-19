@@ -32,6 +32,8 @@ export class RangeSource {
   stats = { requests: 0, bytes: 0 };
   /** Requests asked again, and how many of them had gone quiet (ADR 0099). */
   retried = { retries: 0, stalls: 0 };
+  /** Whether the server has answered this source in this session (ADR 0099, amendment). */
+  answered = false;
 
   /**
    * `onRetry({ error, stall, attempt, of })` before a request is asked
@@ -63,6 +65,7 @@ export class RangeSource {
       const guard = stallGuard(this.#stallMs);
       try {
         const res = await guard.step(this.#fetch(this.url, { headers: { Range: range }, signal: guard.signal }));
+        if (res.status < 500) this.answered = true;
         if (res.status < 500 || attempt >= of - 1) {
           // Only a 206's body is read; any other answer is for `use` to judge.
           if (res.status !== 206) res.body?.cancel().catch(() => {});
@@ -250,6 +253,11 @@ export class LayoutSource {
     this.sources = [];
   }
 
+  /** The map's server answered, or one of the files' (ADR 0099, amendment): the disk's server is reachable from here. */
+  get answered() {
+    return !!this.mapAnswered || this.sources.some((r) => r.answered);
+  }
+
   get stats() {
     const s = { requests: 1, bytes: 0 };
     for (const r of this.sources) {
@@ -263,6 +271,7 @@ export class LayoutSource {
     // The map's body under a quiet limit too (ADR 0099).
     const { res, bytes } = await fetchBytes(this.#fetch, this.url, {}, { ms: this.#stallMs });
     if (!res.ok) throw new Error(`${this.url}: status ${res.status}`);
+    this.mapAnswered = true;
     const text = new TextDecoder().decode(bytes);
     this.layout = parseLayout(JSON.parse(text));
     this.size = this.layout.size;
@@ -575,7 +584,11 @@ export class DiskFeeder {
         }
         return blocks;
       } catch (e) {
-        if (!this.#waitNetwork || !e?.network) {
+        // A source that never answered in this session is a configuration
+        // error (a wrong address, CORS): an I/O error with its message, as
+        // before, unless the browser says it is offline.
+        const reachable = d.source.answered !== false || globalThis.navigator?.onLine === false;
+        if (!this.#waitNetwork || !e?.network || !reachable) {
           if (counted && --this.#waitingRuns === 0) this.#waitingSince = null;
           throw e;
         }

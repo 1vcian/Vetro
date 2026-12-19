@@ -148,7 +148,9 @@ run(async () => {
       check(savesDuring === 0 && saved, `the save asked while the phone waited: ${savesDuring} during the outage, taken after it: ${saved}`);
       check(ss0 === ss1 && /Settings/.test(after), `the phone after the outage: system_server ${ss0} -> ${ss1}, ${after}`);
       check(notes.some((x) => /waiting for the network/i.test(`${x.p} ${x.n}`)), `the page never said it waited for the network:\n${JSON.stringify(notes)}`);
-      check((await ev("document.getElementById('status')?.textContent ?? ''") + notes.map((x) => x.s).join('\n')).match(/resumed/), 'the page never said the reads resumed');
+      // The status log (every line, not a sample) and the note under the progress line.
+      const said = `${(await ev('(window.vetroState?.statusLog ?? []).join("\\n")')) ?? ''}\n${notes.map((x) => `${x.s} ${x.n}`).join('\n')}`;
+      check(/the phone resumed: the network is back/.test(said) && notes.some((x) => /The network is back: the phone resumed/.test(x.n)), `the page never said the phone resumed:\n${said.slice(-3000)}`);
     }
   } finally {
     await closeChrome(proc, cdp, profile);
