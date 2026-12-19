@@ -17,7 +17,8 @@
 //   off      `lazy=0` (with VETRO_LAZY_QUERY empty: the default): the
 //            whole phone is downloaded first, no lazy restore.
 //
-// VETRO_LAZY_QUERY: what turns the lazy restore on (default `&lazy=1`; empty
+// VETRO_LAZY_ISOLATED=0: without `threads=1` (a 4-thread host's page is
+// then not isolated). VETRO_LAZY_QUERY: what turns the lazy restore on (default `&lazy=1`; empty
 // once it is the default). VETRO_LAZY_PHONE: `demo` (default, `&demo=1`) or
 // a device profile (`tablet-light`, `phone-light`). The site's order of
 // first use (ADR 0105) is checked to be used where the site ships one.
@@ -157,7 +158,11 @@ run(async () => {
   const port = Number((process.env.VETRO_RUN_PORTS ?? process.env.VETRO_RUN_PORT ?? '0').split('-')[0]);
   // Without isolation headers, as GitHub Pages: the service worker isolates the page.
   const app = await serve({ mounts: appMounts(), port, isolation: false });
-  const phone = PHONE === 'demo' ? '&demo=1' : `&profile=${PHONE}`;
+  // `threads=1`: cross-origin isolated (the service worker) even where `auto`
+  // runs one core unisolated (a 4-thread runner): the lazy restore needs the
+  // fetcher Worker's shared pool; without it (ADR 0105) adb took 398 s and
+  // more on these runners, which is a finding, not what this test checks.
+  const phone = `${PHONE === 'demo' ? '&embed=1&demo=1' : `&profile=${PHONE}`}${process.env.VETRO_LAZY_ISOLATED === '0' ? '' : '&threads=1'}`;
   const base = `${app.url.replace('127.0.0.1', 'localhost')}/app/?os=android&${process.env.VETRO_MIRROR_QUERY}${phone}`;
   const tmp = process.env.VETRO_RUN_TMP ?? mkdtempSync(join(tmpdir(), 'android-lazy-'));
   const cases = [

@@ -1,6 +1,7 @@
 # ADR 0105 — Lazy restore as the default: the order of first use with the site, and the numbers that decide
 
-- Status: proposed (M10, 2026-12-19). Builds on ADR 0078 (lazy restore),
+- Status: accepted for the order of first use and the fetcher fix; **the
+  default is not flipped** (the stop rule is not met, below) (M10, 2026-12-19). Builds on ADR 0078 (lazy restore),
   0090 (prefetch lists shipped with the site), 0084 (the first action).
 - Branch `snapshot/lazy-default`.
 
@@ -102,7 +103,7 @@ since. "Test" names what proves it; "not covered" says so.
 | Closing the tab or the page lifecycle's save (ADR 0091) before the memory is whole | no save ("the phone is still arriving"): what the visitor did in the first minutes is not kept; what has arrived is kept and the next visit resumes the download | `android-lazy.mjs` `reload` (resume); the lost changes: not covered, a behaviour change against eager (where the lifecycle save keeps them) |
 | A second tab (the machine lock, ADR 0091) | the lock is the page's, not the restore's: the same as eager | not covered with a lazy restore |
 | Export and import of a saved phone (ADR 0097) | refused with "The phone is still arriving. Wait until it has finished, then try again." | `phoneFileReady` (code); not covered by a Chrome test |
-| The diagnostic report (ADR 0095) | reports `machine.lazy.*` | unit tests of the report's fields |
+| The diagnostic report (ADR 0095) | reports `machine.lazy.*` | `tests/web/unit.mjs` (the report's lazy fields) |
 | Analysis tools that read memory from outside: the memory scanner, the TLS secret search (ADR 0092) | their reads go through `Ram::read`: correct, but each absent piece is fetched on the machine's thread, one at a time, until the memory is whole | not covered |
 | Parallel cores and bringing cores online (0084, 0102) | core Workers fault for themselves | ADR 0078's two-core tests; `android-lazy.mjs` waits for the cores online |
 | The network gone while pieces are missing (0099) | a core that needs a missing piece waits up to 10 minutes, the page says it waits for the network; then the machine stops with the reason; a reload resumes | ADR 0078's T2b and cutstop (VM, 2026-12-05/06); not rerun on hosted runners |
@@ -112,6 +113,93 @@ since. "Test" names what proves it; "not covered" says so.
 | Vetro Connect | restores phones its own way (no lazy restore) | unchanged |
 | Firefox and Safari (ADR 0101) | synchronous requests in Workers and SharedArrayBuffer exist; not run | not covered |
 
-## Measurements
+## Measurements (hosted runners, 2026-12-19)
 
-(to be filled from the runs)
+GitHub's `ubuntu-24.04` runners (4 threads, Chrome with WebGL2 on
+SwiftShader), `tools/aosp/lazy-runner.sh` in a temporary `lazy-matrix` job
+of `nightly.yml` (branches `android-run/lazy-<n>`, never merged): one line
+for the page and all its Workers (`shaped-serve.mjs`, a shared token bucket
+and 20 ms before each response; "unshaped": no limit and no delay), the
+image mirrored into the job from the bucket, a fresh Chrome profile per
+visit, the variants interleaved, 3 rounds. Seconds from the page opening to
+the phone shown / adb ready; the first action from its tap to its outcome.
+`noorder` is `?lazy=1&lazyorder=0` (the published side files' order: file
+order), `order` is `?lazy=1` with the site's order. Medians, single visits
+in brackets where they matter.
+
+### Run 50531158510 (tree a3c4326: the order, before the fetcher fix)
+
+| line, page | eager: shown / adb / first action | noorder | order |
+|---|---|---|---|
+| unshaped, demo (Minesweeper at +3 s) | 4.0 / 11.4 / 32.3 (29.4-34.6) | 2.0 / 16.1 / 49.9 | 2.0 / 10.7 / 34.3 (32.2-37.1) |
+| unshaped, tablet (drawer at +2 s) | 7.5 / 17.3 / 3.5 (2.3-4.0) | 3.0 / 38.3 / 16-49 | 3.0 / 54.9 / 30-57 |
+| unshaped, tablet short path (end) | 11.4 / 20.7 / path 139.2 | 4.2 / 20.8 / 161.6 | 3.9 / 20.7 / 180.4 |
+| 50 Mbit/s, demo | 126.8 / 134.7 / 25.9 | 22.1 / 124.3 / **no outcome in 90 s** (3 of 3) | 22.1 / 66.7 / **no outcome in 90 s** (3 of 3) |
+| 50 Mbit/s, tablet | 131.5 / 150.9 / 5.1 | 21.7 / 207.1 / **no outcome in 60 s** (3 of 3) | 21.6 / 155.3 / **no outcome in 60 s** (3 of 3) |
+
+Waits for a piece (lazy, whole visit): unshaped demo 2512-2603 (13-22 s)
+without the order, 433-452 (0.7-3.8 s) with it; 50 Mbit/s demo 1831-1876
+(105-121 s) without, 1470-1478 (68 s, longest 118-202 ms) with it; 50 Mbit/s
+tablet 3209-3243 (145-165 s) without, 2593-2649 (100-108 s) with it. The RAM
+was whole 140-206 s after the page opened at 50 Mbit/s, 22-67 s unshaped.
+
+### Run 50532042007 (tree 238fec4: the site's disk list with a lazy restore)
+
+Unshaped, demo, Minesweeper at +3 s: eager 32.3 (30.9-43.5), lazy with the
+order and the disk list from the RAM complete 53.4 (45.3-53.7), with the
+disk list at the restore (`&prefetchat=restore`) 40.6 (40.0-45.7). Tablet
+drawer at +2 s: eager 6.1, lazy 27.6-60.7.
+
+### What the runs found
+
+1. **The order of first use works where the line can carry it**: unshaped,
+   the demo's waits fell from about 2550 to about 440 and the first action
+   matched eager's within the runners' noise; adb at 50 Mbit/s came at 67 s
+   instead of 124 s.
+2. **A fetcher bug: a fault waited 3 s** in nearly every lazy run (the
+   longest wait was 3002-3038 ms): the fetcher Worker waited for pool slots
+   with `Atomics.wait` on its own event loop, so a request already on its
+   way could not land while the machine's Worker, the only thread that
+   frees slots, waited for that very piece (the fault's 3 s limit broke the
+   cycle). Fixed (`PieceStore.reserveAsync`, test red without it).
+3. **At 50 Mbit/s the first action does not come**: the phone shows at 22 s
+   (B1 met), but Android touches most of its RAM in its first two minutes
+   (ADR 0078: 75% in 2 minutes) and the line needs 100-150 s to bring it,
+   so an app opened at +3 s or the drawer at +2 s waited past the tools'
+   limits (60-90 s), in every lazy visit, with or without the order.
+4. **Unshaped on a 4-thread host, lazy costs the first action too**: taking
+   the pieces in (download, check, give, keep) competes with the guest for
+   the host's threads; the tablet's drawer at +2 s took 16-61 s against
+   2-7 s eager.
+5. **A page that is not cross-origin isolated** (a host with fewer than 6
+   threads, where `auto` runs one core unisolated: the live site's setup on
+   such a host) has no fetcher Worker: phone-tests run 50530634162,
+   `lazy-tablet`, from the bucket: the phone shown at 5 s, adb at 398 s, the
+   RAM whole at 390 s; `lazy` (demo page): adb not ready within 600 s.
+
+## The decision
+
+**The stop rule is not met; the default stays the whole download.** Rule 1
+(B1) holds at 50 Mbit/s (22 s against 127-131 s). Rule 2 fails at 50 Mbit/s
+on both pages (no outcome within 60-90 s against 5-26 s eager) and unshaped
+on the tablet (16-61 s against 2-7 s); rule 3 fails unshaped (the short
+path 180 s against 139 s). What lands: the order of first use with the site,
+the fetcher fix, the lazy restore's Chrome test (`phone-tests.yml` `lazy`,
+`lazy-tablet`), the head's rate for the disk list, and the runner tools.
+
+What would remove what is in the way, in the order it would pay:
+
+1. **Faults before the background download**: a fault's 64 KiB waits behind
+   up to three 512 KiB background requests on the same line (the longest
+   waits with the order, 118-202 ms, are that). Pausing the background
+   while faults are pending, or smaller background requests while the guest
+   faults, makes each wait one piece's transfer.
+2. **Less RAM to bring**: the phones are saved with about 1.3 GiB of
+   non-zero RAM (600 MiB compressed) and Android touches most of it within
+   two minutes. Phones saved after dropping the page cache and compacting
+   (or a smaller RAM size for the ready-made phone) would shrink both the
+   lazy and the eager download.
+3. **Lazy only where it pays**: never without cross-origin isolation (no
+   fetcher Worker), and perhaps only on lines where eager's download is the
+   larger wait; that needs its own measurement at 20 Mbit/s.
+4. **The device-DMA limit** (ADR 0078) stays a known limit either way.
