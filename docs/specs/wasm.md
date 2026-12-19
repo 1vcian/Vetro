@@ -129,7 +129,7 @@ practice: take the view after every call that may allocate.
 | `vetro_steps` | `(vm) -> u64` | instructions executed (the guest clock, ADR 0011) |
 | `vetro_guest_ns` | `(vm) -> u64` | guest time in ns (10 ns per nominal step: one instruction per core at speed 1) |
 | `vetro_speed` | `(vm) -> u32` | ABI 19 (ADR 0051): the guest CPU speed: instructions per core in 10 ns of guest time; 1 by default and after a snapshot without a `CLK ` section |
-| `vetro_speed_set` | `(vm, speed: u32) -> u32` | ABI 19: changes it from this instruction on (`Input::Speed`, recorded): the guest's clock goes on from its value. With the cores in parallel the other cores pause for the change (ADR 0103; before it, refused there). 0 done; 1 refused (out of 1..=64, replay in progress, a parallel core that did not pause within about a second) and nothing changes |
+| `vetro_speed_set` | `(vm, speed: u32) -> u32` | ABI 19: changes it from this instruction on (`Input::Speed`, recorded): the guest's clock goes on from its value. With the cores in parallel the other cores pause for the change (ADR 0103; before it, refused there). 0 done; 1 refused (out of 1..=64, replay in progress, a parallel core that did not pause within about 50 ms) and nothing changes |
 | `vetro_console_read` | `(vm, dst: *mut u8, cap: usize) -> usize` | copies and consumes at most `cap` bytes of PL011 output; 0 = nothing new. The rest stays for the next call |
 | `vetro_console_write` | `(vm, src: *const u8, len: usize)` | queues input bytes, as if from the keyboard |
 | `vetro_message_ptr` / `vetro_message_len` | `(vm) -> *const u8` / `usize` | last UTF-8 message: load error or `what` of an unimplemented instruction. Valid until the next call on the machine |

@@ -231,7 +231,7 @@ async function stats(ms = EVAL_MS) {
   const http = s.disks.reduce((a, d) => ({ requests: a.requests + d.http.requests, bytes: a.bytes + d.http.bytes }), { requests: 0, bytes: 0 });
   return { wall: (Date.now() - t0) / 1000, guest: s.guestSecs, steps: s.steps, mips: s.mips, waitS: s.feeder.waitMs / 1000, served: s.feeder.served, fromSource: s.feeder.fromSource,
     fromCache: s.feeder.fromCache, requests: http.requests, mib: http.bytes / 2 ** 20, memory: s.memory / 2 ** 20, aheadMs: s.aheadMs,
-    speed: s.speed ?? 1, frames: s.frames, prefetched: s.feeder.prefetched ?? null, jitModules: s.jit?.modules ?? null, jitCompileS: s.jitHost ? s.jitHost.compileMs / 1000 : null,
+    speed: s.speed ?? 1, speedChanges: s.speedChanges ?? null, frames: s.frames, prefetched: s.feeder.prefetched ?? null, jitModules: s.jit?.modules ?? null, jitCompileS: s.jitHost ? s.jitHost.compileMs / 1000 : null,
     // Every JIT counter (cumulative: an action's are the difference).
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
@@ -701,6 +701,10 @@ async function cpuBench() {
       save();
     }
   }
+  // The automatic speed's changes over the whole run (ADR 0103).
+  result.speedChanges = (await stats().catch(() => null))?.speedChanges ?? null;
+  log(`speed changes: ${JSON.stringify(result.speedChanges)}`);
+  save();
 }
 
 const GUEST_LOG_PAT = /dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey/;

@@ -211,7 +211,7 @@ RAM does not go through the MMIO bus: the CPU/MMU memory handles it.
   shared clock is re-based the same way and the clock values kept for
   later (the horizon, the network's deadline, a waiting core's wake-up)
   are computed again; the timers' deadlines are in counter ticks and stay.
-  A core that does not pause within about a second makes it fail, and
+  A core that does not pause within about 50 ms makes it fail, and
   nothing changes.
   `cores` is the cores that are on (PSCI), at least one, with the cores in
   turns (ADR 0074): CPU_ON and CPU_OFF change it with the bias

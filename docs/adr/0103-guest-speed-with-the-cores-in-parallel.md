@@ -86,9 +86,12 @@ loads `inside`; a core stores `inside` then loads `pause`; a core that core
 
 A core in WFI stays in WFI through the pause (no spurious wake-up): it
 pauses inside its wait, and after it computes its wake-up again with the
-new rate. A core that does not pause within one second (its thread stuck
-in a long compilation, or dead) makes the change fail: the pause is
-lowered, nothing changed, and `Input::Speed` answers `Rejected`, as before.
+new rate. A core that does not pause within about 50 ms (its thread inside
+a long compilation, fetching a page of a lazy restore, or dead) makes the
+change fail: the pause is lowered, nothing changed, `Input::Speed` answers
+`Rejected`, and the page tries again a window later. The page counts the
+changes made and refused, in turns and in parallel (`speedChanges` in its
+stats).
 
 **Cost.** A pause lasts until every running core reaches its next block
 (a kick sets its JIT's limit to zero) or its next instruction: microseconds

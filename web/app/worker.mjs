@@ -2498,6 +2498,9 @@ function heldInput(now) {
   return false;
 }
 
+/** The automatic speed's changes (ADR 0103), for the stats. */
+const speedChanges = { turns: 0, turnsRefused: 0, parallel: 0, parallelRefused: 0 };
+
 /** When the machine loop started (performance.now()): the restore's end. */
 let loopStartedAt = 0;
 
@@ -2539,7 +2542,11 @@ async function loop() {
         lower: w.lower,
       });
       w.lower = next.lower;
-      if (next.speed !== speed && m.setSpeed(next.speed)) speed = next.speed;
+      if (next.speed !== speed) {
+        const ok = m.setSpeed(next.speed);
+        speedChanges[`${m.parallel ? 'parallel' : 'turns'}${ok ? '' : 'Refused'}`]++;
+        if (ok) speed = next.speed;
+      }
     }
     busy = w.runMs / (now - w.t);
     w.t = now;
@@ -2788,8 +2795,11 @@ async function loop() {
         memory: m.memoryBytes,
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),
-        // The guest CPU speed (ADR 0051): instructions per 10 ns of guest time.
+        // The guest CPU speed (ADR 0051): instructions per 10 ns of guest time;
+        // its changes made and refused (with the cores in parallel a core that
+        // did not pause in time, ADR 0103), in parallel or in turns.
         speed,
+        speedChanges,
         // Guest time ahead of the real clock (ms; > 0: the guest is early).
         aheadMs: aheadMs(),
         // The deferred save in progress (ADR 0046): raw bytes handed over and

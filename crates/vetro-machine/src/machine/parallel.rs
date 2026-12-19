@@ -61,10 +61,14 @@ const MAIN_NAP: Duration = Duration::from_millis(1);
 /// A change of the clock's rate with the cores in parallel (ADR 0103):
 /// how long a paused core sleeps before it looks at the pause again, how
 /// many times core 0 looks before it sleeps, and how many of its
-/// [`MAIN_NAP`]s it waits for the cores to pause before it gives up.
+/// [`MAIN_NAP`]s it waits for the cores to pause before it gives up. A
+/// pause takes microseconds to a few milliseconds (a core stops at its next
+/// block); one blocked longer (a long compilation, a page fetched by a lazy
+/// restore) refuses the change after about 50 ms rather than holding core 0's
+/// thread, and the page tries again a window later.
 const PAUSE_NAP: Duration = Duration::from_millis(1);
 const PAUSE_SPINS: u32 = 1 << 12;
-const PAUSE_NAPS: u32 = 1000;
+const PAUSE_NAPS: u32 = 50;
 
 /// Publishes a core's JIT code flag in the RAM's list of that core
 /// (consumer `i`, ADR 0093).
