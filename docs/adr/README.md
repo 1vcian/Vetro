@@ -126,3 +126,4 @@ interface in `docs/specs/`.
 | [0097](0097-saved-phone-export-and-import.md) | A saved phone exported to a file and imported back | accepted | M6, 2026-12-19 |
 | [0098](0098-clipboard-and-file-drop.md) | The clipboard both ways, and any file dropped on the phone | accepted | M5, 2026-12-19 |
 | [0099](0099-downloads-that-go-quiet.md) | Downloads that go quiet are abandoned and resumed | accepted | M10, 2026-12-19 |
+| [0102](0102-two-cores-on-small-hosts.md) | Two cores on a 4-thread host: the renderer's 8 GiB data limit, and the guest speed fixed at 1 in parallel | accepted | M4, 2026-12-19 |
