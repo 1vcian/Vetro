@@ -108,7 +108,7 @@ Things found while auditing the documentation, measuring on an M2 Pro Mac and an
 - **Exclusives:** `STXR` is a compare-and-exchange on the loaded value, so ABA is accepted (now pinned down by a cross-core test in `litmus.rs`). Evaluate a stricter scheme and its cost.
 - **Real hardware:** a comparison with a hypervisor (KVM or HVF) or a board, beyond the 21 LTP tests run natively.
 - **Interrupts, timers, devices:** targeted tests against an oracle (today unit tests and boot logs).
-- **Snapshots:** synthesised fixtures of older format versions, truncated and damaged files are refused cleanly (`crates/vetro-machine/tests/snapshot_versions.rs`, 2026-12-18). Still open: migration of older versions, and a real fuzzer of the parser.
+- **Snapshots:** synthesised fixtures of older format versions, truncated and damaged files are refused cleanly (`crates/vetro-machine/tests/snapshot_versions.rs`, 2026-12-18). Still open: migration of older versions. Fuzzed since 2026-12-19 (ADR 0100, target `snapshot`).
 - **Introspection:** turn the silent fallbacks (the length of `comm`, the maple-tree type values, unreadable memory read as an empty list) into an explicit "kernel layout not supported" error, with plausibility checks.
 - **Record and replay:** disk data coming from the browser and GPU read-backs are not in the log; replay with cores in parallel needs a design.
 - **Apps:** a reference app suite compared with an oracle (today the checks are functional only).
@@ -123,7 +123,7 @@ Things found while auditing the documentation, measuring on an M2 Pro Mac and an
 - **Measurement tool:** `live-path.mjs` cannot time a cold boot (it gives up 120 s after Start), and the first visit has not been measured at 50 Mbit/s (PLAN B1).
 
 ### Security
-- **Fuzzing:** none exists. Candidates: the instruction decoder, the virtio devices, the snapshot parser, the gateway protocol.
+- **Fuzzing:** in place since 2026-12-19 (ADR 0100): libFuzzer targets for the snapshot restore, the network stack, the virtio devices and the network inspector (`crates/vetro-fuzz`, `fuzz/`), a mutator loop for the `vetro-phone` header, the adb client and the gateway's lane (`tests/web/fuzz.mjs`); on demand by pushing `fuzz-run/<name>`, the saved findings replayed on every push. Findings so far: RESULTS. Still open: a nightly schedule (the owner's call, cost in the ADR), the APK parser, the instruction decoder under a coverage-guided fuzzer.
 - **Downloads:** the disk pieces read on demand are not hash-checked one by one, and the page's hash lists are neither signed nor pinned (Vetro Connect pins its own).
 - **Embedding:** no `frame-ancestors` policy; the `/machine/*` routes of Vetro Connect rely on their own Host check rather than the gateway's shared one.
 - **Next image:** without the two development-CA patches (the key was deleted on 2026-12-10); the TLS sinkhole of ADR 0029 needs a new decision.

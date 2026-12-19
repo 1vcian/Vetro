@@ -552,10 +552,10 @@ impl VirtioBlk {
     fn handle(&mut self, c: &DescChain, ram: &mut dyn GuestRam) -> Result<Outcome, QueueError> {
         let mut hdr = [0u8; 16];
         if c.read(ram, 0, &mut hdr)? < hdr.len() {
-            return Err(QueueError::Malformed("incomplete virtio-blk header"));
+            return Err(QueueError::Malformed(super::queue::malformed::BLK_HEADER));
         }
         let Some(status_at) = c.writable_len().checked_sub(1) else {
-            return Err(QueueError::Malformed("virtio-blk status byte missing"));
+            return Err(QueueError::Malformed(super::queue::malformed::BLK_STATUS));
         };
         let kind = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
         let sector = u64::from_le_bytes(hdr[8..16].try_into().unwrap());

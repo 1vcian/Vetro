@@ -61,6 +61,12 @@ for t in "${targets[@]}"; do
   found=$(find "$out/artifacts/$t" -type f | wc -l | tr -d ' ')
   if [ "$found" != 0 ]; then
     echo "    $found artifacts in $out/artifacts/$t"
+    # Fork mode keeps the children's reports out of the log: the first
+    # three findings are run again alone, their stacks into the log.
+    for f in $(find "$out/artifacts/$t" -type f | head -n 3); do
+      echo "==> again: $f" >>"$out/$t.log"
+      cargo fuzz run --fuzz-dir fuzz "$t" "$f" -- -runs=1 -rss_limit_mb=2048 -malloc_limit_mb=1024 >>"$out/$t.log" 2>&1 || true
+    done
     status=1
   elif [ "$code" != 0 ]; then
     echo "    libFuzzer exited with $code and no artifact: see $out/$t.log"

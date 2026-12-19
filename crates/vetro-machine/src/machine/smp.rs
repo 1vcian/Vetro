@@ -30,6 +30,16 @@ use vetro_jit::Next;
 use vetro_platform::gic::cpu_affinity;
 use vetro_snapshot::{Reader, Writer};
 
+/// A restored core must be a system-mode core: the machine steps only
+/// those (`Cpu::step_system`), and a snapshot of the machine holds no
+/// other. A file saying user mode is refused (found by fuzzing, ADR 0100).
+pub(crate) fn system_core(cpu: &Cpu) -> vetro_snapshot::Result<()> {
+    if cpu.sys.mode != vetro_cpu::sys::Mode::System {
+        return Err(vetro_snapshot::Error::invalid("a core not in system mode"));
+    }
+    Ok(())
+}
+
 /// Clock steps of one turn: 65536 (0.65 ms of guest time with two cores).
 /// A fixed constant, part of the machine's behaviour (changing it changes
 /// the interleaving, hence every SMP recording).
@@ -129,6 +139,7 @@ impl Smp {
             if i != cur {
                 v.wfi_pending = r.bool()?;
                 r.get(&mut v.cpu)?;
+                system_core(&v.cpu)?;
             }
         }
         if !self.vcpus[cur].on {
