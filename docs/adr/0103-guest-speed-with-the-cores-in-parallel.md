@@ -1,6 +1,8 @@
 # ADR 0103 — The guest CPU speed with the cores in parallel: a brief pause of the cores, the same rule
 
-- Status: accepted (M4, 2026-12-19, branch `smp/speed-in-parallel`).
+- Status: accepted (M4, 2026-12-19, branch `smp/speed-in-parallel`);
+  amended the same evening after the first merge into dev (see
+  "Amendment (2026-12-19, evening)").
   Follows ADR 0051 (the guest CPU speed), 0042 (the clock of several
   cores and its amendments), 0074 (the 4-core phone with cores parked) and
   0102 (section 2: the speed fixed at 1 in parallel). Interfaces:
@@ -260,12 +262,12 @@ another runner of the same push took 37 s: the rule is conservative there
 
 ## What is not verified
 
-- Hosts with 6 or more threads (the ones `autoCpus` gives two or four
-  cores): the runners have 4; the bench there used `&cpus=2`. Four running
-  cores were not run with the automatic speed.
-- Chrome on Windows and macOS, and real laptops with a GPU.
-- The pause's duration was not measured in the page (no refused change was
-  seen, so it stayed under 50 ms every time).
+- Chrome on Windows and macOS, and real laptops with a GPU (the owner's
+  Mac below is the one machine with 6 or more threads measured).
+- Whether the adb stall of `fix-four-a` (amendment, point 4) is a rare
+  failure of four cores on four host threads that predates this ADR: it
+  happened once in 5 four-core automatic runs, never at `speed=1` (0 of 7),
+  and the run it happened in made no change of speed.
 - The phone tests named in the brief (`phone-tests/parspeed-1`, run
   50503186106) passed: `audio` and `audio-phone` with four cores (the
   machine's sound pacing in parallel, now with the speed changing),
@@ -273,3 +275,117 @@ another runner of the same push took 37 s: the rule is conservative there
   one core (auto on 4 threads, or `cpus=1`): they show the path in turns did
   not change, not the parallel one. `android-save`'s optional "server
   COOP/COEP" case timed out, as on dev's own run 50501091335.
+
+## Amendment (2026-12-19, evening)
+
+The unit was merged into dev (6c8566f), reverted (246c0b9) for two
+failures, and reopened.
+
+### 1. A host with 12 threads and four cores online
+
+The coordinator's runs on the owner's Mac (12 threads, four cores online,
+18:27–18:43, `live-path.mjs --visit first --minutes 3 --cpu-bench 300000`,
+the live site at bc21c89 against this branch's merged build served
+locally): the bench took 92.0 and 91.4 s for one thread at speed 1 against
+29.8 and 30.0 s with the automatic speed (4); two threads 93.6 and 96.6 s
+against 34.5 and 31.8 s; 8 changes in parallel, none refused; the path
+unchanged (Settings 8.6 against 7.4 s, Minesweeper 3.3 against 3.5 s).
+
+**A busy guest 0.75–0.87 of real time behind is the rule working as
+designed** (ADR 0051): the speed is the power of two at or above 0.85 of
+what the host runs, so while the guest is busy its clock allows at least
+what the host can do and guest time runs at `host rate / (speed × 100 M)`
+of real time, between about 0.43 and 1. The other choice, the power of two
+below, would keep guest time at real time and leave the host waiting for
+the clock: the 100 MIPS cap this ADR removes, at a higher level. Guest
+timers, sleeps and timeouts stay exact in guest time; work driven by time
+(animations, polling) takes up to `1 / 0.43` of its wall time while the
+guest is busy, as on one core since ADR 0051. The new condition of
+section 2 stops raises below 0.5.
+
+### 2. The timer test measured the host's scheduling (CI run 50516188063)
+
+`a_timer_deadline_is_kept_across_a_speed_change_in_parallel` failed once
+on dev's `native` job ("woken 2312 ticks after its deadline", bound 0x800).
+What the lateness was made of: after the change core 0 kept spinning in
+quanta of 256 clock steps until core 1 wrote its result, and each quantum
+moved the counter by 80 ticks; core 1 is kicked at the first flush past its
+deadline, but its thread starts only when the host schedules it. 2312 ticks
+is about 29 quanta between the kick and core 1's read, a scheduling delay
+on a runner busy with the workspace's other tests. On the Mac, the test
+instrumented to count them, under six busy loops: 20 runs, core 1 awake
+within one quantum of its kick each time, 2–32 ticks late.
+
+Now core 0 waits in WFI (no timer) instead of spinning, so with core 1
+waiting too only the all-idle jump moves the clock, to core 1's wake-up,
+and nothing moves it while core 1's thread waits to be scheduled; the bound
+is 0x40 ticks. A wake-up kept in the old rate still fails it: with both
+recomputations of the wake-up removed (below and in `wait`) the test fails
+3 of 3 runs, 229 377 ticks late (about 7 × 0x8000). Under load on a hosted
+runner (`trial/parspeed-stress-1`, run 50519942965: four busy loops on the
+runner's four threads, the four speed tests together): **300 of 300
+runs passed**; then the whole vetro-machine suite, whose tests run in
+parallel with each other as in `cargo test --workspace`, **40 of 40**.
+
+### 3. Two things found reading `parallel.rs`
+
+- **A waiting core's wake-up after the pause.** Between core 0 lowering the
+  pause and a waiting core recomputing its wake-up, that core's
+  `wait_until` was a clock value in the old rate; when the speed goes down
+  it is past the core's real deadline, and an all-idle jump by another
+  core could take the clock there, at most to the horizon (which the
+  re-base sets to the current clock, so the window opened only once core
+  0's next quantum moved the horizon and only if that core's thread was
+  still descheduled). The re-base now converts every waiting core's
+  wake-up itself, while all are paused, from its timer deadline in counter
+  ticks. Test: `the_re_base_converts_a_waiting_cores_wake_up` (red without
+  the conversion: 839 840 against 104 980).
+- **"Does not pause within 50 ms" on a busy host.** Measured: 0 refused of
+  114 changes in parallel over the pushes on hosted runners (36 in push 3,
+  54 with four cores and 24 with two in push 4) and 8 on the Mac. The page
+  now records the time core 0's Worker spends in changes (`speedChanges.ms`,
+  `maxMs`): in push 4, 11–26 ms in all per run of ~1000 s, at most 10.8 ms
+  for one change. In case it does happen, the page **backs off**: after a
+  refused change it waits 1, 2, 4… windows (at most 16, `speedBackoff`)
+  before trying again, instead of paying up to 50 ms every second.
+
+### 4. Four cores on a 4-thread runner (run 50516434978, `fix-four-a`)
+
+The first `&cpus=4` run with the automatic speed stopped answering adb:
+Settings not opened by the tap, `am start` timed out twice (guest 359.5 s in
+360.0 s), the Home key still worked (3.3 s), then an `adb shell` got no
+answer in 180 s. Its own data says what it was not: the speed stayed 1 for
+the whole run and `speedChanges` is all zeros, so the page never asked for a
+change and no pause ever happened; from about 150 s on the host was 4% busy
+and every Worker under 5% of a thread, while guest time kept pace with real
+time at "400 MIPS" of all-idle jumps: the guest was idle, waiting, and adb
+was not answering. The code this ADR adds that runs without a change is two
+atomic loads and two stores per `Core::run` and one load per interpreter
+step.
+
+**One push** (`android-run/parspeed-4`, run 50519945129, this branch at
+302fa04), every job finished, no error or timeout in any:
+
+| Variant | Bench one thread | Bench two threads | Five actions | Install | Changes (refused), time in them | `VmData` |
+|---|---|---|---|---|---|---|
+| four cores, automatic, a | 38, 44 | 40, 52 | 25.7 s | 13.6 s | 17 (0), 26 ms, max 10.8 | 5.96 GiB |
+| four cores, automatic, b | 40, 43 | 41, 43 | 26.1 s | 14.4 s | 12 (0), 11 ms | 5.77 GiB |
+| four cores, automatic, c | 38, 40 | 45, 43 | 27.4 s | 11.7 s | 14 (0), 15 ms | 5.51 GiB |
+| four cores, automatic, d | 32, 31 | 30, 31 | 31.1 s | 11.4 s | 11 (0), 12 ms | 5.66 GiB |
+| four cores, `&speed=1`, a–d | 70–91 | 78–95 | 44.3, 38.7, 29.8, 31.4 s | 22.4, 20.5, 15.5, 15.2 s | — | 5.69–6.08 GiB |
+| two cores, automatic, a, b | 53, 53; 72, 65 | 56, 56; 74, 68 | 31.4, 44.1 s | 16.6, 16.6 s | 11, 13 (0) | 6.07, 6.50 GiB |
+
+Four cores with the automatic speed were faster than at speed 1 on the
+same push in every figure. With the other four-core automatic runs before
+(`twocore-13`) that is 1 stall in 5 automatic runs, 0 in 4 at speed 1 here
+and 0 in 3 at speed 1 before (runs 50498056615, 50498234763, 50500935090):
+too few to tell a rare failure apart, and the one stall had no speed
+change in it. It is recorded as an open item of four cores on four host
+threads, not as this ADR's.
+
+**The rule for a host that cannot give every running core a thread** is
+the one of section 2: the steps the cores run per millisecond in `run` are
+their sum, so cores that share host threads measure as slower and the
+target falls; the `fix-four-a` run never measured past speed 1. Added here:
+no raise is attempted more often than once a window, and after refused
+changes the page backs off (point 3).

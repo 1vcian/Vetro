@@ -1301,10 +1301,19 @@ impl Machine {
             // No core runs past the clock until core 0's next quantum.
             cores.horizon.store(clock, Ordering::SeqCst);
             cores.net_deadline.store(self.par_net_deadline(), Ordering::SeqCst);
-            // Core 0 waiting in WFI at the host: its wake-up is at most the
-            // horizon (`ParCore::wait`), computed again when it comes back.
-            if cores.slots[0].wait_until.load(Ordering::SeqCst) != 0 {
-                cores.slots[0].wait_until.store(clock, Ordering::SeqCst);
+            // Every core waiting in WFI: its wake-up (a clock value) in the new
+            // rate, here while all are paused, so that no all-idle jump after
+            // the pause can use one in the old rate (when the speed goes down,
+            // the old value is past the core's real deadline). Core 0's is at
+            // most the horizon (`ParCore::wait`). Each core computes the same
+            // again when it leaves its pause.
+            for (i, s) in cores.slots.iter().enumerate() {
+                if s.wait_until.load(Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                let d = s.deadline.load(Ordering::SeqCst);
+                let at = if d == u64::MAX { u64::MAX } else { steps_for(d).saturating_mul(rate) };
+                s.wait_until.store(if i == 0 { at.min(clock) } else { at }, Ordering::SeqCst);
             }
             if let Some(core0) = self.par.as_mut() {
                 core0.n = rate;
@@ -2000,18 +2009,22 @@ mod tests {
         0x17fffff8, // b 0x30 <loop>
     ];
 
-    /// Core 0 starts core 1 and spins. Core 1 arms its physical timer
-    /// 0x8000 ticks ahead and waits for it in WFI (again if it wakes early),
-    /// then stores the deadline (R+0x900), the counter it read (+8), how
-    /// many times its WFI ended (+16) and a flag (+24).
-    const SLEEPER: [u32; 27] = [
+    /// Core 0 starts core 1 and waits in WFI for good (no timer). Core 1
+    /// arms its physical timer 0x8000 ticks ahead and waits for it in WFI
+    /// (again if it wakes early), then stores the deadline (R+0x900), the
+    /// counter it read (+8), how many times its WFI ended (+16) and a flag
+    /// (+24). With both cores waiting only the all-idle jump moves the clock,
+    /// to core 1's wake-up: nothing runs ahead while core 1's thread waits
+    /// for the host to schedule it.
+    const SLEEPER: [u32; 28] = [
         0xd2800060, // mov x0, #0x3
         0xf2b88000, // movk x0, #0xc400, lsl #16
         0xd2800021, // mov x1, #0x1
-        0x10000082, // adr x2, 0x1c <secondary>
+        0x100000a2, // adr x2, 0x20 <secondary>
         0xd2800003, // mov x3, #0x0
         0xd4000002, // hvc #0
-        0x14000000, // spin: b 0x18 <spin>
+        0xd503207f, // idle: wfi
+        0x17ffffff, // b 0x18 <idle>
         0xd2a80014, // secondary: mov x20, #0x40000000
         0x91240294, // add x20, x20, #0x900
         0xd2800005, // mov x5, #0x0
@@ -2025,13 +2038,13 @@ mod tests {
         0x910004a5, // add x5, x5, #0x1
         0xd53be021, // mrs x1, CNTPCT_EL0
         0xeb03003f, // cmp x1, x3
-        0x54ffff83, // b.lo 0x40 <wait>
+        0x54ffff83, // b.lo 0x44 <wait>
         0xf9000283, // str x3, [x20]
         0xf9000681, // str x1, [x20, #0x8]
         0xf9000a85, // str x5, [x20, #0x10]
         0xd2800026, // mov x6, #0x1
         0xf9000e86, // str x6, [x20, #0x18]
-        0x14000000, // park: b 0x68 <park>
+        0x14000000, // park: b 0x6c <park>
     ];
 
     /// The counter of the shared clock now, as the cores compute it.
@@ -2144,9 +2157,15 @@ mod tests {
     }
 
     /// A core waiting in WFI for its timer while the speed changes (here
-    /// from 8 to 1, so a wake-up kept in the old rate would come 8 times
-    /// too late): it stays in WFI through the change (one wake-up, not a
-    /// spurious one), and wakes when the counter reaches its deadline.
+    /// from 8 to 1, so a wake-up kept in the old rate would come about
+    /// 7 × 0x8000 ticks late): it stays in WFI through the change (one
+    /// wake-up, not a spurious one), and wakes when the counter reaches its
+    /// deadline. Core 0 waits in WFI too, so the clock moves only by the
+    /// all-idle jump to core 1's wake-up: how long the host takes to
+    /// schedule core 1's thread adds nothing to the lateness. (A first
+    /// version kept core 0 spinning; on a loaded runner core 1's thread
+    /// started ~29 quanta after its kick and read 2312 ticks late, CI run
+    /// 50516188063.)
     #[test]
     fn a_timer_deadline_is_kept_across_a_speed_change_in_parallel() {
         let mut m = with_code(2, &SLEEPER);
@@ -2159,26 +2178,22 @@ mod tests {
         let others = m.start_parallel().expect("parallel");
         let changed = std::thread::scope(|s| {
             let handles: Vec<_> = others.into_iter().map(|c| s.spawn(move || core_thread(c))).collect();
-            // Until core 1 waits for its timer.
-            for _ in 0..10_000 {
+            // Until core 1 waits for its timer: small quanta, so the all-idle
+            // jumps (bounded by the quantum) leave its deadline far ahead.
+            for _ in 0..20_000 {
                 if cores.slots[1].wait_until.load(Ordering::SeqCst) != 0 {
                     break;
                 }
-                assert_eq!(m.run(1 << 10), Stop::Budget);
-                std::thread::sleep(Duration::from_micros(100));
+                assert_eq!(m.run(16), Stop::Budget);
             }
             let waiting = cores.slots[1].wait_until.load(Ordering::SeqCst) != 0;
             let changed = m.input(crate::Input::Speed(1));
-            // Small quanta, and time for core 1 once it is awake: what it
-            // reads is then close to the moment it woke.
-            for _ in 0..200_000 {
+            // Large quanta: the jump goes to core 1's wake-up at once.
+            for _ in 0..20_000 {
                 if word(&m, 0x918) == 1 {
                     break;
                 }
-                assert_eq!(m.run(256), Stop::Budget);
-                if cores.idle.load(Ordering::SeqCst) == 0 {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
+                assert_eq!(m.run(1 << 20), Stop::Budget);
             }
             m.request_stop();
             let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
@@ -2189,8 +2204,37 @@ mod tests {
         assert_eq!(word(&m, 0x918), 1, "core 1 woke");
         let (deadline, read, wakes) = (word(&m, 0x900), word(&m, 0x908), word(&m, 0x910));
         assert!(read >= deadline, "woken at {read}, before its deadline {deadline}");
-        assert!(read - deadline < 0x800, "woken {} ticks after its deadline", read - deadline);
+        assert!(read - deadline < 0x40, "woken {} ticks after its deadline", read - deadline);
         assert_eq!(wakes, 1, "one wake-up: none at the change");
+    }
+
+    /// The re-base converts the wake-up of every core waiting in WFI while
+    /// all are paused (a clock value: the all-idle jump goes there). Left in
+    /// the old rate until that core's thread computes it again, a change of
+    /// speed down left a value past the core's real deadline in that window,
+    /// and a jump by another core could take the clock there. Core 1's wait
+    /// is staged here (its slot's timer deadline and wake-up, as `wait`
+    /// leaves them; its thread is away).
+    #[test]
+    fn the_re_base_converts_a_waiting_cores_wake_up() {
+        let mut m = with_code(2, &SPIN);
+        let others = m.start_parallel().expect("parallel");
+        assert_eq!(m.input(crate::Input::Speed(8)), crate::Reply::Done);
+        assert_eq!(m.run(1000), Stop::Budget);
+        let cores = &m.board.cores;
+        let deadline = shared_now(&m) + 0x8000;
+        cores.slots[1].on.store(true, Ordering::SeqCst);
+        cores.slots[1].deadline.store(deadline, Ordering::SeqCst);
+        cores.slots[1].wait_until.store(steps_for(deadline) * 2 * 8, Ordering::SeqCst);
+        assert_eq!(m.input(crate::Input::Speed(1)), crate::Reply::Done);
+        let cores = &m.board.cores;
+        let at = cores.slots[1].wait_until.load(Ordering::SeqCst);
+        cores.slots[1].wait_until.store(0, Ordering::SeqCst);
+        cores.slots[1].on.store(false, Ordering::SeqCst);
+        m.request_stop();
+        m.stop_parallel(others);
+        assert_eq!(at, steps_for(deadline) * 2, "the wake-up in the new rate (two cores at speed 1)");
+        assert_eq!(counter(at / 2), deadline, "the counter there is the deadline");
     }
 
     /// A core whose thread is inside `Core::run` and does not pause (in the

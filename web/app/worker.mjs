@@ -130,7 +130,7 @@ import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
-import { nextSpeed, SPEED_WINDOW_MS } from './speed.mjs';
+import { nextSpeed, speedBackoff, SPEED_WINDOW_MS } from './speed.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
@@ -2506,7 +2506,9 @@ function heldInput(now) {
 }
 
 /** The automatic speed's changes (ADR 0103), for the stats. */
-const speedChanges = { turns: 0, turnsRefused: 0, parallel: 0, parallelRefused: 0 };
+// `ms`, `maxMs`: the Worker's time inside the changes (with the cores in
+// parallel, the pause), in all and the longest.
+const speedChanges = { turns: 0, turnsRefused: 0, parallel: 0, parallelRefused: 0, ms: 0, maxMs: 0 };
 
 /** When the machine loop started (performance.now()): the restore's end. */
 let loopStartedAt = 0;
@@ -2523,7 +2525,8 @@ async function loop() {
   // Instructions really executed: the clock's steps without the idle time it skipped.
   const executed = () => Number(m.steps) - (m.perf()?.wfiSteps ?? 0);
   // `g` and `paused`: guest time and the host's waits at the window's start.
-  const speedWindow = { t: performance.now(), x: executed(), runMs: 0, lower: 0, g: m.guestNs, paused: clock.paused };
+  // `refused`, `skip`: changes refused in a row, windows still to wait (speedBackoff).
+  const speedWindow = { t: performance.now(), x: executed(), runMs: 0, lower: 0, g: m.guestNs, paused: clock.paused, refused: 0, skip: 0 };
   /** Share of the last speed window the Worker spent running the machine. */
   let busy = 1;
   const adjustSpeed = (now) => {
@@ -2535,7 +2538,8 @@ async function loop() {
     const g = m.guestNs;
     // Not while replaying (the changes come from the log). With the cores in
     // parallel too (ADR 0103): the machine pauses them for the change.
-    if (!cfg.speed && mode === 'live') {
+    if (w.skip > 0) w.skip--;
+    else if (!cfg.speed && mode === 'live') {
       // Per core that shares guest time: in turns the cores that are on, so
       // the cores parked with CPU hotplug do not count (ADR 0074); in
       // parallel all of them (the clock's divisor).
@@ -2550,9 +2554,16 @@ async function loop() {
       });
       w.lower = next.lower;
       if (next.speed !== speed) {
+        const t0 = performance.now();
         const ok = m.setSpeed(next.speed);
+        const took = performance.now() - t0;
+        speedChanges.ms = Math.round((speedChanges.ms + took) * 10) / 10;
+        speedChanges.maxMs = Math.max(speedChanges.maxMs, Math.round(took * 10) / 10);
         speedChanges[`${m.parallel ? 'parallel' : 'turns'}${ok ? '' : 'Refused'}`]++;
         if (ok) speed = next.speed;
+        // After a refusal, wait 1, 2, 4… windows before the next attempt.
+        w.refused = ok ? 0 : w.refused + 1;
+        w.skip = speedBackoff(w.refused);
       }
     }
     busy = w.runMs / (now - w.t);

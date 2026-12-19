@@ -29,6 +29,8 @@ export const SPEED_MIN_MS = 150;
 export const SPEED_PATIENCE = 2;
 export const SPEED_MAX = 16;
 export const SPEED_BEHIND = 0.5;
+/** Most windows the page waits after refused changes (`speedBackoff`). */
+export const SPEED_BACKOFF_MAX = 16;
 /** Instructions per millisecond of guest time per core at speed 1 (10 ns each). */
 export const SPEED_STEPS_PER_MS = 100_000;
 
@@ -56,4 +58,15 @@ export function nextSpeed({ speed, ran, runMs, timeCores, guestMs, wallMs, lower
     return lower >= SPEED_PATIENCE ? { speed: target, lower: 0 } : { speed, lower };
   }
   return { speed, lower: 0 };
+}
+
+/**
+ * Windows to skip after `refused` changes refused in a row (ADR 0103): with
+ * the cores in parallel a change is refused when a core does not pause
+ * within ~50 ms (its thread descheduled, a long compilation), and each
+ * attempt holds core 0's thread, and the cores that did pause, for that
+ * long. 1, 2, 4… windows, at most SPEED_BACKOFF_MAX; 0 after a change made.
+ */
+export function speedBackoff(refused) {
+  return refused > 0 ? Math.min(SPEED_BACKOFF_MAX, 2 ** (refused - 1)) : 0;
 }
