@@ -77,7 +77,75 @@ downloads, dropped files.
   module by part, the guest's free space, the renderer's VmData and what the
   page says.
 
-Runs: (filled in below as they come back).
+Runs: `android-run/overlay-1` (CI run 50544192159, 2026-12-19, hosted
+runners, the prebuilt tablet phone, `--webgl`, one core unless said): jobs
+`ceil-dd` (Chromium from the catalog, then 256 MiB of /dev/urandom written
+with `dd` into /sdcard/Download until the page stops, then a reload),
+`giveback` (Chromium installed, uninstalled and installed again, 2 × 256
+MiB, the files removed, 2 × 256 MiB again, a save, a reload), `ceil-dd-2c`
+(as `ceil-dd` with two cores) and `ceil-drop` (256 MiB files dropped on the
+screen, ADR 0098, until the stop).
+
+### What the heap holds
+
+The guest's RAM is not in the allocator's count (it is its own region of
+the linear memory): the module is 2292 MiB right after the restore with 195
+MiB of live heap, 81 MiB of it the ready-made phone's 20 719 written
+clusters. Samples from `ceil-dd` (MiB; `cow` = written clusters × 4 KiB):
+
+| s | step | memory | heap live | cow | what happened |
+|---|---|---|---|---|---|
+| 45 | start | 2292 | 195 | 81 | restored |
+| 81 | Chromium downloading | 2625 | 436 | 81 | +240 MiB of heap before any cluster: the install's own buffers |
+| 191 | Chromium installed | 3134 | 1075 | 704 | +623 MiB of clusters |
+| 206 | "app installed" save starts | 3973 | 1138 | 738 | +839 MiB of memory at once: the deferred save's copy of the clusters (ADR 0046, `vetro_snapshot_bg_begin`: clusters × 4160 + 16 MiB + twice the GPU's contents, probed then held) |
+| 236-316 | 4 × 256 MiB `dd` | 3973 | 1420 → 1863 | 1048 → 1478 | the heap refills the room the save gave back; the memory does not move |
+| 333 | 5th `dd` | 4093 | 2030 | 1643 | **stopped: `StorageFull`** |
+| 356 | reload | 2884 | 791 | 711 | the last saved phone (the "app installed" save) restored in 4.7 s |
+
+`giveback`: the same install took the module to 3129 MiB and its save to
+3962 MiB (+833 MiB at the save's start, with 703 MiB of clusters).
+
+### How it grows with writes
+
+- A write costs a cluster only the first time the filesystem uses that block
+  of the disk. Chromium uninstalled and installed again: +0 clusters (`giveback`,
+  179 939 before and after). 256 MiB written after the install's temporary
+  copies had been freed: +12 MiB and +2 MiB of clusters; after removing 512
+  MiB of files and writing 512 MiB again: +0. A fresh area of the
+  filesystem: 256 MiB written, +313 MiB of clusters (`ceil-dd`, its first
+  `dd`, the metadata included). The layer is the high-water mark of the
+  blocks /data has ever used, not the sum of the writes.
+- Nothing is ever given back to the module: the guest has no fstrim (the
+  image has no `fstrim` binary) and virtio-blk offers no DISCARD; the memory
+  of the module never shrinks (wasm32). A save and a reload give back what is
+  not clusters (`giveback`: 3962 MiB before the reload, 2891 after, with the
+  same 717 MiB of clusters).
+- At the high-water mark every MiB of clusters costs about two: one in the
+  layer, one in the copy the next deferred save makes of it.
+
+### The ceiling
+
+`ceil-dd`: the stop of ADR 0088's amendment, exactly as designed: no trap,
+no I/O error in the guest, the tab alive (the renderer's VmData at most 6596
+MiB, under Chrome's 8 GiB), the page's sentence "This page cannot hold more
+of the phone's storage, so the phone stopped before a write that did not
+fit. Reload the page to resume from the last saved phone.", and the warning
+under the progress line since the save that followed the install. The
+reload resumed the last saved phone in 4.7 s; the 1.25 GiB written after
+that save was lost, as the sentence says.
+
+### The two numbers
+
+- **G**: from the restore to the stop the module grew by 1801 MiB and the
+  clusters by 1562 MiB: 87 %. At the stop the live heap was 2030 MiB, of
+  which 1669 MiB clusters (with the allocator's 64-byte headers): 82 %.
+- **R**: 1562 MiB of new clusters from the ready-made phone to the stop,
+  with one deferred save in between.
+
+By the rule below the move pays (G ≥ 70 %, R < 2 GiB). The rule does not
+weigh a cheaper step the measurements show: the deferred save's copy of the
+clusters is 0.8 GiB of the 1.8 GiB of growth.
 
 ## Stop rule (written before any change of behaviour)
 
