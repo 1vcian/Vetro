@@ -1,8 +1,9 @@
 # ADR 0100 — Fuzzing the readers of bytes someone else controls
 
 - Status: accepted (M10, 2026-12-19, branch `quality/fuzzing`). No change to
-  an interface in `docs/specs/` or between crates: the fixes are inside
-  `vetro-platform` (the GPU's control queue) and `web/node/adb.mjs`.
+  an interface in `docs/specs/` or between crates, nor to the snapshot
+  format: the fixes are inside `vetro-machine` (restore), `vetro-platform`
+  (GPU, sound, queue restore), `vetro-gfxstream` and `web/node/adb.mjs`.
 
 ## Context
 
@@ -126,7 +127,98 @@ allocation succeeds lazily and would hide an out-of-memory finding.
 
 ## Results
 
-TBD
+All on GitHub's hosted `ubuntu-24.04` runners (4 cores, libFuzzer fork
+mode on all four), release build with debug assertions and overflow
+checks, ASan; 2026-12-19. Executions and libFuzzer's edge coverage (`cov`)
+and features (`ft`) are its last status line.
+
+| Run | Commit | Per target | snapshot | net-stack | virtio | net-analysis | JavaScript (Node, no coverage) |
+|---|---|---|---|---|---|---|---|
+| 50466123649 | 330b0eb | 10 min | not run (cargo-fuzz did not build on the pinned nightly) | not run | (no target yet) | not run | 200 s each: phonefile 2.1 M inputs, adb 109 k, gateway 1.4 M; 0 findings |
+| 50466982648 | 348cef5 | 20 min | 811 k execs, cov 5369, 2 crashes | 2.1 M, cov 5154, 0 | 2.2 M, cov 4449, 36 411 leaks | 11.4 M, cov 5308, 0 | 400 s each: 7.9 M, 225 k, 4.2 M; 0 |
+| 50469500471 | c604be9 | 20 min | 1.2 M, cov 5435, 0 | 4.3 M, cov 5174, 0 | 62 crashes, 1 out-of-memory class | 13.6 M, cov 5354, 0 | 400 s each: 5.6 M, 189 k, 3.6 M; 0 |
+| 50472029340 | 78fb7f0 | 45 min | 2.8 M, cov 5553, ft 11 911, 0 | 11.7 M, cov 5323, ft 30 438, 0 | 13.0 M, cov 5322, ft 12 750, 0 | 29.0 M, cov 5470, ft 23 828, 0 | 900 s each: 19.5 M, 265 k, 13.7 M; 0 |
+
+Coverage is libFuzzer's count of instrumented edges reached, not a line
+percentage (`cargo fuzz coverage` was not run). Executions per second:
+snapshot about 250 (each input builds three machines), virtio about 900,
+net-stack about 1100, net-analysis about 2400.
+
+### Findings, each fixed with a test that fails without the fix
+
+The minimal inputs are under `fuzz/regressions/<target>/` and
+`tests/web/fuzz-regressions/<target>/` (written by hand from the finding,
+or the artifact itself for the snapshot one, which holds only synthesised
+fixture data); every one fails the replay without its fix (checked on the
+Mac by reverting each fix).
+
+1. **adb: an AUTH token longer than the key threw out of `pump()`**
+   (`tests/web/fuzz.mjs`, first local run). `adbPadding` wrote the token at
+   a negative offset: `RangeError`, out of `pump()`, which the machine's
+   loop calls; the phone stopped. AOSP's adb ignores a token that is not
+   20 bytes; so does the client now, and `adbPadding` refuses a long one
+   with an `adb:` error. Test: `tests/web/adb.mjs` (tokens of 0, 19, 21,
+   300, 4096 bytes); input `adb/auth-token-longer-than-the-key.bin`.
+2. **adb: bytes that are not adb threw out of `pump()`**: `decodeMessages`
+   throws on a wrong magic or a message over 16 MiB, by design, but
+   `pump()` let it out, so the same stopped phone. Now the connection is
+   lost (`lost = 'protocol: …'`, every call fails with an `adb:` error) and
+   the page reconnects as after a close. Test in `tests/web/adb.mjs`; input
+   `adb/message-with-a-wrong-magic.bin`.
+3. **virtio-gpu: a control command allocated the length the guest stated**
+   (local run of `virtio`, `malloc(4294706589)`). `DescChain::read_to_vec`
+   allocated the chain's readable length (up to 4 GiB a descriptor) before
+   reading; in wasm that allocation fails and the machine traps (on wasm32
+   the length was also cut to 32 bits). A command longer than
+   `MAX_COMMAND` (64 MiB) is now refused with `ERR_OUT_OF_MEMORY`, its fence
+   kept, after reading only its header; virtio-net already bounded its
+   frames. Test `gpu::tests::a_command_longer_than_the_limit_is_refused_unread`;
+   input `virtio/gpu-command-of-4-gib.bin`.
+4. **Snapshot: a core restored in user mode** (run 50466982648, 2 crashes,
+   both this). The machine restored a `CPU ` section whose mode was user;
+   the first step failed `step_system`'s assertion (debug), and a release
+   build ran a state no machine can have. A restored core that is not in
+   system mode is refused (`Error::Invalid`), for core 0 and for every core
+   in `SMP `. Test `snapshot_versions::a_core_restored_in_user_mode_is_refused`
+   (one and four cores); input `snapshot/core-in-user-mode.bin`.
+5. **virtio: a restored queue error kept the file's string for ever**
+   (run 50466982648, the 36 411 leaks: every input that left a device with
+   a malformed-request error, saved and restored). The restore made the
+   message `&'static` with `Box::leak`, as long as the file said. The five
+   messages are now constants (`queue::malformed::ALL`) and a restore takes
+   one of them back, or refuses the file. Test
+   `net::tests::a_restored_error_message_is_one_of_the_devices_own`. (No
+   saved input: the replay does not detect leaks natively.)
+6. **virtio-gpu: RESOURCE_CREATE_2D overflowed** `width x 4 x height`
+   (run 50469500471, 31 of the 62 crashes). Saturating now, so the largest
+   sizes are out of memory. Test
+   `gpu::tests::a_2d_resource_of_the_largest_size_is_out_of_memory`; input
+   `virtio/gpu-2d-resource-of-the-largest-size.bin`.
+7. **gfxstream: a colour buffer's size overflowed** `width x height x bpp`
+   (same run, 15 crashes); the device's `size + used` could overflow next.
+   Both saturate; the device refuses it as out of memory. Test
+   `tests::the_largest_colour_buffer_has_a_saturated_size`
+   (vetro-gfxstream); input `virtio/gpu-3d-colour-buffer-of-the-largest-size.bin`.
+8. **virtio-snd: PCM_INFO and CHMAP_INFO allocated the item size the guest
+   asked for** (same run, the out-of-memory class, 17 inputs), up to 4 GiB.
+   An item size over `MAX_INFO_SIZE` (4096; Linux asks for 32 and 24) is
+   now `S_BAD_MSG`. Test `snd::tests::a_query_for_huge_items_is_refused`;
+   input `virtio/sound-query-for-items-of-4-gib.bin`.
+
+Findings 3 to 8 need a guest kernel that misbehaves (or a crafted
+snapshot, for 4 and 5); 1 and 2 need whatever answers the page on the
+guest's port 5555. None was reachable by an ordinary app as far as the
+code shows. Every finding's class was replayed on the fixed code (all 63
+artifacts of run 50469500471 pass), and run 50472029340 (45 minutes a
+target) found nothing.
+
+Two things seen while reading `web/node/apk.mjs` for the ranking, not
+found by a fuzzer and not changed (no target covers it): `zipRead`
+decompresses an entry without a bound before comparing it with its stated
+size (a small APK can expand to gigabytes in the Worker), and
+`resolveResource` follows references 8 deep across every configuration
+(a crafted `resources.arsc` with a reference cycle fans out as
+configurations^8; only `tools/catalog/add.mjs` calls it).
 
 ## What is not fuzzed, and why
 
