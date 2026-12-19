@@ -378,3 +378,10 @@ depends on how fast a closed tab lets go: each new tab now waits for the
 lock as long as it takes (the page no longer gives up), with a budget of
 its own (300 s) apart from the boot's, and the log says when a wait was
 longer than 4 s.
+
+Proved in CI: run 50517370657 (`e05b98b`), `pages` job: the unit test,
+`browser-lifecycle.mjs` step 7 (reopened tab started after 11 ms; second
+tab waited with the words and started by itself 7.0 s later, once the
+first was closed; the page in the back/forward cache evicted, the new tab
+started after 11 ms; the embedded phone showed the words on its note and
+started 0.6 s after the holder let go) and `browser-snapfile.mjs`.
