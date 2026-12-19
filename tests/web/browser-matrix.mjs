@@ -173,20 +173,20 @@ const PROBE = `(async () => {
       postMessage({ b, w: b.width, h: b.height }, [b]);
     } catch (x) { postMessage({ error: String(x.message ?? x) }); }
   };\`;
-  const read = (src) => {
+  const read = (src, opts = { alpha: false }) => {
     const t = document.createElement('canvas');
     t.width = 64; t.height = 64;
-    const x = t.getContext('2d', { alpha: false });
+    const x = t.getContext('2d', opts);
     x.drawImage(src, 0, 0);
     return Array.from(x.getImageData(32, 32, 1, 1).data.slice(0, 3)).join(',');
   };
-  for (const app of [true, false]) {
+  // The last: the bitmap drawn on a CPU-backed 2D canvas (willReadFrequently).
+  for (const [app, key, opts] of [[true, 'glBitmapToPage', undefined], [false, 'glBitmapToPageDefaults', undefined], [true, 'glBitmapToCpuCanvas', { alpha: false, willReadFrequently: true }]]) {
     const gw = new Worker(URL.createObjectURL(new Blob([glSrc], { type: 'text/javascript' })));
-    const key = app ? 'glBitmapToPage' : 'glBitmapToPageDefaults';
     r[key] = await new Promise((ok) => {
       gw.onmessage = (e) => {
         if (e.data.error) return ok(e.data.error);
-        try { ok(\`\${e.data.w}x\${e.data.h} drawn: \${read(e.data.b)}\`); } catch (x) { ok(\`\${e.data.w}x\${e.data.h} \${x.name}: \${x.message}\`); }
+        try { ok(\`\${e.data.w}x\${e.data.h} drawn: \${read(e.data.b, opts)}\`); } catch (x) { ok(\`\${e.data.w}x\${e.data.h} \${x.name}: \${x.message}\`); }
       };
       gw.onerror = (e) => ok(\`worker error: \${e.message}\`);
       setTimeout(() => ok('no answer in 20 s'), 20_000);
