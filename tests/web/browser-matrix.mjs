@@ -195,20 +195,22 @@ const PROBE = `(async () => {
     gw.terminate();
   }
   // A 2D canvas step by step: which operation fails, if one does.
-  for (const alpha of [false, true]) {
+  for (const [key, opts] of [['canvas2dOpaqueSteps', { alpha: false }], ['canvas2dSteps', {}], ['canvas2dCpuSteps', { willReadFrequently: true }]]) {
     const steps = [];
     try {
       const c = document.createElement('canvas');
       c.width = 64; c.height = 64;
-      const x = c.getContext('2d', { alpha });
+      const x = c.getContext('2d', opts);
       steps.push(x ? 'context' : 'no context');
       x.fillStyle = '#00ff00';
       x.fillRect(0, 0, 64, 64);
       steps.push('fill');
+      const blob = await new Promise((ok) => c.toBlob(ok));
+      steps.push(\`toBlob \${blob ? blob.size : 'null'}\`);
       steps.push(\`own pixel \${Array.from(x.getImageData(32, 32, 1, 1).data.slice(0, 3)).join(',')}\`);
       const t = document.createElement('canvas');
       t.width = 64; t.height = 64;
-      const y = t.getContext('2d', { alpha: false });
+      const y = t.getContext('2d', opts);
       y.drawImage(c, 0, 0);
       steps.push('drawImage(canvas)');
       steps.push(\`copied pixel \${Array.from(y.getImageData(32, 32, 1, 1).data.slice(0, 3)).join(',')}\`);
@@ -217,7 +219,7 @@ const PROBE = `(async () => {
       steps.push(\`drawImage(createImageBitmap) \${bm.width}x\${bm.height}\`);
       steps.push(\`toDataURL \${c.toDataURL().length} chars\`);
     } catch (x) { steps.push(\`\${x.name}: \${x.message}\`); }
-    r[alpha ? 'canvas2dSteps' : 'canvas2dOpaqueSteps'] = steps.join('; ');
+    r[key] = steps.join('; ');
   }
   const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
   const got = await new Promise((ok) => {
