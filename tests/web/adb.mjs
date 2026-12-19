@@ -96,6 +96,23 @@ async function main() {
   w.send(enc.encode('set aGk=\n'));
   await drive(c, w.drain());
   check(adbd.liveStdin() === 'get\nset aGk=\n', `lines: send() writes the command's stdin (${JSON.stringify(adbd.liveStdin())})`);
+  // Packets for a stream id the client does not own now (ADR 0098 follow-up):
+  // a CLSE or WRTE from an earlier stream that had the same local id (its
+  // sender id is not this stream's peer), and a CLSE for an id never opened.
+  // AOSP's adb ignores both; neither may end or feed the live stream.
+  const before = lines.length;
+  adbd.send(ADB.A_CLSE, w.remote + 1000, w.local);
+  adbd.send(ADB.A_WRTE, w.remote + 1000, w.local, enc.encode('rotation 9\n'));
+  adbd.send(ADB.A_CLSE, 77, 4242);
+  // Pumps until the fake's queue is empty (one message a pump).
+  const settle = () => drive(c, new Promise((ok) => setTimeout(ok, 30)));
+  await settle();
+  check(!w.closed && lines.length === before, `lines: a CLSE and a WRTE with another sender id for this stream's local id are ignored (closed ${w.closed}, lines ${JSON.stringify(lines.slice(before))})`);
+  adbd.liveWrite('rotation 2\n');
+  await settle();
+  check(lines.at(-1) === 'rotation 2', `lines: the live stream still delivers after the stray packets (${JSON.stringify(lines)}, open ${adbd.liveOpen})`);
+  const r3 = await drive(c, c.shell('echo after strays'));
+  check(r3.stdout === 'after strays\n', 'shell: a new request still works after the stray packets');
   w.close();
   await drive(c, Promise.resolve());
   check(adbd.liveOpen === 0 && w.closed, 'lines: close() ends the command');

@@ -72,7 +72,25 @@ run(async () => {
     log(`opening ${url}`);
     const { page } = await openPage(cdp, url);
     const ev = (e) => page.eval(e);
-    const sh = async (cmd) => (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
+    // A failed adb request says why: the page's adb state (the Worker's
+    // reason for a lost connection) and its last status lines.
+    const sh = async (cmd) => {
+      try {
+        return (await ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`)).stdout ?? '';
+      } catch (e) {
+        const why = await ev('JSON.stringify({ adb: window.vetroAndroid.state().adb, status: (window.vetroState.statusLog ?? []).slice(-25) })').catch((x) => `(no page state: ${x.message})`);
+        log(`adb request failed: ${cmd}\n  ${e.message}\n  page: ${why}`);
+        // The guest's side, once the page has connected again (it does by itself).
+        try {
+          await page.waitFor('adb again', () => ev("window.vetroAndroid.state().adb.state === 'ready'").catch(() => false), 180_000);
+          const r = await ev(`window.vetroAndroid.shell(${JSON.stringify('logcat -d -b all -v uptime | grep -iE "adbd|transport|vetro" | tail -n 60; ps -A -o PID,PPID,S,NAME | grep -E "vetro|adbd"; cat /proc/uptime')})`);
+          log(`after reconnecting, the guest:\n${r.stdout}${r.stderr}`);
+        } catch (x) {
+          log(`no second look at the guest: ${x.message}`);
+        }
+        throw e;
+      }
+    };
     const until = (what, expr, ms) => page.waitFor(what, () => ev(expr).catch(() => null), ms);
 
     await until('adb', "window.vetroAndroid?.state().adb.state === 'ready'", 25 * 60_000);

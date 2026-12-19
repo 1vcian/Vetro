@@ -411,7 +411,7 @@ export class AdbClient {
       this.lost = st.reason ?? 'closed';
       this.#connected?.ko(new Error(`adb: connection closed (${this.lost})`));
       for (const s of [...this.streams.values()]) {
-        s.onRefused(new Error('adb: connection closed'));
+        s.onRefused(new Error(`adb: connection closed (${this.lost})`));
         s.handle({ command: A_CLSE, arg0: 0, arg1: s.local, data: new Uint8Array() });
       }
     }
@@ -439,6 +439,10 @@ export class AdbClient {
       }
       default: {
         const s = this.streams.get(msg.arg1);
+        // A packet whose sender id is not the stream's peer belongs to
+        // another stream that had the same local id (an earlier one, closed):
+        // AOSP's adb ignores it; taking it would close or feed a live stream.
+        if (s && s.remote && msg.arg0 !== s.remote) break;
         if (s) s.handle(msg);
         else if (msg.command === A_WRTE || msg.command === A_OKAY) this.sendMessage(A_CLSE, 0, msg.arg0);
       }
