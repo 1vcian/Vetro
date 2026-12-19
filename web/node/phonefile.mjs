@@ -287,19 +287,21 @@ export async function importPhoneFile({ file, page, store, origin = null, estima
   checkRoom(p.size, await estimate());
   const target = await store.importTarget(h.key);
   let finishing = false;
-  // One buffer for every piece (a new 16 MiB one per piece grew Chrome's
-  // memory by up to 407 MiB on a 707 MiB import: phone-tests run 50426375091).
-  const buf = new Uint8Array(Math.min(PHONE_CHUNK, p.size));
+  // One buffer for every piece, read into in place where the Blob's stream
+  // allows it: a new 16 MiB buffer per piece, or the stream's own pieces,
+  // left the page holding up to 363 MiB more on a 707 MiB import
+  // (phone-tests runs 50426375091, 50432934939: collected late).
+  const into = { buf: new Uint8Array(Math.min(PHONE_CHUNK, p.size)), how: null };
   try {
     for (let i = 0, at = 0; at < p.size; i++, at += PHONE_CHUNK) {
       const n = Math.min(PHONE_CHUNK, p.size - at);
-      const bytes = buf.subarray(0, n);
       let got;
       try {
-        got = await readPiece(file, dataAt + at, bytes);
+        got = await readPiece(file, dataAt + at, n, into);
       } catch (e) {
         refuse('read-failed', { at, error: String(e?.message ?? e) });
       }
+      const bytes = into.buf.subarray(0, n);
       if (got !== n) refuse('incomplete', { have: dataAt + at + got, want: dataAt + p.size });
       if ((await digest(bytes)) !== p.sha256[i]) refuse('damaged-data', { at });
       if (target.file.write(bytes, { at }) !== n) throw new Error('short write to the browser storage');
@@ -314,29 +316,48 @@ export async function importPhoneFile({ file, page, store, origin = null, estima
     if (!finishing) await target.abort().catch(() => {});
     throw e;
   }
-  return { key: h.key, meta, size: p.size, header: h };
+  return { key: h.key, meta, size: p.size, header: h, reader: into.how };
 }
 
 /**
- * Reads `view.length` bytes of `file` from `from` into `view`; returns how
- * many there were. Through the Blob's stream where there is one (its small
- * pieces copied into `view`), else `arrayBuffer()`.
+ * Reads `n` bytes of `file` from `from` into `into.buf` (which a BYOB read
+ * replaces: it moves the memory to a new ArrayBuffer); returns how many
+ * there were. `into.how` says which way: 'byob' (the Blob's byte stream,
+ * straight into the buffer), 'stream' (its pieces copied), 'arrayBuffer'.
  */
-async function readPiece(file, from, view) {
-  const part = file.slice(from, from + view.length);
+async function readPiece(file, from, n, into) {
+  const part = file.slice(from, from + n);
   if (typeof part.stream !== 'function') {
+    into.how = 'arrayBuffer';
     const b = new Uint8Array(await part.arrayBuffer());
-    view.set(b.subarray(0, view.length));
-    return Math.min(b.length, view.length);
+    into.buf.set(b.subarray(0, n));
+    return Math.min(b.length, n);
   }
-  const reader = part.stream().getReader();
-  let n = 0;
+  const stream = part.stream();
+  let reader = null;
+  try {
+    reader = stream.getReader({ mode: 'byob' });
+  } catch {}
+  let got = 0;
+  if (reader) {
+    into.how = 'byob';
+    while (got < n) {
+      const { done, value } = await reader.read(new Uint8Array(into.buf.buffer, got, n - got));
+      if (value) into.buf = new Uint8Array(value.buffer);
+      if (done) break;
+      got += value.length;
+    }
+    reader.releaseLock();
+    return got;
+  }
+  into.how = 'stream';
+  const r = stream.getReader();
   for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return n;
-    const k = Math.min(value.length, view.length - n);
-    view.set(value.subarray(0, k), n);
-    n += k;
+    const { done, value } = await r.read();
+    if (done) return got;
+    const k = Math.min(value.length, n - got);
+    into.buf.set(value.subarray(0, k), got);
+    got += k;
   }
 }
 

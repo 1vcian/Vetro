@@ -2662,7 +2662,7 @@ async function phoneFile(msg) {
       phoneImported = true;
       exportReady = null;
       status(`saved phone imported (${(r.size / 2 ** 20).toFixed(0)} MiB in ${((performance.now() - t0) / 1000).toFixed(1)} s): reload to resume it`);
-      post({ type: 'phone-file', op: 'imported', savedAt: r.meta.savedAt ?? null, size: r.size, ms: performance.now() - t0 });
+      post({ type: 'phone-file', op: 'imported', savedAt: r.meta.savedAt ?? null, size: r.size, ms: performance.now() - t0, reader: r.reader });
       return;
     }
     const meta = await store.loadMeta(phoneKey);

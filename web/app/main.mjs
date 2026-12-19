@@ -2007,7 +2007,7 @@ function onPhoneFile(msg) {
       phoneFileInfo(`Exported to ${msg.name} (${mib(msg.size)}).`);
       break;
     case 'imported':
-      st.imported = { savedAt: msg.savedAt, size: msg.size, ms: msg.ms };
+      st.imported = { savedAt: msg.savedAt, size: msg.size, ms: msg.ms, reader: msg.reader };
       $('phone-import').disabled = true;
       phoneFileInfo('Imported. The page reloads to resume that phone…');
       progress('Imported. The page reloads to resume that phone…');

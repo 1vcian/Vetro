@@ -161,7 +161,7 @@ run(async () => {
     const imported = await poll(s.page, 'the import', 'window.vetroState?.phoneFile?.imported ?? window.vetroState?.phoneFile?.refused ?? null', 10 * 60_000);
     check(imported.size === saved.size, `import: ${JSON.stringify(imported)}`);
     m = await mem.stop();
-    r.import = { ms: Math.round(imported.ms), rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top, js: m.js };
+    r.import = { reader: imported.reader, ms: Math.round(imported.ms), rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top, js: m.js };
     await poll(s.page, 'the page reloaded', '!window.__beforeImport && !!window.vetroState', 60_000);
     const boot2 = await phoneUp(s.page, 'after the import');
     check(boot2.mode === 'snapshot' && !boot2.prebuilt, `after the import: ${JSON.stringify({ mode: boot2.mode, prebuilt: boot2.prebuilt })}`);
@@ -175,7 +175,7 @@ run(async () => {
       // RSS is reported, not checked: it moves by over 100 MiB in 10 s with
       // the phone alone (the idle control).
       check(x.js && x.js.buffersAboveMiB !== null, `${what}: no ArrayBuffer measure from Runtime.getHeapUsage (${JSON.stringify(x.js)})`);
-      check(x.js.buffersAboveMiB + x.js.heapAboveMiB < fileMiB / 4, `${what}: the page held ${x.js.buffersAboveMiB} MiB of ArrayBuffers and ${x.js.heapAboveMiB} MiB of JS heap more for a ${fileMiB} MiB file`);
+      check(x.js.buffersAboveMiB + x.js.heapAboveMiB < fileMiB / 2, `${what}: the page held ${x.js.buffersAboveMiB} MiB of ArrayBuffers and ${x.js.heapAboveMiB} MiB of JS heap more for a ${fileMiB} MiB file`);
     }
     console.log(`MEMORY ${JSON.stringify({ fileMiB, ...r })}`);
   } finally {

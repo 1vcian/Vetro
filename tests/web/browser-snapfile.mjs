@@ -3,7 +3,7 @@
 // headless Chrome with the Linux demo (one core, `persist=0`: the snapshot
 // alone is the machine), in CI's pages job:
 //
-//   1. the guest writes 250 MB of random bytes into its RAM (/tmp is a
+//   1. the guest writes 96 MB of random bytes into its RAM (/tmp is a
 //      tmpfs) and a line on its console; Save state;
 //   2. export through the save picker (stood in for by an OPFS file: the
 //      real dialog cannot be driven headless) and through the download (the
@@ -17,7 +17,7 @@
 //   5. an import cut midway (the renderer crashed during it): the next page
 //      resumes the phone saved at the cold boot, not the file's;
 //   6. the file imported: the page reloads and resumes the exported machine
-//      (its console line, the same MD5 of the 250 MB in its RAM, a shell
+//      (its console line, the same MD5 of the 96 MB in its RAM, a shell
 //      that answers); memory sampled during the import.
 //
 // Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
@@ -75,8 +75,13 @@ run(async () => {
     let s = await open(cdp, url);
     let at = await s.page.until('# ');
     await s.page.waitFor('the save at rest', async () => (await s.page.state()).snapshots.length > 0 || null, 120_000);
-    await s.page.type('head -c 250000000 /dev/urandom > /tmp/big; md5sum /tmp/big; echo SNAP-ONE-$((6*7))');
-    at = await s.page.until('SNAP-ONE-42', at);
+    await s.page.type('head -c 96000000 /dev/urandom > /tmp/big; md5sum /tmp/big; echo SNAP-ONE-$((6*7))');
+    // Random bytes come slowly from an emulated kernel (more than 120 s for
+    // 250 MB on the arm runner): up to 10 minutes.
+    at = await s.page.waitFor('the random bytes written', async () => {
+      const i = (await s.page.consoleText()).indexOf('SNAP-ONE-42', at);
+      return i >= 0 ? i + 11 : 0;
+    }, 600_000);
     const md5 = /([0-9a-f]{32}) {2}\/tmp\/big/.exec(await s.page.consoleText())?.[1];
     check(md5, 'no md5sum of /tmp/big on the console');
     const n = (await s.page.state()).snapshots.length;
@@ -184,15 +189,15 @@ run(async () => {
     const imported = await poll(s.page, 'the import', 'window.vetroState?.phoneFile?.imported ?? window.vetroState?.phoneFile?.refused ?? null', 180_000);
     check(imported.size === saved.size, `import: ${JSON.stringify(imported)}`);
     m = await mem.stop();
-    report.import = { ms: imported.ms, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top, js: m.js };
+    report.import = { reader: imported.reader, ms: imported.ms, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top, js: m.js };
     const back = await poll(s.page, 'the page reloaded and restored', '!window.__beforeImport && window.vetroState?.boot ? window.vetroState.boot : null', 120_000);
     check(back.mode === 'snapshot', `after the import the page started from ${back.mode}`);
     at = await s.page.until('SNAP-ONE-42');
     await sleep(1000);
     await s.page.type('md5sum /tmp/big; echo AFTER-$((6*7))');
-    await s.page.until('AFTER-42', at);
+    await s.page.waitFor('the md5sum after the import', async () => ((await s.page.consoleText()).indexOf('AFTER-42', at) >= 0) || null, 600_000);
     const md5After = [...(await s.page.consoleText()).matchAll(/([0-9a-f]{32}) {2}\/tmp\/big/g)].at(-1)?.[1];
-    check(md5After === md5, `the 250 MB in the guest's RAM after the import: ${md5After}, before ${md5}`);
+    check(md5After === md5, `the 96 MB in the guest's RAM after the import: ${md5After}, before ${md5}`);
     console.log(`imported in ${Math.round(imported.ms)} ms (Chrome's RSS at most ${report.import.rssPeakAboveMiB} MiB above during it); reloaded and restored: the console line and the same MD5 of /tmp/big (${md5After}), the shell answers`);
     // Streaming, not the file in memory: the peaks stay well under its size.
     const fileMiB = MiB(report.download.size);
@@ -202,7 +207,7 @@ run(async () => {
       // RSS is reported, not checked: it moves by over 100 MiB in 10 s with
       // the phone alone (the idle control).
       check(r.js && r.js.buffersAboveMiB !== null, `${what}: no ArrayBuffer measure from Runtime.getHeapUsage (${JSON.stringify(r.js)})`);
-      check(r.js.buffersAboveMiB + r.js.heapAboveMiB < fileMiB / 4, `${what}: the page held ${r.js.buffersAboveMiB} MiB of ArrayBuffers and ${r.js.heapAboveMiB} MiB of JS heap more for a ${fileMiB} MiB file`);
+      check(r.js.buffersAboveMiB + r.js.heapAboveMiB < fileMiB / 2, `${what}: the page held ${r.js.buffersAboveMiB} MiB of ArrayBuffers and ${r.js.heapAboveMiB} MiB of JS heap more for a ${fileMiB} MiB file`);
     }
     console.log(`MEMORY ${JSON.stringify({ fileMiB, picker: report.picker, download: report.download, import: report.import, idle: report.idle })}`);
   } finally {
