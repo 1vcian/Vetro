@@ -137,17 +137,17 @@ that save was lost, as the sentence says.
 
 ### The ceiling, every run (runs 50544192159, 50548734871, 50550436521)
 
-Nine runs drove the module to its limit (`ceil-dd` one core ×3, `ceil-dd-2c`
-two cores ×4, `ceil-drop` ×3 less one that is counted twice below):
+Ten runs drove the module to its limit (`ceil-dd` one core ×3, `ceil-dd-2c`
+two cores ×4, `ceil-drop` one core ×3):
 
-- **The stop.** 8 of 9: `StorageFull` with the page's sentence, the module at
-  4089-4095 MiB, 1615-1653 MiB of clusters. 1 of 9 (`ceil-dd`, run
+- **The stop.** 9 of 10: `StorageFull` with the page's sentence, the module at
+  4089-4095 MiB, 1615-1653 MiB of clusters. 1 of 10 (`ceil-dd`, run
   50548734871): a trap in the run loop at 4072 MiB with 1628 MiB of clusters
   (some other allocation than a cluster failed first); the page said "Vetro
   stopped (the machine failed (unreachable); reload the page to resume from
   the last saved phone)", and the reload did that. Where it trapped was not
   recorded; the Worker now writes a trap's Rust frames on the status line.
-- **The first reload after the stop failed in 6 of 9 runs** (all 4 with two
+- **The first reload after the stop failed in 6 of 10 runs** (all 4 with two
   cores, 2 of 3 with drops, 0 of 3 with `dd` on one core): "Something went
   wrong: RuntimeError: unreachable. Reload the page to try again." 0.4-0.8 s
   after the page opened, before any restore: the panic is in
