@@ -23,10 +23,12 @@ export const ROTATION_PROCESS = 'vetro-rotation';
 /**
  * The adb shell command of the watcher. A watcher left by a restored phone
  * (its adb stream belonged to the machine that saved it) is stopped first,
- * by process name (pkill -x: not the shell running this command, whose
- * arguments name it too); `exec` leaves no shell behind.
+ * with SIGKILL through pidof (stopByName in clipboard.mjs: `pidof` matches
+ * the process's name, not the shell running this command, whose arguments
+ * name it too; `pkill -x` left the ready-made phone's own watcher alive, ADR
+ * 0098); `exec` leaves no shell behind.
  */
-export const ROTATION_WATCH = `pkill -x ${ROTATION_PROCESS}; CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`;
+export const ROTATION_WATCH = `${stopByName(ROTATION_PROCESS)} CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`;
 
 /** The dex as bytes. */
 export function rotationDex() {
@@ -69,7 +71,7 @@ export const ROTATION_TURN_DEX_SHA256 = 'f48246e601cfc45502ccd6bb9af0e8032762396
 export const ROTATION_TURN_DEX_PATH = '/data/local/tmp/vetro-rotation-turn.dex';
 
 /** The adb shell command of the default source (the same process name as the first watcher: one stops the other). */
-export const ROTATION_TURN = `pkill -x ${ROTATION_PROCESS}; CLASSPATH=${ROTATION_TURN_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationTurn`;
+export const ROTATION_TURN = `${stopByName(ROTATION_PROCESS)} CLASSPATH=${ROTATION_TURN_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationTurn`;
 
 /**
  * The default source's watcher with the clipboard helper in the same process

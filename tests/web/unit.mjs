@@ -4152,11 +4152,11 @@ test('screen rotation: the guest watcher (dex and command)', () => {
   eq(new TextDecoder().decode(turnDex.subarray(0, 4)), 'dex\n', 'the turn watcher: a dex file');
   eq(createHash('sha256').update(turnDex).digest('hex'), ROTATION_TURN_DEX_SHA256, 'the turn watcher: the dex build.sh wrote');
   check(turnDex.length < 8192, `the turn watcher: small: ${turnDex.length} bytes`);
-  check(ROTATION_TURN.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_TURN.includes(`CLASSPATH=${ROTATION_TURN_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationTurn`), ROTATION_TURN);
+  check(ROTATION_TURN.startsWith(`kill -9 $(pidof ${ROTATION_PROCESS}) 2>/dev/null; `) && ROTATION_TURN.includes(`CLASSPATH=${ROTATION_TURN_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationTurn`), ROTATION_TURN);
   const turnSrc = readFileSync(join(root, 'web/node/rotation-watch/RotationTurn.java'), 'utf8');
   check(/out\("rotation " \+/.test(turnSrc) && /out\("shown " \+/.test(turnSrc) && /WindowInfosListener/.test(turnSrc) && /listener = null;/.test(turnSrc), 'RotationTurn prints rotation and shown, and drops its listener after a turn');
   // An old watcher (a restored phone's) stopped by name, not the shell running this.
-  check(ROTATION_WATCH.startsWith(`pkill -x ${ROTATION_PROCESS}; `) && ROTATION_WATCH.includes(`CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`), ROTATION_WATCH);
+  check(ROTATION_WATCH.startsWith(`kill -9 $(pidof ${ROTATION_PROCESS}) 2>/dev/null; `) && ROTATION_WATCH.includes(`CLASSPATH=${ROTATION_DEX_PATH} exec app_process / --nice-name=${ROTATION_PROCESS} RotationWatch`), ROTATION_WATCH);
   // The default source (rotate=1): an old logcat of this kind stopped first, WindowManager's text log
   // turned on, the current rotation read once in the watcher's format, then only new lines.
   check(ROTATION_LOG.startsWith('for p in $(pidof logcat)') && ROTATION_LOG.includes('enable-text WM_DEBUG_ORIENTATION')

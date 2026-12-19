@@ -368,7 +368,7 @@ run(async () => {
     results.processes = procs.trim();
     log(`helper processes:\n${procs.trim()}`);
     const count = (n) => procs.split('\n').filter((l) => l.startsWith('pid ') && l.endsWith(` ${n}`)).length;
-    check(VIA === 'own' ? count('vetro-clip') === 1 : count('vetro-clip') === 0 && count('vetro-rotation') === 1, `one kept helper, ${VIA === 'own' ? 'its own process' : 'in the rotation watcher'} (vetro-rotation ${count('vetro-rotation')}, vetro-clip ${count('vetro-clip')})`);
+    check(VIA === 'own' ? count('vetro-clip') === 1 && count('vetro-rotation') === 1 : count('vetro-clip') === 0 && count('vetro-rotation') === 1, `one kept helper, ${VIA === 'own' ? 'its own process' : 'in the rotation watcher'} (vetro-rotation ${count('vetro-rotation')}, vetro-clip ${count('vetro-clip')})`);
     await sh('input keyevent KEYCODE_HOME');
 
     // ---- drops ----
