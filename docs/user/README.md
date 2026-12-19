@@ -85,8 +85,10 @@ Vetro is under active development, and the current work is on the phone
 itself: speed, stability and the apps it runs. The phone system, the F-Droid
 and Featured app catalogs, installed app management, drag and drop
 installation, embedded phones, the out-of-band memory scanner with full VM
-pause/play, the network inspector, the file manager and record and replay all
-work in the browser today. Reading HTTPS in clear text in the page, and
-reporting every access to sensitive data, are still in progress; those pieces
-are marked as such in these pages. The project plan and its progress are in
+pause/play, the network inspector, HTTPS in clear for TLS 1.3, the file
+manager, record and replay, copy and paste, file drop, export and import of
+the saved phone and the diagnostic report all work in the browser today.
+HTTPS in clear for TLS 1.2 and other TLS libraries, and reporting every
+access to sensitive data, are still in progress; those pieces are marked as
+such in these pages. The project plan and its progress are in
 the repository: [github.com/1vcian/Vetro](https://github.com/1vcian/Vetro).

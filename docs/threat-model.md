@@ -92,10 +92,10 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
   development CA below for the one exception in the current image).
 - Downloads in the browser, all over HTTPS from `cdn.1vcian.me`:
   - the boot images are checked against the SHA-256 in the image's
-    `manifest.json` ([`web/app/worker.mjs`](../web/app/worker.mjs) lines 1404-1405);
+    `manifest.json` ([`web/app/worker.mjs`](../web/app/worker.mjs) lines 1508-1509);
   - the ready-made snapshot is checked chunk by chunk against the SHA-256
     list in its info file ([`web/node/prebuilt.mjs`](../web/node/prebuilt.mjs)
-    lines 482-523; lazy restore: [`web/node/lazy.mjs`](../web/node/lazy.mjs) line 277);
+    lines 528-591; lazy restore: [`web/node/lazy.mjs`](../web/node/lazy.mjs) line 277);
   - catalog and F-Droid APKs are checked for size and SHA-256 against the
     catalog entry ([`web/node/catalog.mjs`](../web/node/catalog.mjs) lines 184-188, 221).
 - The SHA-256 lists come from the same server (manifest, snapshot info,
@@ -104,7 +104,7 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
   compromised file host.
 - Not verified: the pieces of the phone's disk that the page reads with
   HTTP Range requests. The disk map's text is hashed only to name the
-  block cache ([`web/node/disk.mjs`](../web/node/disk.mjs) lines 222-233).
+  block cache ([`web/node/disk.mjs`](../web/node/disk.mjs) lines 264-271).
 - Vetro Connect pins the SHA-256 of the image's `manifest.json` and
   `disk.json` in its code. It checks every file it downloads against those
   and deletes a file that does not match

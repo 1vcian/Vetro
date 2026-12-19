@@ -41,10 +41,11 @@ outside the phone, in the emulator, where nothing is injected into them.
 Working in the browser today: an **out-of-band process memory scanner and
 live RAM patcher** with full VM **Pause / Play** (GameGuardian / Cheat Engine
 style, invisible to apps), a **network inspector** (HTTP/DNS/TLS, HAR and
-pcapng export), an **input → effects timeline**, a live **guest file manager**
+pcapng export), **HTTPS in clear** read from outside with nothing installed
+in the phone (TLS 1.3), an **input → effects timeline**, a live **guest file manager**
 (`/data/data`, SQLite and SharedPreferences editing), and **record and
-replay** down to a single instruction. Reading HTTPS in clear text in the page
-and reporting every access to sensitive data are in progress. The current
+replay** down to a single instruction. TLS 1.2 and reporting every access to
+sensitive data are in progress. The current
 priority is the phone itself: speed, stability and the apps it runs.
 
 <img src="docs/assets/icons/rocket.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/), then **Vetro Analysis**, starts the phone in
@@ -107,20 +108,35 @@ runs of each visit, 2026-12-10. The download took 8.0 and 8.2 s (about
 | Minesweeper opened: settled | 3.5, 5.9 s (just after the install) | 2.2, 2.4 s |
 | Minesweeper opened again after `am force-stop`: settled | 2.24, 2.00 s | 2.24, 1.95 s |
 
-In these runs the tool's tap on Settings' icon in the app drawer did not
-open it (the launcher kept the focus), so the tool started Settings by
-intent; the Settings row is that intent, not a tap. An earlier run of the
+In these runs the tool's tap on Settings' icon in the app drawer missed:
+it tapped where an older profile's drawer had the icon, beside the tablet's
+drawer (found on 2026-12-18, [progress log](docs/progress/M4.md)). So the
+tool started Settings by intent; the Settings row is that intent, not a tap. An earlier run of the
 same tool on the same Mac (2026-12-09, one first and one later visit) gave
 consistent figures: ready in 16.3 s (download 8.7 s) and 7.5 s, Settings
 settled in 5.3 and 4.9 s, the install 8.3 s.
+
+Two more first visits with the same tool on the same Mac, after the site's
+deploys of 2026-12-19, with the tool fixed: home screen ready 15.8 and
+16.2 s after Start (download 8.5 and 9.3 s), adb 19.9 and 21.5 s, app drawer
+settled 1.10 and 1.06 s; **Settings from a tap on its drawer icon** settled
+in 8.8 and 7.5 s (first change 5.6 and 4.3 s); Minesweeper installed in 6.7
+and 7.1 s, opened in 3.5 and 3.3 s, later in 2.18 to 2.35 s
+([progress log](docs/progress/M10.md)).
 
 The steps above come a minute or more after the phone appears. On a first
 visit the first actions also wait for the parts of the disk they read; the
 page fetches those in the background right after the phone appears, on a
 line of 40 Mbit/s or more (about 160 to 240 MiB more on a first visit). With it, on the live demo page,
 Minesweeper opened 3 s after the phone appeared in 10.0 and 13.4 s, against
-16.8 and 20.8 s without it (the same Mac, 2026-12-18;
-[ADR 0090](docs/adr/0090-first-half-minute-of-a-first-visit.md)).
+16.8 and 20.8 s without it (the same Mac, 2026-12-18, the lists served
+through a local proxy;
+[ADR 0090](docs/adr/0090-first-half-minute-of-a-first-visit.md)). On the
+live site after the deploy (2026-12-19), the demo phone showed 12.2 and
+12.9 s after the page opened, and Minesweeper opened 3 s later in 12.0 and
+10.6 s, of which 0.4 and 0.5 s waiting for the disk (7.4 to 9.4 s before);
+the rest is adb and the restored phone warming up
+([progress log](docs/progress/M10.md)).
 
 For scale, on the same Mac model on 2026-11-27, the Android SDK emulator
 (hardware virtualization with HVF, a separate install) showed Minesweeper's
@@ -205,6 +221,23 @@ and one-click **Open / Uninstall**, and **Featured** apps — or drop any arm64
 `.apk` directly onto the phone. Apps that need Google Play Services or Play
 Integrity do not work (there are none), and the phone is 64-bit only. → [Using the phone](docs/user/using-the-phone.md)
 
+**Copy, paste, files, and your phone in a file.** Paste text from your
+computer into the phone (Ctrl+V, Cmd+V on a Mac, or the Paste button) and
+copy text out of it (Copy); drop any other file on the phone and it lands
+in its Download folder (up to 256 MiB). The phone saved in your browser can
+be exported to one file and imported in another browser or on another
+computer; an import is checked before anything is written and asks before
+it replaces your phone. The page also saves the phone when it has been
+hidden for 20 s and every 30 minutes while you use it (after a change, at
+most once in 10 minutes), offers to resume from the last save after a
+crash, and resumes a download that went quiet. When something goes wrong, a
+**diagnostic report** shows you what the page knows about the problem
+before you copy it into a bug report; it sends nothing.
+→ [Copy, paste and files](docs/user/clipboard-and-files.md),
+[Keep your phone in a file](docs/user/export-and-import.md),
+[Snapshots and saved data](docs/user/snapshots-and-data.md),
+[Diagnostic report](docs/user/diagnostic-report.md)
+
 <img src="docs/assets/icons/zap.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Run the phone natively on an ARM64 computer.** Vetro Connect
 (Windows, macOS, Linux; or `python3 relay/py/connect.py`) runs the same
 image in QEMU with the computer's hardware virtualization, a Raspberry Pi 4
@@ -224,23 +257,30 @@ browser today:
   invisible to the app. → [Memory scanner](docs/user/memory-scanner.md)
 - **Network inspector & timeline**: HTTP, DNS, TLS connections with HAR and
   pcapng export, tied to every touch, file write, and log line. → [Network and timeline](docs/user/network-and-timeline.md)
+- **HTTPS in clear**: tick Decrypt HTTPS and the apps' TLS 1.3 traffic is
+  decrypted from outside, with no certificate authority or agent in the
+  phone: the session secrets are found in the app's memory and kept only if
+  they open a real record. Checked byte for byte for Conscrypt and the
+  WebView on the current image; exports a key log and a pcapng that
+  Wireshark decrypts. → [HTTPS in clear](docs/user/https.md)
 - **Live Guest File Manager**: browse and edit `/data/data` (with installed
   apps pinned and highlighted), SQLite databases, and SharedPreferences live.
   → [File manager](docs/user/file-manager.md)
 - **Record and replay**: deterministic replay down to a single instruction.
   → [Record and replay](docs/user/record-and-replay.md)
 
-In progress: HTTPS in clear text in the page (the TLS hooks work in the
-command-line tools), Binder decoding of every access to sensitive data; later,
-ART method hooks (M9).
+In progress: TLS 1.2 and other TLS libraries (Cronet, Flutter: untested),
+Binder decoding of every access to sensitive data; later, ART method hooks
+(M9).
 
 <img src="docs/assets/icons/book-open.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, where the phone
 runs, speed and cores, using the phone, internet with Vetro Connect,
 embedding, the memory scanner, the network inspector and timeline, the file
-manager, record and replay, snapshots, device profiles, every
-[address option](docs/user/url-parameters.md), [building your own image & self-hosting](docs/user/build-your-own-image.md), troubleshooting, privacy and
-FAQ.
+manager, HTTPS in clear, record and replay, snapshots, copy and paste and
+files, exporting the phone, device profiles, every
+[address option](docs/user/url-parameters.md), [building your own image & self-hosting](docs/user/build-your-own-image.md), troubleshooting, the
+diagnostic report, privacy and FAQ.
 
 **Security:** how to report a vulnerability, in [`SECURITY.md`](SECURITY.md),
 and what Vetro protects and what it does not, in the
@@ -362,7 +402,8 @@ computer's hardware accelerator (ADR 0050). Any site can embed a phone
 with one app already open (ADR 0052). It is usable and slower than a phone: an
 app took 2.2 to 5.9 s to open on an M2 Pro Mac (2026-12-10).
 
-In progress: network analysis on Android (M7), Binder and privacy (M8),
+In progress: network analysis on Android (M7: HTTPS in clear works for
+TLS 1.3, ADR 0092; the 10-app exit is not run), Binder and privacy (M8),
 record and replay with the 30 reference apps (M10).
 
 Underneath, the foundations are checked against QEMU. Vetro runs

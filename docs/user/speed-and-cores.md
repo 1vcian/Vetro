@@ -219,13 +219,25 @@ phone (708 MiB) took 8.0 and 8.2 s, about 700 Mbit/s.
 | Minesweeper after `am force-stop`: settled | 2.24, 2.00 s | 2.24, 1.95 s |
 | The five actions (drawer, Settings, Home, Minesweeper, Home), settled, summed | 12.7, 15.8 s | 11.2, 11.2 s |
 
-In these runs the tool's tap on Settings' icon in the app drawer did not
-open it (the launcher kept the focus), so the tool started Settings by
-intent: the Settings rows are that intent, not a tap. An earlier run of
+In these runs the tool's tap on Settings' icon in the app drawer missed:
+it tapped where an older profile's drawer had the icon, beside the
+tablet's drawer (found on 2026-12-18,
+[progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M4.md)).
+So the tool started Settings by intent: the Settings rows are that intent,
+not a tap. An earlier run of
 the same tool on the same Mac (2026-12-09, one first and one later visit)
 was consistent: ready in 16.3 s (download 8.7 s) and 7.5 s, the drawer
 settled in 1.0 and 1.2 s, Settings 2.9 / 5.3 s and 2.6 / 4.9 s (first
 change / settled), the install 8.3 s.
+
+Two more first visits with the same tool on the same Mac on 2026-12-19,
+after the site's deploys and with the tool fixed: ready 15.8 and 16.2 s
+after Start (download 8.5 and 9.3 s), adb 19.9 and 21.5 s, the drawer
+settled in 1.10 and 1.06 s, **Settings from a tap on its drawer icon** 5.6
+and 4.3 s to the first change and 8.8 and 7.5 s settled, Minesweeper
+installed in 6.7 and 7.1 s and opened in 3.5 and 3.3 s, later in 2.18 to
+2.35 s
+([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M10.md)).
 
 **The first minute of a first visit.** The steps above come a minute or
 more after the phone appears. On a first visit the phone's disk is not in
@@ -246,6 +258,12 @@ it in brackets):
   8.7 and 5.5 s (10.9 and 10.1 s); Minesweeper installed from the Apps
   panel in 20.2 and 21.4 s (24.0 and 27.4 s) and opened in 5.6 s (6.0 and
   10.7 s).
+
+On the live site after the deploy, on 2026-12-19 (two first visits of the
+demo page, the same Mac): the phone showed 12.2 and 12.9 s after the page
+opened, and Minesweeper, 3 s later, opened in 12.0 and 10.6 s, of which
+0.4 and 0.5 s waiting for the disk
+([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M10.md)).
 
 What remains in those first seconds is the phone still settling after its
 start, the same on later visits. The extra download is the part of the
