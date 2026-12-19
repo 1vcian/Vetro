@@ -178,6 +178,8 @@ there:
   cold-started) and 0.23 s the dex push; reading the clipboard for Copy:
   9.6 s. Slow, but the visitor sees a line under the screen meanwhile, and
   the work runs only on the visitor's action.
+- the repeat, run 50434277274 (same commit's tests, green again): first
+  paste 54.0 s (helper 53.6 s), Copy 9.9 s.
 - dropped files: a 271-byte PNG in 15.5 s, a 50 KB text file in 7.0 s, a
   13-byte file in 5.3 s (each: the name check, the push, the media scan).
 
