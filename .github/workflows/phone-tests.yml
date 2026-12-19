@@ -57,6 +57,33 @@ jobs:
           # taskbar), tests/web/browser-older-image.mjs (needs two published
           # images; one is), tests/web/android.mjs (boots the image from the
           # build's own files, target/aosp, not the published one). ADR 0094.
+          - name: navkeys-tablet
+            profile: tablet-light
+            serve: true
+            limit: 40
+            run: VETRO_NAVKEYS_PROFILE=tablet-light node tests/web/browser-navkeys.mjs --shots target/phone-tests/navkeys
+          - name: navkeys-phone
+            profile: phone-light
+            serve: true
+            limit: 40
+            run: VETRO_NAVKEYS_PROFILE=phone-light node tests/web/browser-navkeys.mjs --shots target/phone-tests/navkeys
+          - name: tip-control
+            profile: tablet-light
+            serve: true
+            limit: 40
+            run: node tools/research/taskbar-tip.mjs --mode control --out target/phone-tests/tip
+          - name: tip-restart
+            profile: tablet-light
+            serve: true
+            limit: 40
+            run: node tools/research/taskbar-tip.mjs --mode restart --out target/phone-tests/tip
+          - name: android-node
+            profile: ""
+            serve: false
+            apks: true
+            disk: true
+            limit: 110
+            run: VETRO_ANDROID=1 node --max-old-space-size=8192 tests/web/android.mjs
           # Short taps on a slow host open what they press.
           - name: taps
             profile: phone-light
@@ -120,7 +147,7 @@ jobs:
             run: VETRO_WEB_PORT=8080 node tests/web/android-https-fixture.mjs
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - id: want
         env:
@@ -158,6 +185,12 @@ jobs:
       - if: steps.want.outputs.run == 'true' && matrix.probe
         name: vetro-probe APK (Android SDK of the runner)
         run: BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1) tests/apps/vetro-probe/build.sh
+      - if: steps.want.outputs.run == 'true' && matrix.disk
+        name: The published image's disk (tests/web/android.mjs)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends android-sdk-libsparse-utils gdisk e2fsprogs
+          tools/aosp/published-disk.sh
       # The test's device profile must have a ready-made phone for this
       # vetro-wasm on the default image; otherwise the page would cold boot.
       - if: steps.want.outputs.run == 'true' && matrix.profile != ''
