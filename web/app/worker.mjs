@@ -653,14 +653,20 @@ async function pauseCores() {
  * accelerated graphics the GPU is serviced on this Worker, which owns the
  * WebGL context, by core 0 (ADR 0069): the other cores leave it to it.
  */
+/** ADR 0104: a JIT measurement knob of `?jittune=` is on. */
+const jitTune = (k) => (cfg?.jitTune ?? []).includes(k);
+
 async function resumeCores() {
   if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module || cfg.cpuTurns) return;
   if (m.rrStatus?.().state === 'Recording') return;
   try {
     // The core Workers' script from the app's own folder: inside the scope
     // of coi-serviceworker where it provides the isolation (core-worker.mjs).
+    // ADR 0104: the JIT measurement knobs (?jittune=).
+    const tune = { adoptWhole: jitTune('adopt-whole'), sharePeers: jitTune('peers-all') ? 'all' : 'running' };
     const n = await m.startParallel({
-      jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null,
+      jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH, adoptWhole: tune.adoptWhole } : null,
+      sharePeers: tune.sharePeers,
       // ADR 0078: a core that needs a page still absent fetches it itself.
       lazy: lazyPhone && !lazyPhone.done ? lazyPhone.coreSource : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
@@ -917,6 +923,7 @@ async function start(c) {
   wasmModule = await WebAssembly.compile(wasm);
   ({ exports, jit: jitEngine } = await instantiate(wasmModule, c.jitBudget ? { jitBudget: c.jitBudget } : {}));
   jitHost = jitEngine;
+  jitEngine.adoptWhole = (c.jitTune ?? []).includes('adopt-whole');
   times.wasm = performance.now() - t0;
   if (c.gpu === 'webgl') {
     const g = c.android ? makeGlExecutor(c) : { why: 'only with the AOSP image' };
@@ -2775,6 +2782,9 @@ async function loop() {
         kstats: kstatsOn ? Array.from(m.kstatsRaw() ?? [], Number) : undefined,
         perf: kstatsOn ? m.perf() : undefined,
         jitHost: jitHost?.stats ?? null,
+        // ADR 0104: what each engine holds and what V8 freed of what it let
+        // go: core 0's (this thread) and every core Worker's (last pong).
+        jitMemory: jitHost ? [jitHost.memory(), ...(m.parallel ? m.coreJit() : [])] : null,
         jitHint,
         // The network gateway (ADR 0048): state, lanes, connections, counters.
         gateway: gateway ? { ...gateway.status(), machine: m.relayState() } : null,

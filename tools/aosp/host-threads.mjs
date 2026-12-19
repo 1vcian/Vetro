@@ -111,6 +111,7 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
     const rss = {};
     const maps = {};
     const perms = {};
+    const kindsOut = {};
     const vm = {};
     for (const pid of new Set([...ticks.values()].map((t) => t.pid))) {
       const kb = Number(/VmRSS:\s+(\d+)/.exec(read(`/proc/${pid}/status`) ?? '')?.[1] ?? 0);
@@ -134,6 +135,30 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
         }
         for (const e of Object.values(by)) e.mib = Math.round(e.mib);
         perms[`${type}/${pid}`] = by;
+        // ADR 0104: the private writable anonymous mappings (what VmData
+        // counts, with rwxp) by size: a wasm memory's committed part is one
+        // mapping of hundreds of MiB to GiB, V8's heap pages and the
+        // allocator's arenas are small. And the largest ones.
+        const kinds = { code: { mib: 0, n: 0 }, 'rw>=256M': { mib: 0, n: 0 }, 'rw16-256M': { mib: 0, n: 0 }, 'rw1-16M': { mib: 0, n: 0 }, 'rw<1M': { mib: 0, n: 0 }, reserved: { mib: 0, n: 0 } };
+        const big = [];
+        for (const l of lines) {
+          const [range, pm, , , inode] = l.split(/\s+/);
+          if (inode !== '0') continue;
+          const [a, b] = range.split('-').map((x) => parseInt(x, 16));
+          const mib = (b - a) / 2 ** 20;
+          let k = null;
+          if (pm === 'rwxp') k = 'code';
+          else if (pm === 'rw-p') {
+            k = mib >= 256 ? 'rw>=256M' : mib >= 16 ? 'rw16-256M' : mib >= 1 ? 'rw1-16M' : 'rw<1M';
+            if (mib >= 16) big.push(Math.round(mib));
+          } else if (pm === '---p') k = 'reserved';
+          if (!k) continue;
+          kinds[k].mib += mib;
+          kinds[k].n++;
+        }
+        for (const e of Object.values(kinds)) e.mib = Math.round(e.mib);
+        kinds.largest = big.sort((x, y) => y - x).slice(0, 6);
+        kindsOut[`${type}/${pid}`] = kinds;
         // Its data and address-space sizes against its limits (Chrome's
         // sandbox sets RLIMIT_DATA and RLIMIT_AS for renderers; a private
         // writable mapping past RLIMIT_DATA fails with ENOMEM).
@@ -148,7 +173,7 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
     }
     const states = {};
     for (const t of ticks.values()) states[t.state] = (states[t.state] ?? 0) + 1;
-    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, maps, perms, vm, limits: Object.fromEntries(limits), states,
+    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, maps, perms, kinds: kindsOut, vm, limits: Object.fromEntries(limits), states,
       threads: threads.slice(0, keep) });
     last = { at, ticks, host };
   }, everyMs);

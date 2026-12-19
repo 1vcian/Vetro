@@ -97,6 +97,23 @@ const HOST_THREADS = process.argv.includes('--host-threads');
 // (pure CPU, one thread), then two of them at once (two threads), each
 // twice: wall time, guest time and the machine's clock steps (`cpuBench`).
 const CPU_BENCH = Number(arg('cpu-bench', 0));
+// --loop (ADR 0104): after the path, until --minutes, cycles of ordinary
+// use instead of a tap every 30 s: the app drawer and Home, Settings (by
+// intent) and Home, the catalog app opened and Home, every third cycle the
+// app force-stopped and started cold, every --loop-install cycles (default 6)
+// a second catalog app (--app2, default flowit) uninstalled and installed
+// again and opened; then a minute idle with two taps. One entry per cycle in
+// `cycles` (its actions' times, the renderer's VmData, the JIT engines'
+// counters); the cycles' actions are not in `actions` and leave no
+// screenshot.
+const LOOP = process.argv.includes('--loop');
+const LOOP_INSTALL = Number(arg('loop-install', 6));
+const APP2 = arg('app2', 'flowit');
+// --gc-at-end (ADR 0104, a measurement only): at the end, the renderer's
+// VmData, then a garbage collection asked of every JS heap of the page
+// through DevTools (HeapProfiler.collectGarbage), then VmData again 20 s
+// later: how much of the size was memory nothing used any more.
+const GC_AT_END = process.argv.includes('--gc-at-end');
 // --short: the path up to the first Home (three taps, the app drawer,
 // Settings, Home), then the end: no catalog app, no idle minutes.
 const SHORT = process.argv.includes('--short');
@@ -243,6 +260,9 @@ async function stats(ms = EVAL_MS) {
     // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
     // and user counters and the machine's step counters (cumulative).
     kstats: s.kstats ?? null, perf: s.perf ?? null,
+    // ADR 0104: each JIT engine's live and released modules and what V8 freed
+    // of them (core 0 first, then every core Worker).
+    jitMemory: s.jitMemory ?? null,
     // The page's main thread: the eval's round trip and the timer's lateness (ms).
     evalMs: Date.now() - e0, lagMs: s.lagMs ?? null };
 }
@@ -264,6 +284,7 @@ const costs = (s0, s1) => (s0 && s1 ? {
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
+let heapAt = 0;
 (async () => {
   while (sampling) {
     const w = (Date.now() - t0) / 1000;
@@ -271,6 +292,19 @@ let sampling = true;
     const s = await stats(HOST_THREADS ? 30_000 : EVAL_MS).catch((e) => (HOST_THREADS ? { wall: w, evalFailed: String(e.message ?? e).slice(0, 120) } : null));
     if (s?.evalFailed && (result.hangs?.length ?? 0) < 3) await hangProbe(s.evalFailed).catch((e) => log(`hang probe failed: ${e.message ?? e}`));
     if (s) result.timeline.push(s);
+    // --host-threads: V8's own view of each JS heap (the page's and every
+    // Worker's), every minute (ADR 0104).
+    if (HOST_THREADS && s && !s.evalFailed && !(heapAt > Date.now() - 60_000)) {
+      heapAt = Date.now();
+      const lim = (p) => Promise.race([p, sleep(5000).then(() => null)]);
+      const heaps = { wall: (Date.now() - t0) / 1000, page: (await lim(cdp.send('Runtime.getHeapUsage', {}, page.s).catch(() => null))) ?? null, workers: [] };
+      for (const w of workers) {
+        const h = await lim(cdp.send('Runtime.getHeapUsage', {}, w.s).catch(() => null));
+        heaps.workers.push({ url: w.url.split('/').pop(), usedMiB: h ? +(h.usedSize / 2 ** 20).toFixed(1) : null, totalMiB: h ? +(h.totalSize / 2 ** 20).toFixed(1) : null });
+      }
+      if (heaps.page) heaps.page = { usedMiB: +(heaps.page.usedSize / 2 ** 20).toFixed(1), totalMiB: +(heaps.page.totalSize / 2 ** 20).toFixed(1) };
+      (result.heaps ??= []).push(heaps);
+    }
     await sleep(5000);
   }
 })();
@@ -344,12 +378,12 @@ const mouse = (type, p, buttons = 1) => cdp.send('Input.dispatchMouseEvent', { t
  * `settled` were up to one sample (100 ms) plus the eval's latency later
  * than the frame. The end conditions are the same.
  */
-async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90_000, check = null, until = null, settledHook = null } = {}) {
+async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90_000, check = null, until = null, settledHook = null, quiet = false } = {}) {
   const before = await ev(SIG);
   const s0 = await stats();
   const n0 = await ev('window.vetroState.perf.taps.length');
   const p0 = await jitProf();
-  const cpu = CPU_ACTIONS && /drawer|Settings|open (?!app)/.test(name)
+  const cpu = CPU_ACTIONS && !quiet && /drawer|Settings|open (?!app)/.test(name)
     ? profileWorker(name.replace(/\W+/g, '-'), CPU_ACTIONS).catch((e) => log(`no Worker profile: ${e.message}`)) : null;
   waitingFor(`action: ${name}`);
   const f0 = await ev(FRAME);
@@ -378,6 +412,8 @@ async function timed(name, act, { minChange = 0.02, stillMs = 2000, limitMs = 90
     a.jitProfile = profDelta(p0, await jitProf());
   }
   if (check) a.check = await check().catch((e) => `error: ${e.message}`);
+  // --loop: a cycle's actions go to its entry in `cycles`, with no screenshot.
+  if (quiet) return a;
   result.actions.push(a);
   log(`${name}: first frame ${frame?.toFixed(0)} ms, changed ${changed} ms${until ? `, done ${done} ms` : ''}, settled ${settled} ms, ${a.mips?.toFixed(1)} MIPS, guest ${a.guestS?.toFixed(1)} s in ${a.wallS.toFixed(1)} s, disk wait ${a.diskWaitS?.toFixed(1)} s, ${a.httpReads} HTTP reads (${a.httpMiB?.toFixed(1)} MiB)${a.check ? `, ${a.check}` : ''}`);
   await shot(name.replace(/\W+/g, '-'));
@@ -769,6 +805,93 @@ const SPLASH = `(() => { const c = document.getElementById('screen'); const d = 
   return d[1] > d[0] + 30 && d[2] > d[0] + 40 && (d[0] + d[1] + d[2]) / 3 < 140; })()`;
 const SETTINGS_SHOWN = `(() => { const s = ${SPLASH}; if (s) window.__vetroSplash = true; return !!window.__vetroSplash && !s; })()`;
 
+// ---- --loop and --gc-at-end (ADR 0104) ----------------------------------------
+
+/** The renderer's VmData and mappings by kind now (Linux; null elsewhere). */
+function rendererNow() {
+  const last = host?.samples.at(-1);
+  if (!last) return null;
+  // The page's renderer: the largest (Chrome keeps spare renderers of ~0.8 GiB).
+  const k = Object.keys(last.vm).filter((x) => x.startsWith('renderer/')).sort((a, b) => last.vm[b].data - last.vm[a].data)[0];
+  return k ? { wall: last.wall, dataMiB: last.vm[k].data, kinds: last.kinds?.[k] ?? null } : null;
+}
+
+/** The JIT engines' counters now, summed over the engines (and per engine). */
+async function jitNow() {
+  const m = await ev('window.vetroState?.stats?.jitMemory ?? null').catch(() => null);
+  if (!m) return null;
+  const sum = {};
+  for (const e of m) for (const [key, v] of Object.entries(e ?? {})) if (typeof v === 'number') sum[key] = (sum[key] ?? 0) + v;
+  return { sum, engines: m };
+}
+
+async function loop(W, H, goHome, HOME, openApp) {
+  result.cycles = [];
+  const brief = (a) => ({ name: a.name, ms: a.doneMs ?? a.settledMs ?? a.changedMs ?? null, mips: a.mips == null ? null : +a.mips.toFixed(1), jitCompileS: a.jitCompileS == null ? null : +a.jitCompileS.toFixed(2), check: a.check ?? null });
+  const pkg2 = await ev(`window.vetroCatalog?.state().apps.find((a) => a.id === ${JSON.stringify(APP2)})?.package ?? null`).catch(() => null);
+  for (let n = 1; Date.now() - t0 < MINUTES * 60_000; n++) {
+    const c = { n, startS: (Date.now() - t0) / 1000, actions: [] };
+    const q = { quiet: true };
+    try {
+      c.actions.push(brief(await timed(`loop ${n} drawer`, () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { ...q, until: LIGHT, limitMs: LONG })));
+      c.actions.push(brief(await timed(`loop ${n} ${HOME} a`, goHome, { ...q, until: DARK, limitMs: LONG })));
+      c.actions.push(brief(await timed(`loop ${n} Settings`, () => sh('am start -a android.settings.SETTINGS >/dev/null 2>&1 &'), { ...q, minChange: 0.3, limitMs: LONG, check: front })));
+      c.actions.push(brief(await timed(`loop ${n} ${HOME} b`, goHome, { ...q, until: DARK, limitMs: LONG })));
+      if (n % 3 === 0 && appPackage) {
+        await sh(`am force-stop ${appPackage}`);
+        await sleep(2000);
+      }
+      c.actions.push(brief(await timed(`loop ${n} ${n % 3 === 0 ? 'cold' : 'warm'} ${CATALOG_APP}`, openApp, { ...q, minChange: 0.3, check: focus, limitMs: LONG })));
+      c.actions.push(brief(await timed(`loop ${n} ${HOME} c`, goHome, { ...q, until: DARK, limitMs: LONG })));
+      if (pkg2 && LOOP_INSTALL > 0 && n % LOOP_INSTALL === 0) {
+        if ((await sh(`pm path ${pkg2}`)).includes('package:')) {
+          await sh(`pm uninstall ${pkg2}`);
+          await ev('window.vetroCatalog.refresh()');
+          await sleep(1000);
+        }
+        const ti = Date.now();
+        waitingFor(`loop ${n}: install ${APP2}`);
+        const r = await dog.limit(page.eval(`window.vetroCatalog.install(${JSON.stringify(APP2)})`), 15 * 60_000, `install ${APP2}`);
+        c.install = { app: APP2, ms: Date.now() - ti, phase: r?.phase ?? null };
+        await dog.limit(page.eval(`window.vetroCatalog.open(${JSON.stringify(APP2)})`), 3 * 60_000, `open ${APP2}`);
+        await sleep(8000);
+        c.install.focus = await focus();
+        c.actions.push(brief(await timed(`loop ${n} ${HOME} d`, goHome, { ...q, until: DARK, limitMs: LONG })));
+      }
+      // A minute idle: two taps on the home screen.
+      for (let i = 0; i < 2; i++) {
+        await sleep(25_000);
+        await timed(`loop ${n} idle tap`, () => tap(W * 0.5, H * 0.45), { ...q, minChange: 0, stillMs: 1000, limitMs: 15_000 });
+      }
+    } catch (e) {
+      c.error = String(e.message ?? e);
+    }
+    c.endS = (Date.now() - t0) / 1000;
+    c.renderer = rendererNow();
+    c.jit = (await jitNow())?.sum ?? null;
+    result.cycles.push(c);
+    log(`loop ${n}: ${c.actions.map((a) => `${a.name.replace(/^loop \d+ /, '')} ${a.ms ?? '-'} ms`).join(', ')}${c.install ? `, install ${APP2} ${(c.install.ms / 1000).toFixed(1)} s` : ''}; VmData ${c.renderer?.dataMiB ?? '?'} MiB, JIT live ${c.jit?.live ?? '?'} pending ${c.jit?.pending ?? '?'}${c.error ? `; error: ${c.error}` : ''}`);
+    save();
+    if (c.error) break;
+  }
+}
+
+async function gcAtEnd() {
+  const g = { before: rendererNow(), jitBefore: await jitNow() };
+  const sessions = [page.s, ...workers.map((w) => w.s)];
+  g.asked = 0;
+  for (const s of sessions) {
+    const r = await Promise.race([cdp.send('HeapProfiler.collectGarbage', {}, s).then(() => 1, () => 0), sleep(10_000).then(() => 0)]);
+    g.asked += r;
+  }
+  await sleep(20_000);
+  g.after = rendererNow();
+  g.jitAfter = await jitNow();
+  result.gcAtEnd = g;
+  log(`gc at end: VmData ${g.before?.dataMiB} -> ${g.after?.dataMiB} MiB, code ${g.before?.kinds?.code?.mib} -> ${g.after?.kinds?.code?.mib} MiB (${g.asked} heaps asked)`);
+  save();
+}
+
 // ---- --first-action -----------------------------------------------------------
 
 /** Host CPU times summed over its threads (ms): busy and total. */
@@ -1131,7 +1254,8 @@ try {
   await timed(`${HOME} 2`, goHome, { until: DARK, limitMs: LONG });
   await guestLoad('after the path');
 
-  // 5. The rest of the session: a tap every 30 s.
+  // 5. The rest of the session: a tap every 30 s, or (--loop) cycles of use.
+  if (LOOP) await loop(W, H, goHome, HOME, openApp);
   let k = 0;
   while (Date.now() - t0 < MINUTES * 60_000) {
     await sleep(30_000);
@@ -1153,6 +1277,7 @@ try {
   }
   if (GUEST_PHASES) await guestLog();
   if (CPU_BENCH) await cpuBench();
+  if (GC_AT_END) await gcAtEnd();
   await guestLoad('end');
   // --after FILE: adb shell commands at the end of the session (<out>/<visit>-after.txt).
   if (arg('after', null)) await probe(arg('after'), 'after');

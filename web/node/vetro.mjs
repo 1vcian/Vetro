@@ -1772,7 +1772,7 @@ export class Machine {
    * rejects if one does not start within `readyMs` (it is terminated and
    * the cores are back in turns).
    */
-  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, lazy = null, running = null } = {}) {
+  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, lazy = null, running = null, sharePeers = 'running' } = {}) {
     const x = this.#x;
     if (this.#lost) throw this.#lost;
     if (this.#par) throw new Error('the cores already run in parallel');
@@ -1796,12 +1796,11 @@ export class Machine {
     // it compiles.
     const peers = Array.from({ length: n + 1 }, () => []);
     if (jit && shareJit && x.jitEngine) {
-      for (let i = 0; i <= n; i++) {
-        for (let j = i + 1; j <= n; j++) {
-          const ch = new MessageChannel();
-          peers[i].push(ch.port1);
-          peers[j].push(ch.port2);
-        }
+      // ADR 0104: only the engines of the cores that run are connected.
+      for (const [i, j] of sharePairs(n + 1, running, sharePeers)) {
+        const ch = new MessageChannel();
+        peers[i].push(ch.port1);
+        peers[j].push(ch.port2);
       }
       for (const p of peers[0]) x.jitEngine.connect(p);
     }
@@ -1885,6 +1884,29 @@ export class Machine {
   }
 
   /**
+   * ADR 0104: each core Worker's JIT engine counters (`JitEngine.memory()`
+   * and its compile counters) as of its last pong, core 1 first; asks for
+   * fresh ones (a ping, not awaited) at most every `everyMs`. Empty when the
+   * cores run in turns.
+   */
+  coreJit(everyMs = 5000) {
+    const p = this.#par;
+    if (!p) return [];
+    const now = performance.now();
+    if (!(p.jitAsked > now - everyMs)) {
+      p.jitAsked = now;
+      // One ping at a time per Worker: a parked core's Worker may not answer
+      // for long (its core waits in Rust, ADR 0104).
+      for (const w of p.workers) {
+        if (w.jitAsking) continue;
+        w.jitAsking = true;
+        w.ping().then(() => (w.jitAsking = false));
+      }
+    }
+    return p.workers.map((w) => w.jit());
+  }
+
+  /**
    * Stops cores 1..n and takes them back (the cores are in turns again,
    * deterministic): resolves with each Worker's report ({ stop, executed, jit }).
    */
@@ -1915,6 +1937,23 @@ const GIVER_STACK = 1 << 20;
  * `onLost(error)` is called once if the Worker fails after `ready` (an
  * error, a message that cannot be read, an exit without its report).
  */
+/**
+ * ADR 0104: the pairs of JIT engines connected to share their modules (ADR
+ * 0068), out of `engines` (core 0's and one per core Worker). With
+ * `sharePeers` 'running' (the default) only the engines of the cores that
+ * run, 0..running-1: a parked core's Worker waits in Rust and never returns
+ * to its event loop, so every module posted to it stayed queued there, its
+ * code alive, until the Workers were stopped; with two cores online of the
+ * phone's four the renderer reached Chrome's 8 GiB data limit within 20-41
+ * minutes (4 crashes in 4 runs). 'all' connects every pair (before ADR 0104).
+ */
+export function sharePairs(engines, running = null, sharePeers = 'running') {
+  const n = sharePeers === 'running' && running ? Math.min(engines, Math.max(1, Math.floor(running))) : engines;
+  const pairs = [];
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) pairs.push([i, j]);
+  return pairs;
+}
+
 async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
   let ready, done, fail;
   const pReady = new Promise((ok, ko) => {
@@ -1936,10 +1975,14 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
     if (started) onLost(error);
   };
   let last = 'none';
+  let lastJit = null;
   const t0 = performance.now();
   const onMsg = (m) => {
     last = `${m.type} at ${(performance.now() - t0).toFixed(0)} ms`;
-    if (m.type === 'pong') pongs.shift()?.();
+    if (m.type === 'pong') {
+      if (m.jit) lastJit = m.jit;
+      pongs.shift()?.();
+    }
     else if (m.type === 'ready') {
       started = true;
       ready();
@@ -1984,6 +2027,8 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
     ready: pReady,
     done: pDone,
     ping,
+    /** ADR 0104: the engine counters of the last pong (null before one). */
+    jit: () => lastJit,
     started: () => started,
     state: () => `started ${started}, finished ${finished}, last message ${last}, pings waiting ${pongs.length}, ${(performance.now() - t0).toFixed(0)} ms old`,
     // A Worker that never answered: terminated, with an empty report.

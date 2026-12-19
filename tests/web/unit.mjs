@@ -54,7 +54,7 @@ import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
   prefsToXml, sizeString,
 } from '../../web/app/files.mjs';
-import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
+import { encodeSqlArgs, pathBytes, pathString, sharePairs, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
@@ -1363,6 +1363,81 @@ test('JIT engines of parallel cores share their modules (ADR 0068)', async () =>
   b.disconnect();
   c.disconnect();
   ch2.port2.close();
+});
+
+test('a JIT engine counts what it holds and what it let go (ADR 0104)', async () => {
+  // (module (func (export "b0") (param i32) (result i32) local.get 0 i32.const 1 i32.add))
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f, 3, 2, 1, 0,
+    7, 6, 1, 2, 0x62, 0x30, 0, 0, 10, 9, 1, 7, 0, 0x20, 0, 0x41, 1, 0x6a, 0x0b]);
+  const vetro = { memory: new WebAssembly.Memory({ initial: 1 }), vetro_jit_ld: () => 0n, vetro_jit_st: () => 0, vetro_jit_resolve: () => 0 };
+  const turn = () => new Promise((ok) => setTimeout(ok, 20));
+  const mk = () => {
+    const e = new JitEngine({ sharedTable: true });
+    e.attach(vetro);
+    return e;
+  };
+  const [a, b] = [mk(), mk()];
+  const ch = new MessageChannel();
+  a.connect(ch.port1);
+  b.connect(ch.port2);
+  const ids = [a.compile(bytes), a.compile(bytes), a.compile(bytes)];
+  a.share(ids[0], 1);
+  a.share(ids[1], 2);
+  await turn();
+  const m0 = a.memory();
+  eq([m0.live, m0.liveBytes, m0.released], [3, 3 * bytes.length, 0], 'three live modules');
+  eq([b.memory().held, b.memory().received], [2, 2], 'two offered to the other engine');
+  a.drop(ids[0]);
+  await turn();
+  const m1 = a.memory();
+  eq([m1.live, m1.liveBytes, m1.released, m1.releasedBytes], [2, 2 * bytes.length, 1, bytes.length], 'one dropped');
+  check(m1.pending + m1.collected === 1, `released = pending + collected: ${JSON.stringify(m1)}`);
+  eq([b.memory().held, b.stats.forgotten], [1, 1], 'the dropped module is withdrawn from the other engine');
+  a.reset();
+  await turn();
+  const m2 = a.memory();
+  eq([m2.live, m2.liveBytes, m2.released], [0, 0, 3], 'a reset releases the rest');
+  eq(b.memory().held, 0, 'and withdraws them');
+  a.disconnect();
+  b.disconnect();
+  // An adopted module counts one region's share while its publisher holds it,
+  // and whole (adoptWhole) once the publisher dropped it: then this engine
+  // alone keeps its code alive.
+  for (const whole of [false, true]) {
+    const [p, r] = [mk(), mk()];
+    r.adoptWhole = whole;
+    const c2 = new MessageChannel();
+    p.connect(c2.port1);
+    r.connect(c2.port2);
+    const pid = p.compile(bytes);
+    p.share(pid, 11);
+    await turn();
+    const rid = r.adopt(11, 16);
+    check(rid >= 0, 'adopted');
+    const share = Math.ceil(bytes.length / 16);
+    eq([r.memory().liveBytes, r.memory().adoptedLive, r.memory().adoptedFullBytes], [share, 1, bytes.length], 'one region of sixteen counted');
+    p.drop(pid);
+    await turn();
+    eq(r.memory().liveBytes, whole ? bytes.length : share, whole ? 'counted whole once the publisher dropped it' : 'still a share (adoptWhole off)');
+    r.drop(rid);
+    eq(r.memory().liveBytes, 0, 'dropped: nothing counted');
+    p.disconnect();
+    r.disconnect();
+  }
+});
+
+test('only the JIT engines of the cores that run share modules; a parked core is posted nothing (ADR 0104)', () => {
+  // The 4-core phone with two cores online: engines 0 and 1 run, 2 and 3 are
+  // parked (their Workers wait in Rust and never read their messages).
+  eq(sharePairs(4, 2), [[0, 1]], 'two online of four: one pair');
+  eq(sharePairs(4, 4), [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]], 'four online: every pair');
+  eq(sharePairs(4, 1), [], 'one online: nothing posted');
+  eq(sharePairs(4, null), sharePairs(4, 4), 'unknown: all run');
+  eq(sharePairs(4, 9), sharePairs(4, 4), 'more than there are: all');
+  eq(sharePairs(4, 2, 'all').length, 6, 'peers-all: every pair, parked ones included (before ADR 0104)');
+  // The page passes the cores it brings online and keeps the default.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/running: cfg\.hotplug \? cfg\.onlineCores : null/.test(w) && /sharePeers: jitTune\('peers-all'\) \? 'all' : 'running'/.test(w), 'the page shares among the running cores');
 });
 
 test('the JIT code budget is split by the cores that run, not by the parked ones (ADR 0102)', () => {

@@ -5,14 +5,15 @@
 // Worker or a Node `worker_threads` Worker.
 //
 // Protocol: in { module, memory, core, stackTop, tls, jit, jitBudget, budget, peers, lazy }
-// (jit: { threshold, batch } or null; jitBudget: its engine's code budget;
+// (jit: { threshold, batch, adoptWhole } or null; jitBudget: its engine's code budget;
 // peers: MessagePorts to the other cores' JIT engines, ADR 0068, possibly
 // none; lazy: { url } of a snapshot restored lazily, ADR 0078, or null)
 // -> out { type: 'ready' }, then once the cores
 // stop (`vetro_parallel_request_stop` or the machine powered off)
 // { type: 'done', stop, executed, jit } or { type: 'error', error } (after
 // `ready`: the core is lost, `vetro_core_fail`, and the machine stops). In
-// { type: 'ping' } at any time -> out { type: 'pong' } from the event loop.
+// { type: 'ping' } at any time -> out { type: 'pong', jit } from the event loop
+// (jit: the engine's counters, ADR 0104, or null before the core starts).
 //
 // A WFI waits in Rust (Atomics.wait, allowed in Workers), and the stop
 // request arrives through the shared memory. The loop still returns to the
@@ -56,7 +57,8 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
     if (ok) lazyStore?.fetched(piece);
     return ok;
   } : null;
-  const engine = new JitEngine(jitBudget ? { budget: jitBudget } : {});
+  const engine = new JitEngine({ ...(jitBudget ? { budget: jitBudget } : {}), adoptWhole: !!jit?.adoptWhole });
+  current = engine;
   for (const p of peers) engine.connect(p);
   let x = null;
   const imports = {
@@ -128,6 +130,9 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
   post({ type: 'done', stop, executed, jit: engine.stats });
 }
 
+/** This Worker's engine, for the pongs (ADR 0104: its counters, read from outside). */
+let current = null;
+
 async function onMessage(m, post) {
   try {
     await run(m, post);
@@ -140,7 +145,8 @@ async function onMessage(m, post) {
 function listen(post) {
   let started = false;
   return (m) => {
-    if (m?.type === 'ping') post({ type: 'pong' });
+    // ADR 0104: a pong carries the engine's counters (memory and compile).
+    if (m?.type === 'ping') post({ type: 'pong', jit: current ? { ...current.memory(), modules: current.stats.modules, adopted: current.stats.adopted, dropped: current.stats.dropped, resets: current.stats.resets, compileMs: Math.round(current.stats.compileMs), refused: current.stats.refused, shared: current.stats.shared } : null });
     else if (!started) {
       started = true;
       onMessage(m, post);
