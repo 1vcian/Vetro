@@ -231,7 +231,7 @@ async function stats(ms = EVAL_MS) {
   const http = s.disks.reduce((a, d) => ({ requests: a.requests + d.http.requests, bytes: a.bytes + d.http.bytes }), { requests: 0, bytes: 0 });
   return { wall: (Date.now() - t0) / 1000, guest: s.guestSecs, steps: s.steps, mips: s.mips, waitS: s.feeder.waitMs / 1000, served: s.feeder.served, fromSource: s.feeder.fromSource,
     fromCache: s.feeder.fromCache, requests: http.requests, mib: http.bytes / 2 ** 20, memory: s.memory / 2 ** 20, aheadMs: s.aheadMs,
-    speed: s.speed ?? 1, frames: s.frames, prefetched: s.feeder.prefetched ?? null, jitModules: s.jit?.modules ?? null, jitCompileS: s.jitHost ? s.jitHost.compileMs / 1000 : null,
+    speed: s.speed ?? 1, speedChanges: s.speedChanges ?? null, frames: s.frames, prefetched: s.feeder.prefetched ?? null, jitModules: s.jit?.modules ?? null, jitCompileS: s.jitHost ? s.jitHost.compileMs / 1000 : null,
     // Every JIT counter (cumulative: an action's are the difference).
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
@@ -261,6 +261,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
   kstats: s0.kstats && s1.kstats ? s1.kstats.map((v, i) => v - (s0.kstats[i] ?? 0)) : null,
   perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
+  // The guest CPU speed at the end (ADR 0051, 0103).
+  speed: s1.speed,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -695,10 +697,14 @@ async function cpuBench() {
     for (let k = 0; k < 2; k++) {
       const { cost } = await guestStep(`cpu bench, ${what}`, cmd, 900_000);
       (result.cpuBench ??= []).push(cost);
-      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps})`);
+      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps}), speed ${cost.speed}`);
       save();
     }
   }
+  // The automatic speed's changes over the whole run (ADR 0103).
+  result.speedChanges = (await stats().catch(() => null))?.speedChanges ?? null;
+  log(`speed changes: ${JSON.stringify(result.speedChanges)}`);
+  save();
 }
 
 const GUEST_LOG_PAT = /dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey/;
@@ -713,7 +719,7 @@ async function guestStep(what, cmd, ms) {
       throw new Error(`${e.message} (meanwhile the guest ran ${c.guestS?.toFixed(1)} s at ${c.mips?.toFixed(0)} MIPS)`);
     });
   const c = costs(s0, await stats());
-  return { out: out.stdout ?? '', cost: { what, ms: Date.now() - t, guestS: c.guestS, mips: c.mips, steps: c.steps } };
+  return { out: out.stdout ?? '', cost: { what, ms: Date.now() - t, guestS: c.guestS, mips: c.mips, steps: c.steps, speed: c.speed ?? null } };
 }
 async function guestLog() {
   const dump = await guestStep('logcat -d to a file',

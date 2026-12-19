@@ -1385,6 +1385,12 @@ pub(crate) struct Cores {
     pub idle: AtomicUsize,
     /// The host wants the cores to stop (`Machine::stop_parallel`).
     pub stop: AtomicBool,
+    /// A change of the clock's rate is in progress (ADR 0103): every other
+    /// core adds its steps to the clock and waits until it is lowered.
+    pub pause: AtomicBool,
+    /// With the cores in parallel: the clock's divisor, cores × guest CPU
+    /// speed (ADR 0051). Changed only while every core is paused.
+    pub rate: AtomicU64,
     /// A core powered the machine off (1) or reset it (2).
     pub halt: AtomicU8,
     /// Clock value of the network stack's next deadline (`u64::MAX` none),
@@ -1456,6 +1462,13 @@ pub(crate) struct Slot {
     /// a core other than 0 that reached it runs no further, so guest time
     /// never runs ahead of the host (`machine::parallel`).
     pub held: AtomicBool,
+    /// Its host thread is inside `Core::run` (ADR 0103): a change of the
+    /// clock's rate waits for it to pause. Outside, it does not touch the
+    /// clock, and it reloads the rate when it comes back.
+    pub inside: AtomicBool,
+    /// Paused for a change of the clock's rate ([`Cores::pause`]), its
+    /// steps in the clock.
+    pub paused: AtomicBool,
 }
 
 impl Slot {
@@ -1507,12 +1520,16 @@ impl Cores {
                     wait_until: AtomicU64::new(0),
                     deadline: AtomicU64::new(u64::MAX),
                     held: AtomicBool::new(false),
+                    inside: AtomicBool::new(false),
+                    paused: AtomicBool::new(false),
                 })
                 .collect(),
             parallel: AtomicBool::new(false),
             clock: Line(AtomicU64::new(0)),
             idle: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
+            rate: AtomicU64::new(1),
             halt: AtomicU8::new(0),
             net_deadline: AtomicU64::new(u64::MAX),
             horizon: AtomicU64::new(u64::MAX),
@@ -1532,6 +1549,15 @@ impl Cores {
                 let _g = lock(&s.sleep);
                 s.wake.notify_all();
             }
+        }
+    }
+
+    /// Wakes every core that sleeps on its slot (the pause is over, ADR
+    /// 0103), without a kick.
+    pub fn wake_all(&self) {
+        for s in &self.slots {
+            let _g = lock(&s.sleep);
+            s.wake.notify_all();
         }
     }
 
