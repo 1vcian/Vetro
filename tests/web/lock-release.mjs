@@ -28,6 +28,8 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
 
+const WAYS = ['reload', 'navigate', 'navigate-site', 'close'];
+
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 const PROBE = `(() => {
@@ -100,24 +102,47 @@ run(async () => {
     const probe = await tab(cdp, `${origin}/lock-probe`);
     await sleep(1000);
     for (let i = 0; i < n; i++) {
-      for (const how of ['reload', 'navigate', 'close']) {
+      for (const how of WAYS) {
         const a = await tab(cdp, url);
         const ready = os === 'linux'
-          ? "(() => { const s = window.vetroState; return s?.boot && s.lifecycle?.state === 'running' && s.snapshots.length > 0 && (document.getElementById('console')?.textContent ?? '').includes('# ') ? s.boot.mode : null; })()"
+          ? "(() => { const s = window.vetroState; return s?.boot && s.lifecycle?.state === 'running' && (document.getElementById('console')?.textContent ?? '').includes('# ') ? s.boot.mode : null; })()"
           : "(() => { const s = window.vetroState; return s?.boot && s.lifecycle?.state === 'running' && window.vetroAndroid?.state().adb.state === 'ready' ? s.boot.mode : null; })()";
         const mode = await a.page.waitFor('the machine running', () => a.page.eval(ready).catch(() => null), 15 * 60_000);
         // A few seconds of running, as a visitor's phone would be.
         await sleep(os === 'linux' ? 3000 : 10_000);
+        // What the page does when it goes: kept in the back/forward cache or not.
+        await a.page.eval("localStorage.removeItem('lock-probe-hide'); addEventListener('pagehide', (e) => localStorage.setItem('lock-probe-hide', JSON.stringify({ persisted: e.persisted }))); window.__bc = new BroadcastChannel('lock-probe-nudge'); window.__bc.onmessage = () => {}; 1");
+        const notCached = [];
+        const onEv = (method, params, session) => { if (session === a.page.s && method === 'Page.backForwardCacheNotUsed') notCached.push(params.notRestoredExplanations?.map((x) => x.reason).join(',') ?? '?'); };
+        cdp.events.add(onEv);
         await probe.page.eval(PROBE);
         const t0 = Date.now();
         if (how === 'reload') await cdp.send('Page.reload', {}, a.page.s);
         else if (how === 'navigate') await cdp.send('Page.navigate', { url: 'about:blank' }, a.page.s);
+        else if (how === 'navigate-site') await cdp.send('Page.navigate', { url: `${origin}/lock-elsewhere` }, a.page.s);
         else await cdp.send('Target.closeTarget', { targetId: a.targetId });
-        const r = await probe.page.waitFor('the probe', () => probe.page.eval('window.__probe'), 300_000);
-        const row = { os, how, round: i, start: mode, lockMs: r.got - t0, filesMs: r.free - t0, busyAtLock: r.first, stillBusy: r.still };
+        // 20 s for the lock; then a message on a BroadcastChannel the page
+        // listens to (a page in the back/forward cache that gets one is
+        // evicted), 20 s more; then the tab closed.
+        let r = await probe.page.waitFor('the probe', () => probe.page.eval('window.__probe'), 20_000).catch(() => null);
+        let nudged = null;
+        let closedAt = null;
+        if (!r) {
+          nudged = Date.now() - t0;
+          await probe.page.eval("new BroadcastChannel('lock-probe-nudge').postMessage(1); 1");
+          r = await probe.page.waitFor('the probe after the nudge', () => probe.page.eval('window.__probe'), 20_000).catch(() => null);
+        }
+        if (!r) {
+          closedAt = Date.now() - t0;
+          await cdp.send('Target.closeTarget', { targetId: a.targetId }).catch(() => {});
+          r = await probe.page.waitFor('the probe after the close', () => probe.page.eval('window.__probe'), 300_000);
+        }
+        cdp.events.delete(onEv);
+        const hide = await probe.page.eval("localStorage.getItem('lock-probe-hide')");
+        const row = { os, how, round: i, start: mode, lockMs: r.got - t0, filesMs: r.free - t0, busyAtLock: r.first, stillBusy: r.still, nudgedMs: nudged, closedMs: closedAt, pagehide: hide && JSON.parse(hide), bfcacheNotUsed: notCached };
         rows.push(row);
         console.log(`ROW ${JSON.stringify(row)}`);
-        if (how !== 'close') await cdp.send('Target.closeTarget', { targetId: a.targetId }).catch(() => {});
+        if (how !== 'close' && closedAt === null) await cdp.send('Target.closeTarget', { targetId: a.targetId }).catch(() => {});
         // The lock free again before the next round.
         await probe.page.waitFor('the lock free', () => probe.page.eval("navigator.locks.query().then((q) => q.held.length === 0 && q.pending.length === 0)"), 300_000);
       }
@@ -126,11 +151,11 @@ run(async () => {
     await closeChrome(proc, cdp, profile);
     await srv?.close();
   }
-  for (const how of ['reload', 'navigate', 'close']) {
+  for (const how of WAYS) {
     const r = rows.filter((x) => x.how === how);
     const l = r.map((x) => x.lockMs);
     const f = r.map((x) => x.filesMs);
     const gap = r.filter((x) => x.busyAtLock.length).length;
-    console.log(`SUMMARY ${os} ${how}: n=${r.length} lock ms min ${Math.min(...l)} median ${pct(l, 0.5)} p90 ${pct(l, 0.9)} max ${Math.max(...l)}; files free ms median ${pct(f, 0.5)} max ${Math.max(...f)}; files still open when the lock came: ${gap}/${r.length}`);
+    console.log(`SUMMARY ${os} ${how}: n=${r.length} lock ms min ${Math.min(...l)} median ${pct(l, 0.5)} p90 ${pct(l, 0.9)} max ${Math.max(...l)}; files free ms median ${pct(f, 0.5)} max ${Math.max(...f)}; files still open when the lock came: ${gap}/${r.length}; released only after the nudge: ${r.filter((x) => x.nudgedMs !== null && x.closedMs === null).length}, only when the tab was closed: ${r.filter((x) => x.closedMs !== null).length}`);
   }
 });
