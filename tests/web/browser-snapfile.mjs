@@ -108,7 +108,9 @@ run(async () => {
     report.picker = { size: exported.size, prepareMs, writeMs: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top, js: m.js };
     const picked = await s.page.eval(`(async () => {
       const f = await (await (await navigator.storage.getDirectory()).getFileHandle('picked.vetrophone')).getFile();
-      const head = new Uint8Array(await f.slice(0, ${PHONE_CHUNK}).arrayBuffer());
+      // The snapshot's first piece, after the header (the headers differ: each export has its own time).
+      const at = 16 + new DataView(await f.slice(12, 16).arrayBuffer()).getUint32(0, true);
+      const head = new Uint8Array(await f.slice(at, at + ${PHONE_CHUNK}).arrayBuffer());
       const d = await crypto.subtle.digest('SHA-256', head);
       return { size: f.size, first: [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('') };
     })()`);
@@ -133,8 +135,10 @@ run(async () => {
     check(/^vetro-phone-linux-\d{4}-\d{2}-\d{2}-\d{4}\.vetrophone$/.test(fileName), `the file name: ${fileName}`);
     const header = await checkFile(file);
     check(header.os === 'linux' && header.parts[0].size === saved.size, `the header: ${JSON.stringify({ os: header.os, size: header.parts[0].size })}`);
-    const first = createHash('sha256').update(readFileSync(file).subarray(0, PHONE_CHUNK)).digest('hex');
-    check(first === picked.first, 'the picked file and the download differ');
+    const bytes = readFileSync(file);
+    const dataAt = 16 + bytes.readUInt32LE(12);
+    const first = createHash('sha256').update(bytes.subarray(dataAt, dataAt + PHONE_CHUNK)).digest('hex');
+    check(first === picked.first && first === header.parts[0].sha256[0], "the picked file's snapshot and the download's differ");
     console.log(`export (download): ${fileName}, ${MiB(report.download.size)} MiB in ${report.download.ms} ms, every piece matches its header; Chrome's RSS at most ${report.download.rssPeakAboveMiB} MiB above during it`);
 
     // 3. The origin's storage wiped: a new visitor.
