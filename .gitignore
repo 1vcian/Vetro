@@ -11,3 +11,9 @@ __pycache__/
 
 # The Docker gateway's secret (relay/compose.yaml).
 relay/.env
+
+# cargo-fuzz output (ADR 0100): builds, local corpora and findings.
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts
+/fuzz/coverage

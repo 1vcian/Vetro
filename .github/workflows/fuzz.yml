@@ -1,0 +1,131 @@
+name: fuzz
+
+# Fuzzing (ADR 0100), on demand only: never on an ordinary push, no
+# schedule (a nightly budget is in the ADR, for the owner to decide). Two
+# ways to start it:
+#   - push a branch named fuzz-run/<anything> (ci.yml ignores those names):
+#     every target for 20 minutes; fuzz-run/<anything>--<minutes> for that
+#     many minutes per target (at most 300);
+#   - run the workflow by hand with the minutes.
+# Each Rust target runs on its own hosted runner under tools/fuzz.sh (cargo
+# fuzz, libFuzzer, one process per core); the JavaScript readers run in one
+# job (tests/web/fuzz.mjs). The corpus is kept between runs in the Actions
+# cache; crashes, hangs and out-of-memory inputs are uploaded as artifacts
+# and named in the annotations, with the libFuzzer status line (executions,
+# coverage). A target with a finding fails its job.
+on:
+  push:
+    branches: ["fuzz-run/**"]
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Minutes per target"
+        type: string
+        default: "20"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [snapshot, net-stack, net-analysis]
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - id: time
+        env:
+          MINUTES: ${{ inputs.minutes }}
+          REF: ${{ github.ref_name }}
+        run: |
+          case "$REF" in *--*) [ -n "$MINUTES" ] || MINUTES=${REF##*--} ;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=20 ;; esac
+          [ "$MINUTES" -le 300 ] || MINUTES=300
+          echo "secs=$((MINUTES * 60))" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+      - name: Toolchain (from rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            fuzz -> target
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-0.13.1-${{ runner.os }}
+      - name: cargo-fuzz
+        run: command -v cargo-fuzz || cargo install cargo-fuzz --version 0.13.1 --locked
+      # The corpus of earlier runs of this target (the newest), saved again at the end.
+      - uses: actions/cache/restore@v5
+        with:
+          path: target/fuzz-run/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        run: tools/fuzz.sh --time ${{ steps.time.outputs.secs }} --out target/fuzz-run ${{ matrix.target }}
+      - if: always()
+        name: Report
+        run: |
+          t=${{ matrix.target }}
+          d=target/fuzz-run
+          echo "::notice title=fuzz ${t}::$(cat $d/$t.stats 2>/dev/null), corpus $(ls $d/corpus/$t 2>/dev/null | wc -l) inputs, ${{ steps.time.outputs.secs }} s on $(nproc) cores"
+          for f in $(find $d/artifacts/$t -type f 2>/dev/null | head -n 20); do
+            echo "::error title=fuzz ${t} finding::$(basename $f) ($(stat -c %s $f) bytes): $(grep -m1 -E 'panicked at|ERROR: libFuzzer|ERROR: AddressSanitizer|SUMMARY' $d/$t.log | head -c 300)"
+          done
+          grep -E 'panicked at' $d/$t.log | sort | uniq -c | sort -rn | head -n 10 | sed "s/^/::notice title=fuzz ${t} panics::/" || true
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            target/fuzz-run/artifacts/${{ matrix.target }}
+            target/fuzz-run/${{ matrix.target }}.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - if: always()
+        uses: actions/cache/save@v5
+        with:
+          path: target/fuzz-run/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+
+  js:
+    name: javascript
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - id: time
+        env:
+          MINUTES: ${{ inputs.minutes }}
+          REF: ${{ github.ref_name }}
+        run: |
+          case "$REF" in *--*) [ -n "$MINUTES" ] || MINUTES=${REF##*--} ;; esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=20 ;; esac
+          [ "$MINUTES" -le 300 ] || MINUTES=300
+          # Three targets in one job, one after the other.
+          echo "secs=$((MINUTES * 60 / 3))" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Fuzz
+        run: |
+          set -o pipefail
+          node --max-old-space-size=2048 tests/web/fuzz.mjs --time ${{ steps.time.outputs.secs }} --out target/fuzz-js 2>&1 | tee fuzz-js.log
+      - if: always()
+        name: Report
+        run: |
+          grep -E '^(\w+: [0-9]+ inputs|  outcomes)' fuzz-js.log | sed 's/^/::notice title=fuzz javascript::/' || true
+          grep -E '^FINDING' fuzz-js.log | head -n 20 | sed 's/^/::error title=fuzz javascript finding::/' || true
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-javascript
+          path: |
+            target/fuzz-js
+            fuzz-js.log
+          if-no-files-found: ignore
+          retention-days: 14

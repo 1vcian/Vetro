@@ -62,6 +62,8 @@
 #      JIT code limit with the same execution;
 #  14. ADB client against a fake adbd (tests/web/adb.mjs): CNXN, AUTH,
 #      shell v2, push (with progress), install, devices;
+#  14b. the regression pass of the JavaScript fuzz targets (tests/web/fuzz.mjs,
+#      ADR 0100): the saved findings and a fixed-seed run of each reader;
 #  15. the app catalog against the fake adbd (tests/web/catalog.mjs, M6,
 #      ADR 0033): catalog over HTTP, verified download, install, installed
 #      packages, tampered APKs rejected before the device;
@@ -230,6 +232,9 @@ $limit 15 node tests/web/adb.mjs
 
 echo "==> app catalog against a fake adbd (M6)"
 $limit 15 node tests/web/catalog.mjs
+
+echo "==> fuzz regression pass of the JavaScript readers (ADR 0100)"
+$limit 5 node tests/web/fuzz.mjs
 
 echo "==> app in headless Chrome"
 $limit 15 node tests/web/browser.mjs

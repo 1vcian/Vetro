@@ -29,6 +29,8 @@ export const ADB = { A_SYNC, A_CNXN, A_OPEN, A_OKAY, A_CLSE, A_WRTE, A_AUTH };
 const VERSION = 0x01000001;
 const MAX_DATA = 256 * 1024;
 const AUTH_TOKEN = 1;
+/** adbd's AUTH token is 20 bytes (AOSP adb auth.h, TOKEN_SIZE): the host ignores any other size. */
+const AUTH_TOKEN_SIZE = 20;
 const AUTH_SIGNATURE = 2;
 const AUTH_RSAPUBLICKEY = 3;
 /** Push data piece (sync's limit is 64 KiB). */
@@ -130,6 +132,7 @@ const SHA1_PREFIX = [0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02,
 
 /** The PKCS#1 v1.5 block of the token for a key of `len` bytes. */
 export function adbPadding(token, len) {
+  if (token.length > len - SHA1_PREFIX.length - 11) throw new Error(`adb: AUTH token of ${token.length} bytes`);
   const em = new Uint8Array(len).fill(0xff);
   em[0] = 0;
   em[1] = 1;
@@ -397,25 +400,39 @@ export class AdbClient {
       }
       this.#out.shift();
     }
-    const got = this.#t.recv();
+    const got = this.lost ? new Uint8Array() : this.#t.recv();
     if (got.length) {
       moved = true;
       this.stats.received += got.length;
       this.#in = concat(this.#in, got);
-      const { messages, rest } = decodeMessages(this.#in);
-      this.#in = rest.length ? rest.slice() : new Uint8Array();
-      for (const msg of messages) this.#handle(msg);
+      let decoded;
+      try {
+        decoded = decodeMessages(this.#in);
+      } catch (e) {
+        // Bytes that are not adb (the guest's to send): the connection is
+        // lost, as when it closes; pump() never throws, since its caller is
+        // the machine's loop (fuzzing, ADR 0100).
+        this.#in = new Uint8Array();
+        this.#lose(`protocol: ${e.message}`);
+        return moved;
+      }
+      this.#in = decoded.rest.length ? decoded.rest.slice() : new Uint8Array();
+      for (const msg of decoded.messages) this.#handle(msg);
     }
     const st = this.#t.state?.();
-    if (st && (st.state === 'Closed' || st.guestEof) && !this.lost) {
-      this.lost = st.reason ?? 'closed';
-      this.#connected?.ko(new Error(`adb: connection closed (${this.lost})`));
-      for (const s of [...this.streams.values()]) {
-        s.onRefused(new Error(`adb: connection closed (${this.lost})`));
-        s.handle({ command: A_CLSE, arg0: 0, arg1: s.local, data: new Uint8Array() });
-      }
-    }
+    if (st && (st.state === 'Closed' || st.guestEof)) this.#lose(st.reason ?? 'closed');
     return moved;
+  }
+
+  /** The connection is gone (`lost` says why): the handshake and every stream fail. */
+  #lose(why) {
+    if (this.lost) return;
+    this.lost = why;
+    this.#connected?.ko(new Error(`adb: connection closed (${this.lost})`));
+    for (const s of [...this.streams.values()]) {
+      s.onRefused(new Error(`adb: connection closed (${this.lost})`));
+      s.handle({ command: A_CLSE, arg0: 0, arg1: s.local, data: new Uint8Array() });
+    }
   }
 
   #handle(msg) {
@@ -427,7 +444,9 @@ export class AdbClient {
         break;
       }
       case A_AUTH: {
-        if (msg.arg0 !== AUTH_TOKEN) break;
+        // A token of another size is ignored, as AOSP's adb does: signing a
+        // longer one threw out of pump() (fuzzing, ADR 0100).
+        if (msg.arg0 !== AUTH_TOKEN || msg.data.length !== AUTH_TOKEN_SIZE) break;
         if (!this.key) {
           this.#connected?.ko(new Error('adb: the device asks for AUTH and there is no key'));
           break;

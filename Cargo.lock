@@ -1091,6 +1091,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vetro-fuzz"
+version = "0.0.0"
+dependencies = [
+ "vetro-analysis",
+ "vetro-machine",
+ "vetro-net",
+ "vetro-platform",
+ "vetro-snapshot",
+]
+
+[[package]]
 name = "vetro-gfxstream"
 version = "0.0.0"
 dependencies = [

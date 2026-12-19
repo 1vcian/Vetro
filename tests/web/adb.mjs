@@ -147,6 +147,45 @@ async function main() {
   const c5 = new AdbClient(new Pipe(new FakeAdbd({ secure: true })));
   const noKey = await drive(c5, c5.connect().then(() => null, (err) => err));
   check(noKey instanceof Error && noKey.message.includes('AUTH'), 'AUTH without a key: error');
+  // An AUTH token of another size than adbd's 20 bytes is ignored, as AOSP's
+  // adb does: a longer one made pump() throw a RangeError while signing it
+  // (found by tests/web/fuzz.mjs, ADR 0100).
+  for (const size of [0, 19, 21, 300, 4096]) {
+    const sent = [];
+    let given = false;
+    const t = { send: (m) => (sent.push(m), m.length), recv: () => (given ? new Uint8Array() : ((given = true), encodeMessage(ADB.A_AUTH, 1, 0, new Uint8Array(size).fill(7)))) };
+    const c6 = new AdbClient(t, { key });
+    c6.connect().catch(() => {});
+    let err = null;
+    try {
+      c6.pump();
+      c6.pump();
+    } catch (e) {
+      err = e;
+    }
+    const signed = sent.some((m) => new DataView(m.buffer, m.byteOffset).getUint32(0, true) === ADB.A_AUTH);
+    check(err === null && !signed, `AUTH token of ${size} bytes: ignored, no exception, nothing signed`);
+  }
+  // Bytes that are not adb during pump(): the connection is lost, pump()
+  // does not throw (its caller is the machine's loop, which an exception
+  // stopped: fuzzing, ADR 0100).
+  {
+    let given = false;
+    const bad = encodeMessage(ADB.A_OKAY, 1, 2);
+    bad[20] ^= 1;
+    const t = { send: (m) => m.length, recv: () => (given ? new Uint8Array() : ((given = true), bad)), state: () => ({ state: 'Established' }) };
+    const c7 = new AdbClient(t);
+    const failed = c7.connect().then(() => null, (e) => e);
+    let err = null;
+    try {
+      c7.pump();
+      c7.pump();
+    } catch (e) {
+      err = e;
+    }
+    const e7 = await failed;
+    check(err === null && /^protocol: adb: invalid message/.test(c7.lost) && e7?.message.startsWith('adb: connection closed (protocol'), `bytes that are not adb: connection lost, no exception (${err?.message ?? c7.lost})`);
+  }
   // Wrong magic: error.
   const broken = encodeMessage(ADB.A_OKAY, 1, 2);
   broken[20] ^= 1;

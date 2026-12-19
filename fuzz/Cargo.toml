@@ -1,0 +1,50 @@
+# libFuzzer binaries of the fuzz targets (ADR 0100), for cargo-fuzz:
+#   cargo fuzz run <target> -- -max_total_time=60
+# The targets themselves are in crates/vetro-fuzz (plain functions, also
+# replayed by `cargo test --workspace`). A workspace of its own: libFuzzer
+# needs sanitizer flags the main workspace must not get. tools/fuzz.sh runs
+# them with the limits of ADR 0100.
+[package]
+name = "vetro-fuzz-targets"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4.13"
+vetro-fuzz = { path = "../crates/vetro-fuzz" }
+
+# Debug assertions and overflow checks on, as in the tests: an overflow is a
+# finding (in wasm the release build wraps silently, here it is caught).
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "snapshot"
+path = "fuzz_targets/snapshot.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net-stack"
+path = "fuzz_targets/net-stack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "net-analysis"
+path = "fuzz_targets/net-analysis.rs"
+test = false
+doc = false
+bench = false
