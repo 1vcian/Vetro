@@ -3062,7 +3062,8 @@ test('downloads that go quiet: the report and the page say it (ADR 0099)', () =>
   eq([rep.fields.download.retries, rep.fields.download.stalls, rep.fields.download.error], [6, 7, 'nothing arrived for 30 s, 7 times in a row'], 'the report: the stalls');
   check(rep.text.includes('stalls: 7'), `the report's text:\n${rep.text}`);
   const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
-  check(main.includes('trying again (${msg.retry.attempt} of ${msg.retry.of})') && main.includes("if (!msg.retry) delete androidState.prebuilt.retry"), 'main.mjs: the progress line says a retry');
+  check(main.includes('trying again (${msg.retry.attempt} of ${msg.retry.of})') && main.includes("if (!msg.retry) delete androidState.prebuilt.retry")
+    && main.includes("if (androidState.prebuilt?.state !== 'failed') progress(`Something went wrong"), 'main.mjs: the progress line says a retry, and a download given up keeps its line');
 });
 
 test('Chrome tests: a lost answer fails with a sentence (tests/web/chrome.mjs, ADR 0099)', async () => {

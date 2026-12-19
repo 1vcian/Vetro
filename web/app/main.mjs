@@ -1942,7 +1942,9 @@ async function start() {
         break;
       case 'error':
         setStatus(`error: ${msg.text.split('\n')[0]}`);
-        progress(`Something went wrong: ${msg.text.split('\n')[0]}. Reload the page to try again.`, undefined, 'error');
+        // A ready-made phone's download that gave up has already said so in
+        // plain words ("The download stopped (…)", ADR 0099): that line stays.
+        if (androidState.prebuilt?.state !== 'failed') progress(`Something went wrong: ${msg.text.split('\n')[0]}. Reload the page to try again.`, undefined, 'error');
         console.error(msg.text);
         machineStopped(msg.text.split('\n')[0]);
         break;
