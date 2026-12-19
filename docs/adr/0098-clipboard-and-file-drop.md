@@ -311,3 +311,38 @@ release WebAssembly (the agents' rules), and the only builds there (2026-12-08)
 have no ready-made phone. Chrome's own Cmd+V binding on a Mac (the paste
 event) is the browser's standard; the page's handling of the keys is what
 this test covers.
+
+## Amendment (2026-12-19, later): the `audio` failure on dev, and stray adb packets
+
+On dev with this unit merged (abef082) the phone test `audio` failed once
+(run 50442995990): the first adb request after "adb ready" ended with
+"adb: connection closed". The page lost its whole adb connection (the
+transport, not one stream). Then 21 runs of `audio` on abef082 and 21
+without this unit all passed (the orchestrator's count). The suspect was
+the stronger kill of a left-over watcher. On tablet-light, the page may
+start the watcher the moment adb is ready, because the gate's conditions
+were already met while adb connected. So the kill of the snapshot's
+watcher can coincide with the test's first request.
+
+- **Not reproduced:** 40 more runs of `audio` on abef082 with diagnostics
+  (runs 50453029079 and 50453030971, 20 jobs each) all passed. With the
+  orchestrator's runs that is 1 failure in 62 with this unit, 0 in 21
+  without: not enough to tell. `browser-audio.mjs` now prints, when an adb
+  request fails, the page's adb state (the Worker's reason for the lost
+  connection), its last status lines and, once the page has reconnected,
+  the guest's adbd log and processes. A failed request's error now carries
+  the lost connection's reason (`adb: connection closed (<reason>)`).
+- **The suspected case does not lead to that error.** A packet from the
+  saved session's streams travels on the saved session's TCP connection.
+  The snapshot restores that connection's host side, which no one reads,
+  so the packet never reaches the page's new connection. And a stray CLSE
+  closes one stream, not the connection.
+- **Fixed anyway:** the client did take a CLSE or WRTE for one of its local
+  ids whose sender id was not the stream's peer (another stream that once
+  had the same local id). A CLSE like that closed a live stream. AOSP's adb
+  ignores such packets, and now so does `AdbClient`. `tests/web/adb.mjs`
+  checks it and fails without the fix.
+- **Every watcher command stops a left-over watcher the same way**
+  (`kill -9 $(pidof ...)`): `ROTATION_TURN`, `ROTATION_WATCH` and
+  `ROTATION_TURN_CLIP`. `clipdrop-own` asserts one `vetro-rotation`
+  and one `vetro-clip`.
