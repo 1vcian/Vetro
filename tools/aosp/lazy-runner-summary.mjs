@@ -41,6 +41,9 @@ for (const e of readdirSync(dir).sort()) {
     v.adb = num(r.adbReadyS);
     const s0 = r.steps?.[0];
     v.first = num(s0?.settledS);
+    // From the page opening: to the tap's first answer on the screen, and to the outcome.
+    v.answer = v.shown !== null && num(s0?.firstChangeS) !== null ? v.shown + s0.fromShownS + s0.firstChangeS : null;
+    v.outcome = v.shown !== null && v.first !== null ? v.shown + s0.fromShownS + v.first : null;
     v.firstWait = null;
     v.steps = (r.steps ?? []).map((s) => `${s.kind} ${s.settledS ?? 'x'}`).join(', ');
     v.error = r.error ?? s0?.error ?? (r.stopped ? `stopped: ${JSON.stringify(r.stopped)}` : null);
@@ -54,6 +57,10 @@ for (const e of readdirSync(dir).sort()) {
     v.drawer = outcome(drawer) !== null ? outcome(drawer) / 1000 : null;
     v.settings = outcome(settings) !== null ? outcome(settings) / 1000 : null;
     v.first = num(r.first?.totalS) ?? (r.first ? null : v.drawer);
+    // --first-action: the drawer is the first answer; page open to it.
+    const off = r.first?.tap?.afterShownS ?? null;
+    v.answer = v.shown !== null && off !== null && v.drawer !== null ? v.shown + off + v.drawer : null;
+    v.outcome = v.shown !== null && off !== null && v.first !== null ? v.shown + off + v.first : v.answer;
     const acts = r.first ? r.actions ?? [] : drawer ? [drawer] : [];
     v.firstWait = acts.length && acts.every((a) => a.lazyWaits !== null && a.lazyWaits !== undefined)
       ? { n: acts.reduce((k, a) => k + a.lazyWaits, 0), s: acts.reduce((k, a) => k + a.lazyWaitS, 0) } : null;
@@ -79,9 +86,9 @@ for (const n of names) {
   for (const v of vs) {
     const l = v.lazy ? ` | waits ${v.lazy.waits} ${f(v.lazy.waitS)} s max ${f(v.lazy.maxMs, 0)} ms, ram ${f(v.lazy.ramS)} s${v.lazy.trace ? `, trace ${v.lazy.trace}` : ''}` : '';
     const fw = v.firstWait ? ` (first action waited ${v.firstWait.n}, ${f(v.firstWait.s)} s)` : '';
-    console.log(`r${v.round}: shown ${f(v.shown)} adb ${f(v.adb)} first ${f(v.first)}${fw}${v.drawer !== undefined ? ` [drawer ${f(v.drawer)} settings ${f(v.settings)}]` : ''}${v.path !== undefined ? ` path ${f(v.path)}` : ''}${v.steps ? ` [${v.steps}]` : ''}${l}${v.error ? ` ERROR ${String(v.error).slice(0, 160)}` : ''}`);
+    console.log(`r${v.round}: open->answer ${f(v.answer)} open->outcome ${f(v.outcome)} | shown ${f(v.shown)} adb ${f(v.adb)} first ${f(v.first)}${fw}${v.drawer !== undefined ? ` [drawer ${f(v.drawer)} settings ${f(v.settings)}]` : ''}${v.path !== undefined ? ` path ${f(v.path)}` : ''}${v.steps ? ` [${v.steps}]` : ''}${l}${v.error ? ` ERROR ${String(v.error).slice(0, 160)}` : ''}`);
   }
   const ok = vs.filter((v) => !v.error);
   console.log(`median of ${ok.length}: shown ${f(med(ok.map((v) => v.shown)))} adb ${f(med(ok.map((v) => v.adb)))} first ${f(med(ok.map((v) => v.first)))} path ${f(med(ok.map((v) => v.path ?? null)))}`
-    + ` open-to-first-outcome ${f(med(ok.map((v) => (v.shown !== null && v.first !== null ? v.shown + v.first : null))))}`);
+    + ` | page open to the first answer ${f(med(vs.map((v) => v.answer ?? null)))}, to the first outcome ${f(med(vs.map((v) => v.outcome ?? null)))} (all ${vs.length} visits)`);
 }

@@ -44,6 +44,8 @@ const CHROME = findChrome();
 const TRACE = arg('trace', null);
 const MBPS = Number(arg('mbps', 0));
 const WEBGL = process.argv.includes('--webgl');
+// --limit S: how long a step may take to settle (default 90 s).
+const LIMIT = Number(arg('limit', 90));
 if (!PROFILE || !OUT) {
   console.error('usage: first-half-minute.mjs --profile DIR --out FILE.json [--steps S] [--url URL] [--extra Q] [--tail S] [--trace FILE]');
   process.exit(2);
@@ -180,8 +182,8 @@ try {
         r.steps.push(cur);
         console.log(`[${tt.toFixed(1)}] ${cur.kind}: ready +${cur.readyS ?? '-'} first change +${cur.firstChangeS} settled +${cur.settledS}`);
         cur = null; nextAt = tt + 2; if (si >= steps.length) endAt = tt + TAIL;
-      } else if (tt - cur.tap > 90) {
-        cur.error = cur.error ?? 'no settle in 90 s'; delete cur.sig; delete cur.h; r.steps.push(cur); cur = null; nextAt = tt + 2; if (si >= steps.length) endAt = tt + TAIL;
+      } else if (tt - cur.tap > LIMIT) {
+        cur.error = cur.error ?? `no settle in ${LIMIT} s`; delete cur.sig; delete cur.h; r.steps.push(cur); cur = null; nextAt = tt + 2; if (si >= steps.length) endAt = tt + TAIL;
       }
     }
     if (shownAt === null && t > 900) throw new Error('not shown in 900 s');

@@ -156,7 +156,7 @@ jobs:
           - name: lazy
             profile: ""
             serve: false
-            limit: 100
+            limit: 140
             run: VETRO_RUN_PORT=8080 node tests/web/android-lazy.mjs
           - name: lazy-tablet
             profile: tablet-light

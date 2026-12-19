@@ -908,7 +908,8 @@ async function firstAction() {
     first.dmesg = (await sh('su 0 dmesg | tail -n 300')).split('\n');
   }
   if (FIRST === 'drawer' || FIRST === 'settings') {
-    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: 60_000 }));
+    // --first-limit S: how long the first action may take (default 60 s).
+    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: Number(arg('first-limit', 60)) * 1000 }));
   }
   if (FIRST === 'settings' && done[0].doneMs !== null) {
     const icon = await settingsAt(W, H);

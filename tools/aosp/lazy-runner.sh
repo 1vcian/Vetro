@@ -19,7 +19,9 @@
 # shows, then Settings), app (first-half-minute.mjs: Minesweeper opened 3 s
 # after the phone shows through the embed API, then Flowit, Home and the
 # drawer). OUT/<name>-r<k>.json (or OUT/<name>-r<k>/ for live-path) per
-# visit; tools/aosp/lazy-runner-summary.mjs OUT prints the table.
+# visit; tools/aosp/lazy-runner-summary.mjs OUT prints the table. ACTION
+# curve: tools/aosp/lazy-curve.mjs (the demand curve, with `&lazybg=0`),
+# summed up against the side file by lazy-curve-summary.mjs.
 set -u
 cd "$(dirname "$0")/../.."
 out=${1:?usage: lazy-runner.sh OUT MBIT ROUNDS PAGE:ACTION NAME=QUERY...}
@@ -53,6 +55,25 @@ esac
 for k in $keys; do for e in json snap lazy; do mirror "$k.$e" || exit 2; done; done
 [ "$page" = app ] && { mirror apps/minesweeper/snapshots/4fb6b9a2c85dc2cefd4b15e50f1ee653.json || exit 2; }
 
+# VETRO_LAZY_FINE=1: the side file made here with one page per piece
+# (vetro-snapshot's lazy-index, VETRO_LAZY_PIECE=1) and served instead of
+# the published one, in a tree of links to the mirror (the curve's pages).
+if [ "${VETRO_LAZY_FINE:-0}" = 1 ]; then
+  fine=${img}-fine
+  rm -rf "$fine"
+  mkdir -p "$fine"
+  cp -rs "$img/aosp" "$fine/aosp"
+  cargo build -q --release -p vetro-snapshot --example lazy-index
+  for k in $keys; do
+    rm -f "$fine/aosp/$v/$k.lazy"
+    VETRO_LAZY_PIECE=1 target/release/examples/lazy-index "$img/aosp/$v/$k.snap" "$fine/aosp/$v/$k.lazy" || exit 2
+  done
+  img=$fine
+fi
+# The side file the visits use, for the curve's summary.
+for k in $keys; do cp "$img/aosp/$v/$k.lazy" "$out/side-$(basename "$k").lazy"; done
+# VETRO_LAZY_LIMIT: seconds a first action may take (default 60 / 90).
+limit=${VETRO_LAZY_LIMIT:-}
 rtt=${VETRO_LAZY_RTT:-20}
 [ "$mbit" = 0 ] && rtt=0
 node tools/aosp/shaped-serve.mjs --port "$port" --image "$img" --fallback "$cdn" --mbit "$mbit" --rtt "$rtt" --log "$out/requests.jsonl" > "$out/server.log" 2>&1 &
@@ -82,8 +103,10 @@ for r in $(seq 1 "$rounds"); do
     t=$(date +%s)
     case $action in
       path) node tools/aosp/live-path.mjs --url "$url$q" --webgl --short --profile "$profile" --out "$out/$name-r$r" --deadline 40 > "$out/$name-r$r.log" 2>&1 ;;
-      first) node tools/aosp/live-path.mjs --url "$url$q" --webgl --first-action settings --first-at 2 $settings --profile "$profile" --out "$out/$name-r$r" --deadline 40 > "$out/$name-r$r.log" 2>&1 ;;
-      app) tools/with-limit.sh 40 node tools/aosp/first-half-minute.mjs --webgl --url "$url$q" --steps minesweeper@3,flowit,home,drawer --tail 15 --profile "$profile" --out "$out/$name-r$r.json" > "$out/$name-r$r.log" 2>&1 ;;
+      first) node tools/aosp/live-path.mjs --url "$url$q" --webgl --first-action settings --first-at 2 $settings ${limit:+--first-limit $limit} --profile "$profile" --out "$out/$name-r$r" --deadline 40 > "$out/$name-r$r.log" 2>&1 ;;
+      curve) tools/with-limit.sh 60 node tools/aosp/lazy-curve.mjs --url "$url$q" --profile "$profile" --out "$out/$name-r$r.json" > "$out/$name-r$r.log" 2>&1
+        node tools/aosp/lazy-curve-summary.mjs "$out"/side-*.lazy "$out/$name-r$r.json" | tee "$out/$name-r$r.summary.txt" ;;
+      app) tools/with-limit.sh 40 node tools/aosp/first-half-minute.mjs --webgl ${limit:+--limit $limit} --url "$url$q" --steps minesweeper@3,flowit,home,drawer --tail 15 --profile "$profile" --out "$out/$name-r$r.json" > "$out/$name-r$r.log" 2>&1 ;;
       *) echo "unknown action $action" >&2; exit 2 ;;
     esac
     rc=$?
@@ -93,6 +116,6 @@ for r in $(seq 1 "$rounds"); do
     profile=
   done
 done
-node tools/aosp/lazy-runner-summary.mjs "$out" || true
+[ "$action" = curve ] || node tools/aosp/lazy-runner-summary.mjs "$out" || true
 echo "lazy-runner: $fails visits failed"
 exit 0
