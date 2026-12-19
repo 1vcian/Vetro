@@ -4429,8 +4429,9 @@ test('file drop (ADR 0098): hostile names made safe', () => {
   eq(nameCandidates('a b.tar.gz', 3), ['a b.tar.gz', 'a b.tar (1).gz', 'a b.tar (2).gz'], 'candidates');
   eq(nameCandidates('README', 2), ['README', 'README (1)'], 'candidates without an extension');
   check(scanCommand('/sdcard/Download/a b (1).txt').includes("-d 'file:///sdcard/Download/a%20b%20(1).txt'"), scanCommand('/sdcard/Download/a b (1).txt'));
-  eq(parseDropPlan('123456\nphoto (1).png\n'), { freeBytes: 123456 * 1024, name: 'photo (1).png' }, 'the plan');
-  eq(parseDropPlan('123456\n'), { freeBytes: 123456 * 1024, name: null }, 'every candidate taken');
+  const DF = 'Filesystem     1K-blocks    Used Available Use% Mounted on\n/dev/fuse       5000000 4876544    123456  98% /storage/emulated\n';
+  eq(parseDropPlan(`${DF}--\nphoto (1).png\n`), { freeBytes: 123456 * 1024, name: 'photo (1).png' }, 'the plan');
+  eq(parseDropPlan(`${DF}--\n`), { freeBytes: 123456 * 1024, name: null }, 'every candidate taken');
   eq(parseDropPlan(''), { freeBytes: null, name: null }, 'no df answer');
   check(dropRefusal(FILE_DROP_MAX + 1)?.startsWith('too large: 256 MiB'), dropRefusal(FILE_DROP_MAX + 1));
   check(dropRefusal(100 << 20, 120 << 20)?.startsWith('not enough room in the phone'), dropRefusal(100 << 20, 120 << 20));
@@ -4489,8 +4490,8 @@ test('clipboard (ADR 0098): the helper, its commands and answers, the shortcut',
   }
   eq(err, 'clipboard: java.lang.SecurityException: no', 'an error with its first line');
   // The kept helper (ADR 0098): one process per stream, a restored phone's stopped by name.
-  check(CLIP_SERVE.startsWith(`pkill -x ${CLIP_PROCESS}; `) && CLIP_SERVE.endsWith('VetroClip serve'), CLIP_SERVE);
-  check(ROTATION_TURN_CLIP.startsWith('pkill -x vetro-rotation; pkill -x vetro-clip; ') && ROTATION_TURN_CLIP.includes('vetro-rotation-turn.dex:/data/local/tmp/vetro-clip.dex exec app_process / --nice-name=vetro-rotation VetroClip serve RotationTurn'), ROTATION_TURN_CLIP);
+  check(CLIP_SERVE.startsWith(`kill -9 $(pidof ${CLIP_PROCESS}) 2>/dev/null; `) && CLIP_SERVE.endsWith('VetroClip serve'), CLIP_SERVE);
+  check(ROTATION_TURN_CLIP.startsWith('kill -9 $(pidof vetro-rotation) 2>/dev/null; kill -9 $(pidof vetro-clip) 2>/dev/null; ') && ROTATION_TURN_CLIP.includes('vetro-rotation-turn.dex:/data/local/tmp/vetro-clip.dex exec app_process / --nice-name=vetro-rotation VetroClip serve RotationTurn'), ROTATION_TURN_CLIP);
   check(/System\.setIn/.test(src) && /ended\.countDown\(\)/.test(src), 'serve: the other class gets a stdin that ends when the real one ends');
   for (const t of ['', 'a', 'héllo\n😀\tx', 'x'.repeat(100_000) + '中']) eq(b64ToText(textToB64(t)), t, `base64 round trip (${t.length} chars)`);
 });

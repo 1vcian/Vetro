@@ -1339,7 +1339,7 @@ window.vetroAndroid = {
   devices: () => adbRequest('devices'),
   /** ADR 0098, for the tests: what a drop of these files does (the drop handler's path). */
   drop: (files, opts) => onDroppedFiles(files, opts),
-  /** ADR 0098, measurements: the next drops ask for the media scanner broadcast too ({ scan: true }). */
+  /** ADR 0098, measurements: the next drops wait for the media scanner broadcast and time it ({ scanWait: true }). */
   dropOptions: (opts) => (dropOptions = { ...opts }),
   /** ADR 0098, for the tests: the Copy button's action (needs a user gesture in a page, not under CDP's userGesture). */
   copyFromPhone,
@@ -1528,14 +1528,14 @@ let dropOptions = {};
  * A non-APK file to the phone's Download folder (ADR 0098): the File itself
  * goes to the Worker (a handle, not its bytes), which reads it in slices.
  */
-async function sendFileToPhone(file, { scan = false } = {}) {
+async function sendFileToPhone(file, { scanWait = false } = {}) {
   const entry = { name: file.name, size: file.size, at: performance.now() };
   dropLog.push(entry);
   const show = (t) => ($('apk-status').textContent = t);
   show(`${file.name}: sending to the phone's Download folder`);
   try {
-    const r = await adbRequest('push-file', { file, name: file.name, scan }, [], (p) => show(p.text));
-    Object.assign(entry, { ok: true, saved: r.name, path: r.path, ms: r.ms, planMs: r.planMs, pushMs: r.pushMs, scanMs: r.scanMs });
+    const r = await adbRequest('push-file', { file, name: file.name, scanWait }, [], (p) => show(p.text));
+    Object.assign(entry, { ok: true, saved: r.name, path: r.path, ms: r.ms, planVia: r.planVia, planMs: r.planMs, pushMs: r.pushMs, scanMs: r.scanMs });
     show(`${file.name}: in the phone's Download folder as ${r.name} (${(r.ms / 1000).toFixed(1)} s)`);
   } catch (e) {
     Object.assign(entry, { ok: false, error: e.message });

@@ -6,6 +6,10 @@
 //          set <base64 UTF-8>  -> "clip ok"
 //          get                 -> "clip text <base64 UTF-8>", "clip empty"
 //                                 or "clip notext"
+//          plan <b64 dir> <b64 name>...
+//                              -> "clip plan <free bytes> <b64 name>": the
+//                                 first name not in dir, "-" if all are (a
+//                                 dropped file's name, ADR 0098)
 //        and "clip err <message>" when a request fails. It prints
 //        "clip ready" once the clipboard service is reached. With a class
 //        name (the rotation watcher, RotationTurn, ADR 0081 amended by ADR
@@ -136,7 +140,7 @@ public final class VetroClip {
             if (line.isEmpty()) continue;
             try {
                 if (clipboard == null) clipboard = clipboard();
-                if (clipboard == null) {
+                if (clipboard == null && !line.startsWith("plan ")) {
                     out("clip err no clipboard service");
                 } else if (line.startsWith("set ") || line.equals("set")) {
                     String text = new String(unb64.decode(line.substring(3).trim()), StandardCharsets.UTF_8);
@@ -147,6 +151,20 @@ public final class VetroClip {
                     if (text == EMPTY) out("clip empty");
                     else if (text == null) out("clip notext");
                     else out("clip text " + b64.encodeToString(text.toString().getBytes(StandardCharsets.UTF_8)));
+                } else if (line.startsWith("plan ")) {
+                    String[] w = line.split(" ");
+                    String dir = new String(unb64.decode(w[1]), StandardCharsets.UTF_8);
+                    String free = String.valueOf(new android.os.StatFs(dir).getAvailableBytes());
+                    String pick = "-";
+                    for (int i = 2; i < w.length; i++) {
+                        String name = new String(unb64.decode(w[i]), StandardCharsets.UTF_8);
+                        if (name.isEmpty() || name.contains("/")) continue;
+                        if (!new java.io.File(dir, name).exists()) {
+                            pick = w[i];
+                            break;
+                        }
+                    }
+                    out("clip plan " + free + " " + pick);
                 } else {
                     out("clip err unknown request");
                 }

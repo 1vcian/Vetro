@@ -279,7 +279,7 @@ run(async () => {
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...ctrl, modifiers: 0 }, page.s);
     };
     results.watcherBeforePaste = (await sh('pidof vetro-rotation')).trim() || null;
-    log(`before the first paste: the rotation watcher's pid ${results.watcherBeforePaste ?? '(none)'}`);
+    log(`before the first paste: vetro-rotation pids ${results.watcherBeforePaste ?? '(none)'} (${(await sh('ps -A -o PID,PPID,S,NAME | grep vetro')).trim().replace(/\n/g, '; ')})`);
     await ctrlV();
     const pasted = await waitClip(n0 + 1, 'the paste after Ctrl+V');
     log(`paste: ${JSON.stringify(pasted)}`);
@@ -408,7 +408,7 @@ run(async () => {
     ]);
     const drops = (await waitDrops(d0 + 3, 'the three drops')).slice(d0);
     log(`drops: ${JSON.stringify(drops)}`);
-    for (const d of drops) log(`drop ${d.saved}: ${d.ms} ms in all; name check ${d.planMs} ms, push ${d.pushMs} ms, no scanner broadcast`);
+    for (const d of drops) log(`drop ${d.saved}: ${d.ms} ms in all; name check ${d.planMs} ms (${d.planVia}), push ${d.pushMs} ms; the scanner broadcast after the answer`);
     results.drops.push(...drops);
     save();
     for (const [d, bytes, name] of [[drops[0], png, pngName], [drops[1], txt, txtName]]) {
@@ -418,7 +418,7 @@ run(async () => {
     }
     // MediaStore: the files collection (the Files app's Downloads) and, for the image, the images collection (the gallery).
     const inStore = async (coll, name) => {
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 30; i++) {
         const r = await sh(`content query --uri content://media/external/${coll} --projection _display_name --where "_display_name='${name}'" 2>&1`);
         if (r.includes(`_display_name=${name}`)) return true;
         await sleep(2000);
@@ -429,12 +429,12 @@ run(async () => {
     check(await inStore('downloads', txtName), `${txtName}: in MediaStore's downloads (the Files app)`);
     check(await inStore('file', txtName), `${txtName}: in MediaStore's files`);
     // For the record: the same drop with the scanner broadcast (an `am`).
-    await ev('window.vetroAndroid.dropOptions({ scan: true })');
+    await ev('window.vetroAndroid.dropOptions({ scanWait: true })');
     const { n: ds } = await drop([{ name: `scan-${pngName}`, b64: pngB64 }]);
     const sd = (await waitDrops(ds + 1, 'the drop with the scanner broadcast'))[ds];
     await ev('window.vetroAndroid.dropOptions({})');
     results.scanDrop = sd;
-    log(`drop with the scanner broadcast: ${sd.ms} ms in all; name check ${sd.planMs} ms, push ${sd.pushMs} ms, broadcast ${sd.scanMs} ms`);
+    log(`drop waiting for the scanner broadcast: ${sd.ms} ms in all; name check ${sd.planMs} ms (${sd.planVia}), push ${sd.pushMs} ms, broadcast ${sd.scanMs} ms`);
     check(sd.ok, `the drop with the broadcast went through (${JSON.stringify(sd)})`);
     // The hostile name: under its safe name, nothing ran.
     const hs = safeFileName(hostileName);

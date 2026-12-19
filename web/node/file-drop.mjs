@@ -67,20 +67,27 @@ export function shellQuote(s) {
 }
 
 /**
- * The shell command that picks the drop's name: prints the kilobytes free in
- * `dir` (DROP_DIR) on the first line, then the first candidate that does not exist
- * there (nothing if all do). Every name is quoted.
+ * The shell command that picks the drop's name when the kept clipboard
+ * helper is not running (ADR 0098; with it, ClipServer.plan does this
+ * without a shell): `df -k` of `dir` (DROP_DIR), a line `--`, then the first
+ * candidate that does not exist there (nothing if all do). One program
+ * besides the shell (df): each costs time in the emulated phone. Every name
+ * is quoted.
  */
 export function dropPlanCommand(candidates, dir = DROP_DIR) {
   const names = candidates.map(shellQuote).join(' ');
-  return `mkdir -p ${shellQuote(dir)} && cd ${shellQuote(dir)} && df -k . | tail -n 1 | awk '{print $4}' && for n in ${names}; do [ -e "$n" ] || { printf '%s\\n' "$n"; break; }; done`;
+  const d = shellQuote(dir);
+  return `{ [ -d ${d} ] || mkdir -p ${d}; } && cd ${d} && df -k . && echo -- && for n in ${names}; do [ -e "$n" ] || { printf '%s\\n' "$n"; break; }; done`;
 }
 
 /** { freeBytes, name } from dropPlanCommand's output (name null if every candidate exists). */
 export function parseDropPlan(stdout) {
-  const lines = stdout.split('\n');
-  const kib = Number(lines[0]?.trim());
-  return { freeBytes: Number.isFinite(kib) && lines[0].trim() !== '' ? kib * 1024 : null, name: lines[1] || null };
+  const at = stdout.indexOf('\n--\n');
+  const df = (at < 0 ? '' : stdout.slice(0, at)).trim().split('\n');
+  const after = at < 0 ? '' : stdout.slice(at + 4);
+  const fields = df.length > 1 ? df.at(-1).trim().split(/\s+/) : [];
+  const kib = Number(fields[3]);
+  return { freeBytes: Number.isFinite(kib) && fields.length >= 4 ? kib * 1024 : null, name: after.split('\n')[0] || null };
 }
 
 /**

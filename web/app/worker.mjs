@@ -1933,7 +1933,16 @@ async function pushFile(file, msg) {
   if (early) throw new Error(early);
   const safe = safeFileName(msg.name ?? file.name);
   const tPlan = performance.now();
-  const plan = parseDropPlan((await adb.shell(dropPlanCommand(nameCandidates(safe)))).stdout);
+  // The name and the room: asked of the kept clipboard helper if it already
+  // runs (no program started), else one shell line (ADR 0098).
+  const kept = [android.rotationWatch?.clip, ownClip].find((c) => c?.isReady && !c.ended);
+  let plan = null;
+  let planVia = 'helper';
+  if (kept) plan = await kept.plan(DROP_DIR, nameCandidates(safe)).catch(() => null);
+  if (!plan) {
+    planVia = 'shell';
+    plan = parseDropPlan((await adb.shell(dropPlanCommand(nameCandidates(safe)))).stdout);
+  }
   const planMs = performance.now() - tPlan;
   const late = dropRefusal(size, plan.freeBytes);
   if (late) throw new Error(late);
@@ -1951,13 +1960,15 @@ async function pushFile(file, msg) {
     onProgress: (sent, total) => post({ type: 'adb-progress', id: msg.id, text: `sending ${name} (${(sent / 1024).toFixed(0)} of ${kib} KiB)`, fraction: total ? sent / total : 1 }),
   });
   const pushMs = performance.now() - t0;
-  // MediaProvider indexes a file written through the shared storage when it
-  // is closed; the scanner broadcast (an `am`, one more runtime start) only
-  // when asked for (`scan`, a measurement knob, ADR 0098).
+  // The media scanner told (an `am`: a runtime start of seconds), on its own
+  // stream after the answer: the drop is done when the bytes are there, the
+  // gallery lists the file a few seconds later. `scanWait` (a measurement
+  // knob) waits for it and times it.
   let scanMs = null;
-  if (msg.scan) {
-    const t1 = performance.now();
-    await adb.shell(scanCommand(path));
+  const t1 = performance.now();
+  const scan = adb.shell(scanCommand(path)).catch(() => null);
+  if (msg.scanWait) {
+    await scan;
     scanMs = Math.round(performance.now() - t1);
   }
   if (store && msg.save !== false) {
@@ -1965,7 +1976,7 @@ async function pushFile(file, msg) {
     saveRequestedAt = performance.now();
     saveWhy = 'file added';
   }
-  return { name, path, size, planMs: Math.round(planMs), pushMs: Math.round(pushMs), scanMs };
+  return { name, path, size, planVia, planMs: Math.round(planMs), pushMs: Math.round(pushMs), scanMs };
 }
 
 /** Launcher activities resolved in this session (package to component): later openings skip the lookup. */

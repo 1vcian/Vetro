@@ -246,5 +246,22 @@ started once and kept:
   need to. Each drop records the time of its name check (a plain `sh`),
   its push and, if asked, the broadcast.
 
+- **Drops, the name check.** The shell line that picked the name took 3
+  to 10 s on a runner (run 50436816471: `mkdir`, `df`, `tail`, `awk`, each
+  a program started in the emulated phone). When the kept helper already
+  runs, it answers instead (`plan <dir> <names>`: free space with
+  `StatFs`, the first name that does not exist), with no program started;
+  otherwise one shell line with `df` as its only program. The media scanner
+  broadcast runs on its own stream after the drop has answered.
+- **Stopping a left-over helper.** `pkill -x` did not stop the ready-made
+  phone's own watcher (run 50436816471: two `vetro-rotation` after the
+  restore, the snapshot's pid 1745 and the page's). The helper's commands
+  stop left-overs with `kill -9 $(pidof <name>)`.
+- **The Mac's edit keys.** On a Mac, Cmd+C, Cmd+X, Cmd+A and Cmd+Z (with
+  Shift, redo) reach Android as Ctrl+letter (Meta+C would open Contacts):
+  Ctrl down, Cmd released, the letter pressed and released, Ctrl up, all at
+  the keydown (Chrome on a Mac sends no keyup for a letter released while
+  Cmd is down). Cmd+V is the paste above.
+
 The choice between (a) and (b) and the numbers are under "Verification
 (amendment)" below.
