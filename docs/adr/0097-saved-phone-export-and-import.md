@@ -184,18 +184,27 @@ running alone, so it is reported, not checked.
 | Step | Time | Page held (ArrayBuffers) | Chrome's RSS, peak above start |
 |---|---|---|---|
 | Export: read and hash (first click) | 1.0-2.0 s | | |
-| Export through the picker | 3.0-5.0 s | 78 MiB | 32-264 MiB |
-| Export through the download | 2.5-5.0 s | 20 MiB | 30-115 MiB |
-| Phone running alone, 10 s (control) | | 70 MiB | 78-147 MiB |
+| Export through the picker | 3.0-5.0 s | 78-84 MiB | 32-264 MiB |
+| Export through the download | 2.5-5.0 s | 20-40 MiB | 30-115 MiB |
+| Phone running alone, 10 s (control) | | 70-125 MiB | 78-151 MiB |
 | Import, `arrayBuffer()` per piece | 10.2-11.2 s | | 272-407 MiB |
 | Import, the stream's own pieces | 7.5 s | 363 MiB | 420 MiB |
-| Import, BYOB into one buffer | 9.5 s | 133 MiB | 166 MiB |
+| Import, BYOB into one buffer | 9.3-9.5 s | 124-133 MiB | 166-187 MiB |
 
 Runs: 50425887861, 50426375091, 50426945899 (before the buffer change),
-50432934939 (stream pieces), 50435099585 (BYOB). After the import the page
-reloads, restores the phone from the browser's storage and adb reads the
-marker written before the export. The Linux demo's numbers are in the CI
-pages job's log (`tests/web/browser-snapfile.mjs`).
+50432934939 (stream pieces), 50435099585 and 50436686878 (BYOB). With the
+phone running, what the page holds moves as much on its own as during an
+export or an import (the control row). After the import the page reloads,
+restores the phone from the browser's storage and adb reads the marker
+written before the export.
+
+The Linux demo (1 core, 96 MB of random bytes in its RAM, a 103 MiB file;
+`tests/web/browser-snapfile.mjs` in CI run 50440530489, arm runner), where
+the machine is quiet: the page held 32 MiB more during the picker export
+(the hashing buffer and the write's), 0 during the download, 16 MiB during
+the import (its one buffer), 0 over 10 s alone; an import cut by a crash
+after 32 MiB left the previous save, the imported machine had the same MD5
+of the 96 MB in its RAM.
 
 ## Consequences
 
