@@ -26,41 +26,17 @@
 //
 //   node tests/web/browser-snapfile.mjs
 
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, openAsBlob, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
-import { PHONE_CHUNK, readPhoneHeader } from '../../web/node/phonefile.mjs';
+import { PHONE_CHUNK } from '../../web/node/phonefile.mjs';
+import { checkFile, chooseFile, MiB, sampler } from './snapfile-lib.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-const MiB = (n) => Math.round(n / 2 ** 20);
-
-/** The resident memory of every process of Chrome's group, in bytes (ps). */
-function chromeRss(pgid) {
-  const out = execFileSync('ps', ['-A', '-o', 'pgid=,rss='], { encoding: 'utf8' });
-  let kb = 0;
-  for (const line of out.split('\n')) {
-    const [g, rss] = line.trim().split(/\s+/).map(Number);
-    if (g === pgid) kb += rss;
-  }
-  return kb * 1024;
-}
-
-/** Samples Chrome's memory every 200 ms until `stop()`: { base, peak } in bytes. */
-function sampler(pgid) {
-  const base = chromeRss(pgid);
-  let peak = base;
-  const t = setInterval(() => {
-    try {
-      peak = Math.max(peak, chromeRss(pgid));
-    } catch {}
-  }, 200);
-  return { stop: () => (clearInterval(t), { base, peak: Math.max(peak, chromeRss(pgid)) }) };
-}
 
 /** A new tab on `url`. */
 async function open(cdp, url) {
@@ -75,25 +51,6 @@ async function open(cdp, url) {
 /** The value of `expr` in the page once truthy; evaluation errors (a reload) count as not yet. */
 async function poll(page, what, expr, ms) {
   return page.waitFor(what, async () => page.eval(expr).catch(() => null), ms);
-}
-
-/** Sets the import input's file (as a visitor choosing it): fires its change event. */
-async function chooseFile(page, path) {
-  const { root: doc } = await page.cdp.send('DOM.getDocument', {}, page.s);
-  const { nodeId } = await page.cdp.send('DOM.querySelector', { nodeId: doc.nodeId, selector: '#phone-import-file' }, page.s);
-  await page.cdp.send('DOM.setFileInputFiles', { nodeId, files: [path] }, page.s);
-}
-
-/** Every piece of an exported file against its header (the importer's own reader). */
-async function checkFile(path) {
-  const blob = await openAsBlob(path);
-  const { header, dataAt } = await readPhoneHeader(blob);
-  const p = header.parts[0];
-  for (let i = 0, at = 0; at < p.size; i++, at += PHONE_CHUNK) {
-    const bytes = Buffer.from(await blob.slice(dataAt + at, dataAt + Math.min(p.size, at + PHONE_CHUNK)).arrayBuffer());
-    check(createHash('sha256').update(bytes).digest('hex') === p.sha256[i], `${path}: piece ${i} does not match the header`);
-  }
-  return header;
 }
 
 run(async () => {
