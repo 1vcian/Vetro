@@ -124,6 +124,24 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
 - Catalog entries are validated (for example a 64-hex-digit SHA-256) before
   use ([`web/node/catalog.mjs`](../web/node/catalog.mjs) lines 28, 68-69).
 
+### The computer's clipboard and files dropped on the phone
+
+- The computer's clipboard is read only on the visitor's own action (the
+  paste shortcut on the focused screen, or the Paste button), plain text
+  only, and goes nowhere but the guest's clipboard: not stored by the page,
+  not logged (the input log keeps its length), not sent over the network.
+  The guest's clipboard is read only when the visitor clicks Copy; nothing
+  watches it ([ADR 0098](adr/0098-clipboard-and-file-drop.md)). An app in the
+  phone can read what was pasted into the phone, as on any phone.
+- A dropped file's name is untrusted input. It is reduced to a safe set of
+  characters (no slash, quote, `$`, backquote or other shell character, no
+  leading dot or dash, at most 200 bytes) before it reaches the guest, the
+  copy goes through adb's sync service rather than a shell, and every shell
+  command that carries the name quotes it as well
+  ([`web/node/file-drop.mjs`](../web/node/file-drop.mjs); tests in
+  `tests/web/unit.mjs` run hostile names through a real `sh`). A file over
+  256 MiB, or larger than the guest's free space less 64 MiB, is refused.
+
 ### Another site embedding the phone in an iframe
 
 - The embedded page is cross-origin, so the embedding page cannot read its

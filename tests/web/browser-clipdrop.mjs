@@ -121,10 +121,12 @@ run(async () => {
       for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }, page.s);
     };
     /** The focused text field's text (uiautomator), or null. */
+    let lastDump = '';
+    const FIELD = /class="android\.widget\.(EditText|AutoCompleteTextView|SearchView\$SearchAutoComplete)"/;
     const fieldText = async () => {
-      const dump = await sh('uiautomator dump /data/local/tmp/clipdrop-ui.xml >/dev/null 2>&1; cat /data/local/tmp/clipdrop-ui.xml');
+      const dump = (lastDump = await sh('uiautomator dump /data/local/tmp/clipdrop-ui.xml >/dev/null 2>&1; cat /data/local/tmp/clipdrop-ui.xml'));
       const nodes = [...dump.matchAll(/<node [^>]*>/g)].map((m) => m[0]);
-      const f = nodes.find((n) => /class="android\.widget\.EditText"/.test(n) && /focused="true"/.test(n)) ?? nodes.find((n) => /class="android\.widget\.EditText"/.test(n));
+      const f = nodes.find((n) => FIELD.test(n) && /focused="true"/.test(n)) ?? nodes.find((n) => FIELD.test(n));
       const t = f ? /\btext="([^"]*)"/.exec(f)?.[1] : null;
       return t == null ? null : t.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#10;/g, '\n');
     };
@@ -133,8 +135,17 @@ run(async () => {
     // Settings' search: a text field that takes the focus when it opens.
     const opened = await sh('am start -W -a com.android.settings.action.SETTINGS_SEARCH 2>&1');
     log(`Settings' search: ${opened.trim().split('\n').slice(0, 3).join(' | ')}`);
-    await sleep(8000);
-    check((await fieldText()) !== null, "a text field is on the screen (Settings' search)");
+    let field = null;
+    for (let i = 0; i < 30 && field === null; i++) {
+      await sleep(3000);
+      field = await fieldText();
+    }
+    if (field === null) {
+      await shot('no-field');
+      const classes = [...new Set([...lastDump.matchAll(/class="([^"]+)"/g)].map((m) => m[1]))];
+      log(`no text field: focus ${(await sh('dumpsys window | grep mCurrentFocus')).trim()}; classes on screen: ${classes.join(', ')}; dump ${lastDump.length} bytes: ${lastDump.slice(0, 300)}`);
+    }
+    check(field !== null, "a text field is on the screen (Settings' search)");
     await shot('field-before');
     check(await hostWrite(FIELD_TEXT), "the computer's clipboard written (Chrome's)");
     await ev("document.getElementById('screen').focus()");
