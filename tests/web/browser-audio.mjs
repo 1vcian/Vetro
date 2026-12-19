@@ -80,6 +80,10 @@ run(async () => {
       } catch (e) {
         const why = await ev('JSON.stringify({ adb: window.vetroAndroid.state().adb, status: (window.vetroState.statusLog ?? []).slice(-25) })').catch((x) => `(no page state: ${x.message})`);
         log(`adb request failed: ${cmd}\n  ${e.message}\n  page: ${why}`);
+        // ADR 0106: the machine's interrupts and virtio queues, the page's
+        // adb client, and the guest's view without the lost connection.
+        const deep = await page.eval('window.vetroDiag ? window.vetroDiag({ deep: true, probeMs: 30000 }) : null', { ms: 150_000 }).catch((x) => `(no answer: ${x.message})`);
+        log(`deep diagnostics: ${JSON.stringify(deep?.worker ?? deep, null, 1)}`);
         // The guest's side, once the page has connected again (it does by itself).
         try {
           await page.waitFor('adb again', () => ev("window.vetroAndroid.state().adb.state === 'ready'").catch(() => false), 180_000);
