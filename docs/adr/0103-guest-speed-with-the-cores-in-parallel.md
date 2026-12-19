@@ -246,7 +246,7 @@ Against the targets:
    not the clock's limit (ADR 0051 found the same on one core).
 3. **Memory**: `VmData` at most 6.52 GiB with the automatic speed (6.15–6.55
    at speed 1 in the same pushes), under the 7.4 GiB bound; no renderer
-   crash in the 4 two-core automatic runs (nor in the 10 other two-core
+   crash in the 4 two-core automatic runs (nor in the 8 other two-core
    runs of these pushes). Modules compiled by core 0's engine: 22 000–26 000
    against 20 900–24 300 at speed 1.
 
