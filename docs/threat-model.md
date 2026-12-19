@@ -90,7 +90,8 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
 - HTTPS stays end to end between the app in the phone and its server.
   Connect and the gateway pass TCP bytes and do not terminate TLS (see the
   development CA below for the one exception in the current image).
-- Downloads in the browser, all over HTTPS from `cdn.1vcian.me`:
+- Downloads in the browser, all over HTTPS from `cdn.1vcian.me` (F-Droid
+  APKs from `f-droid.org` through `apk.1vcian.me`):
   - the boot images are checked against the SHA-256 in the image's
     `manifest.json` ([`web/app/worker.mjs`](../web/app/worker.mjs) lines 1508-1509);
   - the ready-made snapshot is checked chunk by chunk against the SHA-256
@@ -110,6 +111,24 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
   and deletes a file that does not match
   ([`relay/py/vetro_connect/machine_image.py`](../relay/py/vetro_connect/machine_image.py)
   lines 22-25, 258-260, 323-348).
+
+### Someone using the APK relay as a proxy
+
+- `apk.1vcian.me` is a Cloudflare Worker
+  ([`tools/catalog/fdroid-worker.js`](../tools/catalog/fdroid-worker.js),
+  ADR 0089 and its amendment of 2026-12-19). It fetches only
+  `https://f-droid.org/repo/<name>.apk`, `<name>` one segment of
+  `[A-Za-z0-9._-]` starting with a letter or digit, for GET and HEAD; it
+  forwards no query, header or body, follows no redirect and refuses an
+  upstream `Content-Length` over 2 GiB. A request whose `Origin` is not
+  `https://1vcian.me` or a loopback page gets `403` with nothing fetched.
+  `tests/web/fdroid-worker.mjs` checks this without the network, also
+  against loosened copies of the Worker.
+- What it does not stop: a client that forges `Origin` can still download
+  F-Droid's public APKs through it, and nothing counts requests, so one
+  client can spend the account's Worker request quota (daily on Cloudflare's
+  Free plan) and stop installs until it resets. The fix for that is a rate rule in Cloudflare (the owner's
+  configuration).
 
 ### A tampered image, snapshot or catalog file
 
@@ -206,6 +225,9 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
   saved when the tab is closed: a crash or a close of a tab in front loses
   up to the last 30 minutes. A visitor's snapshot damaged by a power loss
   fails its checksum and the phone boots from scratch.
+- The APK relay (`apk.1vcian.me`) has no rate limit of its own and serves a
+  forged `Origin`; the repository's version of 2026-12-19 is deployed only
+  when the owner deploys it.
 - Disk pieces fetched by HTTP Range are not checked against a hash. The
   page's SHA-256 lists are not signed.
 - Code modified across cores is tested for the architecture's required

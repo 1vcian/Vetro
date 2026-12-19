@@ -122,3 +122,117 @@ keys on the device frame: Volume +, Volume − and Power / Lock
   bootconfig string).
 - Open: Vetro Connect's local phone (QEMU) has no sound path in this
   record; whether it should is not decided.
+
+## Amendment of 2026-12-19: the APK Worker is not an open proxy (branch `security/apk-proxy-checks`)
+
+Roadmap item 0a asked for proof that `tools/catalog/fdroid-worker.js`
+(deployed as `vetro-fdroid-apk`, answering on `https://apk.1vcian.me`)
+cannot be used as an open proxy, with negative tests.
+
+### What was checked
+
+- The Worker as it was (`bc21c89`), read and then run in Node against a
+  recording `fetch` (`tests/web/fdroid-worker.mjs`, no network): its path
+  pattern `^\/apk\/([A-Za-z0-9._-]+\.apk)$` on the parsed URL already kept
+  every request on `https://f-droid.org/repo/<one segment>.apk`. Absolute
+  URLs, `//host`, `@`, encoded slashes and backslashes, ports, control
+  characters, Unicode lookalikes and traversals that still end in `.apk`
+  all ended in a 404 with nothing fetched; the query and fragment were
+  never forwarded; methods other than GET, HEAD and OPTIONS got a 405.
+  What the same test showed against it (212 failed checks): any or no
+  `Origin` got the APK (with `Access-Control-Allow-Origin:
+  https://1vcian.me`), so the Worker was a public mirror of F-Droid's APKs
+  for any client that is not a browser page on another site; names such as
+  `..apk` or `-x.apk` and names of any length were fetched; an upstream
+  redirect was followed to wherever it pointed; a `fetch` that threw became
+  Cloudflare's error page without CORS headers; there was no size bound.
+- f-droid.org itself, two HEAD requests on 2026-12-19: the smallest APK in
+  the index (`com.zinaro.cachecleanerwidget_1.apk`) and the largest
+  (`sh.fhs.ksre_205.apk`) both answer `200` directly from nginx with
+  `Content-Length` (8 947 and 1 480 381 082 bytes): no redirect, no mirror.
+- The deployed Worker, 16 requests on 2026-12-19 (HEAD where it was
+  enough): it answers like the repository's file at `bc21c89`, header for
+  header. A real APK: `200`, `Content-Length: 8947`, and its GET body has the
+  index's SHA-256. A foreign `Origin`, no `Origin` and Vetro Connect's
+  `http://127.0.0.1:8787` all got the APK with `Access-Control-Allow-Origin:
+  https://1vcian.me`. Traversal, non-APK name, URL in the path, `//host`,
+  unknown APK: `404`; POST and PUT `405`; OPTIONS `204`. `/apk/../../x/<name>`
+  and `/apk/..%2f..%2fx.apk` never reached the Worker: Cloudflare's edge
+  answered `400` itself.
+- Found on the way: Vetro Connect's viewer runs on `http://127.0.0.1:8787`
+  (or another free port), which was not in the Worker's list, so the Worker
+  answered it with `Access-Control-Allow-Origin: https://1vcian.me` and the
+  browser must refuse the body: F-Droid installs from Connect's viewer
+  cannot have worked through this Worker. Inferred from the headers above
+  and the CORS rules; not run in a browser.
+
+### What changed (`tools/catalog/fdroid-worker.js`)
+
+- **Origin:** only `https://1vcian.me` and loopback pages
+  (`http://127.0.0.1:<port>`, `http://localhost:<port>`,
+  `http://[::1]:<port>`) are served, and the allowed origin is echoed. Any
+  other `Origin`, `null`, or none gets `403` before anything is fetched,
+  without CORS headers. A real install receives the same bytes and headers
+  as before: a browser's cross-origin `fetch` always sends `Origin`, and the
+  page's is `https://1vcian.me`. What changes: Connect's viewer gets its own
+  origin back (its installs can work), and `curl` without an `Origin`
+  header gets `403`. Sending a forged `Origin` still works; this stops other
+  sites' pages and casual hot-linking, not a determined client.
+- **Name:** one segment that starts with a letter or a digit, at most 200
+  characters before `.apk` (every one of the 4 169 names of the index of
+  2026-12-08 fits; the longest has 62).
+- **Redirects:** `redirect: 'manual'`; any answer that is neither `2xx` nor
+  a `4xx`/`5xx` (a `3xx`, or an opaque redirect) becomes `502`, and its
+  `Location` is not passed on. Decision: no redirect is followed, not even to
+  f-droid.org itself, because f-droid.org answers `200` directly today; if it
+  starts redirecting to mirrors, installs fail with `502` (the page says the
+  download status) and the mirrors get added by name then.
+- **Errors:** a `fetch` that throws is `502` with CORS headers; an
+  upstream error's body is cancelled.
+- **Size:** an upstream `Content-Length` over 2 GiB (or not a number) is
+  `502`. No real APK is refused: the largest is 1.48 GB. The page
+  already refuses a body longer than the index says (`downloadApk`).
+- `405` carries `Allow: GET, HEAD, OPTIONS`; the User-Agent upstream is
+  `Vetro-FDroid-Proxy/0.3`.
+
+The tests (`tests/web/fdroid-worker.mjs`, run by `tools/web-test.sh` after
+the unit tests; `tools/ci-changes.sh` counts the Worker's file as `web`)
+make 248 requests and then make them again against 14 loosened copies of the
+Worker (any name, slashes or `%` in the name, no length bound, names
+starting with a dot, no method check, POST allowed, no origin check,
+loopback on any host, redirects followed, a redirect's status passed on, no
+size cap, the query forwarded, the request's headers forwarded); each copy
+must fail at least one check.
+
+### Size and rate
+
+- What bounds the Worker today, from Cloudflare's documentation as known on
+  2026-12-19 (not measured here): a streamed body (`new
+  Response(upstream.body)`) has no size limit and uses almost no CPU time,
+  so the CPU limit per request does not bound a download; the bound is the
+  account's request quota (100 000 Worker requests a day on the Free plan,
+  after which requests fail until the next day rather than cost money) and
+  one request per install. The upstream fetch is cached at Cloudflare's
+  edge for a day (`cacheEverything`), which saves f-droid.org's bandwidth
+  for popular APKs, but files over 512 MB are not cached on the Free, Pro
+  and Business plans and are fetched from f-droid.org every time.
+- What the code adds without state: the 2 GiB `Content-Length` cap above,
+  and the refusals that cost no upstream fetch. A tighter cap (512 MB would
+  refuse 5 of the 4 169 apps of the index) changes what visitors can
+  install and is the owner's call.
+- Rate: the code cannot count requests without state. Two ways exist, both
+  configured in Cloudflare and so the owner's: a rate-limiting rule on
+  `apk.1vcian.me/apk/*` in the dashboard (per IP), or Workers' rate-limiting
+  binding in `wrangler.toml`. Recommendation: a rule of a few dozen requests
+  a minute per IP is far above one visitor's installs and keeps one client
+  from spending the day's quota. Also the owner's: whether the Worker's
+  `workers.dev` address (`workers_dev = true`, still allowed by Connect's
+  CSP) should stay on; it runs the same code.
+
+### Deploying
+
+The change takes effect only when the owner deploys the Worker (from
+`tools/catalog/`, `npx wrangler deploy`, or the same file pasted into the
+dashboard's editor; check that `apk.1vcian.me` still routes to it). The
+page is not changed and works with either Worker: both serve its origin the
+same way.

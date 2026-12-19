@@ -5,6 +5,9 @@
 #   2. JS unit tests (tests/web/unit.mjs): server with Range, DiskFeeder,
 #      key map, terminal, persistence (MemFile, snapshot cache),
 #      SQLite reader and file manager viewers;
+#   2b. the F-Droid APK Worker (tests/web/fdroid-worker.mjs, ADR 0089): other
+#      hosts, paths, methods, origins, upstream redirects and sizes refused,
+#      with a recording fetch and no network; loosened copies must fail;
 #   3. native reference (tests/boot/tests/web.rs): the same scripts with
 #      vetro-wasm's API compiled for the host, interpreter, local disk;
 #   4. disk over HTTP Range (tests/web/boot-disk.mjs): the M3 kernel reads and
@@ -181,6 +184,9 @@ done
 
 echo "==> JS unit tests"
 $limit 15 node tests/web/unit.mjs
+
+echo "==> the F-Droid APK Worker is not an open proxy (ADR 0089, no network)"
+$limit 5 node tests/web/fdroid-worker.mjs
 
 echo "==> network gateway (relay/, ADR 0048): unit, Node gateway, guest online"
 $limit 15 node relay/test/unit.mjs
