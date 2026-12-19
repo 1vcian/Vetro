@@ -177,6 +177,14 @@ run(async () => {
     console.log(`import cut after ${MiB(midway.done)} of ${MiB(midway.total)} MiB: the next page resumed the save of ${afterCut.savedAt}, as before`);
 
     // 6. The file imported: the page reloads into the exported machine.
+    // The control: Chrome's memory over 10 s with the phone running and nothing asked of it.
+    {
+      const idle = sampler(proc.pid);
+      await sleep(10_000);
+      const x = idle.stop();
+      report.idle = { rssBaseMiB: MiB(x.base), rssPeakAboveMiB: MiB(x.peak - x.base) };
+      console.log(`idle for 10 s: Chrome's RSS at most ${report.idle.rssPeakAboveMiB} MiB above its start`);
+    }
     await s.page.eval('window.__beforeImport = 1');
     mem = sampler(proc.pid);
     t0 = Date.now();
@@ -199,7 +207,7 @@ run(async () => {
     for (const [what, r] of [['picker export', report.picker], ['download', report.download], ['import', report.import]]) {
       check(r.rssPeakAboveMiB < fileMiB / 2, `${what}: Chrome's RSS rose ${r.rssPeakAboveMiB} MiB for a ${fileMiB} MiB file`);
     }
-    console.log(`MEMORY ${JSON.stringify({ fileMiB, picker: report.picker, download: report.download, import: report.import })}`);
+    console.log(`MEMORY ${JSON.stringify({ fileMiB, picker: report.picker, download: report.download, import: report.import, idle: report.idle })}`);
   } finally {
     await closeChrome(proc, cdp, profile);
     await srv.close();

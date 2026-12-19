@@ -154,6 +154,14 @@ run(async () => {
     console.log('wiped: the page downloaded the ready-made phone again, no marker');
 
     // 4. The file imported: the page reloads into the exported phone.
+    // The control: Chrome's memory over 10 s with the phone running and nothing asked of it.
+    {
+      const idle = sampler(proc.pid);
+      await sleep(10_000);
+      const x = idle.stop();
+      r.idle = { rssBaseMiB: MiB(x.base), rssPeakAboveMiB: MiB(x.peak - x.base) };
+      console.log(`idle for 10 s: Chrome's RSS at most ${r.idle.rssPeakAboveMiB} MiB above its start`);
+    }
     await s.page.eval('window.__beforeImport = 1');
     mem = sampler(proc.pid);
     await chooseFile(s.page, file);
