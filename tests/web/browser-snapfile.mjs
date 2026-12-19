@@ -108,7 +108,7 @@ run(async () => {
     const exported = await poll(s.page, 'the export written', 'window.vetroState.phoneFile?.exported ?? window.vetroState.phoneFile?.refused ?? null', 180_000);
     check(exported.size === prepared.size, `picker export: ${JSON.stringify(exported)}`);
     let m = mem.stop();
-    report.picker = { size: exported.size, prepareMs, writeMs: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base) };
+    report.picker = { size: exported.size, prepareMs, writeMs: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top };
     const picked = await s.page.eval(`(async () => {
       const f = await (await (await navigator.storage.getDirectory()).getFileHandle('picked.vetrophone')).getFile();
       const head = new Uint8Array(await f.slice(0, ${PHONE_CHUNK}).arrayBuffer());
@@ -131,7 +131,7 @@ run(async () => {
     m = mem.stop();
     const file = join(downloads, guid);
     const fileName = done.get(`name:${guid}`);
-    report.download = { name: fileName, size: statSync(file).size, ms: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base) };
+    report.download = { name: fileName, size: statSync(file).size, ms: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top };
     check(report.download.size === prepared.size, `the downloaded file: ${report.download.size} bytes, announced ${prepared.size}`);
     check(/^vetro-phone-linux-\d{4}-\d{2}-\d{2}-\d{4}\.vetrophone$/.test(fileName), `the file name: ${fileName}`);
     const header = await checkFile(file);
@@ -182,7 +182,7 @@ run(async () => {
       const idle = sampler(proc.pid);
       await sleep(10_000);
       const x = idle.stop();
-      report.idle = { rssBaseMiB: MiB(x.base), rssPeakAboveMiB: MiB(x.peak - x.base) };
+      report.idle = { rssBaseMiB: MiB(x.base), rssPeakAboveMiB: MiB(x.peak - x.base), top: x.top };
       console.log(`idle for 10 s: Chrome's RSS at most ${report.idle.rssPeakAboveMiB} MiB above its start`);
     }
     await s.page.eval('window.__beforeImport = 1');
@@ -192,7 +192,7 @@ run(async () => {
     const imported = await poll(s.page, 'the import', 'window.vetroState?.phoneFile?.imported ?? window.vetroState?.phoneFile?.refused ?? null', 180_000);
     check(imported.size === saved.size, `import: ${JSON.stringify(imported)}`);
     m = mem.stop();
-    report.import = { ms: imported.ms, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base) };
+    report.import = { ms: imported.ms, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top };
     const back = await poll(s.page, 'the page reloaded and restored', '!window.__beforeImport && window.vetroState?.boot ? window.vetroState.boot : null', 120_000);
     check(back.mode === 'snapshot', `after the import the page started from ${back.mode}`);
     at = await s.page.until('SNAP-ONE-42');

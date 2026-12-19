@@ -123,7 +123,7 @@ run(async () => {
     const exported = await poll(s.page, 'the export written', 'window.vetroState.phoneFile?.exported ?? window.vetroState.phoneFile?.refused ?? null', 10 * 60_000);
     check(exported.size === prepared.size, `picker export: ${JSON.stringify(exported)}`);
     let m = mem.stop();
-    r.picker = { size: exported.size, prepareMs, writeMs: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base) };
+    r.picker = { size: exported.size, prepareMs, writeMs: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top };
     // The stand-in file goes: it would count as this origin's storage.
     await s.page.eval(`(async () => { await (await navigator.storage.getDirectory()).removeEntry('picked.vetrophone'); return 1; })()`);
     console.log(`export (picker): ${MiB(exported.size)} MiB, prepared in ${prepareMs} ms, written in ${r.picker.writeMs} ms; Chrome's RSS ${r.picker.rssBaseMiB} MiB, at most ${r.picker.rssPeakAboveMiB} MiB above during it`);
@@ -137,7 +137,7 @@ run(async () => {
     const guid = await downloadEnd(done, 10 * 60_000);
     m = mem.stop();
     const file = join(downloads, guid);
-    r.download = { name: done.get(`name:${guid}`), size: statSync(file).size, ms: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base) };
+    r.download = { name: done.get(`name:${guid}`), size: statSync(file).size, ms: Date.now() - t0, rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top };
     check(r.download.size === prepared.size, `the downloaded file: ${r.download.size} bytes, announced ${prepared.size}`);
     const header = await checkFile(file);
     check(header.os === 'android' && typeof header.image === 'string', `the header: ${header.os} ${header.image}`);
@@ -159,7 +159,7 @@ run(async () => {
       const idle = sampler(proc.pid);
       await sleep(10_000);
       const x = idle.stop();
-      r.idle = { rssBaseMiB: MiB(x.base), rssPeakAboveMiB: MiB(x.peak - x.base) };
+      r.idle = { rssBaseMiB: MiB(x.base), rssPeakAboveMiB: MiB(x.peak - x.base), top: x.top };
       console.log(`idle for 10 s: Chrome's RSS at most ${r.idle.rssPeakAboveMiB} MiB above its start`);
     }
     await s.page.eval('window.__beforeImport = 1');
@@ -168,7 +168,7 @@ run(async () => {
     const imported = await poll(s.page, 'the import', 'window.vetroState?.phoneFile?.imported ?? window.vetroState?.phoneFile?.refused ?? null', 10 * 60_000);
     check(imported.size === saved.size, `import: ${JSON.stringify(imported)}`);
     m = mem.stop();
-    r.import = { ms: Math.round(imported.ms), rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base) };
+    r.import = { ms: Math.round(imported.ms), rssBaseMiB: MiB(m.base), rssPeakAboveMiB: MiB(m.peak - m.base), top: m.top };
     await poll(s.page, 'the page reloaded', '!window.__beforeImport && !!window.vetroState', 60_000);
     const boot2 = await phoneUp(s.page, 'after the import');
     check(boot2.mode === 'snapshot' && !boot2.prebuilt, `after the import: ${JSON.stringify({ mode: boot2.mode, prebuilt: boot2.prebuilt })}`);

@@ -64,27 +64,61 @@ export async function wipeOrigin(cdp, origin, blankUrl) {
   return `${how}; OPFS entries removed: ${v.removed.join(', ') || 'none'}`;
 }
 
-/** The resident memory of every process of Chrome's group, in bytes (ps). */
-export function chromeRss(pgid) {
-  const out = execFileSync('ps', ['-A', '-o', 'pgid=,rss='], { encoding: 'utf8' });
-  let kb = 0;
+/** The resident memory of each process of Chrome's group: Map pid -> { kind, rss } (bytes, ps). */
+export function chromeProcs(pgid) {
+  const out = execFileSync('ps', ['-A', '-o', 'pid=,pgid=,rss=,args='], { encoding: 'utf8', maxBuffer: 16 << 20 });
+  const m = new Map();
   for (const line of out.split('\n')) {
-    const [g, rss] = line.trim().split(/\s+/).map(Number);
-    if (g === pgid) kb += rss;
+    const x = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (!x || Number(x[2]) !== pgid) continue;
+    const kind = /--type=(\S+)/.exec(x[4])?.[1] ?? 'browser';
+    const sub = /--utility-sub-type=(\S+)/.exec(x[4])?.[1];
+    m.set(Number(x[1]), { kind: sub ? `${kind}:${sub.split('.').at(-2) ?? sub}` : kind, rss: Number(x[3]) * 1024 });
   }
-  return kb * 1024;
+  return m;
 }
 
-/** Samples Chrome's memory every 200 ms until `stop()`: { base, peak } in bytes. */
+/** The resident memory of every process of Chrome's group, in bytes (ps). */
+export function chromeRss(pgid) {
+  let n = 0;
+  for (const p of chromeProcs(pgid).values()) n += p.rss;
+  return n;
+}
+
+/**
+ * Samples Chrome's memory every 200 ms until `stop()`: { base, peak } in
+ * bytes (all its processes), and `top`, the processes that grew most
+ * (their own peak above their start, MiB).
+ */
 export function sampler(pgid) {
-  const base = chromeRss(pgid);
+  const start = chromeProcs(pgid);
+  const own = new Map();
+  let base = 0;
+  for (const p of start.values()) base += p.rss;
   let peak = base;
+  const take = () => {
+    const now = chromeProcs(pgid);
+    let sum = 0;
+    for (const [pid, p] of now) {
+      sum += p.rss;
+      const up = p.rss - (start.get(pid)?.rss ?? 0);
+      if (up > (own.get(pid)?.up ?? -Infinity)) own.set(pid, { kind: p.kind, up });
+    }
+    peak = Math.max(peak, sum);
+  };
   const t = setInterval(() => {
     try {
-      peak = Math.max(peak, chromeRss(pgid));
+      take();
     } catch {}
   }, 200);
-  return { stop: () => (clearInterval(t), { base, peak: Math.max(peak, chromeRss(pgid)) }) };
+  return {
+    stop: () => {
+      clearInterval(t);
+      take();
+      const top = [...own.values()].sort((a, b) => b.up - a.up).slice(0, 3).map((p) => `${p.kind} +${Math.round(p.up / 2 ** 20)}`);
+      return { base, peak, top };
+    },
+  };
 }
 
 /** Sets the import input's file (as a visitor choosing it): fires its change event. */
