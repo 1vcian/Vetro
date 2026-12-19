@@ -29,10 +29,18 @@ new on the computer, the next shortcut sends that instead.
 Limits: plain text only (no images), at most 256 KiB at a time. Ctrl+V on a
 Mac (not Cmd+V) still pastes the phone's own clipboard.
 
+Speed: a paste or a copy takes a fraction of a second once the phone has
+been running for a minute or two. Right after the phone appears, the first
+one can take several seconds: the phone first starts the small helper that
+reaches its clipboard (the same one that follows the screen's rotation).
+
+On a Mac, Cmd+C, Cmd+X, Cmd+A and Cmd+Z on the phone's screen do what they
+do on the Mac (copy, cut, select all, undo) inside the phone.
+
 ## Copy text out of the phone
 
-1. In the phone, select text and choose **Copy** (or press Ctrl+C on the
-   phone's screen).
+1. In the phone, select text and choose **Copy** (or press Ctrl+C, Cmd+C
+   on a Mac, on the phone's screen).
 2. Click **Copy** under the screen.
 
 Your computer's clipboard now holds that text. The phone's clipboard is read

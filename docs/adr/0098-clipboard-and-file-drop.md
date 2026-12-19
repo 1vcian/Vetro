@@ -265,3 +265,49 @@ started once and kept:
 
 The choice between (a) and (b) and the numbers are under "Verification
 (amendment)" below.
+
+### Verification (amendment)
+
+Both candidates on the same push, phone-tests run 50438387460 (hosted
+runners, phone-light, one core, 2026-12-19; `clipdrop` is (a),
+`clipdrop-own` is (b)):
+
+| | (a) in the watcher | (b) its own process |
+|---|---|---|
+| first paste | 8 972 ms (the watcher was still starting: 8 697 ms of wait) | 38 256 ms (38 094 ms the helper's start) |
+| second paste | 183 ms | 270 ms |
+| Copy | 361 ms | 246 ms |
+| round trip, Paste / Copy | 229 / 233 ms | 174 / 237 ms |
+| extra guest memory | none (one `vetro-rotation`, PSS 49.7 MB, as before) | one more process, PSS 46.9 MB |
+| left-over watcher after the restore | stopped (one `vetro-rotation`) | two `vetro-rotation` (this mode leaves RotationTurn's own command, `pkill -x`, unchanged) |
+
+In run 50436816471, (a)'s first paste took 24.3 s: the paste came before
+the page had started the watcher, so it waited for the start. The visitor
+pays that wait only for a paste in the first minutes after the phone
+appears, before the watcher has started by itself (ADR 0081: when the guest
+is idle, at the latest 90 s after the phone is ready).
+
+**Decision: (a), the helper inside the rotation watcher's process,** the
+default. It holds no extra memory, needs no runtime start of its own, and
+its actions answer in 0.2-0.4 s. (b) stays as `?clipvia=own`, used whenever
+the rotation source is not the default one. The rotation tests stayed green
+on the same push (`rotation`, `rotation-pages`, and every other phone
+test of the workflow).
+
+Drops (the same runs, (a)): the name check 0.1-0.8 s when asked of the
+helper (3-10 s with the old shell line); the push 1.1-2.2 s, but 7.2 s for
+the first file into Download in both modes (not looked into further); the
+scanner broadcast, now after the answer, 2.3-2.6 s when timed. The text
+file is in MediaStore's downloads only after the broadcast (run 50436816471
+without it: missing after 40 s), so the broadcast stays.
+
+The Mac keys: `clipdrop-mac` (the same test with `navigator.platform`
+'MacIntel', CDP key events with Cmd) green in run 50439755022: Cmd pressed
+alone opened the taskbar's overlay (the control), Cmd+V pasted (236 ms)
+into Settings' search with the overlay not opening, Cmd+A and Cmd+C copied
+inside the phone, and Cmd+V with the computer's clipboard unchanged pasted
+the phone's own copy. Not run on a real Mac: the Mac may not build the
+release WebAssembly (the agents' rules), and the only builds there (2026-12-08)
+have no ready-made phone. Chrome's own Cmd+V binding on a Mac (the paste
+event) is the browser's standard; the page's handling of the keys is what
+this test covers.
