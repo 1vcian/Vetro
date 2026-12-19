@@ -2451,6 +2451,20 @@ test('APK: what a crafted APK cannot make the parser do (ADR 0100, amendment of 
   await refused('a chain that fans out', () => resolveResource(parseArsc(chainArsc(4)), 0x7f010000), new RegExp(`more than ${RESOLVE_BUDGET} values`));
 });
 
+test('a dropped APK the browser cannot read: said on the page, no unhandled rejection (web/app/main.mjs)', async () => {
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  const from = main.indexOf('async function onApkFiles(files) {');
+  const src = main.slice(from, main.indexOf('\n}\n', from) + 2);
+  const status = { textContent: '' };
+  const ctx = { androidState: { installs: [] }, $: () => status, installed: [], installApk: async (b, name) => ctx.installed.push(name) };
+  const onApkFiles = runInNewContext(`(${src})`, ctx);
+  const unreadable = { name: 'gone.apk', arrayBuffer: () => Promise.reject(new Error('the file was moved')) };
+  await onApkFiles([unreadable]);
+  eq([status.textContent, ctx.androidState.installs], ['gone.apk: the file could not be read (the file was moved)', [{ name: 'gone.apk', error: 'not read: the file was moved' }]], 'said, and recorded for the tests');
+  await onApkFiles([{ name: 'ok.apk', arrayBuffer: async () => new ArrayBuffer(4) }]);
+  eq(ctx.installed, ['ok.apk'], 'a readable file goes on to the install');
+});
+
 test('APK: resources.arsc and the icon (catalog tool, ADR 0033)', async () => {
   const arsc = exampleArsc();
   const table = parseArsc(arsc);

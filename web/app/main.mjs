@@ -1572,7 +1572,17 @@ function onAndroidMessage(msg) {
 async function onApkFiles(files) {
   const f = [...files].find((x) => /\.apk$/i.test(x.name)) ?? files[0];
   if (!f) return;
-  await installApk(await f.arrayBuffer(), f.name).catch(() => {});
+  let bytes;
+  try {
+    bytes = await f.arrayBuffer();
+  } catch (e) {
+    // A file the browser cannot read (moved or deleted since it was chosen,
+    // too large for memory): said on the page, not an unhandled rejection.
+    androidState.installs.push({ name: f.name, error: `not read: ${e.message}` });
+    $('apk-status').textContent = `${f.name}: the file could not be read (${e.message})`;
+    return;
+  }
+  await installApk(bytes, f.name).catch(() => {});
 }
 
 /** Files dropped on the phone (ADR 0098), for the tests (vetroAndroid.state().drops). */

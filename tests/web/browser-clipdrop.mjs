@@ -21,7 +21,10 @@
 //             MediaStore (the image in the images collection: the gallery);
 //             a hostile name (shell metacharacters, quotes, a path) lands
 //             under its safe name and runs nothing; a file over the limit is
-//             refused with the message and sends nothing; a dropped APK
+//             refused with the message and sends nothing; three .apk files
+//             the parser refuses (not a ZIP, cut in half, a manifest that
+//             expands past its size; ADR 0100's amendment of 2026-12-19)
+//             each say why on the page and reach nothing; then a dropped APK
 //             (tests/apps/tocco) is installed and opened as before.
 //
 // The drops are DOM drop events with real File objects (DataTransfer), the
@@ -40,10 +43,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { CLIP_GET } from '../../web/node/clipboard.mjs';
 import { FILE_DROP_MAX, safeFileName } from '../../web/node/file-drop.mjs';
-import { check, Fail, root, run } from './lib.mjs';
+import { check, Fail, makeZip, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 
 const args = process.argv.slice(2);
@@ -464,8 +468,28 @@ run(async () => {
     const status = await ev("document.getElementById('apk-status').textContent");
     check(!big.ok && /too large: 257 MiB; a dropped file can be at most 256 MiB/.test(big.error) && status.includes('too large'), `a file over the limit is refused with the reason (${big.error}; ${status})`);
     check(!(await sh('ls /sdcard/Download/')).includes('too-big'), 'nothing of it reached Download');
-    // The APK: installed and opened, as before.
+    // APKs the parser refuses: the reason on the page, nothing installed
+    // or sent to Download, and the phone goes on (the good APK after them).
     const apk = readFileSync(apkPath);
+    const bomb = makeZip([['AndroidManifest.xml', new Uint8Array(deflateRawSync(Buffer.alloc(64 << 20), { level: 9 })), 8, 1000]]);
+    const bad = [
+      ['not-an-apk.apk', Buffer.from('just text\n'), /^not an APK: it is not a ZIP archive$/],
+      ['cut.apk', apk.subarray(0, apk.length >> 1), /^the APK is damaged or incomplete \(/],
+      ['bomb.apk', Buffer.from(bomb), /^the APK is damaged or incomplete \(AndroidManifest\.xml expands past the 1000 bytes it states\)$/],
+    ];
+    for (const [name, bytes, want] of bad) {
+      const { ni: bi } = await drop([{ name, b64: bytes.toString('base64') }]);
+      const r = await page.waitFor(`the refusal of ${name}`, async () => {
+        const l = await ev('window.vetroAndroid.state().installs');
+        return l.length > bi ? l[bi] : null;
+      }, 120_000);
+      const shown = await ev("document.getElementById('apk-status').textContent");
+      results.refused = [...(results.refused ?? []), { name, error: r.error, shown }];
+      log(`${name}: ${shown}`);
+      check(want.test(r.error ?? '') && shown === `${name}: ${r.error}`, `${name}: refused with a sentence on the page (${JSON.stringify(r)}; ${shown})`);
+    }
+    check((await ev('window.vetroAndroid.state().drops.length')) === d1 + 1, 'the refused APKs did not go to Download');
+    // The APK: installed and opened, as before.
     const { ni } = await drop([{ name: 'tocco.apk', b64: apk.toString('base64') }]);
     const inst = await page.waitFor('the APK install', async () => {
       const l = await ev('window.vetroAndroid.state().installs');
@@ -477,7 +501,7 @@ run(async () => {
     const after = await ev('window.vetroAndroid.state().drops.length');
     check(after === d1 + 1, 'the APK did not go to Download');
     await shot('after-apk');
-    log('PASS: paste, copy, round trip, drops (image, text, hostile name, size limit) and the APK drop');
+    log('PASS: paste, copy, round trip, drops (image, text, hostile name, size limit), three refused APKs and the APK drop');
   } finally {
     save();
     await closeChrome(proc, cdp, profile);

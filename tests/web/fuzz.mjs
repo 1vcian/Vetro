@@ -10,6 +10,9 @@
 //              handshake, AUTH, shell v2, a line watcher and a push at once.
 //   gateway    what a browser sends to the network gateway's lane
 //              (relay/src/lane.mjs, protocol.mjs, dns.mjs; ADR 0048).
+//   apk        an APK a visitor drops or the F-Droid search fetches
+//              (web/node/apk.mjs; ADR 0100's amendment of 2026-12-19): every
+//              exported reader on mutated ZIPs, manifests and resource tables.
 //
 // Each input is bytes. Mutations: byte-level (flips, interesting values,
 // inserts, deletes, splices with other inputs) and structure-aware (the
@@ -36,6 +39,10 @@ import { decode, encode as relayEncode, OP } from '../../relay/src/protocol.mjs'
 import { buildQuery } from '../../relay/src/dns.mjs';
 import { Ledger } from '../../relay/src/ledger.mjs';
 import { Lane } from '../../relay/src/lane.mjs';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import { ApkError, apkIcon, apkInfo, parseArsc, parseAxml, rasterType, RESOLVE_BUDGET, resolveResource, ZIP_READ_MAX, zipEntries, zipRead } from '../../web/node/apk.mjs';
+import { makeZip } from './lib.mjs';
+import { cyclicArsc, exampleArsc, makeAxml } from './apk-build.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const REGRESSIONS = join(root, 'tests/web/fuzz-regressions');
@@ -575,9 +582,162 @@ const gateway = {
   },
 };
 
+// ---- apk ----------------------------------------------------------------------
+
+/** The files of a ZIP read leniently, for mutation: [[name, data, method]] (data inflated), or null. */
+function apkFiles(b) {
+  let entries;
+  try {
+    entries = zipEntries(b);
+  } catch {
+    return null;
+  }
+  const out = [];
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  for (const [name, e] of entries) {
+    if (e.local + 30 > b.length) return null;
+    const start = e.local + 30 + v.getUint16(e.local + 26, true) + v.getUint16(e.local + 28, true);
+    const raw = b.subarray(start, start + e.compressed);
+    let data = raw;
+    if (e.method === 8) {
+      try {
+        data = new Uint8Array(inflateRawSync(raw, { maxOutputLength: 1 << 20 }));
+      } catch {
+        data = raw;
+      }
+    }
+    out.push([name, Uint8Array.from(data), e.method === 8 ? 8 : 0]);
+  }
+  return out;
+}
+
+/** The files back into a ZIP: deflated where the method says, the stated size right or not. */
+function apkZip(files, r) {
+  return makeZip(files.map(([name, data, method]) => {
+    const body = method === 8 ? new Uint8Array(deflateRawSync(data)) : data;
+    const size = r() < 0.85 ? data.length : r.pick([0, data.length - 1, data.length + 1, 2 * data.length, 0xffff, ZIP_READ_MAX, ZIP_READ_MAX + 1, 0xffffffff]);
+    return [name, body, method, size >>> 0];
+  }));
+}
+
+/** A change to an AXML or resource-table body that keeps its chunks' alignment. */
+function mutateChunks(d, r, other) {
+  if (d.length < 8 || r() < 0.3) return mutateBytes(d, r, other);
+  const out = Uint8Array.from(d);
+  const v = new DataView(out.buffer);
+  for (let k = 1 + r.int(3); k > 0; k--) {
+    const at = 2 * r.int(Math.floor((out.length - 4) / 2));
+    const x = r.pick(INTERESTING32);
+    if (r() < 0.5 && at % 4 === 0) v.setUint32(at, x >>> 0, true);
+    else v.setUint16(at, x & 0xffff, true);
+  }
+  return out;
+}
+
+const PNG = Uint8Array.of(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0);
+const WEBP = te.encode('RIFF\x04\x00\x00\x00WEBP');
+const STR = 0x03;
+const REF = 0x01;
+const INT = 0x10;
+
+/** A manifest with a launcher activity and `icon` as the application's icon attribute. */
+const apkManifest = (icon) => makeAxml(['manifest', { package: [STR, 'it.vetro.fuzz'], versionCode: [INT, 3], versionName: [STR, '1.0'] }, [
+  ['uses-sdk', { minSdkVersion: [INT, 24], targetSdkVersion: [INT, 35] }],
+  ['application', { label: [STR, 'Fuzz'], ...(icon ? { icon } : {}) }, [
+    ['activity', { name: [STR, '.Main'] }, [['intent-filter', {}, [['action', { name: [STR, 'android.intent.action.MAIN'] }], ['category', { name: [STR, 'android.intent.category.LAUNCHER'] }]]]]],
+    ['activity-alias', { name: [STR, 'Other'] }],
+  ]],
+]]);
+
+const apk = {
+  name: 'apk',
+  seeds() {
+    const tocco = new Uint8Array(readFileSync(join(root, 'tests/web/testdata/tocco-manifest.axml')));
+    const arsc = exampleArsc();
+    const adaptive = makeAxml(['adaptive-icon', {}, [['background', { drawable: [0x1c, 0xff112233] }], ['foreground', { drawable: [REF, 0x7f010000] }]]]);
+    const res = [['res/mdpi.png', PNG, 0], ['res/xxxhdpi.webp', WEBP, 0], ['res/hdpi.png', PNG, 8]];
+    const zip = (files) => makeZip(files.map(([name, data, method]) => [name, method === 8 ? new Uint8Array(deflateRawSync(data)) : data, method, data.length]));
+    return [
+      zip([['classes.dex', te.encode('dex\n035\0'), 0], ['AndroidManifest.xml', tocco, 8], ['lib/arm64-v8a/libx.so', new Uint8Array(8), 8]]),
+      zip([['AndroidManifest.xml', apkManifest([REF, 0x7f010000]), 8], ['resources.arsc', arsc, 0], ...res]),
+      zip([['AndroidManifest.xml', apkManifest([REF, 0x7f010001]), 8], ['resources.arsc', arsc, 0], ['res/anydpi.xml', adaptive, 8], ...res]),
+      zip([['AndroidManifest.xml', apkManifest([STR, 'res/mdpi.png']), 8], ['res/mdpi.png', PNG, 0]]),
+      zip([['AndroidManifest.xml', apkManifest([REF, 0x7f020000]), 0], ['resources.arsc', cyclicArsc(3), 8], ['res/x.png', PNG, 0]]),
+    ];
+  },
+  mutate(b, r, other) {
+    const files = r() < 0.8 ? apkFiles(b) : null;
+    if (!files?.length) return mutateBytes(b, r, other);
+    const k = r.int(files.length);
+    const f = files[k];
+    switch (r.int(7)) {
+      case 0:
+      case 1:
+      case 2:
+        f[1] = mutateChunks(f[1], r, null);
+        break;
+      case 3:
+        f[2] = f[2] === 8 ? 0 : 8;
+        break;
+      case 4:
+        f[0] = r.pick(['AndroidManifest.xml', 'resources.arsc', 'res/mdpi.png', 'res/anydpi.xml', 'res/x.png', 'lib/x86/libx.so', f[0] + '/']);
+        break;
+      case 5:
+        files.splice(r.int(files.length + 1), 0, structuredClone(files[r.int(files.length)]));
+        break;
+      default:
+        files.splice(k, 1);
+    }
+    try {
+      return apkZip(files, r);
+    } catch {
+      return mutateBytes(b, r, other);
+    }
+  },
+  async run(bytes) {
+    const t0 = performance.now();
+    // Every reader either returns or refuses with an ApkError and a sentence.
+    const refused = [];
+    const call = async (what, f) => {
+      try {
+        return await f();
+      } catch (e) {
+        if (!(e instanceof ApkError) || !/^(not an APK|the APK)/.test(e.message) || /undefined|NaN/.test(e.message)) throw new Error(`${what}: not a refusal: ${e?.stack ?? e}`);
+        refused.push(what);
+        return null;
+      }
+    };
+    const info = await call('apkInfo', () => apkInfo(bytes));
+    if (info && (typeof info.package !== 'string' || !info.package || (info.launcher !== null && typeof info.launcher !== 'string'))) throw new Error(`apkInfo: ${JSON.stringify(info)}`);
+    const icon = await call('apkIcon', () => apkIcon(bytes, info));
+    if (icon && !(icon.bytes instanceof Uint8Array && (icon.type === 'image/svg+xml' || rasterType(icon.bytes) === icon.type))) throw new Error(`apkIcon: ${icon.type}`);
+    const entries = await call('zipEntries', () => zipEntries(bytes));
+    for (const [name, e] of [...(entries ?? [])].slice(0, 12)) {
+      const data = await call(`zipRead ${name}`, () => zipRead(bytes, e));
+      if (!data) continue;
+      if (e.method === 8 && data.length !== e.size) throw new Error(`zipRead ${name}: ${data.length} bytes, stated ${e.size}`);
+      if (data.length > Math.max(ZIP_READ_MAX, e.compressed)) throw new Error(`zipRead ${name}: ${data.length} bytes`);
+      rasterType(data);
+      await call(`parseAxml ${name}`, () => parseAxml(data));
+      const table = await call(`parseArsc ${name}`, () => parseArsc(data));
+      if (!table) continue;
+      const ids = new Set([0x7f010000, 0x7f010001, 0x7f020000, 0x7f020001, typeof info?.icon === 'number' ? info.icon : 0]);
+      for (const [pkg, types] of [...table.packages].slice(0, 4)) for (const [type, list] of [...types].slice(0, 8)) for (let i = 0; i < Math.min(4, list[0]?.entryCount ?? 0); i++) ids.add(((pkg << 24) | (type << 16) | i) >>> 0);
+      for (const id of ids) {
+        const work = { configs: 0 };
+        const values = await call(`resolveResource ${id.toString(16)}`, () => resolveResource(table, id, work));
+        if (work.configs > RESOLVE_BUDGET + 1 || (values && values.length > work.configs)) throw new Error(`resolveResource ${id.toString(16)}: ${values?.length} values, ${work.configs} configurations`);
+      }
+    }
+    const ms = performance.now() - t0;
+    if (ms > 2000) throw new Error(`slow: ${ms.toFixed(0)} ms for ${bytes.length} bytes`);
+    return info ? (icon ? `info and icon (${icon.type})` : 'info') : refused[0]?.split(' ')[0] ?? 'nothing';
+  },
+};
+
 // ---- Driver -----------------------------------------------------------------
 
-const TARGETS = [phonefile, adb, gateway];
+const TARGETS = [phonefile, adb, gateway, apk];
 
 let current = null;
 const unhandled = [];

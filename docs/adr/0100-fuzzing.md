@@ -212,13 +212,11 @@ code shows. Every finding's class was replayed on the fixed code (all 63
 artifacts of run 50469500471 pass), and run 50472029340 (45 minutes a
 target) found nothing.
 
-Two things seen while reading `web/node/apk.mjs` for the ranking, not
-found by a fuzzer and not changed (no target covers it): `zipRead`
-decompresses an entry without a bound before comparing it with its stated
-size (a small APK can expand to gigabytes in the Worker), and
-`resolveResource` follows references 8 deep across every configuration
-(a crafted `resources.arsc` with a reference cycle fans out as
-configurations^8; only `tools/catalog/add.mjs` calls it).
+Two things seen while reading `web/node/apk.mjs` for the ranking:
+`zipRead` decompressed an entry without a bound before comparing it with
+its stated size, and `resolveResource` followed references 8 deep across
+every configuration. Both were confirmed, bounded and the parser added as
+the `apk` target on 2026-12-19 (amendment at the end).
 
 ## What is not fuzzed, and why
 
@@ -235,5 +233,6 @@ configurations^8; only `tools/catalog/add.mjs` calls it).
 - The files client and the vsock daemon protocol (M8), and the pcapng
   reader: analysis is parked (the first release is emulation), and the
   pcapng reader is reached only by tests.
-- The APK parser (`web/node/apk.mjs`): APKs come from the catalog
-  (hashed) or from the visitor himself.
+- The APK parser (`web/node/apk.mjs`) was here until the amendment of
+  2026-12-19; it is now the `apk` target. What of it is still not covered
+  is in the amendment.
