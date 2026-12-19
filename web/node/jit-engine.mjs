@@ -41,6 +41,21 @@ export const TABLE_SIZE = 1 << 18;
  */
 export const CODE_BUDGET = 96 << 20;
 
+/**
+ * Each engine's share of the process's code budget with the cores in
+ * parallel (ADR 0102): split by the engines that run code (`running`: core 0
+ * and the cores online), not by every Worker. A parked core's engine compiles
+ * nothing; split by every Worker, the 4-core phone with two cores online gave
+ * the two running engines a quarter of the budget each, they evicted and
+ * recompiled without end (50 600 modules against 29 200 on one core), and the
+ * dropped modules' code (each a code space of its own, made read-write-
+ * executable whole) took the renderer to Chrome's 8 GiB data limit
+ * (RLIMIT_DATA, Linux) and a V8 out-of-memory crash.
+ */
+export function engineBudget(total, running) {
+  return Math.floor(total / Math.max(1, Math.floor(running) || 1));
+}
+
 export class JitEngine {
   #vetro = null; // exports of the vetro-wasm instance
   #table = null;

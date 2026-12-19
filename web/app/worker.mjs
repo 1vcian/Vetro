@@ -625,6 +625,9 @@ async function resumeCores() {
       // ADR 0078: a core that needs a page still absent fetches it itself.
       lazy: lazyPhone && !lazyPhone.done ? lazyPhone.coreSource : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
+      // ADR 0102: the JIT's code budget split by the cores that run, not by
+      // the parked ones (ADR 0074).
+      running: cfg.hotplug ? cfg.onlineCores : null,
     });
     showCores(n + 1, true);
   } catch (e) {
