@@ -1128,7 +1128,13 @@ function fillPlan(plan) {
  * after each, what the module's memory holds and what the page says.
  */
 async function fill(plan, tStart) {
-  const f = (result.fill = { plan, steps: [] });
+  const f = (result.fill = { plan, steps: [], consoleErrors: [] });
+  cdp.events.add((method, params, sid) => {
+    if (sid === page.s && method === 'Runtime.consoleAPICalled' && params.type === 'error' && f.consoleErrors.length < 20) {
+      f.consoleErrors.push(params.args.map((a) => a.value ?? a.description ?? '').join(' ').slice(0, 4000));
+    }
+  });
+  await cdp.send('Runtime.enable', {}, page.s).catch(() => {});
   const lim = (p, ms) => Promise.race([p, sleep(ms).then(() => ({ noAnswer: ms }))]);
   const pageState = () => lim(ev(`({ stopped: window.vetroState.stopped ?? null, progress: window.vetroState.progress ?? null,
     note: window.vetroState.progressNote ?? null, kind: document.getElementById('progress-line')?.dataset.kind ?? null,
@@ -1147,7 +1153,7 @@ async function fill(plan, tStart) {
       await sleep(5000);
       if (crashed()) return { crashed: true };
       const st = await pageState();
-      if (st?.stopped || st?.noAnswer || st?.error) return { page: st };
+      if (st?.stopped || st?.noAnswer || st?.error || st?.kind === 'error') return { page: st };
     }
     return out ?? { timeout: ms };
   };
@@ -1155,7 +1161,9 @@ async function fill(plan, tStart) {
     const st = await pageState();
     const s = st?.noAnswer || st?.error ? null : await stats(20_000).catch(() => null);
     const free = s && !st.stopped ? await df() : null;
-    const e = { step, n: n++, ms: Date.now() - t, atS: (Date.now() - t0) / 1000, outcome, page: st, df: free,
+    // After a reload or an error: the page's status lines and its console's errors (the Worker's stack).
+    const why = step === 'reload' || st?.kind === 'error' ? await lim(ev('(window.vetroState.statusLog ?? []).slice(-40)', 20_000).catch(() => null), 25_000) : undefined;
+    const e = { step, n: n++, ms: Date.now() - t, atS: (Date.now() - t0) / 1000, outcome, page: st, df: free, statusLog: why, consoleErrors: f.consoleErrors.splice(0),
       memory: s?.memory ?? null, heapUsed: s?.heapUsed ?? null, saveNeed: s?.saveNeed ?? null, cow: s?.cow ?? null, cacheMiB: s?.cacheMiB ?? null,
       vmData: Math.max(0, ...Object.values(result.hostThreads?.at(-1)?.vm ?? {}).map((v) => v.data)) || null };
     f.steps.push(e);
