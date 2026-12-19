@@ -4,6 +4,8 @@
   an interface in `docs/specs/` or between crates, nor to the snapshot
   format: the fixes are inside `vetro-machine` (restore), `vetro-platform`
   (GPU, sound, queue restore), `vetro-gfxstream` and `web/node/adb.mjs`.
+  Amended 2026-12-19 (branch `web/apk-parser-bounds`): the APK parser
+  bounded and fuzzed (`web/node/apk.mjs`, the `apk` target).
 
 ## Context
 
@@ -236,3 +238,157 @@ the `apk` target on 2026-12-19 (amendment at the end).
 - The APK parser (`web/node/apk.mjs`) was here until the amendment of
   2026-12-19; it is now the `apk` target. What of it is still not covered
   is in the amendment.
+
+## Amendment of 2026-12-19: the APK parser (branch `web/apk-parser-bounds`)
+
+`web/node/apk.mjs` reads APKs from three places in the page: a file the
+visitor drops or chooses (`web/app/main.mjs` → the Worker's `adbInstall`),
+the F-Droid search (`web/app/fdroid.mjs`, in the page's main thread, then
+the Worker) and the catalog (`web/app/catalog.mjs`, the same); Vetro
+Connect's viewer (`relay/py/vetro_connect/viewer/workspace.js`) calls it
+too. All of them reach `apkInfo` only (`zipEntries`, `zipRead`,
+`parseAxml`); `parseArsc`, `resolveResource` and `apkIcon` are reached only
+from `tools/catalog/add.mjs` and the tests (checked with `git grep`). The
+catalog's and F-Droid's APKs are hash-checked first, so the bytes a
+stranger controls are a dropped file's, and a dropped file can come from
+anyone.
+
+### The two things seen while reading, confirmed
+
+Measured on the Mac (Node 22.20) at `a5465a5`, with inputs built by code
+(`tests/web/apk-build.mjs`, scripts kept out of the repository):
+
+- **`zipRead` inflated without a bound.** An APK whose `AndroidManifest.xml`
+  is deflated zeros stating 1000 bytes: 16 KB of APK → 16 MiB inflated, 112
+  MiB peak RSS, 36 ms; 64 KB → 64 MiB, 265 MiB, 104 ms; 255 KB → 256 MiB,
+  854 MiB, 371 ms; then "wrong decompressed length". About 3.3 bytes of
+  memory per byte of expansion, so a 4 MB APK would ask the Worker for
+  about 13 GiB. Real.
+- **`resolveResource` fanned out.** A `resources.arsc` of 1088 bytes whose
+  entries 0x7f010000 and 0x7f010001 refer to each other in 6
+  configurations: 10 077 696 values, 4.4 s, 1.5 GiB (3 configurations:
+  19 683 values; 5: 1 953 125, 0.8 s). The values grow as configurations^9.
+  Real, but only for the catalog tool.
+
+Two more found by reading the same code for the fuzzer, both reached from
+the page:
+
+- **A string pool whose strings overlap** (offsets 4 bytes apart, each
+  claiming 16 384 UTF-16 units) was decoded once per string: 2048 strings
+  in a 49 KB manifest took 2.5 s and 1.9 GB; 8192 in 98 KB ran Node out of
+  memory at 4 GB after 14 s.
+- **Attributes of size 0**: an element claiming 65 535 attributes read
+  them all from the same 20 bytes: 0.53 ms per 56-byte element, so a 64
+  KB deflated manifest (about a million elements) would hold the Worker
+  for minutes in one synchronous call.
+
+### The bounds
+
+- `zipRead` inflates a piece at a time into a buffer of the size the entry
+  states and refuses as soon as the output would pass it; a stated size
+  over `ZIP_READ_MAX` (64 MiB) is refused before inflating. The 256 MiB
+  case is now refused in 3 ms with no memory growth (46 MiB peak RSS, the
+  process's own). What real APKs need, over the catalog's three APKs and
+  four F-Droid ones (FairEmail, KeePassDX, AntennaPod,
+  NewPipe; 7 APKs, 450 MB, downloaded and hash-checked on 2026-12-19):
+  the manifest, the only entry the page reads, is 2 to 117 KiB inflated
+  (Chromium's the largest: a margin of 560 times); `resources.arsc` is
+  stored, never inflated, in all seven (33 MiB in Chromium, which would
+  fit inflated too); icons are under 30 KiB. Stored entries are copied as
+  they are (no amplification: the copy is bounded by the file). The catalog
+  tool's extraction of Chromium's `ChromePublic.apk` (364 MiB) from its
+  snapshot ZIP asks for a larger cap (`{ max }`).
+- `resolveResource` keeps a reference to an id already being resolved as
+  a reference (a cycle is not followed round again) and looks at no more
+  than `RESOLVE_BUDGET` (65 536) configurations per call, past which the
+  table is refused. Every resource id of the seven real tables (65 642
+  ids) resolved: the most configurations one call looked at is 296
+  (FairEmail), so the margin is 221 times. A sparse type is searched by
+  halves inside its chunk, as Android does.
+- A string pool's offsets lie inside its chunk; strings at the same offset
+  are decoded once; the characters decoded from distinct offsets are at
+  most 4 times the chunk's bytes (the seven APKs' pools, manifests and
+  resource tables: at most 0.91).
+- An element's attributes lie inside its chunk, at least 20 bytes each
+  (every real AXML's size).
+- Every exported reader refuses only with `ApkError`, whose message is a
+  sentence the page shows after the file's name ("not an APK: it is not a
+  ZIP archive", "the APK is damaged or incomplete (…)", "the APK's
+  AndroidManifest.xml is too large to read (…)"); an error from the bytes
+  (a read out of bounds, a deflate stream that does not decode) becomes
+  "the APK is damaged or incomplete" with its text. A manifest whose
+  package is not a string is refused; an activity whose name is not a
+  string is no launcher (it threw a TypeError).
+
+No real APK that works today is refused: the old and new parsers give the
+same `apkInfo`, the same `apkIcon`, the same bytes for the manifest and
+`resources.arsc`, the same string pools and the same `resolveResource`
+for all 65 642 ids of the seven APKs (0 differences). `apkInfo` takes 1-8
+ms on them, `apkIcon` 1-180 ms (Chromium's adaptive icon).
+
+### The page when the parser refuses
+
+The Worker's `adbInstall` rejects; the reply carries the message; the
+page shows `<file>: <sentence>` under the drop area and records it
+(`vetroAndroid.state().installs`); the phone keeps running. The catalog
+and F-Droid cards show `failed: <sentence>`. No unhandled rejection: the
+inflate's reader is cancelled with its rejection handled. One gap found
+on the way: a dropped file the browser cannot read (moved since it was
+chosen, too large for memory) was an unhandled rejection in the page with
+nothing said; now it is said. `tests/web/browser-clipdrop.mjs` drops three
+refused APKs (not a ZIP, cut in half, the 64 MiB expansion) on the real
+phone before the good one, and checks the sentence on the page and that
+the good APK still installs and opens.
+
+### The `apk` target
+
+`tests/web/fuzz.mjs`'s fourth target. Seeds built in code: the test app's
+manifest (`tests/web/testdata/tocco-manifest.axml`, deflated) with a
+stored and a deflated file; synthetic APKs whose icon is a raster through
+`resources.arsc`, an adaptive icon, a path, and a reference cycle.
+Mutations: the ZIP read back into its files (inflated), one file's body
+mutated with its chunks' alignment kept (32- and 16-bit interesting
+values) or byte-level, a method flipped, a name changed, a file doubled
+or dropped, then zipped again with the stated sizes right 85 % of the
+time (else 0, ±1, double, 64 MiB, 64 MiB + 1, 4 GiB − 1); or byte-level on
+the whole file. Each input goes through `apkInfo`, `apkIcon`,
+`zipEntries`, `zipRead` of up to 12 entries, `parseAxml`, `parseArsc` and
+`rasterType` on each, and `resolveResource` of the icon and of the first
+ids of each type. Invariants: every refusal is an `ApkError` whose message
+starts "not an APK" or "the APK" and holds no `undefined`/`NaN`; a
+deflated entry read is exactly its stated size; `resolveResource` stays
+within its budget; `apkInfo`'s package is a non-empty string; an icon's
+bytes are of the type it says; 2 s per input at most (the driver's 5 s
+cannot stop a synchronous loop: a hang there stops the run, which the
+job's limit reports).
+
+Saved inputs (`tests/web/fuzz-regressions/apk/`), one per finding above,
+each a whole APK: `manifest-that-expands-past-its-size.bin` (4 MiB of
+zeros, stated 1000), `resource-reference-cycle.bin` (6 configurations),
+`resource-references-that-fan-out.bin` (a chain of 9 in 5
+configurations), `string-pool-with-overlapping-strings.bin` (8192
+strings), `attributes-of-size-zero.bin` (4000 elements). Every fix has a
+unit test that fails without it (`tests/web/unit.mjs`, "what a crafted
+APK cannot make the parser do", checked on the Mac by reverting each fix:
+the expansion, the string-pool budget, the attribute bound, the cycle
+guard, the budget, the package check). The replay of the saved inputs
+fails without the cycle guard and budget (both inputs: millions of
+values) and without the attribute bound (4.4 s); it does not fail without
+the expansion bound or the string-pool budget, because the fuzzer's
+invariants do not measure memory (the unit test does, with peak RSS for
+the expansion).
+
+Runs: locally (Mac, 2026-12-19) 240 s, 1 500 281 inputs, 0 findings
+(outcomes: 1 193 618 refused by `apkInfo`, 222 606 read, 84 057 with an
+icon). In CI: RUNS_PLACEHOLDER.
+
+`fuzz.yml` takes the targets from the branch name since this amendment:
+`fuzz-run/<name>--<minutes>--<target>[,<target>]` (or the dispatch's
+`targets`); the JavaScript job divides its minutes among the JavaScript
+targets it runs.
+
+Still not covered: no coverage feedback (most mutated inputs stop at the
+ZIP or the manifest: 80 % of the local run); memory per input is not an
+invariant; the adaptive icon's SVG path (`apkIcon` with nested `inset`,
+`bitmap`, `shape`) is reached only through the seeds' one adaptive icon;
+the parser has no ZIP64, so APKs over 4 GiB are not read.
