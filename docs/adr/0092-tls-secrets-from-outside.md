@@ -112,8 +112,10 @@ the secrets in process memory, the status says "secrets not found".
   one search of about 6 MiB. Android's own system connections in the same
   runs (network stack, statement service, rkpd) were decrypted too.
 - **Proved, WebView** (Chromium's BoringSSL inside the WebView APK,
-  version 128, `android-run/tls-7`, run 50360001885): the page request and
-  its 26 723-byte response equal byte for byte, both WebView connections
+  version 128; `android-run/tls-7`, run 50360001885, and again in runs
+  50387323104 and 50422806510, where the page and the favicon went over one
+  kept-alive connection, 1 127 bytes in and 26 827 out): the page request
+  and its 26 723-byte response equal byte for byte, both WebView connections
   decrypted (5/5 and 10/10 records), one search each. Earlier runs found the
   two things that stood in the way: the `MSG_PEEK` reads (above), and the
   order of the searches: with system connections searched first, the
@@ -178,7 +180,10 @@ the JIT, real internet through the test's gateway):
   but whose handshake records were still closed (it kept being searched for
   the handshake secret, 3 searches, 84 MiB: a waste the next unit should
   remove by not searching for handshake secrets once the application data
-  of both directions is open). The panel says "the phone runs slower
+  of both directions is open). Run 50422806510 (`tls-9`): 37.5 MIPS with a
+  search, adb 1.59 s (at most 1.91 s), longest stretch 44 s, the same
+  shape; 84 MiB and 102 155 candidates in 9.4 s of Worker time, 92 µs per
+  candidate. The panel says "the phone runs slower
   until it ends" next to the search's progress, and the checkbox's title
   says so.
 - **Apps first.** A connection of a process with a package (uid >= 10000,
