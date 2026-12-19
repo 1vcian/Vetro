@@ -1400,6 +1400,30 @@ test('a JIT engine counts what it holds and what it let go (ADR 0104)', async ()
   eq(b.memory().held, 0, 'and withdraws them');
   a.disconnect();
   b.disconnect();
+  // An adopted module counts one region's share while its publisher holds it,
+  // and whole (adoptWhole) once the publisher dropped it: then this engine
+  // alone keeps its code alive.
+  for (const whole of [false, true]) {
+    const [p, r] = [mk(), mk()];
+    r.adoptWhole = whole;
+    const c2 = new MessageChannel();
+    p.connect(c2.port1);
+    r.connect(c2.port2);
+    const pid = p.compile(bytes);
+    p.share(pid, 11);
+    await turn();
+    const rid = r.adopt(11, 16);
+    check(rid >= 0, 'adopted');
+    const share = Math.ceil(bytes.length / 16);
+    eq([r.memory().liveBytes, r.memory().adoptedLive, r.memory().adoptedFullBytes], [share, 1, bytes.length], 'one region of sixteen counted');
+    p.drop(pid);
+    await turn();
+    eq(r.memory().liveBytes, whole ? bytes.length : share, whole ? 'counted whole once the publisher dropped it' : 'still a share (adoptWhole off)');
+    r.drop(rid);
+    eq(r.memory().liveBytes, 0, 'dropped: nothing counted');
+    p.disconnect();
+    r.disconnect();
+  }
 });
 
 test('the JIT code budget is split by the cores that run, not by the parked ones (ADR 0102)', () => {

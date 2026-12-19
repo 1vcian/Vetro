@@ -5,7 +5,7 @@
 // Worker or a Node `worker_threads` Worker.
 //
 // Protocol: in { module, memory, core, stackTop, tls, jit, jitBudget, budget, peers, lazy }
-// (jit: { threshold, batch } or null; jitBudget: its engine's code budget;
+// (jit: { threshold, batch, adoptWhole } or null; jitBudget: its engine's code budget;
 // peers: MessagePorts to the other cores' JIT engines, ADR 0068, possibly
 // none; lazy: { url } of a snapshot restored lazily, ADR 0078, or null)
 // -> out { type: 'ready' }, then once the cores
@@ -57,7 +57,7 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
     if (ok) lazyStore?.fetched(piece);
     return ok;
   } : null;
-  const engine = new JitEngine(jitBudget ? { budget: jitBudget } : {});
+  const engine = new JitEngine({ ...(jitBudget ? { budget: jitBudget } : {}), adoptWhole: !!jit?.adoptWhole });
   current = engine;
   for (const p of peers) engine.connect(p);
   let x = null;

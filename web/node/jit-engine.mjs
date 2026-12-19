@@ -110,10 +110,21 @@ export class JitEngine {
    * `sharedTable`: true or false forces the chaining kind (ADR 0049); by
    * default it is probed (`sharedTables()`).
    */
-  constructor({ budget = CODE_BUDGET, sharedTable = null } = {}) {
+  constructor({ budget = CODE_BUDGET, sharedTable = null, adoptWhole = false } = {}) {
     this.#budget = budget;
     this.#shared = sharedTable;
+    this.adoptWhole = adoptWhole;
   }
+
+  /**
+   * ADR 0104: an adopted module counts one region's share while its
+   * publisher holds it (the code is the publisher's); once the publisher
+   * drops it (`forget`), this engine alone keeps its code alive: with
+   * `adoptWhole` it then counts whole.
+   */
+  adoptWhole = false;
+  /** Adopted modules still live here: gid -> local index. */
+  #adoptedIds = new Map();
 
   /**
    * ADR 0049: true if V8 shares a table's dispatch data among the instances
@@ -211,6 +222,13 @@ export class JitEngine {
       const d = e.data;
       if (d.forget !== undefined) {
         if (this.#received.delete(d.forget)) this.stats.forgotten++;
+        const id = this.#adoptedIds.get(d.forget);
+        const l = id === undefined ? null : this.#live.get(id);
+        if (l && this.adoptWhole && l.full > l.bytes) {
+          this.#since += l.full - l.bytes;
+          l.bytes = l.full;
+          this.stats.orphans = (this.stats.orphans ?? 0) + 1;
+        }
       } else {
         this.#received.set(d.gid, { module: d.module, bytes: d.bytes });
         this.#registry?.register(d.module, { received: true });
@@ -228,7 +246,14 @@ export class JitEngine {
     this.#peers = [];
     this.#received.clear();
     // Nothing is offered any more: no `forget` to post when these modules go.
-    for (const l of this.#live.values()) l.gid = null;
+    for (const l of this.#live.values()) {
+      l.gid = null;
+      // ADR 0104: the publishers are gone; what was adopted is this engine's alone.
+      if (this.adoptWhole && l.full > l.bytes) {
+        this.#since += l.full - l.bytes;
+        l.bytes = l.full;
+      }
+    }
   }
 
   /**
@@ -263,6 +288,12 @@ export class JitEngine {
     const size = Math.ceil(r.bytes / Math.max(1, regions));
     if (this.#since > 0 && this.#since + size > this.#budget) return -1;
     const id = this.#instantiate(r.module, size);
+    // The module's whole size, for the measurements (ADR 0104): the code it
+    // keeps alive once its publisher dropped it.
+    const l = this.#live.get(id);
+    l.full = r.bytes;
+    l.from = gid;
+    this.#adoptedIds.set(gid, id);
     this.stats.adopted++;
     return id;
   }
@@ -298,6 +329,7 @@ export class JitEngine {
       return;
     }
     this.#live.delete(id);
+    if (l.from !== undefined) this.#adoptedIds.delete(l.from);
     // ADR 0068: the other engines stop offering it (those that adopted it
     // keep their instances).
     if (l.gid !== null) for (const p of this.#peers) p.postMessage({ forget: l.gid });
@@ -326,6 +358,7 @@ export class JitEngine {
     }
     this.#instances.clear();
     this.#live.clear();
+    this.#adoptedIds.clear();
     this.#table = null;
     // The entries handed to Rust keep their modules alive (the dispatcher
     // holds the block table, which holds every block): clearing them lets the
@@ -358,7 +391,9 @@ export class JitEngine {
   /**
    * ADR 0104: what this engine holds now and what V8 has freed of what it
    * let go. `live`/`liveBytes`: modules in use and the bytes they count
-   * against the budget; `held`: modules received from the other cores and
+   * against the budget; `adoptedLive`/`adoptedFullBytes`: those of them
+   * adopted from another core and their whole size (an adopted module
+   * counts one region's share); `held`: modules received from the other cores and
    * still offered; `released`/`releasedBytes`: instances dropped or reset;
    * `collected`/`collectedBytes`: of those (and of any instance), the ones
    * V8's collector has freed; `pending`: released and not collected yet
@@ -366,10 +401,20 @@ export class JitEngine {
    * freed. Counters, cheap: read every few seconds by the measuring tools.
    */
   memory() {
+    let adopted = 0;
+    let adoptedFull = 0;
+    for (const l of this.#live.values()) {
+      if (l.full !== undefined) {
+        adopted++;
+        adoptedFull += l.full;
+      }
+    }
     return {
       budget: this.#budget,
       live: this.#live.size,
       liveBytes: this.#since,
+      adoptedLive: adopted,
+      adoptedFullBytes: adoptedFull,
       held: this.#received.size,
       released: this.#released.n,
       releasedBytes: this.#released.bytes,

@@ -653,14 +653,20 @@ async function pauseCores() {
  * accelerated graphics the GPU is serviced on this Worker, which owns the
  * WebGL context, by core 0 (ADR 0069): the other cores leave it to it.
  */
+/** ADR 0104: a JIT measurement knob of `?jittune=` is on. */
+const jitTune = (k) => (cfg?.jitTune ?? []).includes(k);
+
 async function resumeCores() {
   if (!m || m.parallel || (cfg.cpus ?? 1) < 2 || mode !== 'live' || !exports.module || cfg.cpuTurns) return;
   if (m.rrStatus?.().state === 'Recording') return;
   try {
     // The core Workers' script from the app's own folder: inside the scope
     // of coi-serviceworker where it provides the isolation (core-worker.mjs).
+    // ADR 0104: the JIT measurement knobs (?jittune=).
+    const tune = { adoptWhole: jitTune('adopt-whole'), sharePeers: jitTune('peers-running') ? 'running' : 'all' };
     const n = await m.startParallel({
-      jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH } : null,
+      jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH, adoptWhole: tune.adoptWhole } : null,
+      sharePeers: tune.sharePeers,
       // ADR 0078: a core that needs a page still absent fetches it itself.
       lazy: lazyPhone && !lazyPhone.done ? lazyPhone.coreSource : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
@@ -917,6 +923,7 @@ async function start(c) {
   wasmModule = await WebAssembly.compile(wasm);
   ({ exports, jit: jitEngine } = await instantiate(wasmModule, c.jitBudget ? { jitBudget: c.jitBudget } : {}));
   jitHost = jitEngine;
+  jitEngine.adoptWhole = (c.jitTune ?? []).includes('adopt-whole');
   times.wasm = performance.now() - t0;
   if (c.gpu === 'webgl') {
     const g = c.android ? makeGlExecutor(c) : { why: 'only with the AOSP image' };
