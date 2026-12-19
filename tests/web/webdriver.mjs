@@ -163,7 +163,9 @@ class Bidi {
 async function launchFirefox({ profile }) {
   const bin = FIREFOX.find((p) => existsSync(p));
   if (!bin) return null;
-  writeFileSync(join(profile, 'user.js'), Object.entries(FIREFOX_PREFS).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});\n`).join(''));
+  // VETRO_FIREFOX_PREFS: more preferences, as JSON (an experiment's, named in its result).
+  const prefs = { ...FIREFOX_PREFS, ...JSON.parse(process.env.VETRO_FIREFOX_PREFS || '{}') };
+  writeFileSync(join(profile, 'user.js'), Object.entries(prefs).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});\n`).join(''));
   // VETRO_FIREFOX_HEADLESS=0: a window (under Xvfb on a Linux runner).
   const headless = process.env.VETRO_FIREFOX_HEADLESS === '0' ? [] : ['--headless'];
   const proc = spawn(bin, [...headless, '--remote-debugging-port=0', '--profile', profile, '--no-remote', '--new-instance', '--width=1400', '--height=1000', 'about:blank'],

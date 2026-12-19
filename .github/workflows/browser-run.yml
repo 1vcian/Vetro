@@ -107,6 +107,11 @@ jobs:
           sw_vers
           defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
           sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
+      - if: steps.want.outputs.run == 'true' && matrix.name == 'firefox'
+        name: Xvfb and Mesa (WebGL2 in software)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb xauth libgl1-mesa-dri libegl1 libgles2
       - if: steps.want.outputs.run == 'true' && matrix.name != 'safari'
         name: Browser and host
         run: |
@@ -120,7 +125,15 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p target/browser-matrix
-          node tests/web/browser-matrix.mjs --browser ${{ matrix.name }} ${PHASES:+--phases "$PHASES"} --out target/browser-matrix 2>&1 | tee target/browser-matrix/${{ matrix.name }}.log
+          cmd=(node tests/web/browser-matrix.mjs --browser "${{ matrix.name }}" --out target/browser-matrix)
+          [ -z "$PHASES" ] || cmd+=(--phases "$PHASES")
+          # Firefox in a window under Xvfb: headless Firefox has no WebGL2
+          # (browser-run/browsers-1), which the ready-made phone needs.
+          if [ "${{ matrix.name }}" = firefox ]; then
+            cmd=(xvfb-run -a -s "-screen 0 1600x1200x24" "${cmd[@]}")
+            export VETRO_FIREFOX_HEADLESS=0
+          fi
+          "${cmd[@]}" 2>&1 | tee target/browser-matrix/${{ matrix.name }}.log
       - if: always() && steps.want.outputs.run == 'true'
         run: |
           f=target/browser-matrix/${{ matrix.name }}.log

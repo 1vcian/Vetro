@@ -49,6 +49,17 @@ const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const BROWSER = opt('--browser', 'firefox');
 const PHASES = opt('--phases', 'caps,sw,linux,smp,phone').split(',');
 const OUT = opt('--out', join(root, 'target/browser-matrix'));
+/**
+ * Results known to differ from Chrome (ADR 0101's findings): such a phase
+ * failing is expected and keeps the run green; the same phase passing
+ * fails the run, so the table is updated when a browser changes.
+ */
+const EXPECTED_FAILURES = {
+  // Safari has no COEP `credentialless`: coi-serviceworker's responses do
+  // not isolate the page (browser-run/browsers-1, Safari 27.2), so the live
+  // site runs one core there. Isolated by the server's headers it runs two.
+  safari: { sw: 'no COEP credentialless' },
+};
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
@@ -88,6 +99,22 @@ const PROBE = `(async () => {
   r.clipboardItem = typeof ClipboardItem === 'function';
   try { new ClipboardItem({ 'text/plain': Promise.resolve(new Blob(['x'], { type: 'text/plain' })) }); r.clipboardItemPromise = true; } catch (e) { r.clipboardItemPromise = err(e); }
   r.showSaveFilePicker = typeof showSaveFilePicker === 'function';
+  // ADR 0097's export without a picker: a Blob of a header and the OPFS file itself.
+  try {
+    const d = await navigator.storage.getDirectory();
+    const f = await d.getFileHandle('vetro-matrix-blob', { create: true });
+    // createWritable (where there is one) fills it; else it stays empty.
+    r.createWritable = typeof f.createWritable === 'function';
+    if (r.createWritable) {
+      const w = await f.createWritable();
+      await w.write(new Uint8Array([7, 8, 9]));
+      await w.close();
+    }
+    const b = new Blob([new Uint8Array([1]), await f.getFile()]);
+    const got = new Uint8Array(await b.arrayBuffer());
+    r.opfsFileInBlob = r.createWritable ? got.length === 4 && got[3] === 9 : got.length === 1;
+    await d.removeEntry('vetro-matrix-blob');
+  } catch (e) { r.opfsFileInBlob = err(e); }
   r.anchorDownload = 'download' in HTMLAnchorElement.prototype;
   r.fileStream = typeof File.prototype.stream === 'function';
   try { new DataTransfer().items.add(new File(['x'], 'x.txt')); r.dataTransferConstructor = true; } catch (e) { r.dataTransferConstructor = err(e); }
@@ -254,7 +281,9 @@ run(async () => {
       const page = await open(`${own.url}/app/?${LINUX}&cpus=${cpus}`);
       let at = await page.until('# ');
       const promptMs = Date.now() - t0;
-      log(`prompt in ${(promptMs / 1000).toFixed(1)} s`);
+      const b0 = (await page.state()).boot;
+      log(`prompt in ${(promptMs / 1000).toFixed(1)} s (${b0?.mode ?? 'no boot record'})`);
+      if (b0?.mode !== 'cold') throw new Fail(`expected a boot from scratch: ${JSON.stringify(b0)}`);
       const r = { promptMs };
       if (cpus > 1) {
         await page.waitFor('cores in parallel', async () => ((await page.state().catch(() => null))?.stats?.parallelCores === cpus) || null, 120_000);
@@ -264,12 +293,19 @@ run(async () => {
       }
       const t1 = Date.now();
       await page.type('echo VETRO-$((6*7))');
-      await page.until('VETRO-42', at);
+      at = await page.until('VETRO-42', at);
       r.commandMs = Date.now() - t1;
+      // A guest busy loop, timed by the host's clock: the engine's speed on
+      // the same work (the JIT compiling and running the shell's loop).
+      const t2 = Date.now();
+      await page.type('i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done; echo VETRO-LOOP-$i');
+      await page.until('VETRO-LOOP-30000', at);
+      r.loopMs = Date.now() - t2;
       const st = await page.state();
       r.boot = st.boot ? { mode: st.boot.mode, ms: Math.round(st.boot.ms) } : null;
       r.mips = st.stats?.mips ?? null;
       r.jit = st.stats?.jit ? Object.fromEntries(Object.entries(st.stats.jit).filter(([, v]) => typeof v !== 'object')) : null;
+      log(`command answered in ${r.commandMs} ms; busy loop ${r.loopMs} ms; ${r.mips ?? '?'} MIPS; JIT ${JSON.stringify(r.jit)}`);
       await shot(page, `linux-${cpus}`);
       return r;
     };
@@ -317,6 +353,10 @@ run(async () => {
   }
   const lines = Object.entries(row.phases).map(([n, p]) => `${n}: ${p.ok ? 'ok' : `FAILED (${p.error.split('\n')[0].slice(0, 200)})`}, ${p.seconds} s`);
   console.log(`${BROWSER} ${row.version}:\n${lines.join('\n')}`);
-  const failed = Object.entries(row.phases).filter(([, p]) => !p.ok).map(([n]) => n);
-  if (failed.length) throw new Fail(`${BROWSER}: ${failed.join(', ')} failed (see ${join(OUT, `${BROWSER}.json`)})`);
+  const expected = EXPECTED_FAILURES[BROWSER] ?? {};
+  for (const [n, why] of Object.entries(expected)) if (row.phases[n] && !row.phases[n].ok) console.log(`${n}: fails as expected in ${BROWSER} (${why}, ADR 0101)`);
+  const failed = Object.entries(row.phases).filter(([n, p]) => !p.ok && !expected[n]).map(([n]) => n);
+  const passed = Object.entries(row.phases).filter(([n, p]) => p.ok && expected[n]).map(([n]) => n);
+  if (passed.length) console.log(`${passed.join(', ')}: expected to fail in ${BROWSER} (ADR 0101) and passed: update the table and EXPECTED_FAILURES`);
+  if (failed.length || passed.length) throw new Fail(`${BROWSER}: ${[...failed.map((n) => `${n} failed`), ...passed.map((n) => `${n} passed unexpectedly`)].join(', ')} (see ${join(OUT, `${BROWSER}.json`)})`);
 });
