@@ -48,6 +48,6 @@ echo "rust=$(match '^(crates/|fuzz/|tests/[^/]+/(Cargo\.toml|src/|tests/|c/|[^/]
 echo "linux=$(match '^(crates/vetro-(cpu|mmu|jit|jit-native|cli)/|tests/(linux|diff|isa)/|tools/(ltp|risu|guest-bins|oracle)/|Cargo\.lock$|rust-toolchain\.toml$)')"
 echo "boot=$(match '^(crates/|tests/boot/|guest/kernel/|tools/(guest-kernel|guest-bins|analysis)/|tools/wasm-boot\.sh$|Cargo\.lock$|rust-toolchain\.toml$)')"
 echo "kernel=$(match '^(guest/kernel/(config|initramfs|kselftest)/|tools/guest-kernel/|tools/guest-bins/)')"
-echo "web=$(match '^(web/|relay/|docs/user/|tests/web/|crates/vetro-(wasm|analysis|machine|net)/|tools/(web-test\.sh|ci-chrome\.sh|web-serve\.mjs|pages/|release/))')"
+echo "web=$(match '^(web/|relay/|docs/user/|tests/web/|crates/vetro-(wasm|analysis|machine|net)/|tools/(web-test\.sh|ci-chrome\.sh|web-serve\.mjs|pages/|release/|catalog/fdroid-worker\.js$))')"
 echo "site=$(match '^(web/|docs/user/|crates/|guest/kernel/|tools/(pages|guest-kernel|release)/|tests/web/(pages|chrome|lib|browser-lifecycle|browser-report)\.mjs$|Cargo\.lock$)')"
 echo "relay=$(match '^relay/(src/|package(-lock)?\.json$|Dockerfile$|compose\.yaml$|\.dockerignore$)')"
