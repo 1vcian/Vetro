@@ -172,6 +172,41 @@ jobs:
             apks: true
             limit: 40
             run: VETRO_CLIPDROP_MAC=1 node tests/web/browser-clipdrop.mjs --out target/phone-tests/clipdrop-mac
+          # The network gone while the phone reads its disk on demand (ADR
+          # 0099, amendment): offline (connections closed at once) or quiet
+          # (no answer), for 10 s, 60 s or 5 minutes, through a local proxy
+          # of the bucket. The phone must wait (VETRO_OUTAGE_EXPECT=waits); a
+          # branch named phone-tests/<x>-report--… only reports what happened.
+          - name: outage-offline-10
+            profile: phone-light
+            serve: true
+            limit: 60
+            run: VETRO_OUTAGE=offline:10 VETRO_OUTAGE_EXPECT=$(case "$GITHUB_REF_NAME" in *-report*) echo report ;; *) echo waits ;; esac) node tests/web/android-disk-outage.mjs
+          - name: outage-offline-60
+            profile: phone-light
+            serve: true
+            limit: 60
+            run: VETRO_OUTAGE=offline:60 VETRO_OUTAGE_EXPECT=$(case "$GITHUB_REF_NAME" in *-report*) echo report ;; *) echo waits ;; esac) node tests/web/android-disk-outage.mjs
+          - name: outage-offline-300
+            profile: phone-light
+            serve: true
+            limit: 60
+            run: VETRO_OUTAGE=offline:300 VETRO_OUTAGE_EXPECT=$(case "$GITHUB_REF_NAME" in *-report*) echo report ;; *) echo waits ;; esac) node tests/web/android-disk-outage.mjs
+          - name: outage-quiet-10
+            profile: phone-light
+            serve: true
+            limit: 60
+            run: VETRO_OUTAGE=quiet:10 VETRO_OUTAGE_EXPECT=$(case "$GITHUB_REF_NAME" in *-report*) echo report ;; *) echo waits ;; esac) node tests/web/android-disk-outage.mjs
+          - name: outage-quiet-60
+            profile: phone-light
+            serve: true
+            limit: 60
+            run: VETRO_OUTAGE=quiet:60 VETRO_OUTAGE_EXPECT=$(case "$GITHUB_REF_NAME" in *-report*) echo report ;; *) echo waits ;; esac) node tests/web/android-disk-outage.mjs
+          - name: outage-quiet-300
+            profile: phone-light
+            serve: true
+            limit: 60
+            run: VETRO_OUTAGE=quiet:300 VETRO_OUTAGE_EXPECT=$(case "$GITHUB_REF_NAME" in *-report*) echo report ;; *) echo waits ;; esac) node tests/web/android-disk-outage.mjs
           # The M7 HTTPS fixture: tests/apps/vetro-probe's POST through the gateway.
           - name: android-https-fixture
             profile: ""

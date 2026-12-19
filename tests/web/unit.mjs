@@ -486,6 +486,116 @@ test('DiskFeeder: cache, contiguous blocks, read-ahead, errors', async () => {
   eq(bad.failed, [[0, 0]], 'only the requested block fails (not the read-ahead one)');
 });
 
+test('DiskFeeder: a guest read waits for the network, never an I/O error for it (ADR 0099, amendment)', async () => {
+  const limited = (p, what) => within(p, 20_000, what);
+  /** A source whose first `down` reads fail as the network does (`network`), or as the server answers. */
+  class Flaky extends FakeSource {
+    constructor(size, down, network = true) {
+      super(size);
+      this.down = down;
+      this.network = network;
+    }
+    async read(offset, length) {
+      if (this.down-- > 0) {
+        this.reads.push([offset, length]);
+        throw Object.assign(new Error(this.network ? 'fetch failed' : 'status 404'), { network: this.network });
+      }
+      return super.read(offset, length);
+    }
+  }
+  // Down for 5 attempts: the read waits, then the guest gets its bytes.
+  let m = new FakeMachine();
+  const said = [];
+  let f = new DiskFeeder(m, { pause: () => 10, onNetwork: (x) => said.push([x.waiting, x.attempt ?? null]) });
+  let src = new Flaky(8 * 4096, 5);
+  f.add(src, { blockSize: 4096 });
+  m.wanted = [{ disk: 0, block: 2 }];
+  const pending = f.serve();
+  await new Promise((ok) => setTimeout(ok, 25));
+  check(f.waitingForNetwork, 'waiting for the network while the reads fail');
+  eq(await limited(pending, 'a read that waits'), 1, 'served');
+  eq([m.failed, m.filled.map((x) => x[1])], [[], [2]], 'no I/O error, the block delivered');
+  eq(said, [[true, 1], [true, 2], [true, 3], [true, 4], [true, 5], [false, null]], 'told at each attempt, then that it went on');
+  check(!f.waitingForNetwork && f.network.waits === 1 && f.network.waitMs > 0, `the wait counted: ${JSON.stringify(f.network)}`);
+  // Several runs waiting at once: one "went on" when the last is served.
+  m = new FakeMachine();
+  said.length = 0;
+  f = new DiskFeeder(m, { pause: () => 10, onNetwork: (x) => said.push(x.waiting) });
+  f.add(new Flaky(64 << 20, 3), { blockSize: 1 << 20 });
+  m.wanted = [{ disk: 0, block: 1 }, { disk: 0, block: 20 }, { disk: 0, block: 40 }];
+  await limited(f.serve(), 'three runs that wait');
+  eq([m.failed.length, m.filled.length, said.filter((w) => !w).length, said.at(-1)], [0, 3, 1, false], 'three runs: one end of the wait');
+  // An answer of the server (not the network): still an I/O error.
+  m = new FakeMachine();
+  f = new DiskFeeder(m, { pause: () => 10 });
+  f.add(new Flaky(8192, 1, false), { blockSize: 4096 });
+  m.wanted = [{ disk: 0, block: 0 }];
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    await limited(f.serve(), 'a 404');
+    eq(m.failed, [[0, 0]], 'a server error is an I/O error');
+    // `waitForNetwork: false` (?diskwait=0): the network's failure is an I/O error, as before.
+    m = new FakeMachine();
+    f = new DiskFeeder(m, { waitForNetwork: false });
+    f.add(new Flaky(8192, 1), { blockSize: 4096 });
+    m.wanted = [{ disk: 0, block: 1 }];
+    await limited(f.serve(), 'no wait');
+    eq(m.failed, [[0, 1]], 'waitForNetwork false: an I/O error');
+    // A source that never answered in this session (a wrong address, CORS): an I/O error, as before.
+    m = new FakeMachine();
+    f = new DiskFeeder(m, { pause: () => 10 });
+    const never = new Flaky(8192, 1);
+    never.answered = false;
+    f.add(never, { blockSize: 4096 });
+    m.wanted = [{ disk: 0, block: 1 }];
+    await limited(f.serve(), 'never answered');
+    eq(m.failed, [[0, 1]], 'a source that never answered: an I/O error');
+  } finally {
+    console.error = orig;
+  }
+
+  // RangeSource says which failures are the network's: a closed connection, no answer, a 5xx; not a 404.
+  const srv = createServer((req, res) => {
+    if (req.url.startsWith('/off')) return req.socket.destroy();
+    if (req.url.startsWith('/quiet')) return;
+    res.writeHead(req.url.startsWith('/busy') ? 503 : 404).end();
+  });
+  const sockets = new Set();
+  srv.on('connection', (s) => sockets.add(s));
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const t0 = performance.now();
+    const off = await limited(new RangeSource(`${base}/off/d.img`).read(0, 4096).catch((e) => e), 'offline');
+    const offMs = performance.now() - t0;
+    check(off?.network === true, `a closed connection: network (${off?.message})`);
+    // Offline uses its 3 attempts in well under a second (100 + 200 ms of pause).
+    check(offMs < 2000, `offline: 3 attempts in ${offMs.toFixed(0)} ms`);
+    const quiet = await limited(new RangeSource(`${base}/quiet/d.img`, { stallMs: 100 }).read(0, 4096).catch((e) => e), 'quiet');
+    check(quiet?.network === true && quiet.stall, `no answer: network (${quiet?.message})`);
+    const busy = await limited(new RangeSource(`${base}/busy/d.img`).read(0, 4096).catch((e) => e), '503');
+    check(busy?.network === true, `a 503: network (${busy?.message})`);
+    const gone = await limited(new RangeSource(`${base}/gone/d.img`).read(0, 4096).catch((e) => e), '404');
+    check(gone && !gone.network, `a 404: not the network (${gone?.message})`);
+    const src404 = new RangeSource(`${base}/gone/d.img`);
+    await src404.read(0, 4096).catch(() => {});
+    const srcOff = new RangeSource(`${base}/off/d.img`);
+    await srcOff.read(0, 4096).catch(() => {});
+    eq([src404.answered, srcOff.answered], [true, false], 'answered: a server that answered (even a 404), not one never reached');
+    console.log(`  offline: the 3 attempts of a disk read used up in ${offMs.toFixed(0)} ms`);
+  } finally {
+    for (const s of sockets) s.destroy();
+    await new Promise((ok) => srv.close(ok));
+  }
+  // The page's wiring.
+  const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(worker.includes("new DiskFeeder(m, { waitForNetwork: c.diskWait !== false, onNetwork: diskNetwork })"), 'worker.mjs: the feeder waits for the network');
+  for (const line of ['disk reads waiting for the network: nothing could be read for 12 s (try 3)', 'disk reads resumed after 63 s without the network', 'disk reads resumed', 'the phone resumed: the network is back after 63 s']) {
+    check(logLine(`1.0 ${line}`) === `1.0 ${line}`, `the report keeps: ${line}`);
+  }
+});
+
 /** A source whose reads wait until released, counting how many are in flight. */
 class SlowSource extends FakeSource {
   inFlight = 0;

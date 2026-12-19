@@ -145,6 +145,83 @@ a likely cause, not an observed one: that run left no log beyond the line.
 - Not covered: the site's own files (the module, the app's scripts) and the
   wasm, served by the site, not by the image's CDN.
 
+## Amendment (2026-12-19): disk reads that wait for the network
+
+### Observed
+
+A guest disk read on demand that failed its source's three attempts was an
+I/O error for the guest (`diskFail`), before and after the decision above.
+The probe `tests/web/android-disk-outage.mjs` (phone-tests run 50464743552,
+on fe441e3, the phone-light phone restored through a local proxy of the
+bucket) cut the image's network for 10 s, 60 s and 5 minutes while the
+phone started an app and read an APK it had not read (`LatinIME.apk`,
+19 MB):
+
+| Case | Requests that met the outage | Guest read | Kernel log | After |
+|---|---|---|---|---|
+| offline 10 s | 6, within 0.9 s | failed 1.2 s in (`cat` status 1) | 3 × `I/O error, dev vda, sector 163696… op READ` | system_server kept, mounts unchanged, Settings opens |
+| offline 60 s | 6, within 0.9 s | failed 1.3 s in | the same 3 lines | the same |
+| offline 300 s | 6, within 0.7 s | failed 0.7 s in | the same 3 lines | the same |
+| quiet 10 s | 1 | waited, done 38.9 s after the start (`cat` status 0) | none | the same |
+| quiet 60 s | 2 | waited, done 66.5 s after the start | none | the same |
+| quiet 300 s | 6, over 150 s | failed at 187 s | the same 3 lines | the same |
+
+How fast the three attempts go: offline (the connection closed at once),
+in well under a second (100 + 200 ms of pause; 310 ms in the unit test);
+quiet, 3 × 30 s. So a ten-second drop of the Wi-Fi already gave the guest
+read errors, and any quiet outage longer than about 90 s did too. Android
+took them quietly this time (erofs on dm-verity, read-only already: no
+remount, no panic, system_server kept; the process that read got EIO), but
+a read error on a page of a running app's code or of `/data` (f2fs) is a
+crash or worse, and a real phone's flash does not fail when its Wi-Fi
+drops. (The probe's app start ended in an exception in every case,
+including the ones without errors: it named a package with no launcher
+activity; corrected afterwards.)
+
+### Decision
+
+6. **A guest read waits for the network.** `DiskFeeder` (`waitForNetwork`,
+   on by default) asks a read whose fetch failed on the network (the
+   source's attempts used up by errors, quiet connections or 5xx; marked
+   `network` by `RangeSource`) again, with a pause growing from 1 s to 30 s,
+   for as long as the page is open. The guest's time is stopped while it
+   waits (ADR 0014), so the guest sees neither an error nor the delay: the
+   most faithful of the two, and deterministic. An answer of the server
+   itself (a 404, a wrong `Content-Range`) is still an I/O error: waiting
+   would not change it.
+7. **The visitor is told, and has a way out.** While a read waits, a note
+   under the progress line says: "Waiting for the network: the phone needs
+   a part of its disk that has not arrived, and is paused until it does.
+   It goes on by itself when the connection is back; reloading the page
+   resumes it from its last save." The status line says when the reads
+   resumed. The phone is frozen meanwhile (its screen does not change);
+   the page itself answers (the lifecycle's ping is answered from the
+   Worker's event loop). The report keeps the lines and
+   `machine.diskNetwork` (waits, total and longest).
+8. **Saves wait with the read.** Saves are taken between two slices of
+   the machine, so a save asked while a read waits (the button, an
+   automatic or a hidden-page save, ADR 0091) is taken once the read is
+   served. A page closed while the phone waits keeps its last save, which
+   a reload resumes. Saving a machine stopped on a pending read would be
+   sound (the request is repeated after a restore), but it is not needed
+   for the way out and is not done.
+9. `?diskwait=0` (a test knob) keeps the I/O error.
+10. **Only a server that has answered is waited for.** A disk whose server
+    never answered in this session (`RangeSource.answered`, or the disk
+    map's own answer for a `LayoutSource`) is a configuration error (a wrong
+    address, a CORS refusal): its failure is an I/O error with its message,
+    as before, unless the browser reports itself offline
+    (`navigator.onLine` false). Run 50465981353 (d97e82c): `android-save`'s
+    "saved" case failed, but on the ready-made phone's download ("downloading
+    the home-screen snapshot", 600 s), before any disk read: the hang of
+    `web/download-hang`, not a wait; its "server COOP/COEP" case is the
+    CORS-refused configuration this item keeps failing.
+11. **The visitor is told the phone resumed** under the progress line ("The
+    network is back: the phone resumed.", 15 s) as well as on the status
+    line, which a save starting at the same moment takes over (run
+    50465981353: `outage-offline-60` and `outage-quiet-300` held everything
+    else; the status went straight to "saving the snapshot").
+
 ## Verification
 
 See `docs/progress/M10.md` (2026-12-19, ADR 0099).
