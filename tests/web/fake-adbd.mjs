@@ -185,6 +185,23 @@ export class FakeAdbd {
     }
   }
 
+  /** What the client wrote to the long-lived commands' stdin (shell v2 stdin packets, or raw), as text. */
+  liveStdin() {
+    let out = '';
+    for (const { s, v2 } of this.liveStreams ?? []) {
+      if (!v2) {
+        out += dec.decode(s.buf);
+        continue;
+      }
+      for (let at = 0; at + 5 <= s.buf.length;) {
+        const len = new DataView(s.buf.buffer, s.buf.byteOffset + at + 1, 4).getUint32(0, true);
+        if (s.buf[at] === 0) out += dec.decode(s.buf.subarray(at + 5, at + 5 + len));
+        at += 5 + len;
+      }
+    }
+    return out;
+  }
+
   /** How many long-lived commands are still open. */
   get liveOpen() {
     return (this.liveStreams ?? []).filter((l) => this.#streams.has(l.s.id)).length;

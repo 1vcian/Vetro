@@ -39,6 +39,27 @@ const PROGRESS_BATCH = 1 << 20;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+/**
+ * A shell protocol v2 packet: 1-byte id (0 stdin, 1 stdout, 2 stderr, 3
+ * exit, 4 close stdin), little-endian length, payload.
+ */
+export function shellPacket(id, data) {
+  const p = new Uint8Array(5 + data.length);
+  p[0] = id;
+  new DataView(p.buffer).setUint32(1, data.length, true);
+  p.set(data, 5);
+  return p;
+}
+
+/** A sync service request: 4-byte id, little-endian length, payload. */
+function syncRequest(id, payload) {
+  const p = new Uint8Array(8 + payload.length);
+  p.set(enc.encode(id));
+  new DataView(p.buffer).setUint32(4, payload.length, true);
+  p.set(payload, 8);
+  return p;
+}
+
 /** An encoded ADB message (header + data). */
 export function encodeMessage(command, arg0, arg1, data = new Uint8Array()) {
   const out = new Uint8Array(24 + data.length);
@@ -481,16 +502,9 @@ export class AdbClient {
       }
     };
     if (stdin) {
-      const pkt = (id, data) => {
-        const p = new Uint8Array(5 + data.length);
-        p[0] = id;
-        new DataView(p.buffer).setUint32(1, data.length, true);
-        p.set(data, 5);
-        return p;
-      };
-      s.write(pkt(0, stdin));
+      s.write(shellPacket(0, stdin));
       // kIdCloseStdin (adb shell_protocol.h); 3 is kIdExit, which adbd ignores.
-      s.write(pkt(4, new Uint8Array()));
+      s.write(shellPacket(4, new Uint8Array()));
     }
     await s.done;
     const join = (parts) => dec.decode(parts.reduce(concat, new Uint8Array()));
@@ -501,7 +515,8 @@ export class AdbClient {
    * Runs a long-lived command and hands each line of its stdout to
    * `onLine` as it arrives (the guest's rotation watcher, ADR 0081). Returns
    * the stream once open: `close()` ends the command (adbd closes its
-   * stdin), `done` resolves when it ends by itself.
+   * stdin), `done` resolves when it ends by itself, `send(bytes)` writes to
+   * its stdin (the clipboard helper's requests, ADR 0098).
    */
   async lines(cmd, onLine) {
     const v2 = this.features.includes('shell_v2');
@@ -526,26 +541,24 @@ export class AdbClient {
         buf = buf.slice(5 + len);
       }
     };
+    s.send = (bytes) => s.write(v2 ? shellPacket(0, bytes) : bytes);
     return s;
   }
 
   /**
    * Copies `bytes` to the device file `path` (sync service, SEND/DATA/DONE).
    * `onProgress(sent, total)`: bytes taken by the device so far, after every
-   * PROGRESS_BATCH (the batch is queued, then drained).
+   * PROGRESS_BATCH (the batch is queued, then drained). `bytes` may be a
+   * Blob (a dropped File, ADR 0098): then it is read one PROGRESS_BATCH at a
+   * time, each batch drained before the next is read, so the whole file is
+   * never in memory.
    */
   async push(path, bytes, { mode = 0o644, mtime = 0, onProgress = null } = {}) {
+    if (typeof Blob !== 'undefined' && bytes instanceof Blob) return this.#pushBlob(path, bytes, { mode, mtime, onProgress });
     const s = await this.open('sync:');
-    const req = (id, payload) => {
-      const p = new Uint8Array(8 + payload.length);
-      p.set(enc.encode(id));
-      new DataView(p.buffer).setUint32(4, payload.length, true);
-      p.set(payload, 8);
-      return p;
-    };
-    s.write(req('SEND', enc.encode(`${path},${mode}`)));
+    s.write(syncRequest('SEND', enc.encode(`${path},${mode}`)));
     for (let at = 0; at < bytes.length; at += SYNC_CHUNK) {
-      s.write(req('DATA', bytes.subarray(at, at + SYNC_CHUNK)));
+      s.write(syncRequest('DATA', bytes.subarray(at, at + SYNC_CHUNK)));
       const sent = Math.min(at + SYNC_CHUNK, bytes.length);
       if (onProgress && (sent % PROGRESS_BATCH === 0 || sent === bytes.length)) {
         await s.drain();
@@ -553,6 +566,26 @@ export class AdbClient {
         onProgress(sent, bytes.length);
       }
     }
+    await this.#syncDone(s, path, mtime);
+  }
+
+  /** push() of a Blob: read and sent one PROGRESS_BATCH at a time. */
+  async #pushBlob(path, blob, { mode, mtime, onProgress }) {
+    const s = await this.open('sync:');
+    s.write(syncRequest('SEND', enc.encode(`${path},${mode}`)));
+    const total = blob.size;
+    for (let at = 0; at < total; at += PROGRESS_BATCH) {
+      const piece = new Uint8Array(await blob.slice(at, Math.min(at + PROGRESS_BATCH, total)).arrayBuffer());
+      for (let i = 0; i < piece.length; i += SYNC_CHUNK) s.write(syncRequest('DATA', piece.subarray(i, i + SYNC_CHUNK)));
+      await s.drain();
+      if (s.closed) break;
+      onProgress?.(at + piece.length, total);
+    }
+    await this.#syncDone(s, path, mtime);
+  }
+
+  /** DONE, the device's answer (throws on FAIL), QUIT. */
+  async #syncDone(s, path, mtime) {
     const done = new Uint8Array(8);
     done.set(enc.encode('DONE'));
     new DataView(done.buffer).setUint32(4, mtime >>> 0, true);
@@ -565,7 +598,7 @@ export class AdbClient {
       s.close();
       throw new Error(`adb push ${path}: ${msg}`);
     }
-    s.write(req('QUIT', new Uint8Array()));
+    s.write(syncRequest('QUIT', new Uint8Array()));
     await s.drain();
     s.close();
   }

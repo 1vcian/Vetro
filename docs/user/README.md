@@ -32,6 +32,8 @@ Connect, a small program on your computer
 4. [Using the phone](using-the-phone.md): touch, keyboard, sound and the
    hardware buttons, screen rotation, installing apps from the catalog or
    an APK by drag and drop, and the adb line.
+   [Copy, paste and files](clipboard-and-files.md): text between your
+   computer and the phone, and any file dropped onto it.
 5. [Internet for the phone](internet.md): Vetro Connect, the small program
    on your own computer that puts the phone online, and can also run the
    phone itself.

@@ -122,8 +122,10 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
-import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
+import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_CLIP, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
 import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
+import { CLIP_DEX_PATH, CLIP_MAX_BYTES, CLIP_SERVE, ClipServer, clipDex } from '../node/clipboard.mjs';
+import { DROP_DIR, dropPlanCommand, dropRefusal, nameCandidates, parseDropPlan, safeFileName, scanCommand } from '../node/file-drop.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
@@ -1701,9 +1703,25 @@ function watchRotation(a) {
   // `turn` (the default): RotationTurn, which also says when the composition
   // has the rotation (`shown`); `watch`: RotationWatch; `log`: WindowManager's log.
   const src = cfg.rotate;
-  const push = src === 'turn' ? adb.push(ROTATION_TURN_DEX_PATH, rotationTurnDex()) : src === 'watch' ? adb.push(ROTATION_DEX_PATH, rotationDex()) : Promise.resolve();
+  // ADR 0098: the clipboard helper in the same process (the default source).
+  let clip = src === 'turn' && clipVia() === 'watcher';
+  if (clip) {
+    w.clip = new ClipServer((bytes) => {
+      if (!w.stream) throw new Error('the rotation watcher has no stream yet');
+      w.stream.send(bytes);
+    });
+  }
+  // The clipboard's dex failing to arrive never stops the rotation: then the
+  // watcher alone, and the clipboard fails with the reason.
+  const clipDexReady = clip ? clipHelper().then(() => true, (e) => {
+    clip = false;
+    w.clip.end(`the clipboard helper could not be copied to the phone: ${e.message ?? e}`);
+    return false;
+  }) : null;
+  const push = src === 'turn' ? Promise.all([adb.push(ROTATION_TURN_DEX_PATH, rotationTurnDex()), clipDexReady]) : src === 'watch' ? adb.push(ROTATION_DEX_PATH, rotationDex()) : Promise.resolve();
   push
-    .then(() => adb.lines(src === 'turn' ? ROTATION_TURN : src === 'watch' ? ROTATION_WATCH : ROTATION_LOG, (line) => {
+    .then(() => adb.lines(src === 'turn' ? (clip ? ROTATION_TURN_CLIP : ROTATION_TURN) : src === 'watch' ? ROTATION_WATCH : ROTATION_LOG, (line) => {
+      if (w.clip?.line(line)) return;
       const t = src === 'turn' ? parseTurnLine(line) : null;
       const r = src === 'turn' ? (t ? t.rotation : null) : parseRotationLine(line);
       if (r === null || a.adb !== adb) return;
@@ -1716,9 +1734,13 @@ function watchRotation(a) {
       if (!w.seen) post({ type: 'rotation', rotation: a.turn.shown, watching: true });
       w.seen = true;
     }))
-    .then((s) => s.done)
+    .then((s) => {
+      w.stream = s;
+      return s.done;
+    })
     .catch(() => {})
     .finally(() => {
+      w.clip?.end('the rotation watcher ended');
       if (a.rotationWatch !== w) return;
       a.rotationWatch = null;
       a.rotationRetryNs = m.guestNs + ADB_RETRY_NS;
@@ -1746,7 +1768,8 @@ function turnWithFrame(why) {
 function runAdbOp(msg) {
   const a = android;
   a.busy = true;
-  inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package }]);
+  // ADR 0098: a paste's text and a dropped file are not logged, only their size.
+  inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package, ...(msg.text === undefined ? {} : { length: msg.text.length }), ...(msg.file ? { size: msg.file.size } : {}) }]);
   const reply = (r) => post({ type: 'adb-reply', id: msg.id, ...r });
   const t0 = performance.now();
   // ADR 0081: an app the page opens or installs may turn the screen, so the
@@ -1766,6 +1789,17 @@ function runAdbOp(msg) {
       break;
     case 'open':
       p = adbOpen(msg.package, msg.launcher ?? null, msg);
+      break;
+    case 'clip-set':
+      m.timelineInput(TIMELINE_INPUT.OTHER, 'paste into the guest clipboard');
+      p = clipSet(msg.text);
+      break;
+    case 'clip-get':
+      m.timelineInput(TIMELINE_INPUT.OTHER, 'copy from the guest clipboard');
+      p = clipGet();
+      break;
+    case 'push-file':
+      p = pushFile(msg.file, msg);
       break;
     default:
       p = Promise.reject(new Error(`unknown adb operation ${msg.op}`));
@@ -1800,6 +1834,149 @@ async function adbInstall(bytes, msg) {
     saveWhy = 'app installed';
   }
   return { info, output, component, start, installMs, openMs: performance.now() - t0 - installMs };
+}
+
+/** ADR 0098: the clipboard helper's dex pushed in this session (a Promise), or null. */
+let clipDexPushed = null;
+
+/** The clipboard helper in the guest, pushed once per session. */
+function clipHelper() {
+  clipDexPushed ??= android.adb.push(CLIP_DEX_PATH, clipDex()).catch((e) => {
+    clipDexPushed = null;
+    throw e;
+  });
+  return clipDexPushed;
+}
+
+/** ADR 0098: Android's clipboard set to `text` (on the helper's stdin, never a command line). */
+/** ADR 0098: the kept helper as a process of its own (a ClipServer), or null. */
+let ownClip = null;
+
+/** ADR 0098: where the kept helper runs: in the rotation watcher's process (the default source only) or its own. */
+function clipVia() {
+  return cfg.clipVia === 'own' || cfg.rotate !== 'turn' ? 'own' : 'watcher';
+}
+
+/**
+ * ADR 0098: the kept clipboard helper, started on the first request that
+ * needs it: the rotation watcher (asked to start now if it has not yet), or
+ * a process of its own on its own stream. Resolves once it said "ready".
+ */
+async function clipServer() {
+  const a = android;
+  if (clipVia() === 'watcher') {
+    a.rotationGate.ask();
+    const t0 = performance.now();
+    for (;;) {
+      const c = a.rotationWatch?.clip;
+      if (c && !c.ended) {
+        await c.ready;
+        return c;
+      }
+      if (performance.now() - t0 > CLIP_START_MS) throw new Error('the rotation watcher (and its clipboard helper) did not start');
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+  }
+  if (ownClip && !ownClip.ended) {
+    await ownClip.ready;
+    return ownClip;
+  }
+  await clipHelper();
+  let stream = null;
+  const srv = new ClipServer((bytes) => {
+    if (!stream) throw new Error('the clipboard helper has no stream yet');
+    stream.send(bytes);
+  });
+  ownClip = srv;
+  try {
+    stream = await a.adb.lines(CLIP_SERVE, (l) => srv.line(l));
+    stream.done.then(() => srv.end());
+  } catch (e) {
+    srv.end(String(e.message ?? e));
+  }
+  await srv.ready;
+  return srv;
+}
+
+/** At most this long for the kept helper to start (ms). */
+const CLIP_START_MS = 240_000;
+
+/** ADR 0098: Android's clipboard set to `text` (base64 on the kept helper's stdin, never a command line). */
+async function clipSet(text) {
+  text = String(text ?? '');
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes > CLIP_MAX_BYTES) throw new Error(`the text is too long to paste: ${(bytes / 1024).toFixed(0)} KiB, at most ${CLIP_MAX_BYTES / 1024} KiB`);
+  const t0 = performance.now();
+  const srv = await clipServer();
+  const t1 = performance.now();
+  await srv.set(text);
+  return { bytes, via: clipVia(), startMs: Math.round(t1 - t0), shellMs: Math.round(performance.now() - t1) };
+}
+
+/** ADR 0098: Android clipboard's text: { text } or { empty } or { notText }. */
+async function clipGet() {
+  const t0 = performance.now();
+  const srv = await clipServer();
+  const t1 = performance.now();
+  return { ...(await srv.get()), via: clipVia(), startMs: Math.round(t1 - t0), shellMs: Math.round(performance.now() - t1) };
+}
+
+/**
+ * ADR 0098: a dropped file (a File or Blob, read in slices, never whole) to
+ * the guest's Download folder under a safe name that does not exist yet,
+ * then the media scanner told. Progress as `adb-progress`.
+ */
+async function pushFile(file, msg) {
+  const adb = android.adb;
+  const size = file.size;
+  const early = dropRefusal(size);
+  if (early) throw new Error(early);
+  const safe = safeFileName(msg.name ?? file.name);
+  const tPlan = performance.now();
+  // The name and the room: asked of the kept clipboard helper if it already
+  // runs (no program started), else one shell line (ADR 0098).
+  const kept = [android.rotationWatch?.clip, ownClip].find((c) => c?.isReady && !c.ended);
+  let plan = null;
+  let planVia = 'helper';
+  if (kept) plan = await kept.plan(DROP_DIR, nameCandidates(safe)).catch(() => null);
+  if (!plan) {
+    planVia = 'shell';
+    plan = parseDropPlan((await adb.shell(dropPlanCommand(nameCandidates(safe)))).stdout);
+  }
+  const planMs = performance.now() - tPlan;
+  const late = dropRefusal(size, plan.freeBytes);
+  if (late) throw new Error(late);
+  if (!plan.name) throw new Error(`${safe}: too many files with that name in Download`);
+  const name = safeFileName(plan.name);
+  if (name !== plan.name) throw new Error(`unexpected name from the guest: ${plan.name}`);
+  const path = `${DROP_DIR}/${name}`;
+  m.timelineInput(TIMELINE_INPUT.OTHER, `file to ${path}`);
+  const kib = (size / 1024).toFixed(0);
+  post({ type: 'adb-progress', id: msg.id, text: `sending ${name} (${kib} KiB)`, fraction: 0 });
+  const t0 = performance.now();
+  await adb.push(path, file, {
+    // The file's own time (not the clock: ADR 0098 keeps the guest's inputs host data only).
+    mtime: Math.floor((file.lastModified ?? 0) / 1000),
+    onProgress: (sent, total) => post({ type: 'adb-progress', id: msg.id, text: `sending ${name} (${(sent / 1024).toFixed(0)} of ${kib} KiB)`, fraction: total ? sent / total : 1 }),
+  });
+  const pushMs = performance.now() - t0;
+  // The media scanner told (an `am`: a runtime start of seconds), on its own
+  // stream after the answer: the drop is done when the bytes are there, the
+  // gallery lists the file a few seconds later. `scanWait` (a measurement
+  // knob) waits for it and times it.
+  let scanMs = null;
+  const t1 = performance.now();
+  const scan = adb.shell(scanCommand(path)).catch(() => null);
+  if (msg.scanWait) {
+    await scan;
+    scanMs = Math.round(performance.now() - t1);
+  }
+  if (store && msg.save !== false) {
+    saveRequested = true;
+    saveRequestedAt = performance.now();
+    saveWhy = 'file added';
+  }
+  return { name, path, size, planVia, planMs: Math.round(planMs), pushMs: Math.round(pushMs), scanMs };
 }
 
 /** Launcher activities resolved in this session (package to component): later openings skip the lookup. */
