@@ -16,6 +16,11 @@
 //            resumes from what was kept (`stats.lazy.resumed`), adb answers;
 //   off      `lazy=0` (with VETRO_LAZY_QUERY empty: the default): the
 //            whole phone is downloaded first, no lazy restore.
+//   reload-eager  the same reload of a page that downloaded the whole phone:
+//            it must restore the saved or ready-made phone, not cold boot;
+//   unisolated  `?lazy=1` without `threads=1`: where the page is not
+//            cross-origin isolated it downloads the whole phone and says
+//            why (ADR 0105); where it is isolated it restores lazily.
 //
 // VETRO_LAZY_ISOLATED=0: without `threads=1` (a 4-thread host's page is
 // then not isolated). VETRO_LAZY_QUERY: what turns the lazy restore on (default `&lazy=1`; empty
@@ -80,6 +85,31 @@ async function lazyCase(cdp, url, label) {
   try {
     r.boot = await until('restored', 15 * 60_000, () => ev('window.vetroState?.boot ?? null'));
     r.readyS = secs();
+    r.gpu = await ev('window.vetroState.gpu?.mode ?? null').catch(() => null);
+    r.isolated = await ev('crossOriginIsolated').catch(() => null);
+    if (label === 'unisolated') {
+      // ADR 0105: a page without cross-origin isolation (one core on a host
+      // under 6 threads) downloads the whole phone and says why; a host that
+      // isolates the page restores lazily.
+      await sleep(5000);
+      r.lazy = await lazy();
+      r.said = (await statusLog()).some((l) => /lazy restore not used: this page is not cross-origin isolated/.test(l));
+      r.after = (await until('adb', 10 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready' && sh('echo ok'))).trim();
+      r.ok = r.after === 'ok' && (r.isolated ? r.lazy !== null : r.lazy === null && r.said && r.boot.prebuilt === true);
+      return r;
+    }
+    if (label === 'reload-eager') {
+      // The same reload as `reload`, of a page that downloaded the whole
+      // phone (run 50530634162's lazy reload came up on canvas 2D and cold
+      // booted: lazy-only, or any reload on that runner?).
+      r.after = (await until('adb', 10 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready' && sh('echo ok'))).trim();
+      await cdp.send('Page.reload', {}, page.s);
+      await sleep(3000);
+      r.boot2 = await until('restored again', 15 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+      r.gpu2 = await ev('window.vetroState.gpu?.mode ?? null').catch(() => null);
+      r.ok = r.after === 'ok' && r.boot2.mode === 'snapshot';
+      return r;
+    }
     if (label === 'off') {
       await sleep(5000);
       r.lazy = await lazy();
@@ -95,6 +125,8 @@ async function lazyCase(cdp, url, label) {
       await cdp.send('Page.reload', {}, page.s);
       await sleep(3000);
       r.boot2 = await until('restored again', 15 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+      r.gpu2 = await ev('window.vetroState.gpu?.mode ?? null').catch(() => null);
+      check(r.boot2.mode === 'snapshot', `the reload booted ${r.boot2.mode} (graphics ${r.gpu2})`);
       r.lazy2 = await until('lazy stats again', 60_000, lazy);
       r.after = (await until('adb', 10 * 60_000, async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready' && sh('echo ok'))).trim();
       await until('the whole phone', 20 * 60_000, async () => (await lazy())?.done);
@@ -169,6 +201,9 @@ run(async () => {
     { label: 'use', url: `${base}${LAZY_Q}` },
     { label: 'reload', url: `${base}${LAZY_Q}` },
     { label: 'off', url: `${base}&lazy=0` },
+    { label: 'reload-eager', url: `${base}&lazy=0` },
+    // Without threads=1: isolated only where `auto` runs several cores.
+    { label: 'unisolated', url: `${base.replace('&threads=1', '')}${LAZY_Q}` },
   ];
   const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] : null;
   const results = [];

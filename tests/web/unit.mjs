@@ -4528,6 +4528,7 @@ test('lazy restore: the order of first use shipped with the site (web/node/lazy.
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   check(/lazyOrder: q\.get\('lazyorder'\) !== '0'/.test(readFileSync(join(root, 'web/app/main.mjs'), 'utf8')), '?lazyorder=0 parsed, on by default');
   check(/cfg\.lazyOrder === false \? null : await siteLazyOrder\(base, index\)/.test(w) && /sitePrefetchList\(lazyIndexUrl\(base, snapKey\)\.replace\(/.test(w), 'the Worker looks up the site\'s order for the side file it restores with');
+  check(/async function lazyPrebuilt\([^]*?if \(typeof SharedArrayBuffer === 'undefined'\) \{\n\s*status\('lazy restore not used: this page is not cross-origin isolated[^]*?return null;[^]*?lazyIndexUrl\(base, snapKey\)/.test(w), 'a page that is not cross-origin isolated downloads the whole phone, before asking for the side file');
   check(/if \(fetched > 16 << 20 && lp\.stats\.headMs > 0\) phoneDownload = \{ bytes: fetched, ms: lp\.stats\.headMs \};/.test(w), 'a lazy restore\'s head download gives the line\'s rate for the site\'s disk list');
 });
 

@@ -1446,6 +1446,14 @@ async function fetchPrebuilt(times, found) {
 async function lazyPrebuilt(times, found) {
   const t0 = performance.now();
   const { base, info } = found;
+  // ADR 0105: without cross-origin isolation there is no shared memory, so
+  // no fetcher Worker: the machine's own Worker would download the rest
+  // between slices (adb after 398 s and more on a 4-thread host). The whole
+  // phone instead, said in the status line.
+  if (typeof SharedArrayBuffer === 'undefined') {
+    status('lazy restore not used: this page is not cross-origin isolated (one core); the whole phone is downloaded');
+    return null;
+  }
   let index = null;
   try {
     index = await withTimeout(FETCH_TIMEOUT_MS, 'the lazy-restore side file', async (signal) => {

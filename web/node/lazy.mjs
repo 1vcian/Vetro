@@ -671,9 +671,10 @@ export class PieceStore {
    */
   reserve(k) {
     for (;;) {
+      const seen = Atomics.load(this.ctl, 0);
       const free = Atomics.load(this.ctl, 1);
       if (free >= k && Atomics.compareExchange(this.ctl, 1, free, free - k) === free) return;
-      if (free < k) Atomics.wait(this.ctl, 0, Atomics.load(this.ctl, 0), 1000);
+      if (free < k) Atomics.wait(this.ctl, 0, seen, 1000);
     }
   }
 
@@ -687,10 +688,12 @@ export class PieceStore {
    */
   async reserveAsync(k) {
     for (;;) {
+      // The change counter first, then the free count: a release between
+      // the two then wakes the wait at once instead of after its timeout.
+      const seen = Atomics.load(this.ctl, 0);
       const free = Atomics.load(this.ctl, 1);
       if (free >= k && Atomics.compareExchange(this.ctl, 1, free, free - k) === free) return;
       if (free >= k) continue;
-      const seen = Atomics.load(this.ctl, 0);
       const w = typeof Atomics.waitAsync === 'function' ? Atomics.waitAsync(this.ctl, 0, seen, 1000) : null;
       if (w?.async) await w.value;
       else if (!w) await new Promise((ok) => setTimeout(ok, 4));
@@ -712,6 +715,8 @@ export class PieceStore {
   /** The fetcher puts piece `p`'s bytes in a free slot (waiting for one). */
   put(p, bytes) {
     for (;;) {
+      // Read before the slots are looked at (a slot freed meanwhile wakes the wait).
+      const seen = Atomics.load(this.ctl, 0);
       for (let s = 0; s < this.slots; s++) {
         if (Atomics.load(this.owner, s) === NONE && Atomics.compareExchange(this.owner, s, NONE, p) === NONE) {
           this.data.set(bytes, s * this.slotSize);
@@ -721,7 +726,6 @@ export class PieceStore {
         }
       }
       // Full: wait for the machine's Worker to give some to the module.
-      const seen = Atomics.load(this.ctl, 0);
       Atomics.wait(this.ctl, 0, seen, 1000);
     }
   }
