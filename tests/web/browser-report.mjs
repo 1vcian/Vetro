@@ -94,14 +94,19 @@ run(async () => {
       const st = await s.page.state();
       return st?.lifecycle?.state === 'running' && st.stats?.jit && st.stats.parallelCores === 2 ? true : null;
     }, 60_000);
+    // The save at rest done: the machine's own work (the saver Worker, its
+    // scripts) is not the report's (CI run 50424529274 saw them load).
+    await s.page.waitFor('the save at rest', async () => ((await s.page.state()).snapshots.length > 0 ? true : null), 120_000);
     // The clipboard and the downloads, as a visitor's browser allows them.
     await cdp.send('Browser.grantPermissions', { origin: srv.url, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
     await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, s.page.s);
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, eventsEnabled: true });
-    // Every request the page makes from here until the report is saved.
+    // Every request the page and its Workers make from here until the report is saved.
     const requests = [];
     cdp.events.add((method, params, session) => {
-      if (method === 'Network.requestWillBeSent' && (session === s.page.s || s.workers.has(session))) requests.push(params.request.url);
+      if (method === 'Network.requestWillBeSent' && (session === s.page.s || s.workers.has(session))) {
+        requests.push(`${params.request.url} (${session === s.page.s ? 'page' : s.workers.get(session)}, ${params.type})`);
+      }
     });
     await cdp.send('Network.enable', {}, s.page.s);
     for (const w of s.workers.keys()) await cdp.send('Network.enable', {}, w).catch(() => {});
