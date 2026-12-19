@@ -59,6 +59,7 @@ import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { findChrome, launch, openFramed, openPage, serveHost } from '../../tests/web/chrome.mjs';
 import { FRAME, followFrames } from './follow-frames.mjs';
+import { hostThreads } from './host-threads.mjs';
 import { watchdog } from './watchdog.mjs';
 
 const arg = (name, def) => {
@@ -88,6 +89,10 @@ const EMBED = process.argv.includes('--embed');
 // --guest-phases: the guest's CPU time per process before and after the
 // install and the opening, and the guest's log of both (guestCpu, guestLog).
 const GUEST_PHASES = process.argv.includes('--guest-phases');
+// --host-threads: every 5 s, the CPU share of each of Chrome's threads and the
+// host's busy share (Linux /proc, tools/aosp/host-threads.mjs), in
+// `hostThreads`; and Chrome's crash events in `crashes`.
+const HOST_THREADS = process.argv.includes('--host-threads');
 // --short: the path up to the first Home (three taps, the app drawer,
 // Settings, Home), then the end: no catalog app, no idle minutes.
 const SHORT = process.argv.includes('--short');
@@ -133,6 +138,17 @@ const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
 const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
 const page = opened.frame ?? opened.page;
 const input = opened.host ?? page;
+const host = HOST_THREADS ? hostThreads(proc.pid, { t0 }) : null;
+if (host) {
+  result.hostThreads = host.samples;
+  result.crashes = [];
+  cdp.events.push((method, params) => {
+    if (/crash/i.test(method)) {
+      result.crashes.push({ wall: (Date.now() - t0) / 1000, method, params });
+      log(`Chrome: ${method} ${JSON.stringify(params ?? {})}`);
+    }
+  });
+}
 // Nothing waits for ever (tools/aosp/watchdog.mjs): every eval in the page
 // has a limit (EVAL_MS), the waits say what they wait for, and the whole run
 // has a deadline (--deadline MIN, default 75) after which it saves what it
@@ -151,8 +167,14 @@ async function shot(name) {
 }
 
 /** Stats now: guest seconds, MIPS, disk wait (s), HTTP reads and MiB. */
+// The page's main thread: a 100 ms timer's largest lateness since the last
+// read (ms), installed by the first read.
+const LAG = `(window.__vetroLag ??= (() => { const o = { max: 0, last: performance.now() };
+  setInterval(() => { const n = performance.now(); o.max = Math.max(o.max, n - o.last - 100); o.last = n; }, 100); return o; })(),
+  (() => { const m = window.__vetroLag.max; window.__vetroLag.max = 0; return Math.round(m); })())`;
 async function stats() {
-  const s = await ev('window.vetroState?.stats ? { ...window.vetroState.stats, frames: window.vetroState.perf.frames } : null');
+  const e0 = Date.now();
+  const s = await ev(`window.vetroState?.stats ? { ...window.vetroState.stats, frames: window.vetroState.perf.frames, lagMs: ${LAG} } : null`);
   if (!s) return null;
   const http = s.disks.reduce((a, d) => ({ requests: a.requests + d.http.requests, bytes: a.bytes + d.http.bytes }), { requests: 0, bytes: 0 });
   return { wall: (Date.now() - t0) / 1000, guest: s.guestSecs, steps: s.steps, mips: s.mips, waitS: s.feeder.waitMs / 1000, served: s.feeder.served, fromSource: s.feeder.fromSource,
@@ -168,7 +190,9 @@ async function stats() {
     cores: s.coresOnline?.online ?? null,
     // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
     // and user counters and the machine's step counters (cumulative).
-    kstats: s.kstats ?? null, perf: s.perf ?? null };
+    kstats: s.kstats ?? null, perf: s.perf ?? null,
+    // The page's main thread: the eval's round trip and the timer's lateness (ms).
+    evalMs: Date.now() - e0, lagMs: s.lagMs ?? null };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
@@ -190,7 +214,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
 let sampling = true;
 (async () => {
   while (sampling) {
-    const s = await stats().catch(() => null);
+    const w = (Date.now() - t0) / 1000;
+    const s = await stats().catch((e) => (HOST_THREADS ? { wall: w, evalFailed: String(e.message ?? e).slice(0, 120) } : null));
     if (s) result.timeline.push(s);
     await sleep(5000);
   }

@@ -1126,6 +1126,9 @@ async function start(c) {
   // network's.
   if (c.net) m.capture(true);
   if (c.net) startGateway(c);
+  // `?speed=N` (ADR 0051) before the cores go parallel: the machine refuses a
+  // change of speed while they are (the loop's own setSpeed came too late).
+  if (c.speed && c.speed !== m.speed) m.setSpeed(c.speed);
   await resumeCores();
   if (c.files) openFiles();
   // ADR 0084: the guest cores online right after the restore through the
