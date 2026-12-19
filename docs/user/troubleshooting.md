@@ -68,6 +68,11 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
   at the top. If it stops ("The download stopped"), reload the page: it
   resumes where it stopped, and pieces already checked are not downloaded
   again.
+- **"Nothing arrived for 30 s: trying again"** on that line means the
+  connection went quiet: the page asks again by itself, from the last piece
+  it checked, up to seven times. If every attempt stays quiet it stops with
+  "The download stopped (nothing arrived for 30 s, 7 times in a row)": check
+  the connection, then reload the page.
 - **"There is no ready-made phone for this version of Vetro yet"** means
   the site has no ready-made phone for this exact combination of Vetro
   version, system image and device profile, so the phone boots from

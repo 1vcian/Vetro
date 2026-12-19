@@ -327,13 +327,23 @@ jobs:
           node tests/web/browser-report.mjs 2>&1 | tee report-test.log
         env:
           VETRO_REQUIRE_BROWSER: "1"
+      # A ready-made phone's download that goes quiet (ADR 0099), against a
+      # local image server that stops sending.
+      - name: Download that goes quiet in the browser
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          node tests/web/browser-stall.mjs 2>&1 | tee stall-test.log
+        env:
+          VETRO_REQUIRE_BROWSER: "1"
       - if: always()
         run: |
           [ -s lifecycle-test.log ] && echo "::notice title=Page lifecycle::$(grep -vE '^\s*$' lifecycle-test.log | tail -n 12 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
           [ -s report-test.log ] && echo "::notice title=Diagnostic report::$(grep -vE '^\s*$' report-test.log | tail -n 8 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+          [ -s stall-test.log ] && echo "::notice title=Download that goes quiet::$(grep -vE '^\s*$' stall-test.log | tail -n 8 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: failure()
         run: |
-          for f in pages-build.log pages-test.log lifecycle-test.log report-test.log; do
+          for f in pages-build.log pages-test.log lifecycle-test.log report-test.log stall-test.log; do
             [ -s "$f" ] || continue
             echo "::error title=$f::$(grep -vE '^\s*$' "$f" | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           done

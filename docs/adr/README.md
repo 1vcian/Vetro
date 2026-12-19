@@ -123,3 +123,4 @@ interface in `docs/specs/`.
 | [0094](0094-ci-checks-that-check.md) | CI checks that check: Chrome on the arm runner, tests that follow the default phone, tools that ask the guest for little | accepted | M5, 2026-12-18 |
 | [0095](0095-diagnostic-report.md) | A diagnostic report the visitor shows, copies and sends himself | accepted | M10, 2026-12-19 |
 | [0096](0096-gpu-snapshot-test-reads-every-batch.md) | The GPU snapshot test hands over every readback batch | accepted | M4, 2026-12-18 |
+| [0099](0099-downloads-that-go-quiet.md) | Downloads that go quiet are abandoned and resumed | accepted | M10, 2026-12-19 |
