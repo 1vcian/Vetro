@@ -384,7 +384,23 @@ the expansion).
 
 Runs: locally (Mac, 2026-12-19) 240 s, 1 500 281 inputs, 0 findings
 (outcomes: 1 193 618 refused by `apkInfo`, 222 606 read, 84 057 with an
-icon). In CI: RUNS_PLACEHOLDER.
+icon). In CI, all 2026-12-19:
+
+- fuzz run 50489511199 (17e2fb2, `fuzz-run/apk-1--60--apk`, `apk` only,
+  3600 s on a hosted runner): 9 536 594 inputs, 0 findings (outcomes:
+  7 751 744 refused by `apkInfo`, 1 643 849 read, 141 001 with an icon);
+- phone-tests run 50489513190 (17e2fb2): `android-catalog`,
+  `android-responsiveness` (installs through the page) and `android-node`
+  (cold boot in Node, `apkInfo` then `adb install it.vetro.tocco: Success`,
+  touch received) passed; `clipdrop` failed because the test expected
+  "damaged" for an APK cut in half, which the parser refused as not a
+  ZIP (above): the message was changed, not the bound;
+- phone-tests run 50489623514 (17e2fb2): `android-https-fixture` passed
+  (the probe APK installed through the page, its HTTPS POST received);
+- phone-tests run 50490716857 (2e4e46c): `clipdrop` passed, the three
+  refusals shown on the page and the good APK installed and opened;
+- ci runs 50489504836 (17e2fb2, every job) and 50490711210 (2e4e46c)
+  green, the web tests and the replay of the saved inputs included.
 
 `fuzz.yml` takes the targets from the branch name since this amendment:
 `fuzz-run/<name>--<minutes>--<target>[,<target>]` (or the dispatch's
@@ -393,6 +409,10 @@ targets it runs.
 
 Still not covered: no coverage feedback (most mutated inputs stop at the
 ZIP or the manifest: 80 % of the local run); memory per input is not an
-invariant; the adaptive icon's SVG path (`apkIcon` with nested `inset`,
-`bitmap`, `shape`) is reached only through the seeds' one adaptive icon;
-the parser has no ZIP64, so APKs over 4 GiB are not read.
+invariant (open: it would need V8's `gc` exposed and a threshold); the
+adaptive icon's SVG path (`apkIcon` with nested `inset`, `bitmap`,
+`shape`) is reached only through the seeds' one adaptive icon. Open, code
+left as it is: the parser has no ZIP64, so APKs over 4 GiB are not read;
+Vetro Connect's viewer (`relay/py/vetro_connect/viewer/workspace.js`)
+calls `apkInfo` too and shows the refusal's message as it is, but no test
+drops a refused APK there.
