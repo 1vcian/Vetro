@@ -176,6 +176,9 @@ pub struct Machine {
     replay_status: Option<crate::record::ReplayStatus>,
     /// Introspection hook points (ADR 0027).
     hooks: Hooks,
+    /// The socket tap is on (ADR 0092): a copy of `board.tap`'s flag, read
+    /// once per interpreter step.
+    tap_on: bool,
     /// Counters for measurements (not in snapshots, no effect on execution).
     perf: Perf,
     /// Kernel and user accounting (research; off unless enabled; not state).
@@ -401,6 +404,7 @@ impl Machine {
             rr: record::Rr::Off,
             replay_status: None,
             hooks: Hooks::default(),
+            tap_on: false,
             perf: Perf::default(),
             kstats: None,
             smp: (cfg.cpus > 1).then(|| Box::new(smp::Smp::new(cfg.cpus as usize))),
@@ -557,6 +561,23 @@ impl Machine {
 
     /// Turns EL0 syscall events on or off
     /// ([`crate::hooks::Event::SyscallEnter`] and `SyscallExit`).
+    /// Turns the socket tap on or off (ADR 0092, [`crate::socktap`]): the
+    /// bytes of TLS sockets, on every core, for
+    /// [`crate::tls_secrets::TlsSecretTracer`]. Off, the queue is emptied.
+    pub fn set_socket_tap(&mut self, on: bool) {
+        self.tap_on = on;
+        self.board.tap.set(on);
+    }
+
+    pub fn socket_tap_on(&self) -> bool {
+        self.tap_on
+    }
+
+    /// The tap's events since the last call, and how many were dropped so far.
+    pub fn socket_tap_take(&mut self) -> (Vec<crate::socktap::TapEvent>, u64) {
+        (self.board.tap.take(), self.board.tap.dropped())
+    }
+
     pub fn trace_syscalls(&mut self, on: bool) {
         self.hooks.syscalls = on;
         if !on {
@@ -596,6 +617,15 @@ impl Machine {
     pub fn with_guest<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
         let b = self.board.borrow();
         f(&GuestView { cpu: &self.cpu, ram: &b.ram, steps: self.steps })
+    }
+
+    /// Like [`Machine::with_guest`], without taking the devices' lock: the
+    /// RAM as the cores read it, while they may be running (ADR 0092). For a
+    /// long read whose result does not depend on a consistent moment (the
+    /// TLS memory search: a candidate counts only if it opens a record), so
+    /// the other cores' device accesses are not held for its duration.
+    pub fn with_guest_unlocked<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
+        f(&GuestView { cpu: &self.cpu, ram: self.board.ram(), steps: self.steps })
     }
 
     /// Measurement counters ([`Perf`]).
@@ -1321,6 +1351,7 @@ impl Machine {
             let old_pc = self.cpu.pc;
             let old_el = self.cpu.sys.el;
             let hooked = self.hooks.armed();
+            let tapped = self.tap_on;
             let pre = if hooked { self.hooks.pre(&self.cpu) } else { None };
             if let Some(jit) = self.jit.as_mut()
                 && jit.profiling()
@@ -1358,12 +1389,16 @@ impl Machine {
                 let b = self.board.borrow();
                 self.hooks.after(old_el, &ev, pre, &self.cpu, &b.ram, self.steps);
             }
+            // The socket tap (ADR 0092), only when on and on an EL change.
+            if tapped && old_el != self.cpu.sys.el {
+                self.board.tap.after(old_el, &ev, &self.cpu, self.board.ram(), self.steps);
+            }
             if self.interp == Next::Cold {
                 // Up to the next branch (or page change, or event).
                 let next = old_pc.wrapping_add(4);
                 if !(ev == SysEvent::Executed && self.cpu.pc == next && next >> 12 == old_pc >> 12) {
                     self.interp = Next::Jit;
-                } else if quiet && !hooked && !self.jit.as_ref().is_some_and(|j| j.profiling()) {
+                } else if quiet && !hooked && !tapped && !self.jit.as_ref().is_some_and(|j| j.profiling()) {
                     // The cold run goes on with plain steps (`step_plain`):
                     // nothing a whole step checks can change before the next
                     // timer deadline, unless an instruction is not plain.

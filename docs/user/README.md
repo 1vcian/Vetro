@@ -45,6 +45,8 @@ Connect, a small program on your computer
 - [Memory scanner and VM pause](memory-scanner.md): freeze the entire phone at any instruction, search and refine any process's RAM out-of-band, edit or freeze values live, and inspect hex dumps.
 - [Network inspector and timeline](network-and-timeline.md): the requests
   apps make, and which of your actions caused them.
+- [HTTPS in clear](https.md): the apps' HTTPS decrypted from outside, with
+  nothing installed in the phone, and a capture Wireshark decrypts.
 - [File manager](file-manager.md): browse, view and edit the files in the
   guest while it runs (including `/data/data`, SQLite and SharedPreferences).
 - [Record and replay](record-and-replay.md): record a session, replay it

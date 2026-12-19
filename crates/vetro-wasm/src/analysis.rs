@@ -185,9 +185,14 @@ impl Vm {
     /// The analysis of the capture (redone only if frames arrived).
     pub fn analysis(&mut self) -> &NetworkAnalysis {
         self.collect_capture();
-        let n = self.capture.len();
+        // Frames and the HTTPS decrypted from outside (ADR 0092).
+        let n = self.capture.len() as u64 ^ self.tls_generation().rotate_left(32);
         if self.analysis.as_ref().is_none_or(|(k, _)| *k != n) {
-            self.analysis = Some((n, NetworkAnalysis::from_frames(self.capture.frames())));
+            let mut a = NetworkAnalysis::from_frames(self.capture.frames());
+            if self.tls.is_some() {
+                a.merge_tls(&self.tls_conversations());
+            }
+            self.analysis = Some((n, a));
         }
         &self.analysis.as_ref().expect("just computed").1
     }

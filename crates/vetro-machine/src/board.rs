@@ -1605,6 +1605,8 @@ pub struct BoardCell {
     dev: Mutex<Board>,
     ram: Arc<Ram>,
     pub(crate) cores: Arc<Cores>,
+    /// The socket tap (ADR 0092): off unless asked, fed by every core.
+    pub(crate) tap: crate::socktap::SockTap,
     /// Debug builds: the thread holding the lock, so that taking it again on
     /// the same thread panics instead of hanging.
     #[cfg(debug_assertions)]
@@ -1649,6 +1651,7 @@ impl BoardCell {
         BoardCell {
             ram: b.ram.clone(),
             cores: b.cores.clone(),
+            tap: crate::socktap::SockTap::default(),
             dev: Mutex::new(b),
             #[cfg(debug_assertions)]
             owner: AtomicUsize::new(0),

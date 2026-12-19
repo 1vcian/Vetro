@@ -2024,6 +2024,37 @@ function postRr(extra = {}) {
     target: target === null ? null : Number(target), ...extra });
 }
 
+/**
+ * HTTPS in clear from outside (ADR 0092): after each slice (SLICE_MS of the
+ * guest), the memory search advances for at most TLS_PUMP_MS, a quarter of
+ * the Worker's time, so the phone keeps answering (at 12 ms, half of it, the
+ * guest ran at 41% of its speed and adb answered in 2.2 s instead of 0.6 s);
+ * the state goes to the page when it changes (at most every 700 ms).
+ */
+const TLS_PUMP_MS = 4;
+const tls = { on: false, posted: '', at: 0, searchMs: 0, pumps: 0 };
+function tlsTick(force = false) {
+  if (!tls.on) {
+    if (force) post({ type: 'tls', state: { on: false, connections: [] } });
+    return;
+  }
+  const t0 = performance.now();
+  let busy;
+  while ((busy = m.tlsPump(256 << 10)) && performance.now() - t0 < TLS_PUMP_MS) tls.pumps++;
+  tls.searchMs += performance.now() - t0;
+  // A search goes on even while the guest waits for input.
+  if (busy) setTimeout(() => wake?.(), 20);
+  const now = performance.now();
+  if (!force && now - tls.at < 700) return;
+  tls.at = now;
+  const state = m.tlsState();
+  const key = JSON.stringify(state);
+  if (!force && key === tls.posted) return;
+  tls.posted = key;
+  post({ type: 'tls', state: { ...state, searchMs: Math.round(tls.searchMs) } });
+  postAnalysis(true);
+}
+
 /** Inspector list and timeline, if they changed (at most every 700 ms, or at once with `force`). */
 function postAnalysis(force = false) {
   const now = performance.now();
@@ -2498,6 +2529,7 @@ async function loop() {
       wall0 = now;
     }
     postAnalysis();
+    if (tls.on) tlsTick();
     if (stop === 'Idle' && mode === 'live') {
       status('the guest is waiting for input');
       // A deferred snapshot is saved once the inputs pause (SAVE_QUIET_MS); a
@@ -2556,6 +2588,26 @@ async function inspect(msg) {
       windowUs = msg.us;
       postAnalysis(true);
       return { result: true };
+    // HTTPS in clear from outside (ADR 0092).
+    case 'tls-set': {
+      // The kernel profile of the Memory Scanner (from boot.img on Android).
+      if (msg.on) await ensureMemKernel();
+      const r = m.tlsSet(!!msg.on);
+      tls.on = !!msg.on && !r.error;
+      tls.posted = '';
+      tlsTick(true);
+      return { result: r };
+    }
+    case 'tls-keylog': {
+      const bytes = enc.encode(m.tlsKeylog());
+      return { result: bytes, transfer: [bytes.buffer] };
+    }
+    case 'tls-streams':
+      return { result: m.tlsStreams() };
+    case 'pcapng-keys': {
+      const bytes = m.inspectPcapngKeys(msg.epochUs ?? 0);
+      return { result: bytes, transfer: [bytes.buffer] };
+    }
     case 'capture-clear':
       m.captureClear();
       postAnalysis(true);

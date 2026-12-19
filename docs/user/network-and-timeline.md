@@ -69,10 +69,8 @@ type, the duration, and a waterfall bar that shows it in time.
 The line on the right counts requests, DNS questions, TLS connections and
 frames.
 
-Vetro also has hooks that read HTTPS traffic in clear text inside the TLS
-libraries, from the outside. They work in the command-line tools; bringing
-them to the page, together with a TLS endpoint for the sinkhole, is still in
-progress.
+**Decrypt HTTPS** shows the apps' HTTPS requests in clear in the same
+list, from outside the phone: see [HTTPS in clear](https.md).
 
 ## The Timeline tab
 

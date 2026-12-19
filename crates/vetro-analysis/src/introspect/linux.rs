@@ -532,8 +532,8 @@ impl<'a, M: PhysMem + ?Sized> Linux<'a, M> {
     }
 
     /// Endpoints of an IPv4 socket of descriptor `fd`: (local, remote),
-    /// as in `/proc/net/tcp`. `None` if it is not an IPv4 socket or the BTF
-    /// lacks the socket structures.
+    /// as in `/proc/net/tcp`; an IPv6 socket with IPv4-mapped addresses
+    /// too. `None` if it is neither or the BTF lacks the socket structures.
     pub fn socket_endpoints(
         &self,
         task: u64,
@@ -549,10 +549,25 @@ impl<'a, M: PhysMem + ?Sized> Linux<'a, M> {
         let sock = self.u64(file.wrapping_add(s.file_private_data))?;
         let sk = self.u64(sock.wrapping_add(s.socket_sk))?;
         let mut fam = [0u8; 2];
-        if !self.read(sk.wrapping_add(s.skc_family), &mut fam) || u16::from_le_bytes(fam) != 2 {
+        if !self.read(sk.wrapping_add(s.skc_family), &mut fam) {
             return None;
         }
+        let family = u16::from_le_bytes(fam);
+        // AF_INET, or AF_INET6 with IPv4-mapped addresses (::ffff:a.b.c.d:
+        // Android's Java sockets).
+        let (daddr, saddr, v6) = match (family, s.skc_v6_daddr, s.skc_v6_rcv_saddr) {
+            (2, _, _) => (s.skc_daddr, s.skc_rcv_saddr, false),
+            (10, Some(d), Some(r)) => (d, r, true),
+            _ => return None,
+        };
         let ip = |o: u64| -> Option<std::net::Ipv4Addr> {
+            if v6 {
+                let mut b = [0u8; 16];
+                if !self.read(sk.wrapping_add(o), &mut b) {
+                    return None;
+                }
+                return std::net::Ipv6Addr::from(b).to_ipv4_mapped();
+            }
             let mut b = [0u8; 4];
             self.read(sk.wrapping_add(o), &mut b).then_some(std::net::Ipv4Addr::from(b))
         };
@@ -564,8 +579,8 @@ impl<'a, M: PhysMem + ?Sized> Linux<'a, M> {
             return None;
         }
         Some((
-            std::net::SocketAddrV4::new(ip(s.skc_rcv_saddr)?, u16::from_le_bytes(num)),
-            std::net::SocketAddrV4::new(ip(s.skc_daddr)?, u16::from_be_bytes(dport)),
+            std::net::SocketAddrV4::new(ip(saddr)?, u16::from_le_bytes(num)),
+            std::net::SocketAddrV4::new(ip(daddr)?, u16::from_be_bytes(dport)),
         ))
     }
 

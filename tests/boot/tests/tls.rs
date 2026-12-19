@@ -10,9 +10,11 @@
 //! - The server is `openssl s_server -WWW` on the host (its own key pair,
 //!   TLS 1.3), reached through the network gateway played by the test (as
 //!   in `relay.rs`): the guest connects to 93.184.215.14:443.
-//! - `TlsSecretTracer` watches the socket syscalls and, when it sees
-//!   records it cannot open, searches the client's writable memory for the
-//!   secrets; a candidate counts only if it authenticates a record.
+//! - The socket tap (`Machine::set_socket_tap`) copies what the guest's TLS
+//!   sockets carry at each syscall's return; between two quanta, as the
+//!   browser's Worker does, `TlsSecretTracer` takes those bytes and, when
+//!   it sees records it cannot open, searches the client's writable memory
+//!   for the secrets; a candidate counts only if it authenticates a record.
 //! - Three connections, one per TLS 1.3 cipher suite. For each: every
 //!   encrypted record opened; the request equal to the one the client sent;
 //!   the response equal to the server's page, and to what the client wrote
@@ -283,6 +285,10 @@ struct Run {
     m: Machine,
     gw: Gateway,
     log: Vec<u8>,
+    kernel: Kernel,
+    tracer: TlsSecretTracer,
+    /// Host time in the tracer (feeding and searching).
+    tracer_time: Duration,
 }
 
 impl Run {
@@ -291,6 +297,16 @@ impl Run {
         for f in self.gw.serve(frames) {
             assert_eq!(self.m.input(Input::Relay(f.encode_from(Side::Gateway))), Reply::Done, "{f:?}");
         }
+        // Between two quanta, as the browser's Worker does: the tap's events,
+        // then the search to its end.
+        let t = Instant::now();
+        let (events, dropped) = self.m.socket_tap_take();
+        let (tracer, kernel) = (&mut self.tracer, &self.kernel);
+        self.m.linux(kernel, |lx| {
+            tracer.feed(events, dropped, lx);
+            while tracer.work(lx, 64 << 20) {}
+        });
+        self.tracer_time += t.elapsed();
     }
 
     fn until(&mut self, needle: &str, from: usize) -> usize {
@@ -516,10 +532,15 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
     m.load_linux(&image, Some(&rd), "console=ttyAMA0 vetro.noautotest").expect("loading the kernel");
     assert_eq!(m.input(Input::Relay(Frame::Down.encode_from(Side::Gateway))), Reply::Done);
     assert_eq!(m.input(Input::Relay(Frame::Online(true).encode_from(Side::Gateway))), Reply::Done);
-    m.set_tracer(Some(Box::new(TlsSecretTracer::new(kernel_profile()))));
-    m.trace_syscalls(true);
-    let mut r =
-        Run { m, gw: Gateway { port: server.port, links: BTreeMap::new(), connects: 0 }, log: Vec::new() };
+    m.set_socket_tap(true);
+    let mut r = Run {
+        m,
+        gw: Gateway { port: server.port, links: BTreeMap::new(), connects: 0 },
+        log: Vec::new(),
+        kernel: kernel_profile(),
+        tracer: TlsSecretTracer::new(),
+        tracer_time: Duration::ZERO,
+    };
     let at = r.until(SHELL_PROMPT, 0);
     let (mut at, out) = r.command("udhcpc -i eth0 -n -q", at);
     assert!(out.contains("udhcpc: bound eth0 10.0.2.15"), "{out}");
@@ -555,7 +576,7 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
         r.pump();
     }
 
-    let tracer = r.m.tracer_mut::<TlsSecretTracer>().expect("the tracer");
+    let tracer = &r.tracer;
     let conns: Vec<_> = tracer.connections().collect();
     for c in &conns {
         eprintln!(
@@ -570,13 +591,15 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
     }
     let t = tracer.totals;
     eprintln!(
-        "memory searches: {} searches, {} MiB looked at, {} candidates, {} secrets, {} ms on the host ({:.2} us per candidate)",
+        "memory searches: {} searches ({} gave up), {} MiB looked at, {} candidates, {} secrets, {} ms on the host in the tracer ({:.2} us per candidate), {} tap events dropped",
         t.searches,
+        t.gave_up,
         t.bytes >> 20,
         t.candidates,
         t.found,
-        t.host_us / 1000,
-        t.host_us as f64 / t.candidates.max(1) as f64
+        r.tracer_time.as_millis(),
+        r.tracer_time.as_micros() as f64 / t.candidates.max(1) as f64,
+        tracer.dropped
     );
     assert_eq!(conns.len(), 3, "one connection per suite");
     let expected: Vec<u8> = [RESPONSE_HEADER, &page()].concat();
@@ -601,9 +624,6 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
         client_ports.push(c.client.port());
     }
     let keylog = tracer.keylog();
-    // Owned copies of what the capture check below needs: the tracer's borrow
-    // of the machine must end before the tap is taken.
-    let moved: Vec<_> = conns.iter().map(|c| (c.client, c.server, c.bytes)).collect();
 
     // The wire carries no plaintext.
     let mut cap = Capture::new();
@@ -621,17 +641,19 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
     // no hole, and both FINs.
     assert!(cap.frames().windows(2).all(|w| w[0].at_us <= w[1].at_us), "frames out of time order");
     let wire = NetworkAnalysis::from_frames(cap.frames());
-    for (client, server, bytes) in &moved {
+    for c in &conns {
         let f = wire
             .flows
             .tcp
             .iter()
-            .find(|f| f.client == *client && f.server == *server)
-            .unwrap_or_else(|| panic!("{client} -> {server} not in the capture"));
+            .find(|f| f.client == c.client && f.server == c.server)
+            .unwrap_or_else(|| panic!("{} -> {} not in the capture", c.client, c.server));
         assert_eq!(
             (f.client_data.bytes.len() as u64, f.server_data.bytes.len() as u64),
-            *bytes,
-            "{client} -> {server}: bytes in the capture against bytes through the socket"
+            c.bytes,
+            "{} -> {}: bytes in the capture against bytes through the socket",
+            c.client,
+            c.server
         );
         assert_eq!((f.client_data.missing, f.server_data.missing), (0, 0), "holes in the capture");
         assert!(f.client_data.fin && f.server_data.fin, "both FINs in the capture");

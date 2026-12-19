@@ -12,10 +12,15 @@ package it.vetro.webpage;
 import android.app.Activity;
 import android.os.Bundle;
 import android.util.Log;
+import android.net.http.SslError;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 public class Main extends Activity {
+    static final String FIXTURE_HOST = "https-fixture.vetro.test";
     static final String PAGE = "<!doctype html><html><head><meta name=viewport content='width=device-width'>"
         + "<style>html,body{margin:0;height:100%;overflow:hidden;font-family:sans-serif}"
         + "div{height:33.4%;display:flex;align-items:center;justify-content:center}"
@@ -34,8 +39,38 @@ public class Main extends Activity {
             public void onPageFinished(WebView view, String url) {
                 Log.i("vetro-webpage", "loaded");
             }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                Log.i("vetro-webpage", "error " + err.getErrorCode() + " " + err.getDescription() + " " + req.getUrl());
+            }
+
+            // The out-of-band HTTPS test's server (tests/web/android-tls.mjs)
+            // has a certificate of its own: accepted for that host only.
+            // Nothing is added to the system's trust; the decryption does
+            // not depend on it.
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                Log.i("vetro-webpage", "certificate of " + error.getUrl() + ": " + error.getPrimaryError());
+                if (error.getUrl() != null && error.getUrl().startsWith("https://" + FIXTURE_HOST + "/")) {
+                    handler.proceed();
+                } else {
+                    handler.cancel();
+                }
+            }
         });
         setContentView(w);
-        w.loadDataWithBaseURL(null, PAGE, "text/html", "utf-8", null);
+        // `-d https://...` (or `--es url https://...`): that page instead of
+        // the built-in one.
+        String url = getIntent().getDataString();
+        if (url == null) {
+            url = getIntent().getStringExtra("url");
+        }
+        if (url != null) {
+            Log.i("vetro-webpage", "loading " + url);
+            w.loadUrl(url);
+        } else {
+            w.loadDataWithBaseURL(null, PAGE, "text/html", "utf-8", null);
+        }
     }
 }
