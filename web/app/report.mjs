@@ -361,7 +361,7 @@ export function reportText(fields) {
       for (const l of v.lines ?? []) lines.push(l);
     } else if (section === 'errors') {
       for (const e of v) lines.push(e);
-    } else flat(v, '', lines);
+    } else flat(v, Array.isArray(v) ? section : '', lines);
     out.push(`[${section}]\n${lines.length ? lines.join('\n') : '(none)'}`);
   }
   return `${out.join('\n\n')}\n`;

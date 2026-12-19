@@ -4479,6 +4479,7 @@ test('diagnostic report: the allow-list, nothing from the guest, free text reduc
   // An unsupported browser: the problem ids, not their text.
   const unsup = buildReport({ state: { support: [{ id: 'simd', fatal: true, text: 'no SIMD' }], progress: 'Vetro cannot run in this browser: see the notice below.' }, env: { progressKind: 'error' }, now: new Date(0) });
   eq(unsup.fields.support, [{ id: 'simd', fatal: true }], 'unsupported: the problem ids');
+  check(unsup.text.includes('\nsupport: id=simd, fatal=true\n'), `unsupported: the problem's line:\n${unsup.text}`);
   check(unsup.text.includes('kind: error') && unsup.text.includes('text: Vetro cannot run in this browser'), `unsupported:\n${unsup.text}`);
 });
 
