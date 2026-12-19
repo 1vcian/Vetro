@@ -39,6 +39,7 @@ pub mod disk;
 pub mod display;
 pub mod files;
 pub mod gl;
+pub mod heap;
 pub mod jit;
 pub mod memscan;
 pub mod net;
@@ -124,6 +125,11 @@ use display::WebDisplay;
 /// `vetro_tls_pump`, `vetro_tls_state`, `vetro_tls_keylog`,
 /// `vetro_tls_streams`, `vetro_inspect_pcapng_keys`.
 pub const ABI_VERSION: u32 = 29;
+
+/// The module's allocator, counted (ADR 0107): `vetro_heap_used`.
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static HEAP: heap::Counting = heap::Counting;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -750,6 +756,14 @@ pub extern "C" fn vetro_threads() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn vetro_abi_version() -> u32 {
     ABI_VERSION
+}
+
+/// Bytes of the module's heap allocated and not freed (ADR 0107; guest RAM
+/// included). The linear memory's size minus this is the allocator's slack.
+/// An addition without an ABI change: JS calls it only where it exists.
+#[unsafe(no_mangle)]
+pub extern "C" fn vetro_heap_used() -> f64 {
+    heap::used() as f64
 }
 
 /// Allocates `len` bytes aligned to 16 in the module's memory; null if

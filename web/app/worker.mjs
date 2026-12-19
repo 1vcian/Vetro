@@ -2506,6 +2506,13 @@ const STORAGE_CHECK_MS = 10_000;
 let storageWarned = false;
 let lastStorageCheck = 0;
 
+/** ADR 0107: the heap's live bytes now and a save's need, read at most every 5 s. */
+let heapNeed = { at: -Infinity, saveNeed: null };
+function heapStats(now) {
+  if (now - heapNeed.at > 5000) heapNeed = { at: now, saveNeed: m.saveNeed() };
+  return { used: m.heapUsed, saveNeed: heapNeed.saveNeed };
+}
+
 /** ?holdinput=S: the end of the hold (performance.now()), or null. */
 let holdInput = null;
 /** ADR 0084: how long the first held input waited (ms), and why it went. */
@@ -2805,6 +2812,10 @@ async function loop() {
         inputHold,
         rotationStarted,
         memory: m.memoryBytes,
+        // ADR 0107: the heap's live bytes (the rest of `memory` is the
+        // allocator's slack) and what a save in the foreground would need
+        // now (the GPU's contents and 32 MiB; every 5 s).
+        heap: heapStats(now),
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),
         // The guest CPU speed (ADR 0051): instructions per 10 ns of guest time.

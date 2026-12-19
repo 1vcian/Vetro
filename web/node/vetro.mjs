@@ -925,6 +925,15 @@ export class Machine {
   }
 
   /**
+   * Bytes of the module's heap allocated and not freed (ADR 0107; guest RAM
+   * included), or null with a vetro-wasm that does not count them.
+   * `memoryBytes` minus this is the allocator's slack.
+   */
+  get heapUsed() {
+    return this.#x.vetro_heap_used ? this.#x.vetro_heap_used() : null;
+  }
+
+  /**
    * Restores a snapshot onto this machine, built like the saved one
    * (same devices, same disks added in the same order). Throws
    * an Error with `code` ('BadMagic', 'Version', 'Config', 'Corrupt') and the

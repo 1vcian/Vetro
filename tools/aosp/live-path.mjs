@@ -97,6 +97,20 @@ const HOST_THREADS = process.argv.includes('--host-threads');
 // (pure CPU, one thread), then two of them at once (two threads), each
 // twice: wall time, guest time and the machine's clock steps (`cpuBench`).
 const CPU_BENCH = Number(arg('cpu-bench', 0));
+// --fill PLAN (ADR 0107): right after adb is ready, instead of the path, the
+// steps of PLAN (comma-separated, `step*N` repeats one): `install:ID` (the
+// catalog app installed from the Apps panel), `uninstall:ID` (pm uninstall),
+// `dd:MIB` (MIB of random bytes written into /sdcard/Download by the guest),
+// `drop:MIB` (a file of MIB random bytes dropped on the screen, ADR 0098),
+// `free` (the files written so far removed, sync, fstrim), `save` (the page's
+// Save state, waited for), `reload` (the page reloaded, the saved phone
+// waited for). After each step: the module's memory and heap by part, the
+// disks' written clusters, the guest's free space on /data, and what the page
+// says (stopped, the progress line and its note, a refused save). A step the
+// machine stops in, or a page that no longer answers, ends the plan; a
+// `reload` later in it still runs (what the visitor gets afterwards).
+// Results in `fill`.
+//
 // --loop (ADR 0104): after the path, until --minutes, cycles of ordinary
 // use instead of a tap every 30 s: the app drawer and Home, Settings (by
 // intent) and Home, the catalog app opened and Home, every third cycle the
@@ -263,6 +277,12 @@ async function stats(ms = EVAL_MS) {
     // ADR 0104: each JIT engine's live and released modules and what V8 freed
     // of them (core 0 first, then every core Worker).
     jitMemory: s.jitMemory ?? null,
+    // ADR 0107: the module's heap by part (MiB): live bytes (guest RAM
+    // included; the rest of `memory` is the allocator's slack), the disks'
+    // written clusters (4 KiB each) and base-image blocks held, what a save
+    // would need now (the GPU's contents and 32 MiB).
+    heapUsed: s.heap?.used != null ? s.heap.used / 2 ** 20 : null, saveNeed: s.heap?.saveNeed != null ? s.heap.saveNeed / 2 ** 20 : null,
+    cow: s.disks.reduce((n, d) => n + (d.dirtyClusters ?? 0), 0), cacheMiB: s.disks.reduce((n, d) => n + (d.cachedBlocks ?? 0) * (d.blockSize ?? 0), 0) / 2 ** 20,
     // The page's main thread: the eval's round trip and the timer's lateness (ms).
     evalMs: Date.now() - e0, lagMs: s.lagMs ?? null };
 }
@@ -1095,6 +1115,139 @@ async function firstAction() {
   save();
 }
 
+/** --fill (ADR 0107): the plan's steps, expanded. */
+function fillPlan(plan) {
+  return plan.split(',').map((x) => x.trim()).filter(Boolean).flatMap((x) => {
+    const [step, n] = x.split('*');
+    return Array(Number(n ?? 1)).fill(step);
+  });
+}
+
+/**
+ * --fill PLAN (ADR 0107): writes into the phone step by step and records,
+ * after each, what the module's memory holds and what the page says.
+ */
+async function fill(plan, tStart) {
+  const f = (result.fill = { plan, steps: [] });
+  const lim = (p, ms) => Promise.race([p, sleep(ms).then(() => ({ noAnswer: ms }))]);
+  const pageState = () => lim(ev(`({ stopped: window.vetroState.stopped ?? null, progress: window.vetroState.progress ?? null,
+    note: window.vetroState.progressNote ?? null, kind: document.getElementById('progress-line')?.dataset.kind ?? null,
+    saveRefused: window.vetroState.saveRefused ?? null, snapshots: window.vetroState.snapshots.length,
+    lastSnapshot: window.vetroState.snapshots.at(-1) ?? null })`, 20_000).catch((e) => ({ error: String(e.message ?? e) })), 25_000);
+  const crashed = () => (result.crashes ?? []).length > 0;
+  const df = async () => (await lim(sh('df -k /data | tail -n 1', 60_000), 65_000))?.trim?.() ?? null;
+  let n = 0;
+  let ended = null;
+  /** Waits for `p` (a step's own promise), the machine to stop, or the page to die. */
+  const untilDone = async (p, ms) => {
+    const t = Date.now();
+    let out;
+    p.then((v) => (out = { v }), (e) => (out = { e: String(e.message ?? e) }));
+    while (!out && Date.now() - t < ms) {
+      await sleep(5000);
+      if (crashed()) return { crashed: true };
+      const st = await pageState();
+      if (st?.stopped || st?.noAnswer || st?.error) return { page: st };
+    }
+    return out ?? { timeout: ms };
+  };
+  const record = async (step, t, outcome) => {
+    const st = await pageState();
+    const s = st?.noAnswer || st?.error ? null : await stats(20_000).catch(() => null);
+    const free = s && !st.stopped ? await df() : null;
+    const e = { step, n: n++, ms: Date.now() - t, atS: (Date.now() - t0) / 1000, outcome, page: st, df: free,
+      memory: s?.memory ?? null, heapUsed: s?.heapUsed ?? null, saveNeed: s?.saveNeed ?? null, cow: s?.cow ?? null, cacheMiB: s?.cacheMiB ?? null,
+      vmData: Math.max(0, ...Object.values(result.hostThreads?.at(-1)?.vm ?? {}).map((v) => v.data)) || null };
+    f.steps.push(e);
+    log(`fill ${e.n} ${step} (${(e.ms / 1000).toFixed(1)} s): memory ${e.memory?.toFixed(0)} MiB, heap ${e.heapUsed?.toFixed(0)} MiB, cow ${e.cow} clusters (${((e.cow ?? 0) / 256).toFixed(0)} MiB), save need ${e.saveNeed?.toFixed(0)} MiB, df ${free}; page ${JSON.stringify(st)}; ${JSON.stringify(outcome)?.slice(0, 300)}`);
+    save();
+    return e;
+  };
+  await record('start', Date.now(), null);
+  let files = 0;
+  for (const step of fillPlan(plan)) {
+    const [what, a] = step.split(':');
+    if (ended && what !== 'reload') continue;
+    const t = Date.now();
+    let outcome;
+    if (what === 'install') {
+      const sel = `li.app-card[data-app=${a}] button`;
+      await waitFor('catalog card', () => ev(`!!document.querySelector(${JSON.stringify(sel)})`), 120_000);
+      await ev(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      outcome = await untilDone((async () => {
+        while ((await ev(`document.querySelector(${JSON.stringify(sel)}).textContent`)) !== 'Open') await sleep(3000);
+        return 'installed';
+      })(), 30 * 60_000);
+    } else if (what === 'uninstall') {
+      const pkg = await ev(`window.vetroCatalog?.state().apps.find((x) => x.id === ${JSON.stringify(a)})?.package ?? null`);
+      outcome = await untilDone(sh(`pm uninstall ${pkg} 2>&1; sync`, 10 * 60_000), 10 * 60_000);
+    } else if (what === 'dd') {
+      const name = `/sdcard/Download/vetro-fill-${files++}`;
+      outcome = await untilDone(sh(`dd if=/dev/urandom of=${name} bs=1048576 count=${Number(a)} 2>&1 | tail -n 1; sync; ls -l ${name}`, 30 * 60_000), 30 * 60_000);
+    } else if (what === 'drop') {
+      const name = `vetro-fill-${files++}.bin`;
+      const d0 = await ev('window.vetroAndroid.state().drops.length');
+      await ev(`(() => {
+        const parts = [];
+        for (let i = 0; i < ${Number(a)} * 16; i++) parts.push(crypto.getRandomValues(new Uint8Array(65536)));
+        const dt = new DataTransfer();
+        dt.items.add(new File(parts, ${JSON.stringify(name)}));
+        const t = document.getElementById('screen-wrap');
+        t.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }));
+        t.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+        return true;
+      })()`);
+      outcome = await untilDone((async () => {
+        for (;;) {
+          const d = await ev('window.vetroAndroid.state().drops');
+          if (d.length > d0 && 'ok' in d[d0]) return d[d0];
+          await sleep(3000);
+        }
+      })(), 30 * 60_000);
+    } else if (what === 'free') {
+      outcome = await untilDone(sh('rm -f /sdcard/Download/vetro-fill-*; sync; (fstrim -v /data || su 0 fstrim -v /data) 2>&1 | tail -n 2', 10 * 60_000), 10 * 60_000);
+    } else if (what === 'save') {
+      const k = (await ev('window.vetroState.snapshots.length')) | 0;
+      const r0 = await ev('window.vetroState.saveRefused?.since ?? null');
+      await ev("document.getElementById('save').click()");
+      outcome = await untilDone((async () => {
+        for (;;) {
+          if ((await ev('window.vetroState.snapshots.length')) > k) return await ev('window.vetroState.snapshots.at(-1)');
+          const r = await ev('window.vetroState.saveRefused ?? null');
+          if (r && r.since !== r0) return { refused: r };
+          await sleep(3000);
+        }
+      })(), 20 * 60_000);
+    } else if (what === 'reload') {
+      // What the visitor gets when they reload: the saved phone, its memory.
+      await lim(cdp.send('Page.reload', { ignoreCache: false }, page.s).catch((e) => ({ error: String(e) })), 30_000);
+      await sleep(5000);
+      outcome = await untilDone((async () => {
+        await waitFor('page loaded again', () => ev("document.readyState === 'complete'"), 120_000);
+        for (;;) {
+          const b = await ev('window.vetroState?.boot ?? null');
+          if (b) return b;
+          await sleep(3000);
+        }
+      })(), 30 * 60_000);
+      if (outcome?.v) {
+        await waitFor('adb again', async () => (await ev('window.vetroAndroid.state().adb.state')) === 'ready', 15 * 60_000).catch(() => {});
+        outcome.files = await lim(sh('ls -l /sdcard/Download/ | grep vetro-fill; pm list packages | grep -c .', 60_000), 65_000);
+        ended = null;
+      }
+    } else {
+      throw new Error(`--fill: unknown step ${step}`);
+    }
+    const e = await record(step, t, outcome);
+    if (!ended && (outcome?.crashed || outcome?.page || outcome?.timeout || e.page?.stopped || e.page?.noAnswer)) {
+      ended = step;
+      f.ended = { step, n: e.n, outcome, page: e.page };
+      log(`fill: the plan ends at step ${e.n} (${step})`);
+    }
+  }
+  f.totalMs = Date.now() - tStart;
+}
+
 try {
   // The page as the user sees it: the zero-choice app starts by itself; the
   // older page (and ?advanced=1) has a setup form with a Start button.
@@ -1151,6 +1304,10 @@ try {
     result.setup = { cmd: arg('setup'), out, ms: Date.now() - ts, afterStartMs: Date.now() - tStart };
     log(`setup (${result.setup.ms} ms, ${(result.setup.afterStartMs / 1000).toFixed(1)} s after Start): ${arg('setup')}: ${out}`);
     await sleep(Number(arg('setup-settle', 0)) * 1000);
+  }
+  if (arg('fill', null)) {
+    await fill(arg('fill'), tStart);
+    throw Object.assign(new Error('fill done'), { done: true });
   }
   if (arg('cpu-profile', null)) await profileWorker('idle-home', Number(arg('cpu-profile')));
   // --probe FILE: adb shell commands (one per line) run now, outputs in <out>/<visit>-probe.txt.
