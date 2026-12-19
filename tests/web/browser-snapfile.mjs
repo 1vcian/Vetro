@@ -34,7 +34,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
 import { PHONE_CHUNK } from '../../web/node/phonefile.mjs';
-import { checkFile, chooseFile, MiB, openTab, sampler, wipeOrigin } from './snapfile-lib.mjs';
+import { answerImport, checkFile, chooseFile, MiB, openTab, sampler, savedPhoneHashes, wipeOrigin } from './snapfile-lib.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -160,12 +160,29 @@ run(async () => {
     check(refused.code === 'incomplete' && /This file is incomplete/.test(info) && /Your saved phone was not changed\./.test(info), `the truncated file: ${JSON.stringify(refused)} / ${info}`);
     console.log(`truncated copy refused: ${info}`);
 
+    // 4b. The question before an import, answered Cancel: the saved phone
+    // byte for byte as it was, the session still running.
+    const before = await savedPhoneHashes(s.page);
+    check(Object.keys(before).some((n) => n.endsWith('.snap')), `no saved phone before the cancelled import: ${JSON.stringify(before)}`);
+    await s.page.eval('window.vetroState.phoneFile = {}; 1');
+    await chooseFile(s.page, file);
+    const asked = await answerImport(s.page, false);
+    await poll(s.page, 'the import cancelled', 'window.vetroState.phoneFile?.cancelled ?? null', 30_000);
+    const afterCancel = await savedPhoneHashes(s.page);
+    check(JSON.stringify(afterCancel) === JSON.stringify(before), `the saved phone changed after Cancel: ${JSON.stringify({ before, afterCancel })}`);
+    check(!(await s.page.eval('window.vetroState.phoneFile?.progress ?? null')), 'something was imported after Cancel');
+    at = (await s.page.consoleText()).length;
+    await s.page.type('echo CANCEL-$((6*7))');
+    await s.page.until('CANCEL-42', at);
+    console.log(`asked before the import ("${asked.text}"); Cancel: the saved phone byte for byte as before (${Object.keys(before).length} files), the shell answers`);
+
     // 5. An import cut midway: the renderer crashes after two pieces.
     await cdp.send('Target.closeTarget', { targetId: s.targetId });
     s = await open(cdp, `${url}&phonefilepause=1500`);
     await s.page.until('# ');
     await s.page.waitFor('restored before the cut import', async () => (await s.page.state())?.boot, 60_000);
     await chooseFile(s.page, file);
+    await answerImport(s.page, true);
     const midway = await poll(s.page, 'the import under way', `(() => { const p = window.vetroState.phoneFile?.progress; return p?.what === 'import' && p.done >= 2 * ${PHONE_CHUNK} ? p : null; })()`, 60_000);
     cdp.send('Page.crash', {}, s.page.s).catch(() => {});
     await sleep(2000);
@@ -190,6 +207,7 @@ run(async () => {
     mem = sampler(proc.pid, s);
     t0 = Date.now();
     await chooseFile(s.page, file);
+    await answerImport(s.page, true);
     const imported = await poll(s.page, 'the import', 'window.vetroState?.phoneFile?.imported ?? window.vetroState?.phoneFile?.refused ?? null', 180_000);
     check(imported.size === saved.size, `import: ${JSON.stringify(imported)}`);
     m = await mem.stop();

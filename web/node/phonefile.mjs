@@ -268,6 +268,25 @@ export async function writePhoneFile({ header, bytes, readAt, write, digest = sh
 }
 
 /**
+ * Every check of an import that writes nothing (ADR 0097): the format and
+ * sizes, the machine it is for, the snapshot's own header, the room. The
+ * page asks the visitor after these and before `importPhoneFile`, which
+ * makes them again. Returns { header, dataAt, meta } (`meta`: what would
+ * be kept, `importMeta`), or throws a PhoneFileRefusal.
+ */
+export async function checkPhoneFile({ file, page, origin = null, estimate = async () => null }) {
+  const { header: h, dataAt } = await readPhoneHeader(file);
+  const id = checkIdentity(h, page);
+  if (id) throw id;
+  if (disksApart(h.meta)) refuse('disks-apart');
+  const p = h.parts[0];
+  checkSnapshotHead(new Uint8Array(await file.slice(dataAt, dataAt + SNAPSHOT_HEAD).arrayBuffer()), h);
+  const meta = importMeta(h.meta, { origin, size: p.size });
+  checkRoom(p.size, await estimate());
+  return { header: h, dataAt, meta };
+}
+
+/**
  * Imports file `file` (Blob or File) as the saved phone of `page`, into
  * `store` (SnapshotStore). Every check before anything is written; the part
  * written to a new file and put in place by the store's swap: a refusal, a
@@ -277,14 +296,8 @@ export async function writePhoneFile({ header, bytes, readAt, write, digest = sh
  * knob. Returns { key, meta, size, header }.
  */
 export async function importPhoneFile({ file, page, store, origin = null, estimate = async () => null, digest = sha256Hex, onProgress = () => {}, pause = null }) {
-  const { header: h, dataAt } = await readPhoneHeader(file);
-  const id = checkIdentity(h, page);
-  if (id) throw id;
-  if (disksApart(h.meta)) refuse('disks-apart');
+  const { header: h, dataAt, meta } = await checkPhoneFile({ file, page, origin, estimate });
   const p = h.parts[0];
-  checkSnapshotHead(new Uint8Array(await file.slice(dataAt, dataAt + SNAPSHOT_HEAD).arrayBuffer()), h);
-  const meta = importMeta(h.meta, { origin, size: p.size });
-  checkRoom(p.size, await estimate());
   const target = await store.importTarget(h.key);
   let finishing = false;
   // One buffer for every piece, read into in place where the Blob's stream
@@ -397,6 +410,8 @@ export function refusalText(e) {
       return 'An export or an import is already running. Wait until it has finished.';
     case 'imported':
       return 'A phone was just imported: reload the page to resume it.';
+    case 'not-asked':
+      return 'There is no import waiting for an answer. Choose the file again.';
     case 'disks-apart':
       return `This machine keeps its disk apart from its saved state, which export and import do not support yet. ${UNCHANGED}`;
     case 'changed':

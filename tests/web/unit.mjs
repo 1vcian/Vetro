@@ -76,7 +76,7 @@ import {
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
-import { encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
+import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
 
 import {
   BUCKET_AOSP, checkUrl, ghCommand, guideTable, imageAssetName, withGuideTable, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
@@ -4469,6 +4469,10 @@ test('saved phone file: export, then import into an empty browser, byte for byte
   eq(header.parts[0].sha256.length, 3, 'one hash per 16 MiB piece');
   eq([header.format, header.version, header.image, header.parts[0].size], ['vetro-phone', 1, 'img-a', size], 'the header states format, image and size');
   eq(exportName(header).replace(/-\d{4}\.vetrophone$/, ''), 'vetro-phone-img-a-2026-12-19', 'the file name');
+  // The checks the page makes before it asks the visitor: nothing written (no store given).
+  const checked = await checkPhoneFile({ file: blob, page: pfPage(), origin: 'https://bucket.example' });
+  eq([checked.meta.savedAt, checked.header.parts[0].size], ['2026-12-19T10:00:00.000Z', size], 'checked before the question: its save time and size');
+  await pfRefused(checkPhoneFile({ file: blob, page: pfPage({ image: 'img-b' }) }), 'other-image', 'checked before the question: another image');
   // Another browser: nothing saved there.
   const b = SnapshotStore.memory();
   const progress = [];

@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
-import { checkFile, chooseFile, MiB, openTab, sampler, wipeOrigin } from './snapfile-lib.mjs';
+import { answerImport, checkFile, chooseFile, MiB, openTab, sampler, savedPhoneHashes, wipeOrigin } from './snapfile-lib.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -146,6 +146,17 @@ run(async () => {
     check(none === 'none', `after the wipe the marker is there: ${none}`);
     console.log('wiped: the page downloaded the ready-made phone again, no marker');
 
+    // 3b. The question before the import, answered Cancel: nothing changes.
+    const before = await savedPhoneHashes(s.page);
+    await chooseFile(s.page, file);
+    const asked = await answerImport(s.page, false);
+    await poll(s.page, 'the import cancelled', 'window.vetroState.phoneFile?.cancelled ?? null', 60_000);
+    check(JSON.stringify(await savedPhoneHashes(s.page)) === JSON.stringify(before), 'the saved phone changed after Cancel');
+    const still = (await shell(s.page, 'cat /data/local/tmp/snapfile-marker 2>/dev/null || echo none')).trim();
+    check(still === 'none', `after Cancel: ${still}`);
+    console.log(`asked before the import ("${asked.text}"); Cancel: the saved phone byte for byte as before, adb answers`);
+    await s.page.eval('window.vetroState.phoneFile = {}; 1');
+
     // 4. The file imported: the page reloads into the exported phone.
     // The control: Chrome's memory over 10 s with the phone running and nothing asked of it.
     {
@@ -158,6 +169,7 @@ run(async () => {
     await s.page.eval('window.__beforeImport = 1');
     mem = sampler(proc.pid, s);
     await chooseFile(s.page, file);
+    await answerImport(s.page, true);
     const imported = await poll(s.page, 'the import', 'window.vetroState?.phoneFile?.imported ?? window.vetroState?.phoneFile?.refused ?? null', 10 * 60_000);
     check(imported.size === saved.size, `import: ${JSON.stringify(imported)}`);
     m = await mem.stop();

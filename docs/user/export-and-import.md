@@ -34,12 +34,20 @@ phone itself, and do not share it.
 1. Open the page with the same system and the same device profile as the
    phone in the file, and wait until the phone is running.
 2. Click **Import saved phone** under **Tools** and choose the file.
-3. Vetro checks the file, then writes it; the line next to the button
-   shows how far it is. When it is done the page reloads and the phone from
-   the file comes back, as it was when it was saved.
+3. Vetro checks the file. If the import would replace a phone, the line
+   next to the button says what is in the file (when it was saved, its
+   size) and what it replaces (the phone saved in this browser, and when,
+   or that there is none), with two buttons: **Replace my phone** and
+   **Cancel**. Cancel changes nothing. There is no question when this
+   browser has no saved phone and you have not used the one running yet.
+4. Vetro writes the file; the line shows how far it is. When it is done
+   the page reloads and the phone from the file comes back, as it was when
+   it was saved.
 
 The import **replaces** the phone saved in this browser for that system and
-profile. If you want to keep that one too, export it first.
+profile, and the phone running now: neither can be brought back. To keep
+it, click **Cancel**, then **Export saved phone** (and **Save state** first
+for what you did since its last save), and import again.
 
 Before anything is written, Vetro checks that the file is a phone exported
 from Vetro, that it is whole, that it is for the system, device profile and

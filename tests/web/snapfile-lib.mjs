@@ -200,3 +200,43 @@ export async function checkFile(path) {
   return header;
 }
 
+
+/**
+ * The question before an import (ADR 0097 amendment): waits for it (up to
+ * `ms`), checks its words, then answers (`go`: Replace my phone, else
+ * Cancel). Returns { text, confirm }.
+ */
+export async function answerImport(page, go, ms = 120_000) {
+  const t0 = Date.now();
+  let confirm = null;
+  while (!confirm) {
+    confirm = await page.eval('window.vetroState?.phoneFile?.confirm ?? window.vetroState?.phoneFile?.refused ?? null').catch(() => null);
+    if (!confirm && Date.now() - t0 > ms) throw new Error(`no question before the import in ${ms / 1000} s`);
+    if (!confirm) await new Promise((ok) => setTimeout(ok, 300));
+  }
+  check(confirm.file, `refused instead of asked: ${JSON.stringify(confirm)}`);
+  const ask = await page.eval("({ text: document.getElementById('phone-file-info').textContent, shown: !document.getElementById('phone-import-ask').hidden })");
+  check(ask.shown && /This file holds a phone saved on/.test(ask.text) && /cannot be brought back/.test(ask.text) && /Export saved phone/.test(ask.text), `the question: ${JSON.stringify(ask)}`);
+  await page.eval(`document.getElementById(${JSON.stringify(go ? 'phone-import-go' : 'phone-import-cancel')}).click()`);
+  return { text: ask.text, confirm };
+}
+
+/** SHA-256 of every file of the page's saved phones (OPFS `vetro-snapshots`): { name: hex }. */
+export function savedPhoneHashes(page) {
+  return page.eval(`(async () => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
+    const out = {};
+    for await (const [name, h] of dir.entries()) {
+      if (!/\\.(snap|json)$/.test(name)) continue;
+      // Piece by piece (a saved phone is 0.7 GiB): the SHA-256 of each 16 MiB, joined.
+      const f = await h.getFile();
+      const parts = [String(f.size)];
+      for (let at = 0; at < f.size; at += 16 << 20) {
+        const d = await crypto.subtle.digest('SHA-256', await f.slice(at, at + (16 << 20)).arrayBuffer());
+        parts.push([...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join(''));
+      }
+      out[name] = parts.join(':');
+    }
+    return out;
+  })()`);
+}

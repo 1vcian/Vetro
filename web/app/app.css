@@ -278,6 +278,8 @@ main {
 #save,
 #phone-export,
 #phone-import,
+#phone-import-go,
+#phone-import-cancel,
 #forget {
   background: transparent;
   color: var(--text);
@@ -1662,6 +1664,8 @@ button.quiet,
 #save,
 #phone-export,
 #phone-import,
+#phone-import-go,
+#phone-import-cancel,
 #forget {
   border-radius: 10px;
   border: 1.5px solid var(--line);
@@ -1675,6 +1679,8 @@ button.quiet:hover:not(:disabled),
 #save:hover:not(:disabled),
 #phone-export:hover:not(:disabled),
 #phone-import:hover:not(:disabled),
+#phone-import-go:hover:not(:disabled),
+#phone-import-cancel:hover:not(:disabled),
 #forget:hover:not(:disabled) {
   border-color: rgba(77, 233, 245, 0.45);
   color: var(--cyan);

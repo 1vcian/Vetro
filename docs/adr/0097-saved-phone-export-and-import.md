@@ -170,6 +170,23 @@ imported) and the page reloads, which restores the imported phone by the
 ordinary path. An import is refused while the phone is still arriving
 (lazy restore, ADR 0078) or before the machine runs.
 
+### 6. Amendment (2026-12-19): the import asks before it replaces
+
+An import replaces, for good, the phone saved in this browser and the
+running session; a wrong file chosen by mistake must not cost the
+visitor their phone. After the checks that write nothing (1-5 above:
+`checkPhoneFile`), the page stops and says in the status line next to the
+buttons what the file holds (when its phone was saved, its size) and what
+it replaces (the phone saved in this browser and when, or that there is
+none; that it cannot be brought back; that Export keeps a copy first),
+with two buttons, **Replace my phone** and **Cancel**: not a browser
+`confirm()` dialog. Cancel changes nothing (the Worker drops the File it
+was given). Replace runs the import, whose checks are made again. No
+question when there is no saved phone in this browser and the visitor has
+not used the running one (no input since it started). Tests: the Chrome
+round trips answer Cancel (the saved phone's files hashed before and after,
+equal; the session still answers) and then Replace.
+
 ## Measured
 
 The default phone (tablet profile, image 160cb2d, 4 cores) on GitHub's
@@ -230,10 +247,11 @@ of the 96 MB in its RAM.
   file.
 - `tests/web/browser-snapfile.mjs` (CI `pages` job, headless Chrome, the
   Linux demo): export through the picker and through the download, the
-  page's memory measured during both; the origin's storage wiped; an import
-  cut by a renderer crash leaves the phone as it was; the file imported, the
-  page reloads, the guest is where it was (its console and a file in its
-  RAM).
+  page's memory measured during both; the origin's storage wiped; a
+  truncated file refused; the question answered Cancel (the saved phone
+  byte for byte as before, the shell answers); an import cut by a renderer
+  crash leaves the phone as it was; the file imported, the page reloads,
+  the guest is where it was (its console and a file in its RAM).
 - `tests/web/android-snapfile.mjs` (phone-tests workflow on a hosted
   runner): the same round trip with the default Android phone, a marker
   file in `/data` read back with adb after the import.
