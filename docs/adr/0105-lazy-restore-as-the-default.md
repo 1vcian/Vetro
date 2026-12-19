@@ -143,6 +143,25 @@ without the order, 433-452 (0.7-3.8 s) with it; 50 Mbit/s demo 1831-1876
 tablet 3209-3243 (145-165 s) without, 2593-2649 (100-108 s) with it. The RAM
 was whole 140-206 s after the page opened at 50 Mbit/s, 22-67 s unshaped.
 
+At 20 Mbit/s (same run), demo: eager shown 312.4, adb 319.7, Minesweeper
+69.9 s after its tap (page open to its outcome 384 s); lazy shown at 52.0-53.0
+with or without the order, adb 138-155 with the order (none within the
+visit without it), Minesweeper **no outcome within 90 s** in all 6 lazy
+visits (waits 1715-1832, 181-206 s, longest 346-551 ms).
+
+### Run 50534075051 (tree 82df756: with the fetcher fix)
+
+Unshaped. The longest wait fell from 3.0 s to 12-61 ms in every lazy visit.
+
+| page | eager: shown / adb / first action | noorder | order |
+|---|---|---|---|
+| demo (Minesweeper at +3 s) | 7.3 / 16.5 / 33.7 (26.0-42.5) | 3.2 / 17.3 / 48.3 (waits 2650-2693, 5.4 s) | 3.1 / 14.1 / 43.3 (38.8-48.4; waits 450-517, 0.9-1.0 s) |
+| tablet (drawer at +2 s) | 10.9 / 26.6 / 5.6 (3.7-5.7) | 4.5 / 38.6 / 16.4 (15.7-18.6) | 4.7 / 38.9 / 13.6 (12.9-14.0) |
+
+So with the waits gone, lazy still costs the first action 8-10 s unshaped
+on these 4-thread hosts: the work of taking the pieces in, not the line.
+The 20 and 50 Mbit/s jobs of this run were still running at hand-back.
+
 ### Run 50532042007 (tree 238fec4: the site's disk list with a lazy restore)
 
 Unshaped, demo, Minesweeper at +3 s: eager 32.3 (30.9-43.5), lazy with the
