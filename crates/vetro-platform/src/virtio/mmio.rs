@@ -367,9 +367,13 @@ fn restore_queue_error(r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Re
         6 => QueueError::IndirectNotNegotiated,
         7 => QueueError::IndirectLen(r.u32()?),
         8 => QueueError::IndirectMisplaced,
-        // The message is a `&'static str`: it is kept (once per
-        // restore of a broken device, rare and small).
-        9 => QueueError::Malformed(Box::leak(r.string()?.into_boxed_str())),
+        // The message is one of the devices' own (ADR 0100: not the file's
+        // string kept for ever).
+        9 => {
+            let m = r.string()?;
+            let known = super::queue::malformed::ALL.iter().find(|k| **k == m);
+            QueueError::Malformed(known.ok_or_else(|| vetro_snapshot::Error::invalid("queue error message"))?)
+        }
         v => return Err(vetro_snapshot::Error::invalid(format!("queue error {v}"))),
     })
 }

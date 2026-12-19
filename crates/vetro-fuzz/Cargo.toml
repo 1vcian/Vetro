@@ -1,0 +1,20 @@
+[package]
+name = "vetro-fuzz"
+description = "Fuzz targets (ADR 0100): the parsers that read bytes someone else controls."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# The targets are plain functions of the input's bytes: `fuzz/` (cargo-fuzz,
+# libFuzzer) calls them, and `tests/corpus.rs` replays their seeds and every
+# saved regression input on every `cargo test --workspace`.
+[dependencies]
+vetro-analysis = { path = "../vetro-analysis" }
+vetro-machine = { path = "../vetro-machine" }
+vetro-net = { path = "../vetro-net" }
+vetro-platform = { path = "../vetro-platform" }
+vetro-snapshot = { path = "../vetro-snapshot" }
+
+[lints]
+workspace = true

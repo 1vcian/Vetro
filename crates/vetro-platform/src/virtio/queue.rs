@@ -50,7 +50,8 @@ pub enum QueueError {
     IndirectLen(u32),
     /// INDIRECT outside the head descriptor or inside a table.
     IndirectMisplaced,
-    /// Malformed request for the device (e.g. missing header).
+    /// Malformed request for the device (e.g. missing header): one of
+    /// [`malformed::ALL`].
     Malformed(&'static str),
 }
 
@@ -143,7 +144,9 @@ impl DescChain {
         for_each_piece(&self.readable, offset, len, |addr, a, b| ram.read(addr, &mut out[a..b]))
     }
 
-    /// All the readable bytes from `offset` to the end.
+    /// All the readable bytes from `offset` to the end. The length is the
+    /// guest's (up to 4 GiB a descriptor): the caller bounds
+    /// [`DescChain::readable_len`] first (ADR 0100).
     pub fn read_to_vec(&self, ram: &dyn GuestRam, offset: u64) -> Result<Vec<u8>, RamError> {
         let len = self.readable_len().saturating_sub(offset) as usize;
         let mut v = vec![0; len];
@@ -456,6 +459,19 @@ impl DescChain {
         let writable = r.seq(12, buf)?;
         Ok(DescChain { head, readable, writable })
     }
+}
+
+/// The messages of [`QueueError::Malformed`]: a snapshot names one of these,
+/// and a restore takes the same `&'static str` back (it leaked the file's
+/// string before, as long as the file said: found by fuzzing, ADR 0100).
+pub mod malformed {
+    pub const NET_HEADER: &str = "incomplete virtio-net header";
+    pub const NET_FRAME: &str = "virtio-net frame over 64 KiB";
+    pub const BLK_HEADER: &str = "incomplete virtio-blk header";
+    pub const BLK_STATUS: &str = "virtio-blk status byte missing";
+    pub const VSOCK_HEADER: &str = "vsock buffer shorter than the header";
+    /// Every one.
+    pub const ALL: &[&str] = &[NET_HEADER, NET_FRAME, BLK_HEADER, BLK_STATUS, VSOCK_HEADER];
 }
 
 #[cfg(test)]

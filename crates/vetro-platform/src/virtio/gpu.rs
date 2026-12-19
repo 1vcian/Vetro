@@ -111,6 +111,11 @@ pub const CURSOR_SIZE: u32 = 64;
 const CTRLQ: usize = 0;
 const CURSORQ: usize = 1;
 const HDR_LEN: usize = 24;
+/// The longest control command read (SUBMIT_3D's command buffer included):
+/// the length is the guest's to state (descriptors of up to 4 GiB each), so
+/// a longer chain is refused with `RESP_ERR_OUT_OF_MEMORY` before anything
+/// is allocated (fuzzing, ADR 0100). Far above what a driver submits.
+pub const MAX_COMMAND: u64 = 64 << 20;
 /// Bytes of the EDID buffer in the response.
 const EDID_BLOB: usize = 1024;
 
@@ -603,8 +608,10 @@ impl VirtioGpu {
             return Err(RESP_ERR_INVALID_RESOURCE_ID);
         }
         let format = PixelFormat::from_virtio(format).ok_or(RESP_ERR_INVALID_PARAMETER)?;
-        let size = u64::from(width) * 4 * u64::from(height);
-        if size + self.hostmem >= self.config.max_hostmem {
+        // Both sides are the guest's: 2^32 x 4 x 2^32 does not fit a u64
+        // (an overflow, found by fuzzing, ADR 0100).
+        let size = u64::from(width).saturating_mul(4).saturating_mul(u64::from(height));
+        if size.saturating_add(self.hostmem) >= self.config.max_hostmem {
             return Err(RESP_ERR_OUT_OF_MEMORY);
         }
         self.hostmem += size;
@@ -932,7 +939,7 @@ impl VirtioGpu {
         }
         let (max, used) = (self.config.max_hostmem, self.hostmem);
         let size = self.renderer()?.resource_create(id, &args)?;
-        if size + used >= max {
+        if size.saturating_add(used) >= max {
             self.renderer()?.resource_destroy(id);
             return Err(RESP_ERR_OUT_OF_MEMORY);
         }
@@ -972,12 +979,23 @@ impl VirtioGpu {
 
     /// Executes a command of the control queue; returns the response.
     fn command(&mut self, c: &DescChain, ram: &mut dyn GuestRam) -> Vec<u8> {
-        let cmd = c.read_to_vec(ram, 0).unwrap_or_default();
+        let long = c.readable_len() > MAX_COMMAND;
+        let cmd = if long {
+            // Only the header (for the fence): the guest's length is not an allocation.
+            let mut h = vec![0u8; HDR_LEN];
+            let n = c.read(ram, 0, &mut h).unwrap_or(0);
+            h.truncate(n);
+            h
+        } else {
+            c.read_to_vec(ram, 0).unwrap_or_default()
+        };
         let mut hdr = [0u8; HDR_LEN];
         let n = cmd.len().min(HDR_LEN);
         hdr[..n].copy_from_slice(&cmd[..n]);
         let ty = le32(&hdr, 0);
-        let result = if cmd.len() < HDR_LEN {
+        let result = if long {
+            Err(RESP_ERR_OUT_OF_MEMORY)
+        } else if cmd.len() < HDR_LEN {
             Err(RESP_ERR_INVALID_PARAMETER)
         } else {
             self.dispatch(ty, c, &cmd, ram)

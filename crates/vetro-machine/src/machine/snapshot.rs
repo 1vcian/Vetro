@@ -349,6 +349,7 @@ impl Machine {
         let mut s = r.section(b"CPU ")?;
         self.cpu.restore(&mut s)?;
         s.finish()?;
+        super::smp::system_core(&self.cpu)?;
         if let Some(smp) = self.smp.as_mut() {
             let mut s = r.section(b"SMP ")?;
             smp.restore(&mut s)?;

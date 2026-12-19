@@ -177,3 +177,35 @@ fn link_giu_e_su() {
     assert_eq!(d.t.cfg(6, 2), u64::from(S_LINK_UP));
     assert_eq!(d.pop_used(RXQ).map(|u| u.1), Some(72));
 }
+
+/// A device saved with a malformed-request error restores the same message
+/// (one of `malformed::ALL`, not a string kept from the file), and a snapshot naming any other message is
+/// refused: the restore kept the file's string for ever, as long as the
+/// file said (found by fuzzing, ADR 0100).
+#[test]
+fn a_restored_error_message_is_one_of_the_devices_own() {
+    use vetro_snapshot::{Reader, Snapshot, Writer};
+    let mut d = driver(true, u64::MAX);
+    let p = d.buf(&[0; 8]);
+    d.add(TXQ, &[(p, 8, false)]);
+    d.service();
+    let mut w = Writer::new();
+    d.t.save(&mut w);
+    let saved = w.into_bytes();
+    let fresh = || VirtioMmio::new(Box::new(VirtioNet::new(Box::new(QueueNet::default()), MAC)));
+    let mut t = fresh();
+    t.restore(&mut Reader::new(&saved)).unwrap();
+    match t.last_error() {
+        Some(QueueError::Malformed(m)) => {
+            assert_eq!(m.to_string(), crate::virtio::queue::malformed::NET_HEADER)
+        }
+        e => panic!("{e:?}"),
+    }
+    // The same file with another message of the same length.
+    let msg = crate::virtio::queue::malformed::NET_HEADER.as_bytes();
+    let at = saved.windows(msg.len()).position(|x| x == msg).expect("the message in the file");
+    let mut other = saved.clone();
+    other[at] = b'X';
+    let e = fresh().restore(&mut Reader::new(&other)).unwrap_err();
+    assert!(e.to_string().contains("queue error message"), "{e}");
+}

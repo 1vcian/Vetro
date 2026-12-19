@@ -8,7 +8,7 @@
 # Locally: EVENT=push BEFORE=<commit> tools/ci-changes.sh
 #
 # Categories (one file can trigger more than one):
-#   rust    Rust code, tests, toolchain           -> native, wasm
+#   rust    Rust code, tests, toolchain, fuzz/   -> native, wasm
 #   linux   CPU, JIT, Linux syscalls, LTP/RISU    -> linux (full LTP, twice)
 #   boot    machine, devices, guest kernel        -> boot (boot under QEMU and Vetro)
 #   kernel  guest configuration/initramfs         -> kselftest inside boot
@@ -44,7 +44,7 @@ match() { grep -Eq "$1" <<<"$files" && echo true || echo false; }
 # The CI itself and this script: everything, to really exercise them.
 if grep -Eq '^(\.github/|tools/ci-changes\.sh$)' <<<"$files"; then all; fi
 
-echo "rust=$(match '^(crates/|tests/[^/]+/(Cargo\.toml|src/|tests/|c/|[^/]+\.rs$)|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)')"
+echo "rust=$(match '^(crates/|fuzz/|tests/[^/]+/(Cargo\.toml|src/|tests/|c/|[^/]+\.rs$)|Cargo\.(toml|lock)$|rust-toolchain\.toml$|\.cargo/)')"
 echo "linux=$(match '^(crates/vetro-(cpu|mmu|jit|jit-native|cli)/|tests/(linux|diff|isa)/|tools/(ltp|risu|guest-bins|oracle)/|Cargo\.lock$|rust-toolchain\.toml$)')"
 echo "boot=$(match '^(crates/|tests/boot/|guest/kernel/|tools/(guest-kernel|guest-bins|analysis)/|tools/wasm-boot\.sh$|Cargo\.lock$|rust-toolchain\.toml$)')"
 echo "kernel=$(match '^(guest/kernel/(config|initramfs|kselftest)/|tools/guest-kernel/|tools/guest-bins/)')"

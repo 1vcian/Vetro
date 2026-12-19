@@ -549,7 +549,7 @@ impl VirtioVsock {
             let c = q.pop(ram)?.expect("counted from available");
             let room = c.writable_len();
             if room < HDR_LEN as u64 {
-                return Err(QueueError::Malformed("vsock buffer shorter than the header"));
+                return Err(QueueError::Malformed(super::queue::malformed::VSOCK_HEADER));
             }
             let room = (room - HDR_LEN as u64).min(MAX_PKT as u64) as usize;
             let pkt = match self.control.pop_front() {

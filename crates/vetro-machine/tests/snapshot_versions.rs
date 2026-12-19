@@ -285,3 +285,48 @@ fn corrupted_files_are_refused_without_a_panic() {
     eprintln!("checksum recomputed: {parsed_err} refused, {parsed_ok} restored to another valid state");
     assert!(panics.is_empty(), "{} panics:\n{}", panics.len(), panics.join("\n"));
 }
+
+/// A core restored in user mode is refused (found by fuzzing, ADR 0100,
+/// `fuzz/regressions/snapshot/core-in-user-mode.bin`): the machine steps
+/// only system-mode cores, and before the fix such a file restored and the
+/// first step failed `step_system`'s check (in a release build, it ran a
+/// state no machine can have). Every byte of the `CPU ` section that is 1
+/// (the mode's code among them) is set to 0, the checksum made right again:
+/// whatever restores also runs, and the user-mode file is refused, on one
+/// core and on four (the other cores are in `SMP `).
+#[test]
+fn a_core_restored_in_user_mode_is_refused() {
+    for cpus in [1, 4] {
+        let file = small_file(cpus);
+        let (h, payload) = vetro_snapshot::decode_file(&file).unwrap();
+        let mut refused = 0;
+        for tag in [*b"CPU ", *b"SMP "] {
+            let Some(at) = payload.windows(4).position(|w| w == tag) else { continue };
+            let len = u64::from_le_bytes(payload[at + 4..at + 12].try_into().unwrap()) as usize;
+            for pos in at + 12..at + 12 + len {
+                if payload[pos] != 1 {
+                    continue;
+                }
+                let mut p = payload.to_vec();
+                p[pos] = 0;
+                let f = vetro_snapshot::encode_file(h.config_hash, &p);
+                let mut m = small(cpus);
+                match m.load_state(&f) {
+                    Ok(()) => {
+                        no_panic(&format!("{cpus} cores, {} byte {pos} cleared", tag_name(&tag)), || {
+                            m.run(100)
+                        })
+                        .unwrap_or_else(|e| panic!("{e}"));
+                    }
+                    Err(e) if e.to_string().contains("not in system mode") => refused += 1,
+                    Err(_) => {}
+                }
+            }
+        }
+        assert_eq!(refused, cpus as usize, "{cpus} cores: each core's mode refused once");
+    }
+}
+
+fn tag_name(t: &[u8; 4]) -> String {
+    String::from_utf8_lossy(t).into_owned()
+}

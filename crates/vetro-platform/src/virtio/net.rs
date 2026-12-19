@@ -161,10 +161,10 @@ impl VirtioNet {
     fn transmit(&mut self, q: &mut Virtqueue, ram: &mut dyn GuestRam) -> Result<(), QueueError> {
         while let Some(c) = q.pop(ram)? {
             if c.readable_len() < NET_HDR_LEN as u64 {
-                return Err(QueueError::Malformed("incomplete virtio-net header"));
+                return Err(QueueError::Malformed(super::queue::malformed::NET_HEADER));
             }
             if c.readable_len() > (NET_HDR_LEN + MAX_FRAME) as u64 {
-                return Err(QueueError::Malformed("virtio-net frame over 64 KiB"));
+                return Err(QueueError::Malformed(super::queue::malformed::NET_FRAME));
             }
             let frame = c.read_to_vec(ram, NET_HDR_LEN as u64)?;
             if self.link_up {

@@ -133,7 +133,8 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
   metadata fields are kept (the address the JIT hint is fetched from only on
   the image's own origin). The SHA-256 list is in the same file: it detects
   a damaged copy, not a crafted one. A crafted file with matching hashes
-  reaches the snapshot parser, whose defence is the one above (no fuzzer).
+  reaches the snapshot parser, whose defence is the one above, fuzzed
+  since 2026-12-19 ([ADR 0100](adr/0100-fuzzing.md)).
   The export holds everything in the phone, in clear; the user guide says
   so.
 - Catalog entries are validated (for example a 64-hex-digit SHA-256) before
@@ -187,11 +188,15 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
 
 ## Known gaps
 
-- No fuzzing of the instruction decoder, the virtio devices, the snapshot
-  parser, the APK parser or the gateway protocol. There are no fuzz targets
-  in the repository. The snapshot parser has a deterministic test of
-  truncated and damaged files (`crates/vetro-machine/tests/snapshot_versions.rs`:
-  refused with an error, no panic), which is not a fuzzer.
+- Fuzzing ([ADR 0100](adr/0100-fuzzing.md)) covers the snapshot restore,
+  the network stack (from the guest and from the gateway), the virtio
+  devices, the network inspector's decoders (libFuzzer, `crates/vetro-fuzz`,
+  `fuzz/`) and, without coverage feedback, the `vetro-phone` header, the
+  page's adb client and the gateway's lane (`tests/web/fuzz.mjs`). It runs
+  on demand (`fuzz-run/<name>` branches), not on a schedule; every push
+  replays the seeds and the saved findings. Not fuzzed: the instruction
+  decoder (compared with QEMU instead, ADR 0006), the APK parser, the lazy
+  restore's side file, Vetro Connect's Python gateway and the files client.
 - The page lifecycle is handled (ADR 0091: a save when the page is hidden
   and every 30 minutes while it is used, at least 10 minutes apart, a save
   swap that survives a kill, the previous page's end said), but nothing is
