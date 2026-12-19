@@ -11,8 +11,8 @@
 // `lazy.trace`) or a JSON array of piece numbers. Several traces (several
 // first actions: the drawer, Settings, an app) are merged: a piece's place is
 // the earliest place it has in any of them, so what any first action needs
-// early comes early. Then, within each window of N pieces (default 32, about
-// 2 MiB), the pieces are sorted, and gaps of at most G pieces (default 1)
+// early comes early. Then, within each window of N pieces (default 128, about
+// 8 MiB), the pieces are sorted, and gaps of at most G pieces (default 4)
 // between two of them are filled, so the background download's requests
 // (contiguous pieces merged up to 512 KiB, ADR 0078) stay large. The list is
 // bound to the side file by its SHA-256 (the side file's last 32 bytes) and
@@ -75,8 +75,8 @@ if (!out || !traces.length) {
   console.error('lazy-order.mjs: --out=FILE and at least one trace');
   process.exit(2);
 }
-const WINDOW = Number(arg('window', '32'));
-const GAP = Number(arg('gap', '1'));
+const WINDOW = Number(arg('window', '128'));
+const GAP = Number(arg('gap', '4'));
 // The earliest place of each piece in any trace.
 const rank = new Map();
 for (const { t } of traces) t.forEach((p, i) => rank.set(p, Math.min(rank.get(p) ?? Infinity, i)));

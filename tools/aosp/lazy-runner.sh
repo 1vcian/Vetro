@@ -68,6 +68,9 @@ case $page in
   demo) url="$base/app/?embed=1&demo=1&gpu=webgl&manifest=$m" ;;
   app) url="$base/app/?os=android&gpu=webgl&profile=phone-light&app=minesweeper&manifest=$m" ;;
 esac
+# Settings' icon in the tablet's drawer (ADR 0090: the default spot closes it).
+settings=
+[ "$page" = tablet ] && settings="--settings 742,168"
 echo "lazy-runner: $page:$action at ${mbit} Mbit/s, $rounds rounds, $(nproc 2>/dev/null) threads, $(date -u +%FT%TZ), $(git rev-parse --short HEAD)"
 fails=0
 for r in $(seq 1 "$rounds"); do
@@ -79,7 +82,7 @@ for r in $(seq 1 "$rounds"); do
     t=$(date +%s)
     case $action in
       path) node tools/aosp/live-path.mjs --url "$url$q" --webgl --short --profile "$profile" --out "$out/$name-r$r" --deadline 40 > "$out/$name-r$r.log" 2>&1 ;;
-      first) node tools/aosp/live-path.mjs --url "$url$q" --webgl --first-action settings --first-at 2 --profile "$profile" --out "$out/$name-r$r" --deadline 40 > "$out/$name-r$r.log" 2>&1 ;;
+      first) node tools/aosp/live-path.mjs --url "$url$q" --webgl --first-action settings --first-at 2 $settings --profile "$profile" --out "$out/$name-r$r" --deadline 40 > "$out/$name-r$r.log" 2>&1 ;;
       app) tools/with-limit.sh 40 node tools/aosp/first-half-minute.mjs --webgl --url "$url$q" --steps minesweeper@3,flowit,home,drawer --tail 15 --profile "$profile" --out "$out/$name-r$r.json" > "$out/$name-r$r.log" 2>&1 ;;
       *) echo "unknown action $action" >&2; exit 2 ;;
     esac
