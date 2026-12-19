@@ -75,7 +75,7 @@ import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelM
 import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateSource, RotationGate, rotationStart, parseTurnLine, SHOWN_GRACE_GUEST_MS, TURN_CAP_GUEST_MS, TurnOnFrame, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
 import {
-  downloadPrebuilt, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
+  downloadPrebuilt, downloadTrace, STEP_MS, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
@@ -3057,6 +3057,32 @@ test('downloads that go quiet: abandoned, resumed, said (ADR 0099)', async () =>
   const { bytes } = await fetchBytes(async () => new Response(new Uint8Array([1, 2, 3])), 'http://x/q');
   eq([...bytes], [1, 2, 3], 'fetchBytes: a body read whole');
   for (const f of ['web/app/worker.mjs', 'web/node/lazy.mjs']) check(!/await res\.arrayBuffer\(\)/.test(readFileSync(join(root, f), 'utf8')), `${f}: a body read with no quiet limit`);
+});
+
+test('a download step that is not the network never waits for ever, and says where it is (ADR 0099)', async () => {
+  const size = PREBUILT_CHUNK + 4096;
+  const data = new Uint8Array(size).map((_, i) => (i * 7) & 0xff);
+  const chunks = [createHash('sha256').update(data.subarray(0, PREBUILT_CHUNK)).digest('hex'), createHash('sha256').update(data.subarray(PREBUILT_CHUNK)).digest('hex')];
+  const info = { size, sha256: 'h'.repeat(64), chunks };
+  const fetchAll = async () => new Response(data.slice(), { status: 200 });
+  const file = () => ({ truncate() {}, write: (b) => b.length, flush() {}, getSize: () => size });
+  const limited = (p, what) => within(p, 10_000, `${what} (a step awaited for ever)`);
+  // The record of what is verified never written (a storage that does not answer).
+  let trace = downloadTrace();
+  let err = await limited(downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: fetchAll, saveResume: () => new Promise(() => {}), stepMs: 200, trace }).catch((e) => e), 'saveResume');
+  eq([err?.message, err?.timeout, trace.step, trace.verified, trace.got >= PREBUILT_CHUNK], ["the browser's storage: no answer in 200 ms", true, 'saveResume', 1, true], 'a storage that does not answer: said, where');
+  // The digest never ends.
+  trace = downloadTrace();
+  err = await limited(downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: fetchAll, digest: () => new Promise(() => {}), stepMs: 200, trace }).catch((e) => e), 'digest');
+  eq([err?.message, trace.step, trace.verified], ['checking a piece of the phone: no answer in 200 ms', 'digest', 0], 'a digest that never ends: said, where');
+  // A normal download: the trace's counters.
+  trace = downloadTrace();
+  await downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: fetchAll, trace });
+  check(trace.step === 'done' && trace.verified === 2 && trace.requests === 1 && trace.got === size && trace.digestMs > 0 && trace.maxSaveResumeMs >= 0, `the trace: ${JSON.stringify(trace)}`);
+  eq(STEP_MS, 60_000, 'the steps\' limit');
+  // The page and the tests read it: the Worker answers `diag` from its event loop, chrome.mjs prints it.
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes("if (msg.type === 'diag') return post({ type: 'diag', id: msg.id, diag: workerDiag() });"), 'worker.mjs answers diag');
+  check(readFileSync(join(root, 'tests/web/chrome.mjs'), 'utf8').includes('window.vetroDiag ? window.vetroDiag({ ms: 5000 }) : null'), 'chrome.mjs prints the diagnostics');
 });
 
 test('downloads that go quiet: the report and the page say it (ADR 0099)', () => {
