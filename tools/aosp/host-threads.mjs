@@ -108,14 +108,18 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
     const avail = Number(/MemAvailable:\s+(\d+)/.exec(read('/proc/meminfo') ?? '')?.[1] ?? 0) >> 10;
     const swapFree = Number(/SwapFree:\s+(\d+)/.exec(read('/proc/meminfo') ?? '')?.[1] ?? 0) >> 10;
     const rss = {};
+    const maps = {};
     for (const pid of new Set([...ticks.values()].map((t) => t.pid))) {
       const kb = Number(/VmRSS:\s+(\d+)/.exec(read(`/proc/${pid}/status`) ?? '')?.[1] ?? 0);
       const type = [...ticks.values()].find((t) => t.pid === pid).proc;
       rss[`${type}/${pid}`] = kb >> 10;
+      // Its memory mappings (vm.max_map_count bounds them; V8 fails to
+      // commit wasm code past it).
+      if (type === 'renderer') maps[`${type}/${pid}`] = (read(`/proc/${pid}/maps`) ?? '').split('\n').length - 1;
     }
     const states = {};
     for (const t of ticks.values()) states[t.state] = (states[t.state] ?? 0) + 1;
-    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, states,
+    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, maps, states,
       threads: threads.slice(0, keep) });
     last = { at, ticks, host };
   }, everyMs);
