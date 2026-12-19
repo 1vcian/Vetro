@@ -369,17 +369,27 @@ run(async () => {
       await until('the snapshot saved', `window.vetroState.snapshots.length > ${saves}`, 5 * 60_000);
       await sleep(3000);
       log(`saved turned: ${JSON.stringify(await ev('window.vetroState.snapshots.at(-1)'))}`);
-      await closeChrome(chromeRun.proc, chromeRun.cdp, null);
+      await closeChrome(chromeRun.proc, chromeRun.cdp);
       // The later visit: the same profile, the saved phone restored.
       chromeRun = await launch(chrome, profile, { webgl: true });
       ({ page } = await openPage(chromeRun.cdp, url));
+      // A window tall enough for the turned tablet: tablet-light turned is 600 x 960 and the page
+      // shows it 960 pixels tall under its header; in the 1400 x 1000 window its lower part was
+      // outside the window, and the screenshot of the box held the visible part only (0.366
+      // against the guest's own picture although the frame shown was upright, phone-tests run
+      // 50424768276).
+      await chromeRun.cdp.send('Emulation.setDeviceMetricsOverride', { width: 1400, height: 1400, deviceScaleFactor: 1, mobile: false }, page.s);
       ev = (e) => page.eval(e);
       until = (what, expr, ms) => page.waitFor(what, () => ev(expr).catch(() => null), ms);
       const boot = await until('the restore of the saved phone', 'window.vetroState?.boot ?? null', 20 * 60_000);
       const early = await until('the first frame', `window.vetroState.firstFrame ? { turn: document.documentElement.dataset.turn ?? '', rotation: window.vetroState.rotation, adb: window.vetroAndroid.state().adb.state } : null`, 120_000);
       log(`later visit: ${boot.mode}, at the first frame ${JSON.stringify(early)}`);
       const mainRect = () => ev("(() => { const w = document.getElementById('screen-wrap').getBoundingClientRect(); return { x: w.left, y: w.top, width: w.width, height: w.height }; })()");
-      const firstSeen = await shownGrey(chromeRun.cdp, page, await mainRect(), await ev(KEY_RECTS('document')));
+      const firstRect = await mainRect();
+      const view = await ev('[innerWidth, innerHeight]');
+      log(`later visit: the screen's box ${JSON.stringify(firstRect)} in a ${view.join(' x ')} window`);
+      check(firstRect.y + firstRect.height <= view[1] + 1 && firstRect.x + firstRect.width <= view[0] + 1, 'later visit: the screen whole inside the window (what a screenshot can show)');
+      const firstSeen = await shownGrey(chromeRun.cdp, page, firstRect, await ev(KEY_RECTS('document')));
       await shot(chromeRun.cdp, page, 'later-visit-first-frame');
       // The restored frame is the one saved; whether the guest draws a new one soon.
       const tFirst = Date.now();

@@ -11,8 +11,8 @@
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 35 -- \
 //     tools/remote/with-app.sh --build --threads \
 //     node tests/web/browser-audio.mjs
-// Set VETRO_AUDIO_COLD=0 once a published image ships with audio enabled in
-// its ready-made snapshot. SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
+// The ready-made phone of VETRO_AUDIO_PROFILE by default; VETRO_AUDIO_COLD=1
+// boots cold. SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
 
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,9 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 
-const COLD = process.env.VETRO_AUDIO_COLD !== '0';
+// The published image's ready-made phones have the sound device (160cb2d, ADR 0089): a visitor's
+// phone, restored. VETRO_AUDIO_COLD=1: a cold boot instead (about 17 minutes on a hosted runner).
+const COLD = process.env.VETRO_AUDIO_COLD === '1';
 const PROFILE = process.env.VETRO_AUDIO_PROFILE ?? 'light';
 const CPUS = process.env.VETRO_AUDIO_CPUS ?? '4';
 const t00 = Date.now();
@@ -137,36 +139,53 @@ run(async () => {
     }
     log(`ready for volume test: focus=${focus || '(none)'}`);
 
-    await sh('logcat -c; cmd media_session volume --stream 3 --set 5 >/dev/null 2>&1');
-    await sleep(1000);
+    // What a visitor sees: the music volume goes up. With nothing playing, Android's AudioService
+    // takes the first press only to show its volume panel (VolumeController.suppressAdjustment:
+    // the default stream, the panel not yet visible); the presses after it raise the volume. A
+    // guest that is behind the real clock (a cold boot still busy) handles the presses seconds
+    // late: on a hosted runner the first press reached SystemUI 10 s after the click (phone-tests
+    // run 50423421678, cold). So: press, then wait for the volume, up to PRESSES times. (`cmd
+    // media_session volume --set` is refused to the shell, uid 2000: SecurityException
+    // AUDIO_MEDIA_VOLUME; the volume is read, not set.)
+    await sh('logcat -c');
     const getVol = async (s) => {
       const out = await sh(`cmd media_session volume --stream ${s} --get 2>&1 || true`);
       const m = out.match(/volume is (\d+)/);
       return m ? Number(m[1]) : null;
     };
-    const STREAMS = [1, 2, 3, 4, 5];
-    const volsBefore = {};
-    for (const s of STREAMS) volsBefore[s] = await getVol(s);
-    const v3Before = volsBefore[3];
-    for (let i = 0; i < 3; i++) {
+    const max = Number((await sh('cmd media_session volume --stream 3 --get 2>&1 | grep -o "range \\[[0-9]*\\.\\.[0-9]*\\]" || true')).match(/\.\.(\d+)/)?.[1] ?? 0) || null;
+    const v3Before = await getVol(3);
+    check(v3Before !== null, `music volume read (${v3Before}, range up to ${max})`);
+    check(max === null || v3Before < max, `music volume below its maximum before the test (${v3Before} of ${max})`);
+    const PRESSES = 4;
+    let v3After = v3Before;
+    let presses = 0;
+    const tPress = Date.now();
+    // The panel stays up 3 s of guest time: the next press goes as soon as it is seen.
+    const shownDialogs = async () => Number((await sh('logcat -d | grep -c "vol.Events: writeEvent show_dialog" || true')).trim()) || 0;
+    while (presses < PRESSES && v3After <= v3Before) {
+      const dialogs = await shownDialogs();
       await ev("document.getElementById('vol-up').click()");
-      await sleep(2000);
+      presses++;
+      const t = Date.now();
+      while (Date.now() - t < 30_000) {
+        await sleep(500);
+        v3After = (await getVol(3)) ?? v3After;
+        if (v3After > v3Before || (await shownDialogs()) > dialogs) break;
+      }
     }
-    await sleep(2500);
-    const volsAfter = {};
-    for (const s of STREAMS) volsAfter[s] = await getVol(s);
-    const v3After = volsAfter[3];
-    log(`volumes by stream before ${JSON.stringify(volsBefore)} after ${JSON.stringify(volsAfter)}`);
-    const audioDump = (await sh('dumpsys audio 2>&1 | grep -E "mUseFixedVolume|mIsSingleVolume|mPlatformType|mVolumeControlStream|mVolumeController|isVoiceCapable|mHasVibrator|mRingerMode|Ringer mode" | head -n 20; dumpsys audio 2>&1 | grep -A 14 "Volume events log" | head -n 30; dumpsys audio 2>&1 | grep -A 3 -E "^- STREAM_(MUSIC|RING):" ; getprop | grep -iE "sku|voice|fixed_volume|single_volume|characteristics"')).trim();
-    log(`dumpsys audio (diagnosis):\n${audioDump}`);
-    const volAll = (await sh('logcat -d | grep -iE "volume|vol\\.|VolumeDialog" | grep -v dispatchVolumeKeyEvent | tail -n 30 || true')).trim();
-    log(`volume logcat (all):\n${volAll || '(none)'}`);
-    const volLog = (await sh('logcat -d | grep -iE "KEYCODE_VOLUME_UP|VolumeDialogImpl|vol\\.Events" | tail -n 15 || true')).trim();
-    log(`volume stream3: ${v3Before}->${v3After}\nvol logcat:\n${volLog || '(none)'}`);
-    check(
-      (v3Before !== null && v3After > v3Before) || (/KEYCODE_VOLUME_UP/.test(volLog) && /VolumeDialogImpl|vol\.Events/.test(volLog)),
-      `#vol-up reached Android MediaSessionService / VolumeDialog (music ${v3Before}->${v3After})`,
-    );
+    // A last press may still be on its way: the volume read once more after a moment.
+    if (!(v3After > v3Before)) {
+      await sleep(5000);
+      v3After = (await getVol(3)) ?? v3After;
+    }
+    const volLog = (await sh('logcat -d | grep -iE "KEYCODE_VOLUME_UP|VolumeDialogImpl|vol\\.Events" | tail -n 20 || true')).trim();
+    log(`volume stream3: ${v3Before}->${v3After} after ${presses} press(es), ${((Date.now() - tPress) / 1000).toFixed(0)} s\nvol logcat:\n${volLog || '(none)'}`);
+    if (!(v3After > v3Before)) {
+      const audioDump = (await sh('dumpsys audio 2>&1 | grep -E "mUseFixedVolume|mIsSingleVolume|mVolumeController" | head -n 5; getprop ro.boot.hardware.sku')).trim();
+      log(`dumpsys audio (diagnosis):\n${audioDump}`);
+    }
+    check(v3After > v3Before, `#vol-up raised the music volume (${v3Before}->${v3After} in ${presses} press(es))`);
     log('PASS: end-to-end Android virtio-snd audio verified');
   } finally {
     await closeChrome(proc, cdp, profileDir);

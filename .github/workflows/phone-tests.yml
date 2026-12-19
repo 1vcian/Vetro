@@ -34,29 +34,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Audio through virtio-snd and the page's Volume and Sound controls.
-          # The profile does not matter to it: the default phone.
+          # Audio through virtio-snd and the page's Volume and Sound controls,
+          # on a visitor's phone: the ready-made phone of the default profile
+          # (image 160cb2d's have the sound device, ADR 0089). The volume key
+          # must raise the music volume; the first press only shows Android's
+          # volume panel, so the test presses until the volume moves.
           - name: audio
             profile: tablet-light
             serve: true
             limit: 40
             run: VETRO_AUDIO_PROFILE=tablet-light node tests/web/browser-audio.mjs
-          - name: audio-warm-tablet
-            profile: tablet-light
-            serve: true
-            limit: 40
-            run: VETRO_AUDIO_COLD=0 VETRO_AUDIO_PROFILE=tablet-light node tests/web/browser-audio.mjs
-          - name: audio-warm-phone
+          - name: audio-phone
             profile: phone-light
             serve: true
             limit: 40
-            run: VETRO_AUDIO_COLD=0 VETRO_AUDIO_PROFILE=phone-light node tests/web/browser-audio.mjs
-          # Not here: tests/web/browser-navkeys.mjs (Android's own keys on a
-          # landscape phone, the light profile: no ready-made phone on image
-          # 160cb2d, whose landscape default is a 600 dp tablet with a
-          # taskbar), tests/web/browser-older-image.mjs (needs two published
-          # images; one is), tests/web/android.mjs (boots the image from the
-          # build's own files, target/aosp, not the published one). ADR 0094.
+            run: VETRO_AUDIO_PROFILE=phone-light node tests/web/browser-audio.mjs
+          # The same after a cold boot (about 17 minutes to adb here): the
+          # guest is still busy and seconds behind the real clock.
+          - name: audio-cold
+            profile: tablet-light
+            serve: true
+            limit: 60
+            run: VETRO_AUDIO_COLD=1 VETRO_AUDIO_PROFILE=tablet-light node tests/web/browser-audio.mjs
+          # Android's own navigation keys (ADR 0081), drawn by the system on
+          # both ready-made profiles: exactly one set of keys, upright and
+          # turned, and Home works. The landscape phone (light) this was
+          # written for has no ready-made phone on image 160cb2d.
           - name: navkeys-tablet
             profile: tablet-light
             serve: true
@@ -67,16 +70,10 @@ jobs:
             serve: true
             limit: 40
             run: VETRO_NAVKEYS_PROFILE=phone-light node tests/web/browser-navkeys.mjs --shots target/phone-tests/navkeys
-          - name: tip-control
-            profile: tablet-light
-            serve: true
-            limit: 40
-            run: node tools/research/taskbar-tip.mjs --mode control --out target/phone-tests/tip
-          - name: tip-restart
-            profile: tablet-light
-            serve: true
-            limit: 40
-            run: node tools/research/taskbar-tip.mjs --mode restart --out target/phone-tests/tip
+          # Android in Node/V8 (tests/web/android.mjs, M5): a cold boot of the
+          # published image's own files (tools/aosp/published-disk.sh, read
+          # from the bucket and checked against its manifest), adb, the test
+          # APK and a touch.
           - name: android-node
             profile: ""
             serve: false
@@ -84,6 +81,10 @@ jobs:
             disk: true
             limit: 110
             run: VETRO_ANDROID=1 node --max-old-space-size=8192 tests/web/android.mjs
+          # Not here: tests/web/browser-older-image.mjs (ADR 0087): it needs two
+          # published images, each with a ready-made phone for the profile;
+          # 160cb2d is the only one, so it can run only once a next image is
+          # published (then VETRO_OLD_MANIFEST = 160cb2d's).
           # Short taps on a slow host open what they press.
           - name: taps
             profile: phone-light
@@ -103,7 +104,11 @@ jobs:
             serve: true
             limit: 40
             run: VETRO_ROTATE_PROFILE=phone-light node tests/web/browser-rotation.mjs --shots target/phone-tests/rotation
-          # Rotation on pages that do not expect it (the landscape default).
+          # Rotation on pages that do not expect it (ADR 0081): an embedded
+          # phone (phone-light, the embed default) turned in a host page that
+          # ignores vetro:screen, then the default tablet saved turned and
+          # restored on a later visit. Upright is judged against the guest's
+          # own screencap, without the page's hardware keys over the screen.
           - name: rotation-pages
             profile: tablet-light
             serve: true

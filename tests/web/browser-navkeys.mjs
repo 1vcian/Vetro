@@ -20,6 +20,12 @@
 // page shows none, or the bar is empty and the page shows its own; both or
 // neither fails.
 //
+// Since image 160cb2d (ADR 0089) the ready-made profiles are tablet-light
+// and phone-light, both drawing Android's own keys: on the tablet in its
+// taskbar (with its apps, the keys at its end), on the phone in its bar.
+// light has no ready-made phone there. On hosted runners:
+// .github/workflows/phone-tests.yml, navkeys-tablet and navkeys-phone.
+//
 // Heavy (a phone in Chrome): on the build VM, through its queue, the phone
 // from a mirror (tools/remote/README.md), e.g.
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 30 -- tools/remote/with-app.sh --build \
@@ -112,13 +118,26 @@ run(async () => {
       const found = {};
       // A tablet's taskbar also holds its apps: the keys are the three at one of its ends.
       const opts = isTablet ? { minSpread: 0.12, ends: 0.3 } : {};
-      for (const [edge, rect] of Object.entries(edges(thick || 54))) {
-        const runs = navGlyphs(data, fb.w, rect);
-        const keys = navKeys(runs, rect, opts);
-        found[edge] = { runs: runs.length, drawn: keys !== null, spans: keys ?? runs, rect };
+      // On a tablet the keys are looked for in the bar and up to two bars' thickness inside it:
+      // turned to portrait (rotation 1), tablet-light's taskbar draws its keys about 78 pixels
+      // from the screen's edge, over the app, above its empty 56-pixel bar (image 160cb2d,
+      // phone-tests run 50424768276). A phone's keys are in its bar.
+      const t = thick || 54;
+      const inward = { bottom: [0, -1], top: [0, 1], left: [1, 0], right: [-1, 0] };
+      for (const [edge, rect0] of Object.entries(edges(t))) {
+        let best = null;
+        for (let d = 0; d <= (isTablet ? 2 * t : 0); d += 8) {
+          const [ix, iy] = inward[edge];
+          const rect = [rect0[0] + ix * d, rect0[1] + iy * d, rect0[2] + ix * d, rect0[3] + iy * d];
+          const runs = navGlyphs(data, fb.w, rect);
+          const keys = navKeys(runs, rect, opts);
+          if (keys !== null) { best = { runs: runs.length, drawn: true, spans: keys, rect, inside: d }; break; }
+          if (d === 0) best = { runs: runs.length, drawn: false, spans: runs, rect, inside: 0 };
+        }
+        found[edge] = best;
       }
       const side = await pageSide();
-      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn }])))}; the page: ${JSON.stringify(side)}`);
+      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn, ...(v.drawn ? { insideBarEdge: v.inside } : {}) }])))}; the page: ${JSON.stringify(side)}`);
       await shot(`rotation-${rot}`);
       return { bar: b, found, side };
     };
