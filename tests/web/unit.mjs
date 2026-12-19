@@ -71,7 +71,7 @@ import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMa
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { connectLocalUrl, LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { allowed, buildReport, gather, leafPaths, LOG_LINES, logLine, REPORT_FIELDS, scrub } from '../../web/app/report.mjs';
-import { JitEngine } from '../../web/node/jit-engine.mjs';
+import { CODE_BUDGET, engineBudget, JitEngine } from '../../web/node/jit-engine.mjs';
 import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateSource, RotationGate, rotationStart, parseTurnLine, SHOWN_GRACE_GUEST_MS, TURN_CAP_GUEST_MS, TurnOnFrame, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
@@ -1363,6 +1363,17 @@ test('JIT engines of parallel cores share their modules (ADR 0068)', async () =>
   b.disconnect();
   c.disconnect();
   ch2.port2.close();
+});
+
+test('the JIT code budget is split by the cores that run, not by the parked ones (ADR 0102)', () => {
+  // The 4-core phone with two cores online (ADR 0074): core 0 and core 1
+  // compile, cores 2 and 3 are parked. Split by every Worker, each running
+  // engine had a quarter (24 MiB) and thrashed.
+  eq(engineBudget(CODE_BUDGET, 2), 48 << 20, 'two running engines: half each');
+  eq(engineBudget(CODE_BUDGET, 4), 24 << 20, 'four running engines: a quarter each');
+  eq(engineBudget(CODE_BUDGET, 1), CODE_BUDGET, 'one');
+  eq(engineBudget(CODE_BUDGET, 0), CODE_BUDGET, 'never divided by zero');
+  eq(engineBudget(CODE_BUDGET, null), CODE_BUDGET, 'unknown: one');
 });
 
 test('file manager: viewers', () => {
@@ -3564,7 +3575,7 @@ test('live-path never hangs: a deadline that names what it waited for, a limit p
   await sleep(100);
   eq(hung.length, 0, 'stopped');
   const src = readFileSync(join(root, 'tools/aosp/live-path.mjs'), 'utf8');
-  check(src.includes("const ev = (e) => dog.limit(page.eval(e), EVAL_MS") && !/await page\.waitFor\(/.test(src), 'live-path: every eval limited, every wait named');
+  check(src.includes("const ev = (e, ms = EVAL_MS) => dog.limit(page.eval(e), ms") && !/await page\.waitFor\(/.test(src), 'live-path: every eval limited, every wait named');
 });
 
 test('first-action summary: when the restored phone stopped being busy, Worker shares (tools/aosp/first-action-summary.mjs, ADR 0084)', () => {

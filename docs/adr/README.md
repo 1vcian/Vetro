@@ -128,3 +128,4 @@ interface in `docs/specs/`.
 | [0099](0099-downloads-that-go-quiet.md) | Downloads that go quiet are abandoned and resumed | accepted | M10, 2026-12-19 |
 | [0100](0100-fuzzing.md) | Fuzzing the readers of bytes someone else controls | accepted | M10, 2026-12-19 |
 | [0101](0101-firefox-and-safari-runs.md) | Firefox and Safari, driven by the standards and measured on hosted runners | accepted | M5, 2026-12-19 |
+| [0102](0102-two-cores-on-small-hosts.md) | Two cores on a 4-thread host: the renderer's 8 GiB data limit, and the guest speed fixed at 1 in parallel | accepted | M4, 2026-12-19 |

@@ -2,7 +2,7 @@
 // the C API of docs/specs/wasm.md. It doesn't use Node APIs: it works in the
 // browser too (the bytes of the .wasm are passed by the caller).
 
-import { CODE_BUDGET, JitEngine } from './jit-engine.mjs';
+import { CODE_BUDGET, engineBudget, JitEngine } from './jit-engine.mjs';
 
 export const ABI_VERSION = 29;
 /** Codes of vetro_run. */
@@ -1772,7 +1772,7 @@ export class Machine {
    * rejects if one does not start within `readyMs` (it is terminated and
    * the cores are back in turns).
    */
-  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, lazy = null } = {}) {
+  async startParallel({ jit = null, budget = 1_000_000, shareJit = true, workerUrl = new URL('./core-worker.mjs', import.meta.url), readyMs = 60_000, lazy = null, running = null } = {}) {
     const x = this.#x;
     if (this.#lost) throw this.#lost;
     if (this.#par) throw new Error('the cores already run in parallel');
@@ -1787,7 +1787,9 @@ export class Machine {
     // four cores and a full budget each, Android in Node ran out of memory
     // mappings within minutes ("Commit wasm code space Allocation failed").
     const total = x.jitEngine?.budget ?? CODE_BUDGET;
-    const jitBudget = Math.floor(total / (n + 1));
+    // `running`: the cores that will run (ADR 0102: the others are parked
+    // with CPU hotplug and compile nothing); by default all of them.
+    const jitBudget = engineBudget(total, running ?? n + 1);
     if (x.jitEngine) x.jitEngine.budget = jitBudget;
     // ADR 0068: every pair of engines (this thread's is 0, core i's Worker
     // is i) connected by a MessageChannel, over which each posts the modules

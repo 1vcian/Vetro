@@ -664,6 +664,9 @@ async function resumeCores() {
       // ADR 0078: a core that needs a page still absent fetches it itself.
       lazy: lazyPhone && !lazyPhone.done ? lazyPhone.coreSource : null,
       workerUrl: new URL('./core-worker.mjs', import.meta.url),
+      // ADR 0102: the JIT's code budget split by the cores that run, not by
+      // the parked ones (ADR 0074).
+      running: cfg.hotplug ? cfg.onlineCores : null,
     });
     showCores(n + 1, true);
   } catch (e) {
@@ -1165,6 +1168,9 @@ async function start(c) {
   // network's.
   if (c.net) m.capture(true);
   if (c.net) startGateway(c);
+  // `?speed=N` (ADR 0051) before the cores go parallel: the machine refuses a
+  // change of speed while they are (the loop's own setSpeed came too late).
+  if (c.speed && c.speed !== m.speed) m.setSpeed(c.speed);
   await resumeCores();
   if (c.files) openFiles();
   // ADR 0084: the guest cores online right after the restore through the

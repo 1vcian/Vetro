@@ -54,11 +54,12 @@
 // (tools/aosp/first-action.sh runs both in one job,
 // tools/aosp/first-action-summary.mjs compares them).
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { findChrome, launch, openFramed, openPage, serveHost } from '../../tests/web/chrome.mjs';
 import { FRAME, followFrames } from './follow-frames.mjs';
+import { hostThreads } from './host-threads.mjs';
 import { watchdog } from './watchdog.mjs';
 
 const arg = (name, def) => {
@@ -88,6 +89,14 @@ const EMBED = process.argv.includes('--embed');
 // --guest-phases: the guest's CPU time per process before and after the
 // install and the opening, and the guest's log of both (guestCpu, guestLog).
 const GUEST_PHASES = process.argv.includes('--guest-phases');
+// --host-threads: every 5 s, the CPU share of each of Chrome's threads and the
+// host's busy share (Linux /proc, tools/aosp/host-threads.mjs), in
+// `hostThreads`; and Chrome's crash events in `crashes`.
+const HOST_THREADS = process.argv.includes('--host-threads');
+// --cpu-bench N: after the path, a shell loop of N iterations in the guest
+// (pure CPU, one thread), then two of them at once (two threads), each
+// twice: wall time, guest time and the machine's clock steps (`cpuBench`).
+const CPU_BENCH = Number(arg('cpu-bench', 0));
 // --short: the path up to the first Home (three taps, the app drawer,
 // Settings, Home), then the end: no catalog app, no idle minutes.
 const SHORT = process.argv.includes('--short');
@@ -133,13 +142,72 @@ const { proc, cdp } = await launch(chrome, PROFILE, { webgl: WEBGL });
 const opened = EMBED ? await openFramed(cdp, embedHost.url, URL_) : await openPage(cdp, URL_);
 const page = opened.frame ?? opened.page;
 const input = opened.host ?? page;
+const host = HOST_THREADS ? hostThreads(proc.pid, { t0 }) : null;
+const workers = [];
+/**
+ * --host-threads: the page did not answer an eval. Which of its threads
+ * still answer (a trivial eval in each Worker, 10 s each), and where the
+ * page's main thread and each Worker are (Debugger.pause: the JS stack if
+ * it runs JS, nothing if it is blocked outside JS), into `hangs`.
+ */
+async function hangProbe(why) {
+  const lim = (p, ms) => Promise.race([p, new Promise((ok) => setTimeout(() => ok({ noAnswer: ms }), ms))]);
+  const probe = { wall: (Date.now() - t0) / 1000, why, workers: [] };
+  const pausedIn = async (s) => {
+    let got;
+    const seen = new Promise((ok) => {
+      got = (method, params, sid) => {
+        if (method === 'Debugger.paused' && sid === s) ok(params.callFrames.slice(0, 12).map((f) => `${f.functionName || '(anon)'} ${f.url.split('/').pop()}:${f.location.lineNumber + 1}`));
+      };
+      cdp.events.add(got);
+    });
+    await lim(cdp.send('Debugger.enable', {}, s), 5000);
+    await lim(cdp.send('Debugger.pause', {}, s), 5000);
+    const r = await lim(seen, 10_000);
+    cdp.events.delete(got);
+    cdp.send('Debugger.resume', {}, s).catch(() => {});
+    cdp.send('Debugger.disable', {}, s).catch(() => {});
+    return r;
+  };
+  for (const w of workers) {
+    const t = Date.now();
+    const r = await lim(cdp.send('Runtime.evaluate', { expression: '1 + 1', returnByValue: true }, w.s).catch((e) => ({ error: String(e.message ?? e) })), 10_000);
+    probe.workers.push({ url: w.url.split('/').pop(), at: w.at, answer: r?.result?.value ?? r, ms: Date.now() - t, stack: await pausedIn(w.s).catch((e) => String(e)) });
+  }
+  probe.main = await pausedIn(page.s).catch((e) => String(e));
+  (result.hangs ??= []).push(probe);
+  log(`hang probe: ${JSON.stringify(probe)}`);
+  save();
+}
+if (host) {
+  // Chrome's own log (VETRO_CHROME_ARGS=--enable-logging=stderr): a renderer
+  // that crashes or hangs says why there.
+  const errLog = createWriteStream(join(OUT, `${VISIT}-chrome-stderr.txt`));
+  proc.stderr.on('data', (d) => errLog.write(`[${secs()} s] ${d}`));
+  result.hostThreads = host.samples;
+  result.crashes = [];
+  // The page's Workers, attached (not paused) so that a page that stops
+  // answering can be asked which of its threads still do (hangProbe).
+  cdp.events.add((method, params, sessionId) => {
+    if (method === 'Target.attachedToTarget' && sessionId === page.s && params.targetInfo.type === 'worker') {
+      workers.push({ s: params.sessionId, url: params.targetInfo.url, at: (Date.now() - t0) / 1000 });
+    }
+  });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, page.s).catch(() => {});
+  cdp.events.add((method, params) => {
+    if (/crash/i.test(method)) {
+      result.crashes.push({ wall: (Date.now() - t0) / 1000, method, params });
+      log(`Chrome: ${method} ${JSON.stringify(params ?? {})}`);
+    }
+  });
+}
 // Nothing waits for ever (tools/aosp/watchdog.mjs): every eval in the page
 // has a limit (EVAL_MS), the waits say what they wait for, and the whole run
 // has a deadline (--deadline MIN, default 75) after which it saves what it
 // has, with the error naming what it was waiting for, and exits 3.
 const EVAL_MS = 180_000;
 const waitingFor = (what) => dog.waitingFor(what);
-const ev = (e) => dog.limit(page.eval(e), EVAL_MS, `page eval ${e.slice(0, 80)}`);
+const ev = (e, ms = EVAL_MS) => dog.limit(page.eval(e), ms, `page eval ${e.slice(0, 80)}`);
 const waitFor = (what, pred, ms) => {
   waitingFor(what);
   return page.waitFor(what, pred, ms);
@@ -151,8 +219,14 @@ async function shot(name) {
 }
 
 /** Stats now: guest seconds, MIPS, disk wait (s), HTTP reads and MiB. */
-async function stats() {
-  const s = await ev('window.vetroState?.stats ? { ...window.vetroState.stats, frames: window.vetroState.perf.frames } : null');
+// The page's main thread: a 100 ms timer's largest lateness since the last
+// read (ms), installed by the first read.
+const LAG = `(window.__vetroLag ??= (() => { const o = { max: 0, last: performance.now() };
+  setInterval(() => { const n = performance.now(); o.max = Math.max(o.max, n - o.last - 100); o.last = n; }, 100); return o; })(),
+  (() => { const m = window.__vetroLag.max; window.__vetroLag.max = 0; return Math.round(m); })())`;
+async function stats(ms = EVAL_MS) {
+  const e0 = Date.now();
+  const s = await ev(`window.vetroState?.stats ? { ...window.vetroState.stats, frames: window.vetroState.perf.frames, lagMs: ${LAG} } : null`, ms);
   if (!s) return null;
   const http = s.disks.reduce((a, d) => ({ requests: a.requests + d.http.requests, bytes: a.bytes + d.http.bytes }), { requests: 0, bytes: 0 });
   return { wall: (Date.now() - t0) / 1000, guest: s.guestSecs, steps: s.steps, mips: s.mips, waitS: s.feeder.waitMs / 1000, served: s.feeder.served, fromSource: s.feeder.fromSource,
@@ -168,7 +242,9 @@ async function stats() {
     cores: s.coresOnline?.online ?? null,
     // ?kstats=1 (research, docs/research/no-emulated-kernel.md): the kernel
     // and user counters and the machine's step counters (cumulative).
-    kstats: s.kstats ?? null, perf: s.perf ?? null };
+    kstats: s.kstats ?? null, perf: s.perf ?? null,
+    // The page's main thread: the eval's round trip and the timer's lateness (ms).
+    evalMs: Date.now() - e0, lagMs: s.lagMs ?? null };
 }
 
 /** An action's JIT counters (dispatches, chains and exits by kind only with ?jitprofile=1 or ?jitcount=1). */
@@ -190,7 +266,10 @@ const costs = (s0, s1) => (s0 && s1 ? {
 let sampling = true;
 (async () => {
   while (sampling) {
-    const s = await stats().catch(() => null);
+    const w = (Date.now() - t0) / 1000;
+    // --host-threads: 30 s is a page that stopped answering (lag p90 30 ms).
+    const s = await stats(HOST_THREADS ? 30_000 : EVAL_MS).catch((e) => (HOST_THREADS ? { wall: w, evalFailed: String(e.message ?? e).slice(0, 120) } : null));
+    if (s?.evalFailed && (result.hangs?.length ?? 0) < 3) await hangProbe(s.evalFailed).catch((e) => log(`hang probe failed: ${e.message ?? e}`));
     if (s) result.timeline.push(s);
     await sleep(5000);
   }
@@ -609,6 +688,19 @@ async function guestCpu(label) {
  * `&cpus=2` jobs; ADR 0094): the shell answered, late, and the eval's limit
  * ended the run. Each step's time and guest cost is kept (guestLogCost).
  */
+/** --cpu-bench N: one and two guest threads of pure CPU work (see the top). */
+async function cpuBench() {
+  const loop = `i=0; while [ $i -lt ${CPU_BENCH} ]; do i=$((i+1)); done`;
+  for (const [what, cmd] of [['one thread', loop], ['two threads', `(${loop}) & (${loop}) & wait`]]) {
+    for (let k = 0; k < 2; k++) {
+      const { cost } = await guestStep(`cpu bench, ${what}`, cmd, 900_000);
+      (result.cpuBench ??= []).push(cost);
+      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps})`);
+      save();
+    }
+  }
+}
+
 const GUEST_LOG_PAT = /dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey/;
 const GUEST_LOG_FILE = '/data/local/tmp/vetro-live-guestlog.txt';
 async function guestStep(what, cmd, ms) {
@@ -1060,6 +1152,7 @@ try {
     await timed(`${HOME} 4`, goHome, { until: DARK, limitMs: LONG });
   }
   if (GUEST_PHASES) await guestLog();
+  if (CPU_BENCH) await cpuBench();
   await guestLoad('end');
   // --after FILE: adb shell commands at the end of the session (<out>/<visit>-after.txt).
   if (arg('after', null)) await probe(arg('after'), 'after');
