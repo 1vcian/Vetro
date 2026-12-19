@@ -41,6 +41,16 @@ jobs:
             serve: true
             limit: 40
             run: VETRO_AUDIO_PROFILE=tablet-light node tests/web/browser-audio.mjs
+          - name: audio-warm-tablet
+            profile: tablet-light
+            serve: true
+            limit: 40
+            run: VETRO_AUDIO_COLD=0 VETRO_AUDIO_PROFILE=tablet-light node tests/web/browser-audio.mjs
+          - name: audio-warm-phone
+            profile: phone-light
+            serve: true
+            limit: 40
+            run: VETRO_AUDIO_COLD=0 VETRO_AUDIO_PROFILE=phone-light node tests/web/browser-audio.mjs
           # Not here: tests/web/browser-navkeys.mjs (Android's own keys on a
           # landscape phone, the light profile: no ready-made phone on image
           # 160cb2d, whose landscape default is a 600 dp tablet with a
@@ -71,7 +81,7 @@ jobs:
             profile: tablet-light
             serve: true
             limit: 50
-            run: node tests/web/browser-rotation-pages.mjs
+            run: node tests/web/browser-rotation-pages.mjs --shots target/phone-tests/rotation-pages
           # The app catalog on the image (M6, ADR 0033).
           - name: android-catalog
             profile: ""

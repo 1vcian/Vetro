@@ -144,13 +144,23 @@ run(async () => {
       const m = out.match(/volume is (\d+)/);
       return m ? Number(m[1]) : null;
     };
-    const v3Before = await getVol(3);
+    const STREAMS = [1, 2, 3, 4, 5];
+    const volsBefore = {};
+    for (const s of STREAMS) volsBefore[s] = await getVol(s);
+    const v3Before = volsBefore[3];
     for (let i = 0; i < 3; i++) {
       await ev("document.getElementById('vol-up').click()");
       await sleep(2000);
     }
     await sleep(2500);
-    const v3After = await getVol(3);
+    const volsAfter = {};
+    for (const s of STREAMS) volsAfter[s] = await getVol(s);
+    const v3After = volsAfter[3];
+    log(`volumes by stream before ${JSON.stringify(volsBefore)} after ${JSON.stringify(volsAfter)}`);
+    const audioDump = (await sh('dumpsys audio 2>&1 | grep -E "mUseFixedVolume|mIsSingleVolume|mPlatformType|mVolumeControlStream|mVolumeController|isVoiceCapable|mHasVibrator|mRingerMode|Ringer mode" | head -n 20; dumpsys audio 2>&1 | grep -A 14 "Volume events log" | head -n 30; dumpsys audio 2>&1 | grep -A 3 -E "^- STREAM_(MUSIC|RING):" ; getprop | grep -iE "sku|voice|fixed_volume|single_volume|characteristics"')).trim();
+    log(`dumpsys audio (diagnosis):\n${audioDump}`);
+    const volAll = (await sh('logcat -d | grep -iE "volume|vol\\.|VolumeDialog" | grep -v dispatchVolumeKeyEvent | tail -n 30 || true')).trim();
+    log(`volume logcat (all):\n${volAll || '(none)'}`);
     const volLog = (await sh('logcat -d | grep -iE "KEYCODE_VOLUME_UP|VolumeDialogImpl|vol\\.Events" | tail -n 15 || true')).trim();
     log(`volume stream3: ${v3Before}->${v3After}\nvol logcat:\n${volLog || '(none)'}`);
     check(
