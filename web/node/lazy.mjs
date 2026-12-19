@@ -16,6 +16,7 @@
 
 import { PREBUILT_CHUNK } from './prebuilt.mjs';
 import { sha256Hex } from './persist.mjs';
+import { fetchBytes } from './stall.mjs';
 
 /** URL of a snapshot's side file for lazy restore. */
 export const lazyIndexUrl = (base, key) => new URL(`snapshots/${key}.lazy`, base).href;
@@ -205,9 +206,9 @@ export class LazyPhone {
 
   /** A response's bytes, or an error. */
   async #range(a, b) {
-    const res = await this.fetch(this.url, { headers: { Range: `bytes=${a}-${b - 1}` }, cache: 'no-store' });
+    // Under a quiet limit (ADR 0099): a connection that sends nothing is an error.
+    const { res, bytes } = await fetchBytes(this.fetch, this.url, { headers: { Range: `bytes=${a}-${b - 1}` }, cache: 'no-store' });
     if (res.status !== 206) throw new Error(`${this.url}: status ${res.status} for a range`);
-    const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.length !== b - a) throw new Error(`${this.url}: ${bytes.length} bytes for ${b - a}`);
     return bytes;
   }
@@ -734,8 +735,8 @@ export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 
       let bytes = null;
       for (let attempt = 0; attempt < 8 && !bytes; attempt++) {
         try {
-          const res = await f(url, { headers: { Range: `bytes=${a}-${b - 1}` }, cache: 'no-store' });
-          const body = new Uint8Array(await res.arrayBuffer());
+          // A connection that sends nothing is retried like an error (ADR 0099).
+          const { res, bytes: body } = await fetchBytes(f, url, { headers: { Range: `bytes=${a}-${b - 1}` }, cache: 'no-store' });
           if (res.status === 206 && body.length === b - a) bytes = body;
         } catch {}
         if (!bytes) await new Promise((ok) => setTimeout(ok, Math.min(8000, 250 << attempt)));

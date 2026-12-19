@@ -21,42 +21,77 @@
 // cache: what the machine sees, and when, does not change (a block is still
 // delivered when the guest asks for it), so replay stays exact.
 
+import { fetchBytes, readBody, STALL_MS, stallGuard } from './stall.mjs';
+
 /** A source read with HTTP Range. */
 export class RangeSource {
   #fetch;
+  #onRetry;
+  #stallMs;
   /** HTTP requests made and bytes received (for the tests and the status bar). */
   stats = { requests: 0, bytes: 0 };
+  /** Requests asked again, and how many of them had gone quiet (ADR 0099). */
+  retried = { retries: 0, stalls: 0 };
 
-  constructor(url, { fetch: f = (...a) => globalThis.fetch(...a) } = {}) {
+  /**
+   * `onRetry({ error, stall, attempt, of })` before a request is asked
+   * again; `stallMs`: how long a request may receive nothing (ADR 0099).
+   */
+  constructor(url, { fetch: f = (...a) => globalThis.fetch(...a), onRetry = () => {}, stallMs = STALL_MS } = {}) {
     this.url = url;
     this.#fetch = f;
+    this.#onRetry = onRetry;
+    this.#stallMs = stallMs;
     this.size = 0;
     this.key = null;
   }
 
   /**
-   * GET with Range; retries (up to 3 times, with increasing waits) network
-   * errors and 5xx responses: a connection kept open and closed by the
-   * server in the meantime must not become an I/O error for the guest.
+   * GET with Range, then `use(res, body)`, with the body read whole for a
+   * 206 (null otherwise; what `use` throws is not retried). Retries
+   * (up to 3 attempts, with increasing waits) network errors, 5xx responses
+   * and a request that receives nothing for `stallMs` (ADR 0099): a
+   * connection kept open and closed by the server in the meantime, or one
+   * that went quiet, must not become an I/O error for the guest, nor a
+   * guest that waits for ever.
    */
-  async #get(range) {
+  async #get(range, use) {
+    const of = 3;
     for (let attempt = 0; ; attempt++) {
+      let failure;
+      let got = null;
+      const guard = stallGuard(this.#stallMs);
       try {
-        const res = await this.#fetch(this.url, { headers: { Range: range } });
-        if (res.status < 500 || attempt >= 2) return res;
-        await res.arrayBuffer();
+        const res = await guard.step(this.#fetch(this.url, { headers: { Range: range }, signal: guard.signal }));
+        if (res.status < 500 || attempt >= of - 1) {
+          // Only a 206's body is read; any other answer is for `use` to judge.
+          if (res.status !== 206) res.body?.cancel().catch(() => {});
+          got = { res, body: res.status === 206 ? await readBody(res, guard) : null };
+        } else {
+          res.body?.cancel().catch(() => {});
+          failure = new Error(`status ${res.status}`);
+        }
       } catch (e) {
-        if (attempt >= 2) throw e;
+        if (attempt >= of - 1) {
+          if (e.stall) e.message = `${this.url}: ${range}: ${e.message}`;
+          throw e;
+        }
+        failure = e;
+      } finally {
+        guard.done();
       }
+      if (got) return use(got.res, got.body);
+      this.retried.retries++;
+      if (failure.stall) this.retried.stalls++;
+      this.#onRetry({ error: String(failure.message ?? failure), stall: !!failure.stall, attempt: attempt + 2, of });
       await new Promise((ok) => setTimeout(ok, 100 << attempt));
     }
   }
 
   /** Reads the size (from the Content-Range of a 1-byte request). */
   async open() {
-    const res = await this.#get('bytes=0-0');
     this.stats.requests++;
-    await res.arrayBuffer();
+    const res = await this.#get('bytes=0-0', (r) => r);
     if (res.status !== 206) throw new Error(`${this.url}: the server does not answer Range requests (status ${res.status})`);
     const m = /\/(\d+)$/.exec(res.headers.get('Content-Range') ?? '');
     if (!m) throw new Error(`${this.url}: Content-Range without a size`);
@@ -70,20 +105,17 @@ export class RangeSource {
   /** `length` bytes from `offset` (Uint8Array). */
   async read(offset, length, expectedSize) {
     const end = offset + length - 1;
-    const res = await this.#get(`bytes=${offset}-${end}`);
     this.stats.requests++;
-    if (res.status !== 206) {
-      await res.body?.cancel();
-      throw new Error(`${this.url}: bytes ${offset}-${end}: status ${res.status}`);
-    }
-    if (expectedSize !== undefined) {
-      const range = res.headers.get('Content-Range');
-      if (range?.toLowerCase() !== `bytes ${offset}-${end}/${expectedSize}`) {
-        await res.body?.cancel();
-        throw new Error(`${this.url}: unexpected Content-Range ${range}, the map wants bytes ${offset}-${end}/${expectedSize}`);
+    const buf = await this.#get(`bytes=${offset}-${end}`, (res, body) => {
+      if (res.status !== 206) throw new Error(`${this.url}: bytes ${offset}-${end}: status ${res.status}`);
+      if (expectedSize !== undefined) {
+        const range = res.headers.get('Content-Range');
+        if (range?.toLowerCase() !== `bytes ${offset}-${end}/${expectedSize}`) {
+          throw new Error(`${this.url}: unexpected Content-Range ${range}, the map wants bytes ${offset}-${end}/${expectedSize}`);
+        }
       }
-    }
-    const buf = new Uint8Array(await res.arrayBuffer());
+      return body;
+    });
     if (buf.length !== length) throw new Error(`${this.url}: bytes ${offset}-${end}: got ${buf.length} bytes`);
     this.stats.bytes += length;
     return buf;
@@ -203,9 +235,14 @@ export function composeRead(layout, offset, length, read) {
  */
 export class LayoutSource {
   #fetch;
-  constructor(url, { fetch: f = (...a) => globalThis.fetch(...a) } = {}) {
+  #onRetry;
+  #stallMs;
+  /** `onRetry`, `stallMs`: each file's RangeSource's, and the map's quiet limit (ADR 0099). */
+  constructor(url, { fetch: f = (...a) => globalThis.fetch(...a), onRetry = () => {}, stallMs = STALL_MS } = {}) {
     this.url = url;
     this.#fetch = f;
+    this.#onRetry = onRetry;
+    this.#stallMs = stallMs;
     this.size = 0;
     this.key = null;
     this.sources = [];
@@ -221,9 +258,10 @@ export class LayoutSource {
   }
 
   async open({ probeFiles = true } = {}) {
-    const res = await this.#fetch(this.url);
+    // The map's body under a quiet limit too (ADR 0099).
+    const { res, bytes } = await fetchBytes(this.#fetch, this.url, {}, { ms: this.#stallMs });
     if (!res.ok) throw new Error(`${this.url}: status ${res.status}`);
-    const text = await res.text();
+    const text = new TextDecoder().decode(bytes);
     this.layout = parseLayout(JSON.parse(text));
     this.size = this.layout.size;
     const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -231,7 +269,7 @@ export class LayoutSource {
     this.key = layoutKey(this.url, this.size, hex);
     /** SHA-256 of the map's text: the disk's identity wherever it is served from (snapshot keys, ADR 0031). */
     this.sha256 = hex;
-    this.sources = this.layout.files.map((f) => new RangeSource(new URL(f.path, this.url).href, { fetch: this.#fetch }));
+    this.sources = this.layout.files.map((f) => new RangeSource(new URL(f.path, this.url).href, { fetch: this.#fetch, onRetry: this.#onRetry, stallMs: this.#stallMs }));
     await Promise.all(this.sources.map(async (s, i) => {
       const want = this.layout.files[i].size;
       // The browser can restore entirely from OPFS. Check declared lengths

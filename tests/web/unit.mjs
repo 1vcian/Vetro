@@ -18,6 +18,7 @@
 //   node tests/web/unit.mjs
 
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -43,6 +44,8 @@ import { absAxis, BUTTONS, evdevCode, isPasteShortcut, macEditKey } from '../../
 import { b64ToText, CLIP_DEX_SHA256, CLIP_GET, CLIP_PROCESS, CLIP_SERVE, CLIP_SET, ClipServer, clipDex, clipGetResult, textToB64 } from '../../web/node/clipboard.mjs';
 import { ROTATION_TURN_CLIP } from '../../web/node/rotation-watch.mjs';
 import { dropPlanCommand, dropRefusal, FILE_DROP_MAX, nameCandidates, parseDropPlan, safeFileName, scanCommand, shellQuote } from '../../web/node/file-drop.mjs';
+import { fetchBytes, STALL_MS, stallGuard, stallText } from '../../web/node/stall.mjs';
+import { Cdp, EVAL_MS, Page, WAIT_GRACE_MS, within } from './chrome.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
@@ -2930,6 +2933,166 @@ test('prebuilt snapshot: lookup, verified download, retries, resume, damage (ADR
   } finally {
     await srv.close();
   }
+});
+
+test('downloads that go quiet: abandoned, resumed, said (ADR 0099)', async () => {
+  // Each case is bounded here: without the quiet limit it would wait for ever.
+  const limited = (p, what, ms = 20_000) => within(p, ms, `${what} (a download that went quiet was awaited for ever)`);
+  eq([STALL_MS, stallText()], [30_000, 'nothing arrived for 30 s'], 'the limit and its sentence');
+  // A guard: a step that takes longer than the limit fails with `stall`, even if the promise ignores the signal.
+  let g = stallGuard(50, 'x');
+  let err = await g.step(new Promise(() => {})).catch((e) => e);
+  check(err?.stall && err.message === 'x: nothing arrived for 50 ms' && g.signal.aborted, `the guard: ${err?.message}`);
+  g = stallGuard(200);
+  eq(await g.step(new Promise((ok) => setTimeout(() => ok(7), 50))), 7, 'a step in time');
+  g.done();
+
+  // The ready-made phone: a small fake snapshot of 2 chunks and a bit.
+  const size = 2 * PREBUILT_CHUNK + 4096;
+  const data = new Uint8Array(size);
+  for (let i = 0; i < size; i += 4093) data[i] = (i / 4093) & 0xff;
+  const chunks = [];
+  for (let at = 0; at < size; at += PREBUILT_CHUNK) chunks.push(createHash('sha256').update(data.subarray(at, at + PREBUILT_CHUNK)).digest('hex'));
+  const info = { size, sha256: 'q'.repeat(64), chunks };
+  const requests = [];
+  /**
+   * A fetch of `data` whose answer number k (from 0) does `modes[k]`: 'ok',
+   * 'mid' (headers and 1 MiB past the first verified chunk, then nothing,
+   * the signal ignored), 'never' (no answer), 'slow' (pieces of 4 MiB with
+   * a pause of `pause` ms between them).
+   */
+  const faulty = (modes, pause = 0) => async (url, opts = {}) => {
+    const k = requests.length;
+    const start = Number(/bytes=(\d+)-/.exec(opts.headers?.Range ?? '')?.[1] ?? 0);
+    requests.push(start);
+    const mode = modes[k] ?? 'ok';
+    if (mode === 'never') return new Promise(() => {});
+    let at = start;
+    const stopAt = mode === 'mid' ? Math.min(size, start + PREBUILT_CHUNK + (1 << 20)) : size;
+    const step = mode === 'slow' ? 4 << 20 : 1 << 20;
+    return new Response(new ReadableStream({
+      async pull(c) {
+        if (at >= stopAt) {
+          if (mode === 'mid') return new Promise(() => {});
+          return c.close();
+        }
+        if (mode === 'slow' && at > start) await new Promise((ok) => setTimeout(ok, pause));
+        const n = Math.min(step, stopAt - at);
+        c.enqueue(data.slice(at, at + n));
+        at += n;
+      },
+    }), { status: start ? 206 : 200 });
+  };
+  const file = () => {
+    const out = new Uint8Array(size);
+    let len = 0;
+    return { out, truncate(n) { len = n; }, write(b, { at }) { out.set(b, at); len = Math.max(len, at + b.length); return b.length; }, flush() {}, getSize: () => len };
+  };
+
+  // Silent mid-stream: abandoned after the limit, resumed from the verified chunk, told.
+  let f = file();
+  const retried = [];
+  let r = await limited(downloadPrebuilt(info, 'http://x/a.snap', f, { fetch: faulty(['mid']), stallMs: 300, onRetry: (x) => retried.push(x) }), 'silent mid-stream');
+  check(Buffer.compare(f.out, data) === 0, 'silent mid-stream: the same bytes in the end');
+  eq([r.retries, r.stalls, requests], [1, 1, [0, PREBUILT_CHUNK]], 'silent mid-stream: one stall, resumed at the verified chunk');
+  eq(retried.map((x) => [x.stall, x.attempt, x.of, x.loaded, x.error]), [[true, 2, 7, PREBUILT_CHUNK, 'nothing arrived for 300 ms']], 'silent mid-stream: the retry said');
+
+  // No answer at all, every time: gives up with a plain sentence and the counts.
+  requests.length = 0;
+  err = await limited(downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: faulty(['never', 'never', 'never']), stallMs: 200, retries: 2 }).catch((e) => e), 'never answers');
+  check(err instanceof Error && err.stall, `never answers: an error with stall: ${err?.message}`);
+  eq([err.message, err.retries, err.stalls, requests.length], ['nothing arrived for 200 ms, 3 times in a row', 2, 3, 3], 'never answers: the sentence and the counts');
+
+  // Slow but moving: pauses shorter than the limit, a download longer than it, never cut.
+  requests.length = 0;
+  f = file();
+  const t0 = performance.now();
+  r = await limited(downloadPrebuilt(info, 'http://x/a.snap', f, { fetch: faulty(['slow'], 150), stallMs: 400 }), 'slow but moving');
+  check(performance.now() - t0 > 800 && r.retries === 0 && r.stalls === 0 && requests.length === 1, `slow but moving: ${JSON.stringify({ ms: performance.now() - t0, ...r })}`);
+  check(Buffer.compare(f.out, data) === 0, 'slow but moving: the same bytes');
+
+  // Over real TCP: a server that sends the headers and some bytes then nothing, one that never answers.
+  const sockets = new Set();
+  const silent = createServer((req, res) => {
+    if (req.url.startsWith('/never')) return;
+    res.writeHead(req.headers.range ? 206 : 200, { 'Content-Length': String(size), 'Content-Range': `bytes 0-${size - 1}/${size}` });
+    res.write(Buffer.alloc(4096));
+  });
+  silent.on('connection', (s) => sockets.add(s));
+  await new Promise((ok) => silent.listen(0, '127.0.0.1', ok));
+  const base = `http://127.0.0.1:${silent.address().port}`;
+  try {
+    for (const path of ['/mid/a.snap', '/never/a.snap']) {
+      err = await limited(downloadPrebuilt(info, `${base}${path}`, file(), { stallMs: 300, retries: 1 }).catch((e) => e), `TCP ${path}`);
+      eq([err?.stall, err?.message, err?.stalls], [true, 'nothing arrived for 300 ms, 2 times in a row', 2], `TCP ${path}`);
+    }
+    // The disk on demand: a read asked again, then an error for the guest, never a wait for ever.
+    const asked = [];
+    const src = new RangeSource(`${base}/mid/disk.img`, { stallMs: 200, onRetry: (x) => asked.push([x.stall, x.attempt, x.of]) });
+    err = await limited(src.read(0, 1 << 20).catch((e) => e), 'RangeSource.read');
+    check(err?.stall && /bytes=0-1048575: nothing arrived for 200 ms$/.test(err.message), `RangeSource.read: ${err?.message}`);
+    eq([asked, src.retried], [[[true, 2, 3], [true, 3, 3]], { retries: 2, stalls: 2 }], 'RangeSource.read: asked again twice');
+    err = await limited(new RangeSource(`${base}/never/disk.img`, { stallMs: 200 }).open().catch((e) => e), 'RangeSource.open');
+    check(err?.stall, `RangeSource.open: ${err?.message}`);
+    err = await limited(new LayoutSource(`${base}/never/disk.json`, { stallMs: 200 }).open().then(() => null, (e) => e), 'LayoutSource.open');
+    check(err?.stall && err.message.endsWith(stallText(200)), `LayoutSource.open: ${err?.message}`);
+  } finally {
+    for (const s of sockets) s.destroy();
+    await new Promise((ok) => silent.close(ok));
+  }
+  // A disk read whose first answer goes quiet: asked again, and the guest gets its bytes.
+  const disk = new Uint8Array(1 << 16).map((_, i) => i & 0xff);
+  let n = 0;
+  const once = async (url, opts) => {
+    if (n++ === 0) return new Promise(() => {});
+    const [a, b] = /bytes=(\d+)-(\d+)/.exec(opts.headers.Range).slice(1).map(Number);
+    return new Response(disk.slice(a, b + 1), { status: 206, headers: { 'Content-Range': `bytes ${a}-${b}/${disk.length}` } });
+  };
+  const rs = new RangeSource('http://x/d.img', { fetch: once, stallMs: 200 });
+  const got = await limited(rs.read(100, 1000, disk.length), 'a read asked again');
+  check(Buffer.compare(got, disk.subarray(100, 1100)) === 0 && rs.retried.stalls === 1, 'a read asked again: the right bytes');
+  // The lazy restore's pieces and the Worker's files go through fetchBytes.
+  err = await limited(fetchBytes(() => new Promise(() => {}), 'http://x/p', {}, { ms: 100 }).catch((e) => e), 'fetchBytes');
+  check(err?.stall && err.message === 'http://x/p: nothing arrived for 100 ms', `fetchBytes: ${err?.message}`);
+  const { bytes } = await fetchBytes(async () => new Response(new Uint8Array([1, 2, 3])), 'http://x/q');
+  eq([...bytes], [1, 2, 3], 'fetchBytes: a body read whole');
+  for (const f of ['web/app/worker.mjs', 'web/node/lazy.mjs']) check(!/await res\.arrayBuffer\(\)/.test(readFileSync(join(root, f), 'utf8')), `${f}: a body read with no quiet limit`);
+});
+
+test('downloads that go quiet: the report and the page say it (ADR 0099)', () => {
+  for (const line of ['Download stalled: nothing arrived for 30 s; resuming at 112 MiB (try 2 of 7)', 'disk read asked again: nothing arrived for 30 s (2 of 3)',
+    'download asked again: the connection broke (2 of 3)', 'Downloading the phone: 112 MiB of 708 MiB. Nothing arrived for 30 s: trying again (2 of 7)…',
+    'The download stopped (nothing arrived for 30 s, 7 times in a row). Reload the page to resume it.']) check(logLine(`1.0 ${line}`) === `1.0 ${line}`, `the report keeps: ${line}`);
+  const rep = buildReport({ state: {}, android: { prebuilt: { state: 'failed', size: 708 * 2 ** 20, retries: 6, stalls: 7, error: 'nothing arrived for 30 s, 7 times in a row' } }, now: new Date(0) });
+  eq([rep.fields.download.retries, rep.fields.download.stalls, rep.fields.download.error], [6, 7, 'nothing arrived for 30 s, 7 times in a row'], 'the report: the stalls');
+  check(rep.text.includes('stalls: 7'), `the report's text:\n${rep.text}`);
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  check(main.includes('trying again (${msg.retry.attempt} of ${msg.retry.of})') && main.includes("if (!msg.retry) delete androidState.prebuilt.retry")
+    && main.includes("if (androidState.prebuilt?.state !== 'failed') progress(`Something went wrong"), 'main.mjs: the progress line says a retry, and a download given up keeps its line');
+});
+
+test('Chrome tests: a lost answer fails with a sentence (tests/web/chrome.mjs, ADR 0099)', async () => {
+  // A fake DevTools socket: answers nothing, so every command stays pending.
+  const sent = [];
+  const ws = { send: (t) => sent.push(JSON.parse(t)), close() {} };
+  const cdp = new Cdp(ws);
+  const inFrame = cdp.send('Runtime.evaluate', { expression: '1' }, 'frame-1').catch((e) => e);
+  const inPage = cdp.send('Runtime.evaluate', { expression: '2' }, 'page-1');
+  ws.onmessage({ data: JSON.stringify({ method: 'Target.detachedFromTarget', params: { sessionId: 'frame-1' } }) });
+  const e1 = await within(inFrame, 1000, 'a command of a detached session');
+  check(/^DevTools Runtime\.evaluate: the target detached$/.test(e1?.message), `a detached session's command: ${e1?.message}`);
+  ws.onmessage({ data: JSON.stringify({ id: sent[1].id, result: { result: { value: 2 } } }) });
+  eq((await inPage).result.value, 2, 'the other session still answered');
+  // An evaluation that never returns: a sentence after its limit.
+  const page = new Page(cdp, 'page-1');
+  let err = await page.eval('new Promise(() => {})', { ms: 100 }).catch((e) => e);
+  check(/^an evaluation in the page \(new Promise\(\(\) => \{\}\)\): no answer in 0\.1 s$/.test(err?.message), `eval: ${err?.message}`);
+  // waitFor whose predicate never returns: fails past its limit plus the grace, with its sentence.
+  page.grace = 100;
+  const t0 = Date.now();
+  err = await page.waitFor('the thing', () => new Promise(() => {}), 200).catch((e) => e);
+  check(Date.now() - t0 < 15_000 && /^the thing: did not arrive in 0\.2 s: an evaluation in the page never returned \(state: \(no answer: /.test(err?.message), `waitFor: ${err?.message}`);
+  eq([EVAL_MS, WAIT_GRACE_MS], [600_000, 30_000], 'the limits');
 });
 
 test('graphics capture: ring of recent batches, capture file (ADR 0071)', async () => {

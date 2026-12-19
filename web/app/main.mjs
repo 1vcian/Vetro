@@ -78,6 +78,7 @@ import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { FDROID_APK_BASE, FDROID_INDEX_URL, FDROID_REPO } from '../node/fdroid.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
+import { stallText } from '../node/stall.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { Lifecycle, previousEnd, resumedText, resumeLabel, SESSION_KEY, sessionMarker, SILENT_TEXT } from './lifecycle.mjs';
@@ -1391,6 +1392,8 @@ function onPrebuilt(msg) {
   const prev = androidState.prebuilt ?? {};
   androidState.prebuilt = { ...prev, ...msg };
   delete androidState.prebuilt.type;
+  // A retry is shown until the next message (ADR 0099): bytes moving again.
+  if (!msg.retry) delete androidState.prebuilt.retry;
   switch (msg.state) {
     case 'missing': {
       // In plain words: the graphics (no ready-made phone without WebGL2) or the server.
@@ -1415,6 +1418,14 @@ function onPrebuilt(msg) {
         break;
       }
       bar.value = msg.loaded / msg.total;
+      if (msg.retry) {
+        // ADR 0099: the connection went quiet or broke; the download resumes
+        // from its last verified piece after a pause.
+        const why = msg.retry.stall ? stallText(msg.retry.ms).replace(/^n/, 'N') : 'The connection broke';
+        text.textContent = `${mibText(msg.loaded)} of ${mibText(msg.total)} · ${why}: trying again (${msg.retry.attempt} of ${msg.retry.of})…`;
+        progress(`Downloading the phone: ${mibText(msg.loaded)} of ${mibText(msg.total)}. ${why}: trying again (${msg.retry.attempt} of ${msg.retry.of})…`, msg.loaded / msg.total);
+        break;
+      }
       // No speed or time left until enough has come in to tell.
       const rate = downloadRate(msg);
       text.textContent = `${mibText(msg.loaded)} of ${mibText(msg.total)}` + (rate ? ` · ${(rate / 1e6).toFixed(1)} MB/s · about ${etaText(msg.total - msg.loaded, rate)} left` : '') +
@@ -1697,6 +1708,10 @@ async function start() {
     // pieces arrived (a save after a download that failed part-way).
     lazyBgFail: Number(q.get('lazybgfail')) > 0 ? Number(q.get('lazybgfail')) : 0,
     lazyHostCheck: q.get('lazycheck') !== 'module',
+    // A test knob (ADR 0099): `?stallms=N`, how long the ready-made phone's
+    // download may receive nothing before it is asked again (default
+    // STALL_MS, 30 s), so a test need not wait minutes for the give-up.
+    stallMs: Number(q.get('stallms')) >= 100 ? Number(q.get('stallms')) : null,
     // A measurement and test knob: `?bgsave=0` refuses every deferred save
     // (ADR 0046), so snapshots take the foreground path, as when the
     // machine has no memory for one (tests/web/android-dip-embed.mjs --save).
@@ -2133,7 +2148,9 @@ async function start() {
         break;
       case 'error':
         setStatus(`error: ${msg.text.split('\n')[0]}`);
-        progress(`Something went wrong: ${msg.text.split('\n')[0]}. Reload the page to try again.`, undefined, 'error');
+        // A ready-made phone's download that gave up has already said so in
+        // plain words ("The download stopped (…)", ADR 0099): that line stays.
+        if (androidState.prebuilt?.state !== 'failed') progress(`Something went wrong: ${msg.text.split('\n')[0]}. Reload the page to try again.`, undefined, 'error');
         console.error(msg.text);
         machineStopped(msg.text.split('\n')[0]);
         break;

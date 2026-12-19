@@ -96,6 +96,9 @@
 #  18c. the diagnostic report (tests/web/browser-report.mjs, ADR 0095): shown,
 #      copied and downloaded with no request, nothing from the guest in it,
 #      reachable when a core Worker died and in a browser without SIMD;
+#  18d. a ready-made phone's download that goes quiet (tests/web/browser-stall.mjs,
+#      ADR 0099): said on the progress line, asked again from the verified
+#      chunk, given up with a plain sentence, kept in the report;
 #  18b. the saved data of retired Android images (snapshots, boot images,
 #      block cache) deleted from Chrome's OPFS, the rest kept
 #      (tests/web/browser-retired.mjs);
@@ -261,6 +264,9 @@ echo "==> a saved machine exported to a file and imported back (ADR 0097)"
 $limit 15 node tests/web/browser-snapfile.mjs
 echo "==> the diagnostic report: healthy, stopped, unsupported browser (ADR 0095)"
 $limit 10 node tests/web/browser-report.mjs
+
+echo "==> a ready-made phone's download that goes quiet (ADR 0099)"
+$limit 10 node tests/web/browser-stall.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 $limit 15 node tests/web/browser-retired.mjs

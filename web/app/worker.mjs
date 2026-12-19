@@ -136,6 +136,7 @@ import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromB
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
 import { LazyPhone, lazyIndexUrl, lazyStopText } from '../node/lazy.mjs';
+import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
 
 /**
@@ -395,13 +396,33 @@ async function bytesOf(src, what) {
   if (!src) return null;
   if (src.file) return new Uint8Array(await src.file.arrayBuffer());
   status(`downloading ${what}: ${src.url}`);
-  const res = await fetch(src.url);
-  if (!res.ok) throw new Error(`${src.url}: status ${res.status}`);
-  return new Uint8Array(await res.arrayBuffer());
+  return fetchFile(src.url);
 }
 
+/**
+ * The whole body of `url`: a network error, or a connection that sends
+ * nothing for STALL_MS (ADR 0099), asked again up to 3 attempts in all; an
+ * HTTP error is not.
+ */
+async function fetchFile(url) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const { res, bytes } = await fetchBytes((...a) => fetch(...a), url);
+      if (!res.ok) throw Object.assign(new Error(`${url}: status ${res.status}`), { http: true });
+      return bytes;
+    } catch (e) {
+      if (e.http || attempt >= 3) throw e;
+      status(`download asked again: ${e.stall ? stallText() : 'the connection broke'} (${attempt + 1} of 3)`);
+      await new Promise((ok) => setTimeout(ok, 500 << attempt));
+    }
+  }
+}
+
+/** A disk read asked again (ADR 0099), on the status line. */
+const diskRetry = ({ stall, attempt, of }) => status(`disk read asked again: ${stall ? stallText() : 'the connection broke'} (${attempt} of ${of})`);
+
 async function openDisk(d, i, sources) {
-  const source = sources[i] ?? (d.file ? new BlobSource(d.file) : d.layout ? await new LayoutSource(d.layout).open() : await new RangeSource(d.url).open());
+  const source = sources[i] ?? (d.file ? new BlobSource(d.file) : d.layout ? await new LayoutSource(d.layout, { onRetry: diskRetry }).open() : await new RangeSource(d.url, { onRetry: diskRetry }).open());
   sources[i] = source;
   let cache = null;
   if (d.url || d.layout) {
@@ -1262,7 +1283,7 @@ async function prepareAndroid(c, sources) {
       if (!res.ok) throw new Error(`${url}: status ${res.status}`);
       return res.json();
     }),
-    new LayoutSource(layout).open({ probeFiles: false }),
+    new LayoutSource(layout, { onRetry: diskRetry }).open({ probeFiles: false }),
   ])).catch((e) => {
     throw e.timeout ? new Error(`${e.message}: check the connection and reload the page`) : e;
   });
@@ -1329,6 +1350,9 @@ async function fetchPrebuilt(times, found) {
   post({ type: 'prebuilt', state: 'downloading', size: info.size, resumedFrom: resumed, key: snapKey });
   status(`downloading the home-screen snapshot (${(info.size / 2 ** 20).toFixed(0)} MiB${resumed ? `, resuming at ${(resumed / 2 ** 20).toFixed(0)} MiB` : ''})`);
   let last = 0;
+  // ADR 0099: the retries so far, and how many were a connection gone quiet.
+  let tries = { retries: 0, stalls: 0 };
+  const stallMs = cfg.stallMs ?? STALL_MS;
   try {
     const r = await downloadPrebuilt(info, prebuiltSnapUrl(base, snapKey), target.file, {
       resume: target.resume,
@@ -1337,18 +1361,26 @@ async function fetchPrebuilt(times, found) {
         const now = performance.now();
         if (now - last < 250) return;
         last = now;
-        post({ type: 'prebuilt', state: 'downloading', ...p, ms: now - t0 });
+        post({ type: 'prebuilt', state: 'downloading', ...p, ...tries, ms: now - t0 });
+      },
+      // ADR 0099: STALL_MS, or `?stallms=` (a test knob).
+      stallMs,
+      // The page says it is trying again, and why, until bytes move again.
+      onRetry: (x) => {
+        tries = { retries: x.retries, stalls: x.stalls };
+        status(`Download ${x.stall ? 'stalled' : 'interrupted'}: ${x.stall ? stallText(stallMs) : 'the connection broke'}; resuming at ${(x.loaded / 2 ** 20).toFixed(0)} MiB (try ${x.attempt} of ${x.of})`);
+        post({ type: 'prebuilt', state: 'downloading', loaded: x.loaded, total: x.total, ...tries, retry: { stall: x.stall, attempt: x.attempt, of: x.of, ms: stallMs }, ms: performance.now() - t0 });
       },
     });
     const meta = { ...info.meta, image: android.manifest.version, from: base };
     meta.size = await target.finish(meta);
     times.prebuilt = performance.now() - t0;
     phoneDownload = { bytes: r.bytes, ms: r.ms };
-    post({ type: 'prebuilt', state: 'done', size: info.size, bytes: r.bytes, ms: times.prebuilt, resumedFrom: r.resumedFrom, retries: r.retries });
+    post({ type: 'prebuilt', state: 'done', size: info.size, bytes: r.bytes, ms: times.prebuilt, resumedFrom: r.resumedFrom, retries: r.retries, stalls: r.stalls });
     return meta;
   } catch (e) {
     target.close();
-    post({ type: 'prebuilt', state: 'failed', error: String(e.message ?? e) });
+    post({ type: 'prebuilt', state: 'failed', error: String(e.message ?? e), retries: e.retries ?? tries.retries, stalls: e.stalls ?? tries.stalls, stall: !!e.stall });
     throw Object.assign(new Error(`downloading the prebuilt snapshot failed (${e.message ?? e}): reload the page to resume the download, or choose a cold boot`), { prebuilt: true });
   }
 }
@@ -1472,9 +1504,7 @@ async function loadAndroidImageFile(f, { reportStatus = false } = {}) {
   }
   if (!bytes) {
     if (reportStatus) status(`downloading ${f.path} (${(f.size / 2 ** 20).toFixed(0)} MiB)`);
-    const res = await fetch(f.url);
-    if (!res.ok) throw new Error(`${f.url}: status ${res.status}`);
-    bytes = new Uint8Array(await res.arrayBuffer());
+    bytes = await fetchFile(f.url);
     const got = await sha256Hex(bytes);
     if (got !== f.sha256) throw new Error(`${f.path}: sha256 ${got}, the manifest says ${f.sha256}`);
     if (dir) {

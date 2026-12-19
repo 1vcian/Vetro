@@ -28,6 +28,7 @@
 
 import { androidKeyParts } from './android.mjs';
 import { sha256Hex, snapshotKey } from './persist.mjs';
+import { STALL_MS, stallGuard, stallText } from './stall.mjs';
 
 /** Bytes per verified chunk of a prebuilt snapshot (16 MiB). */
 export const PREBUILT_CHUNK = 16 << 20;
@@ -529,12 +530,17 @@ export async function findOlderPhone({ store, older, app = null, keysOf }) {
  * (FileSystemSyncAccessHandle interface), resuming after the chunks `resume`
  * says are already verified ({ sha256, verified }, or null). Each chunk is
  * checked against its SHA-256 before it is written; after each chunk
- * `saveResume({ sha256, verified })` records progress. Network errors are
+ * `saveResume({ sha256, verified })` records progress. Network errors, and
+ * a connection that sends nothing for `stallMs` (ADR 0099: the headers or
+ * the next bytes; the clock restarts with every piece that arrives), are
  * retried (with a Range from the last verified chunk) up to `retries` times
- * in a row. `onProgress({ loaded, total, verified, resumedFrom })`.
- * Returns { bytes, ms, resumedFrom, retries }.
+ * in a row. `onProgress({ loaded, total, verified, resumedFrom })`;
+ * `onRetry({ error, stall, attempt, of, loaded, total, retries, stalls })`
+ * before each pause to try again (`attempt` the next one, of `of`). An error
+ * that gives up carries `retries` and `stalls`, and `stall` when the last
+ * attempt was a stall. Returns { bytes, ms, resumedFrom, retries, stalls }.
  */
-export async function downloadPrebuilt(info, url, file, { resume = null, saveResume = async () => {}, onProgress = () => {}, fetch: f = (...a) => globalThis.fetch(...a), retries = 6, digest = sha256Hex } = {}) {
+export async function downloadPrebuilt(info, url, file, { resume = null, saveResume = async () => {}, onProgress = () => {}, onRetry = () => {}, fetch: f = (...a) => globalThis.fetch(...a), retries = 6, digest = sha256Hex, stallMs = STALL_MS } = {}) {
   const t0 = performance.now();
   const n = info.chunks.length;
   let verified = resume && resume.sha256 === info.sha256 ? Math.min(resume.verified | 0, n) : 0;
@@ -543,17 +549,23 @@ export async function downloadPrebuilt(info, url, file, { resume = null, saveRes
   let got = 0;
   let failures = 0;
   let totalRetries = 0;
+  let stalls = 0;
+  let stalledRun = 0;
   const buf = new Uint8Array(PREBUILT_CHUNK);
   while (verified < n) {
     const start = verified * PREBUILT_CHUNK;
     let fill = 0;
+    const guard = stallGuard(stallMs);
     try {
-      const res = await f(url, { headers: start ? { Range: `bytes=${start}-` } : {}, cache: 'no-store' });
+      const res = await guard.step(f(url, { headers: start ? { Range: `bytes=${start}-` } : {}, cache: 'no-store', signal: guard.signal }));
       if (start && res.status !== 206) throw Object.assign(new Error(`${url}: no Range support (status ${res.status})`), { fatal: true });
       if (!start && res.status !== 200 && res.status !== 206) throw Object.assign(new Error(`${url}: status ${res.status}`), { fatal: res.status < 500 });
       const reader = res.body.getReader();
       for (;;) {
-        const { done, value } = await reader.read();
+        const { done, value } = await guard.step(reader.read()).catch((e) => {
+          if (e.stall) reader.cancel().catch(() => {});
+          throw e;
+        });
         if (done) break;
         let at = 0;
         while (at < value.length) {
@@ -574,6 +586,7 @@ export async function downloadPrebuilt(info, url, file, { resume = null, saveRes
             verified++;
             fill = 0;
             failures = 0;
+            stalledRun = 0;
             file.flush();
             await saveResume({ sha256: info.sha256, verified });
             if (verified === n) {
@@ -588,14 +601,25 @@ export async function downloadPrebuilt(info, url, file, { resume = null, saveRes
       }
       if (verified < n) throw new Error(`${url}: connection closed after ${start + got} bytes`);
     } catch (e) {
-      if (e.fatal) throw e;
+      if (e.fatal) throw Object.assign(e, { retries: totalRetries, stalls });
       failures++;
-      totalRetries++;
+      if (e.stall) {
+        stalls++;
+        stalledRun++;
+      } else stalledRun = 0;
       // A damaged chunk twice in a row is not the network.
-      if (failures > retries || (e.chunk && failures > 1)) throw e;
+      if (failures > retries || (e.chunk && failures > 1)) {
+        // Said plainly when every attempt in a row went quiet (ADR 0099).
+        if (e.stall && stalledRun === failures) e.message = `${stallText(stallMs)}, ${failures} times in a row`;
+        throw Object.assign(e, { retries: totalRetries, stalls });
+      }
+      totalRetries++;
+      onRetry({ error: String(e.message ?? e), stall: !!e.stall, attempt: failures + 1, of: retries + 1, loaded: verified * PREBUILT_CHUNK, total: info.size, retries: totalRetries, stalls });
       await new Promise((ok) => setTimeout(ok, Math.min(8000, 250 << failures)));
+    } finally {
+      guard.done();
     }
   }
   if (file.getSize() !== info.size) file.truncate(info.size);
-  return { bytes: got, ms: performance.now() - t0, resumedFrom, retries: totalRetries };
+  return { bytes: got, ms: performance.now() - t0, resumedFrom, retries: totalRetries, stalls };
 }

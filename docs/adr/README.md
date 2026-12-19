@@ -125,3 +125,4 @@ interface in `docs/specs/`.
 | [0096](0096-gpu-snapshot-test-reads-every-batch.md) | The GPU snapshot test hands over every readback batch | accepted | M4, 2026-12-18 |
 | [0097](0097-saved-phone-export-and-import.md) | A saved phone exported to a file and imported back | accepted | M6, 2026-12-19 |
 | [0098](0098-clipboard-and-file-drop.md) | The clipboard both ways, and any file dropped on the phone | accepted | M5, 2026-12-19 |
+| [0099](0099-downloads-that-go-quiet.md) | Downloads that go quiet are abandoned and resumed | accepted | M10, 2026-12-19 |

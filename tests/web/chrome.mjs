@@ -34,6 +34,17 @@ export class Cdp {
     this.#ws = ws;
     ws.onmessage = (e) => {
       const msg = JSON.parse(e.data);
+      // A target that goes away takes its session's pending commands with
+      // it: Chrome never answers them (ADR 0099, measured with Chrome 159).
+      // They fail now, as a protocol error (FramePage asks the frame's next
+      // target), instead of being awaited for ever.
+      if (msg.method === 'Target.detachedFromTarget') {
+        for (const [id, p] of this.#pending) {
+          if (p.sessionId !== msg.params.sessionId) continue;
+          this.#pending.delete(id);
+          p.ko(new Fail(`DevTools ${p.method}: the target detached`));
+        }
+      }
       if (msg.method) for (const l of this.events) l(msg.method, msg.params, msg.sessionId);
       const p = msg.id !== undefined && this.#pending.get(msg.id);
       if (!p) return;
@@ -46,7 +57,7 @@ export class Cdp {
   send(method, params = {}, sessionId = undefined) {
     const id = ++this.#id;
     this.#ws.send(JSON.stringify({ id, method, params, sessionId }));
-    return new Promise((ok, ko) => this.#pending.set(id, { ok, ko, method }));
+    return new Promise((ok, ko) => this.#pending.set(id, { ok, ko, method, sessionId }));
   }
 
   close() {
@@ -54,14 +65,36 @@ export class Cdp {
   }
 }
 
+/**
+ * The longest an evaluation in a page may take (ADR 0099): longer than any
+ * a passing test makes (an app install, an adb shell command), shorter than
+ * a CI job, so a lost answer fails the test with a sentence.
+ */
+export const EVAL_MS = 600_000;
+/** How long `waitFor` waits for a predicate past its own limit. */
+export const WAIT_GRACE_MS = 30_000;
+
+/** `p`, or a Fail saying `what` did not return in `ms`. */
+export function within(p, ms, what) {
+  let timer;
+  return Promise.race([p, new Promise((_, ko) => {
+    timer = setTimeout(() => ko(Object.assign(new Fail(`${what}: no answer in ${ms / 1000} s`), { noAnswer: true })), ms);
+  })]).finally(() => clearTimeout(timer));
+}
+
 export class Page {
+  /** How long `waitFor` waits for a predicate past its own limit (tests change it). */
+  grace = WAIT_GRACE_MS;
+
   constructor(cdp, sessionId) {
     this.cdp = cdp;
     this.s = sessionId;
   }
 
-  async eval(expr) {
-    const r = await this.cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, this.s);
+  /** `expr` evaluated in the page (promises awaited), within `ms`. */
+  async eval(expr, { ms = EVAL_MS } = {}) {
+    const what = `an evaluation in the page (${expr.replace(/\s+/g, ' ').slice(0, 80)})`;
+    const r = await within(this.cdp.send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, this.s), ms, what);
     if (r.exceptionDetails) throw new Fail(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
     return r.result.value;
   }
@@ -74,15 +107,26 @@ export class Page {
   async waitFor(what, pred, ms = 120_000) {
     const t0 = Date.now();
     for (;;) {
-      const v = await pred();
+      // A predicate that never returns (an answer lost in a navigation)
+      // fails too, WAIT_GRACE_MS past the limit (ADR 0099).
+      const left = Math.max(0, ms - (Date.now() - t0)) + this.grace;
+      const v = await within(Promise.resolve().then(pred), left, what).catch(async (e) => {
+        if (!e.noAnswer) throw e;
+        throw new Fail(`${what}: did not arrive in ${ms / 1000} s: an evaluation in the page never returned (state: ${await this.#where()})`);
+      });
       if (v) return v;
       if (Date.now() - t0 > ms) {
-        const status = await this.eval("document.getElementById('status')?.textContent ?? '(no status)'");
-        const tail = (await this.consoleText()).split('\n').slice(-15).join('\n');
-        throw new Fail(`${what}: did not arrive in ${ms / 1000} s (state: ${status})\n${tail}`);
+        const tail = await within(this.consoleText(), 10_000, 'the console').catch(() => '(no answer)');
+        throw new Fail(`${what}: did not arrive in ${ms / 1000} s (state: ${await this.#where()})\n${String(tail).split('\n').slice(-15).join('\n')}`);
       }
       await new Promise((ok) => setTimeout(ok, 200));
     }
+  }
+
+  /** The status line and the progress line, for a failure (at most 10 s). */
+  async #where() {
+    return this.eval("(() => { const s = document.getElementById('status')?.textContent ?? '(no status)'; const p = window.vetroState?.progress; return p && p !== s ? `${s}; progress: ${p}` : s; })()", { ms: 10_000 })
+      .catch((e) => `(no answer: ${e.message})`);
   }
 
   state() {
@@ -209,11 +253,11 @@ export async function closeChrome(proc, cdp, profile) {
  * session, no context): it is tried again, up to 30 s.
  */
 class FramePage extends Page {
-  async eval(expr) {
+  async eval(expr, opts) {
     const t0 = Date.now();
     for (;;) {
       try {
-        return await super.eval(expr);
+        return await super.eval(expr, opts);
       } catch (e) {
         if (!/^DevTools /.test(e.message) || Date.now() - t0 > 30_000) throw e;
         await new Promise((ok) => setTimeout(ok, 200));

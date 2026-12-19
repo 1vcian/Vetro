@@ -35,7 +35,7 @@ export const REPORT_FIELDS = [
   'lifecycle.state', 'lifecycle.reason', 'lifecycle.hidden', 'lifecycle.previous', 'lifecycle.transitions[]',
   'storage.usageMiB', 'storage.quotaMiB', 'storage.persisted', 'storage.saveRefused', 'storage.warning',
   'boot.mode', 'boot.ms', 'boot.readyMade', 'boot.sizeMiB', 'boot.times.*', 'boot.firstFrameMs', 'boot.coldReason',
-  'download.state', 'download.sizeMiB', 'download.ms', 'download.retries', 'download.resumedFromMiB', 'download.error',
+  'download.state', 'download.sizeMiB', 'download.ms', 'download.retries', 'download.stalls', 'download.resumedFromMiB', 'download.error',
   'saves[].why', 'saves[].background', 'saves[].sizeMiB', 'saves[].saveMs', 'saves[].writeMs', 'saves[].atS',
   'machine.guestSecs', 'machine.mips', 'machine.heapMiB', 'machine.parallelCores', 'machine.timeCores', 'machine.coresOnline',
   'machine.lazy.*',
@@ -59,6 +59,10 @@ export const LOG_LINES = [
   /^Downloading [\d.]+ MiB/,
   /^Downloaded and verified/,
   /^Download interrupted/,
+  // ADR 0099: a request asked again after it went quiet or broke (sizes and counts only).
+  /^Download stalled: /,
+  /^download asked again: /,
+  /^disk read asked again: /,
   /^OPFS not available/,
   /^disk \d+: persistent overlay/,
   /^cores in turns/,
@@ -282,7 +286,7 @@ export function gather(input = {}) {
       firstFrameMs: round(st.firstFrame), coldReason: text(st.coldBootReason),
     },
     download: {
-      state: ident(pre.state), sizeMiB: mib(pre.size ?? pre.total), ms: round(pre.ms), retries: num(pre.retries),
+      state: ident(pre.state), sizeMiB: mib(pre.size ?? pre.total), ms: round(pre.ms), retries: num(pre.retries), stalls: num(pre.stalls),
       resumedFromMiB: mib(pre.resumedFrom), error: text(pre.error),
     },
     saves: list(st.snapshots).slice(-10).map((x) => ({
