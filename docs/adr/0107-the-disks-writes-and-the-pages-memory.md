@@ -135,6 +135,37 @@ under the progress line since the save that followed the install. The
 reload resumed the last saved phone in 4.7 s; the 1.25 GiB written after
 that save was lost, as the sentence says.
 
+### The ceiling, every run (runs 50544192159, 50548734871, 50550436521)
+
+Nine runs drove the module to its limit (`ceil-dd` one core ×3, `ceil-dd-2c`
+two cores ×4, `ceil-drop` ×3 less one that is counted twice below):
+
+- **The stop.** 8 of 9: `StorageFull` with the page's sentence, the module at
+  4089-4095 MiB, 1615-1653 MiB of clusters. 1 of 9 (`ceil-dd`, run
+  50548734871): a trap in the run loop at 4072 MiB with 1628 MiB of clusters
+  (some other allocation than a cluster failed first); the page said "Vetro
+  stopped (the machine failed (unreachable); reload the page to resume from
+  the last saved phone)", and the reload did that. Where it trapped was not
+  recorded; the Worker now writes a trap's Rust frames on the status line.
+- **The first reload after the stop failed in 6 of 9 runs** (all 4 with two
+  cores, 2 of 3 with drops, 0 of 3 with `dd` on one core): "Something went
+  wrong: RuntimeError: unreachable. Reload the page to try again." 0.4-0.8 s
+  after the page opened, before any restore: the panic is in
+  `Ram::with_consumers` under `Board::with_cpus` (vetro-machine), the new
+  machine's 2 GiB RAM region (`Store::region`, `assert!` on `memory.grow`).
+  The reloaded page runs in the same renderer, whose previous page still held
+  its 4 GiB memory. **The second reload worked every time it was tried (3 of
+  3)**, and so did every reload in the other runs: the saved phone is not
+  damaged. Phones saved close to the ceiling restore in a fresh page: 1576
+  MiB of clusters (a 2.67 GB snapshot) restored in 4.7 s at 3737 MiB.
+- **Deferred saves stop after a large install.** With 0.7 GiB of clusters
+  the deferred save's probe (twice the clusters, roughly) no longer fits:
+  every later save went to the foreground ("deferred save refused: no memory
+  for a deferred save with 46 MiB of GPU contents: save in the foreground"),
+  each stopping the phone for the whole save (28 s for 1.9 GB in `giveback`).
+- The renderer's VmData stayed at most 6.1-6.6 GiB: Chrome's 8 GiB data
+  limit (ADR 0102) was not what stopped any run.
+
 ### The two numbers
 
 - **G**: from the restore to the stop the module grew by 1801 MiB and the
@@ -145,7 +176,27 @@ that save was lost, as the sentence says.
 
 By the rule below the move pays (G ≥ 70 %, R < 2 GiB). The rule does not
 weigh a cheaper step the measurements show: the deferred save's copy of the
-clusters is 0.8 GiB of the 1.8 GiB of growth.
+clusters is 0.8 GiB of the 1.8 GiB of growth. Without that copy (the save
+sharing the clusters it has to write instead of copying them, copying only
+a cluster the guest rewrites while the save runs) R would be about 1.5 + 0.8
+= 2.3 GiB, over the rule's 2 GiB, and deferred saves would keep working
+after a large install.
+
+### What step 1 proposes (for the owner's decision; nothing built yet)
+
+1. **The failed reload** (small, every visitor who reaches the ceiling meets
+   it): the new machine's RAM region asked for fallibly, and the page waiting
+   and retrying while the previous page's memory goes, with a sentence if it
+   does not ("close this tab and open Vetro in a new one; your saved phone
+   is kept") instead of "RuntimeError: unreachable". A test: a machine
+   created in a memory that cannot grow to its RAM fails with the reason.
+2. **The deferred save shares the clusters** (medium: vetro-platform's
+   copy-on-write layer and the deferred writer, no format change): about 0.8
+   GiB more room after a Chromium-sized install, and deferred saves after it.
+3. **The clusters out of the module's memory** (large: where a save and a
+   restore take them from, the kill-safe agreement of overlay file and
+   snapshot, export and import, migration of today's phones): the roadmap's
+   item. After 2, the rule above says it does not pay; before 2, it does.
 
 ## Stop rule (written before any change of behaviour)
 
