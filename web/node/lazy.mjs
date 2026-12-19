@@ -677,6 +677,26 @@ export class PieceStore {
     }
   }
 
+  /**
+   * `reserve` without blocking the calling thread (ADR 0105): the fetcher
+   * Worker runs several requests on one event loop, and a blocking wait for
+   * slots there held the responses of the requests already on their way, so
+   * pieces a fault waited for stayed "on their way" while the pool waited
+   * for the machine's Worker, which was the thread waiting: every lazy run
+   * on the hosted runners had a 3 s wait (the fault's limit).
+   */
+  async reserveAsync(k) {
+    for (;;) {
+      const free = Atomics.load(this.ctl, 1);
+      if (free >= k && Atomics.compareExchange(this.ctl, 1, free, free - k) === free) return;
+      if (free >= k) continue;
+      const seen = Atomics.load(this.ctl, 0);
+      const w = typeof Atomics.waitAsync === 'function' ? Atomics.waitAsync(this.ctl, 0, seen, 1000) : null;
+      if (w?.async) await w.value;
+      else if (!w) await new Promise((ok) => setTimeout(ok, 4));
+    }
+  }
+
   /** Gives back `k` reserved slots not used. */
   release(k) {
     Atomics.add(this.ctl, 1, k);
@@ -796,13 +816,13 @@ export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 
   const most = Math.min(Math.floor(store.slots / (inFlight + 1)), Math.max(1, Math.ceil(maxGroup / Math.max(1, Math.min(...order.map((p) => p.len))))));
   const worker = async () => {
     for (;;) {
-      store.reserve(most);
+      await store.reserveAsync(most);
       const g = next();
       if (!g) {
         store.release(most);
         break;
       }
-      if (g.length > most) store.reserve(g.length - most);
+      if (g.length > most) await store.reserveAsync(g.length - most);
       else store.release(most - g.length);
       const a = g[0].at;
       const b = g.at(-1).at + g.at(-1).len;

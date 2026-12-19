@@ -53,7 +53,7 @@ esac
 for k in $keys; do for e in json snap lazy; do mirror "$k.$e" || exit 2; done; done
 [ "$page" = app ] && { mirror apps/minesweeper/snapshots/4fb6b9a2c85dc2cefd4b15e50f1ee653.json || exit 2; }
 
-rtt=20
+rtt=${VETRO_LAZY_RTT:-20}
 [ "$mbit" = 0 ] && rtt=0
 node tools/aosp/shaped-serve.mjs --port "$port" --image "$img" --fallback "$cdn" --mbit "$mbit" --rtt "$rtt" --log "$out/requests.jsonl" > "$out/server.log" 2>&1 &
 server=$!

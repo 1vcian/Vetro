@@ -4458,6 +4458,38 @@ test('lazy restore: the order of first use shipped with the site (web/node/lazy.
     eq(requests.slice(0, 3), [pieces[6].at, pieces[3].at, pieces[7].at], 'the site\'s pieces first, in its order');
     check(lp.done && given.size === pieces.length, 'every piece given');
   }
+  // The fetcher's requests on one event loop: a request waiting for pool
+  // slots must not hold the response of one already on its way (a fault may
+  // be waiting for that piece while the pool waits for the fault's thread).
+  {
+    const ps = Array.from({ length: 8 }, (_, i) => ({ piece: i, at: 100 * i, len: 100 }));
+    const store = PieceStore.create(ps.length, 3, 100);
+    store.lens = ps.map((p) => p.len);
+    const t0 = performance.now();
+    let landed = null;
+    let freeing = false;
+    const slow = async (url, { headers }) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number);
+      await new Promise((ok) => setTimeout(ok, a === 100 ? 300 : 5));
+      return { status: 206, arrayBuffer: async () => new Uint8Array(b + 1 - a).buffer };
+    };
+    // Another thread frees the pool after 1.5 s whatever happens (so a
+    // fetcher that blocks its own thread ends, late, instead of hanging).
+    const { Worker: ThreadWorker } = await import('node:worker_threads');
+    const freer = new ThreadWorker(`const { workerData: { sab, n, slots } } = require('node:worker_threads');
+      const own = new Int32Array(sab, 4 * n, slots); const ctl = new Int32Array(sab, 4 * (n + slots), 4); const st = new Int32Array(sab, 0, n);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+      for (let p = 0; p < n; p++) { const x = Atomics.load(st, p); if (x >= 0) { Atomics.store(st, p, -3); Atomics.store(own, x, -1); Atomics.add(ctl, 1, 1); Atomics.add(ctl, 0, 1); Atomics.notify(ctl, 0); } }`,
+    { eval: true, workerData: store.shared });
+    await fetchPieces({ url: 'x', store, order: ps, inFlight: 2, maxGroup: 100, fetch: slow,
+      onArrived: (got) => {
+        if (got.includes(1)) (landed = performance.now() - t0), (freeing = true);
+        // Nobody takes the pieces until piece 1 is in (the machine's Worker blocked on it).
+        if (freeing) for (let p = 0; p < ps.length; p++) store.take(p);
+      } });
+    await freer.terminate();
+    check(landed !== null && landed < 700, `a piece on its way lands while another request waits for slots (${landed?.toFixed(0)} ms; 1000 ms and more when the wait blocked the fetcher)`);
+  }
   // What the site ships: every order named, every one named shipped, each
   // bound to the side file published next to its phone (their SHA-256 and
   // piece counts, read from the bucket on 2026-12-19), and holding every

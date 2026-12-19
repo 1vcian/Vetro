@@ -90,6 +90,28 @@ Lazy restore (with the site's order) becomes the default only if all hold:
 If 2 fails only at 20 Mbit/s, the default does not flip; the numbers go to
 the owner with what would remove the gap.
 
+## What else must work on a phone whose memory is still arriving
+
+Read against ADR 0078's "Every path to guest RAM" and the features added
+since. "Test" names what proves it; "not covered" says so.
+
+| What | Behaviour while the memory arrives | Covered by |
+|---|---|---|
+| Every guest access, the JIT, devices' DMA, cores on their Workers | through `Ram::ensure` (ADR 0078's table) | ADR 0078's `machine::lazy` tests (debug poison, interpreter and JIT, two cores) in `cargo test` |
+| Saving: the Save button, deferred and periodic saves (ADR 0046) | a requested save waits for the whole phone, then saves; automatic saves are skipped with a status line | `tests/web/android-lazy.mjs` `use` (the save asked for while arriving waits, then lands; a reload restores the saved phone from the browser, not lazily); ADR 0078's F1 (VM, 2026-12-05) |
+| Closing the tab or the page lifecycle's save (ADR 0091) before the memory is whole | no save ("the phone is still arriving"): what the visitor did in the first minutes is not kept; what has arrived is kept and the next visit resumes the download | `android-lazy.mjs` `reload` (resume); the lost changes: not covered, a behaviour change against eager (where the lifecycle save keeps them) |
+| A second tab (the machine lock, ADR 0091) | the lock is the page's, not the restore's: the same as eager | not covered with a lazy restore |
+| Export and import of a saved phone (ADR 0097) | refused with "The phone is still arriving. Wait until it has finished, then try again." | `phoneFileReady` (code); not covered by a Chrome test |
+| The diagnostic report (ADR 0095) | reports `machine.lazy.*` | unit tests of the report's fields |
+| Analysis tools that read memory from outside: the memory scanner, the TLS secret search (ADR 0092) | their reads go through `Ram::read`: correct, but each absent piece is fetched on the machine's thread, one at a time, until the memory is whole | not covered |
+| Parallel cores and bringing cores online (0084, 0102) | core Workers fault for themselves | ADR 0078's two-core tests; `android-lazy.mjs` waits for the cores online |
+| The network gone while pieces are missing (0099) | a core that needs a missing piece waits up to 10 minutes, the page says it waits for the network; then the machine stops with the reason; a reload resumes | ADR 0078's T2b and cutstop (VM, 2026-12-05/06); not rerun on hosted runners |
+| A device's DMA on an absent page (ADR 0078, "Known limit") | waits with the board's lock held; after the 10-minute give-up the core Workers stay blocked until a reload | not fixed; the visitor sees the stop message and reloads |
+| The embedded phone (`/live/`, `?embed`), the app phones (`apps/<id>/`) | the same Worker code; the app phones restore from the demo's snapshot and side file (their info files point there), so they get the demo's order | the demo page is measured here (`?embed=1&demo=1`); `?app=` traced, not measured |
+| A page that is not cross-origin isolated (a 4-thread host, where `auto` picks one core and the page is not isolated, or `dip=0` in a frame) | no SharedArrayBuffer: no fetcher Worker, the machine's own Worker downloads between slices and the line is used badly | `android-lazy.mjs` on `lazy-tablet` (run 50530634162): adb ready 398 s after the page opened, the memory complete at 390 s, against seconds isolated |
+| Vetro Connect | restores phones its own way (no lazy restore) | unchanged |
+| Firefox and Safari (ADR 0101) | synchronous requests in Workers and SharedArrayBuffer exist; not run | not covered |
+
 ## Measurements
 
 (to be filled from the runs)
