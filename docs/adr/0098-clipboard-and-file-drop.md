@@ -202,3 +202,49 @@ Tests:
   `/sdcard/Download` with the same bytes (SHA-256) and in MediaStore; a
   hostile name; a file over the limit refused; an APK drop installed and
   opened as before.
+
+## Amendment (2026-12-19): one start, not one per action
+
+The first version ran the helper once per action. Its cost is `app_process`
+starting a runtime in the emulated phone: on a hosted runner the first paste
+took 35.6 s and 54.0 s, every Copy about 10 s (runs 50432730780,
+50434277274). A visitor would not believe that works. So the helper is
+started once and kept:
+
+- **`VetroClip serve`** stays on one adb stream and answers one line per
+  request line on its standard input: `set <base64>` -> `clip ok`, `get` ->
+  `clip text <base64>`, `clip empty` or `clip notext`; `clip err <message>`
+  on failure; `clip ready` once it reached the clipboard service. The page's
+  side is `ClipServer` (`web/node/clipboard.mjs`); the stream's standard
+  input is written with shell protocol v2 stdin packets (`AdbClient.lines()`
+  gained `send`). The text is base64 on its line, so no character of it is
+  special. The one-shot `set` and `get` remain, for a shell.
+- **Where it runs, two candidates, measured on the same push:**
+  - **(a) inside the rotation watcher's process** (the default source,
+    RotationTurn, ADR 0081 amended below): the watcher's command runs
+    `VetroClip serve RotationTurn` with both dexes on the class path, so the
+    helper costs no runtime start of its own. RotationTurn runs on a thread
+    of its own, unchanged (its dex is the published one); it gets a standard
+    input that ends when the real one ends, so it still exits with the
+    stream, and its lines share the standard output (the helper's all start
+    with `clip`, which RotationTurn's never do). When the visitor pastes
+    before the watcher has started, the paste asks it to start now (as an
+    install does, ADR 0081's `asked`) and waits for it.
+  - **(b) a process of its own** (`vetro-clip`), started on the first paste
+    or Copy and kept on its own stream (`?clipvia=own`, also used whenever
+    the rotation source is not the default one).
+  Both stop a helper left by a restored phone by name first (`pkill -x`, the
+  watcher's precedent), so a restored phone never has two.
+- **Nothing starts before the visitor asks for the clipboard** beyond what
+  already ran: (a) reuses the watcher, which the page starts anyway; (b)
+  starts on the first clipboard action.
+- **Drops.** The media scanner broadcast is an `am`, another runtime start.
+  MediaProvider indexes a file written through the shared storage when it
+  is closed, so the drop no longer sends the broadcast (kept as the
+  `scan: true` measurement knob of `vetroAndroid.dropOptions`). The kept
+  helper cannot do the scan itself without an app context, and does not
+  need to. Each drop records the time of its name check (a plain `sh`),
+  its push and, if asked, the broadcast.
+
+The choice between (a) and (b) and the numbers are under "Verification
+(amendment)" below.

@@ -91,6 +91,11 @@ async function main() {
   adbd.liveWrite('tion 1\n');
   await drive(c, Promise.resolve());
   check(lines.join('|') === 'rotation 0|rotation 1' && adbd.liveOpen === 1, `lines: whole lines as they arrive (${JSON.stringify(lines)})`);
+  // Its stdin (the clipboard helper's requests, ADR 0098): shell v2 stdin packets.
+  w.send(enc.encode('get\n'));
+  w.send(enc.encode('set aGk=\n'));
+  await drive(c, w.drain());
+  check(adbd.liveStdin() === 'get\nset aGk=\n', `lines: send() writes the command's stdin (${JSON.stringify(adbd.liveStdin())})`);
   w.close();
   await drive(c, Promise.resolve());
   check(adbd.liveOpen === 0 && w.closed, 'lines: close() ends the command');

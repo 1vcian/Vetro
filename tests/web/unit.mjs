@@ -39,7 +39,8 @@ import {
 } from '../../web/node/profiles.mjs';
 import { parseRange, serve } from '../../tools/web-serve.mjs';
 import { absAxis, BUTTONS, evdevCode, isPasteShortcut } from '../../web/app/keymap.mjs';
-import { CLIP_DEX_SHA256, CLIP_GET, CLIP_SET, clipDex, clipGetResult } from '../../web/node/clipboard.mjs';
+import { b64ToText, CLIP_DEX_SHA256, CLIP_GET, CLIP_PROCESS, CLIP_SERVE, CLIP_SET, ClipServer, clipDex, clipGetResult, textToB64 } from '../../web/node/clipboard.mjs';
+import { ROTATION_TURN_CLIP } from '../../web/node/rotation-watch.mjs';
 import { dropPlanCommand, dropRefusal, FILE_DROP_MAX, nameCandidates, parseDropPlan, safeFileName, scanCommand, shellQuote } from '../../web/node/file-drop.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
@@ -4487,6 +4488,53 @@ test('clipboard (ADR 0098): the helper, its commands and answers, the shortcut',
     err = e.message;
   }
   eq(err, 'clipboard: java.lang.SecurityException: no', 'an error with its first line');
+  // The kept helper (ADR 0098): one process per stream, a restored phone's stopped by name.
+  check(CLIP_SERVE.startsWith(`pkill -x ${CLIP_PROCESS}; `) && CLIP_SERVE.endsWith('VetroClip serve'), CLIP_SERVE);
+  check(ROTATION_TURN_CLIP.startsWith('pkill -x vetro-rotation; pkill -x vetro-clip; ') && ROTATION_TURN_CLIP.includes('vetro-rotation-turn.dex:/data/local/tmp/vetro-clip.dex exec app_process / --nice-name=vetro-rotation VetroClip serve RotationTurn'), ROTATION_TURN_CLIP);
+  check(/System\.setIn/.test(src) && /ended\.countDown\(\)/.test(src), 'serve: the other class gets a stdin that ends when the real one ends');
+  for (const t of ['', 'a', 'héllo\n😀\tx', 'x'.repeat(100_000) + '中']) eq(b64ToText(textToB64(t)), t, `base64 round trip (${t.length} chars)`);
+});
+
+test('clipboard (ADR 0098): ClipServer, the kept helper\'s line protocol', async () => {
+  const sent = [];
+  const srv = new ClipServer((b) => sent.push(new TextDecoder().decode(b)));
+  const early = srv.set('é\nx');
+  // Nothing is sent before "clip ready"; other lines (RotationTurn's) are not its own.
+  eq(sent, [], 'waits for ready');
+  eq([srv.line('rotation 0 1234'), srv.line('shown 0 1240'), srv.line('clip ready')], [false, false, true], 'its lines only');
+  await Promise.resolve();
+  await Promise.resolve();
+  eq(sent, [`set ${textToB64('é\nx')}\n`], 'set: the text as base64 on one line');
+  const get = srv.get();
+  check(srv.line('clip ok'), 'ok taken');
+  await early;
+  await Promise.resolve();
+  eq(sent.at(-1), 'get\n', 'get');
+  srv.line(`clip text ${textToB64('copied 😀')}`);
+  eq(await get, { text: 'copied 😀' }, 'the answers in order');
+  const e1 = srv.get();
+  await Promise.resolve();
+  srv.line('clip empty');
+  eq(await e1, { empty: true }, 'empty');
+  const e2 = srv.get();
+  await Promise.resolve();
+  srv.line('clip notext');
+  eq(await e2, { notText: true }, 'not text');
+  const bad = srv.set('x');
+  await Promise.resolve();
+  srv.line('clip err java.lang.SecurityException: denied');
+  eq(await bad.then(() => null, (e) => e.message), 'clipboard: java.lang.SecurityException: denied', 'an error answer');
+  const hang = srv.get();
+  await Promise.resolve();
+  srv.end('the rotation watcher ended');
+  eq(await hang.then(() => null, (e) => e.message), 'the rotation watcher ended', 'the stream\'s end fails what waits');
+  eq(await srv.get().then(() => null, (e) => e.message), 'the rotation watcher ended', 'and what comes after');
+  const never = new ClipServer(() => {});
+  never.line('clip err no clipboard service');
+  eq(await never.ready.then(() => null, (e) => e.message), 'clipboard: no clipboard service', 'an error before ready fails ready');
+});
+
+test('clipboard (ADR 0098): the paste shortcut', () => {
   const k = (code, mods = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
   eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), false), isPasteShortcut(k('KeyV', { metaKey: true }), true)], [true, true], 'Ctrl+V; Cmd+V on a Mac');
   eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), true), isPasteShortcut(k('KeyV', { metaKey: true }), false)], [false, false], 'Ctrl+V on a Mac and Meta+V elsewhere go to the guest');

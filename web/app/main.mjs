@@ -655,7 +655,8 @@ async function pasteIntoPhone(text, how) {
       lastPasted = text;
       entry.result = 'set';
       entry.ms = Math.round(performance.now() - entry.at);
-      entry.dexMs = r.dexMs;
+      entry.via = r.via;
+      entry.startMs = r.startMs;
       entry.shellMs = r.shellMs;
     }
     pressGuestPaste();
@@ -698,7 +699,10 @@ async function copyFromPhone() {
     entry.answered = performance.now() - entry.at;
     if (r.text === undefined) throw new Error(r.empty ? "the phone's clipboard is empty" : "the phone's clipboard holds no text");
     entry.chars = r.text.length;
-    entry.ms = r.shellMs;
+    entry.ms = Math.round(performance.now() - entry.at);
+    entry.via = r.via;
+    entry.startMs = r.startMs;
+    entry.shellMs = r.shellMs;
     return r.text;
   });
   try {
@@ -1311,7 +1315,9 @@ window.vetroAndroid = {
   shell: (cmd) => adbRequest('shell', { cmd }),
   devices: () => adbRequest('devices'),
   /** ADR 0098, for the tests: what a drop of these files does (the drop handler's path). */
-  drop: (files) => onDroppedFiles(files),
+  drop: (files, opts) => onDroppedFiles(files, opts),
+  /** ADR 0098, measurements: the next drops ask for the media scanner broadcast too ({ scan: true }). */
+  dropOptions: (opts) => (dropOptions = { ...opts }),
   /** ADR 0098, for the tests: the Copy button's action (needs a user gesture in a page, not under CDP's userGesture). */
   copyFromPhone,
 };
@@ -1492,18 +1498,21 @@ async function onApkFiles(files) {
 /** Files dropped on the phone (ADR 0098), for the tests (vetroAndroid.state().drops). */
 const dropLog = androidState.drops;
 
+/** Options of the drop handler's sends (the tests' measurement knob). */
+let dropOptions = {};
+
 /**
  * A non-APK file to the phone's Download folder (ADR 0098): the File itself
  * goes to the Worker (a handle, not its bytes), which reads it in slices.
  */
-async function sendFileToPhone(file) {
+async function sendFileToPhone(file, { scan = false } = {}) {
   const entry = { name: file.name, size: file.size, at: performance.now() };
   dropLog.push(entry);
   const show = (t) => ($('apk-status').textContent = t);
   show(`${file.name}: sending to the phone's Download folder`);
   try {
-    const r = await adbRequest('push-file', { file, name: file.name }, [], (p) => show(p.text));
-    Object.assign(entry, { ok: true, saved: r.name, path: r.path, ms: r.ms, scanned: r.scanned });
+    const r = await adbRequest('push-file', { file, name: file.name, scan }, [], (p) => show(p.text));
+    Object.assign(entry, { ok: true, saved: r.name, path: r.path, ms: r.ms, planMs: r.planMs, pushMs: r.pushMs, scanMs: r.scanMs });
     show(`${file.name}: in the phone's Download folder as ${r.name} (${(r.ms / 1000).toFixed(1)} s)`);
   } catch (e) {
     Object.assign(entry, { ok: false, error: e.message });
@@ -1516,11 +1525,11 @@ async function sendFileToPhone(file) {
  * Dropped files: an APK is installed exactly as before (the first one); the
  * other files go to the Download folder, one after the other.
  */
-async function onDroppedFiles(files) {
+async function onDroppedFiles(files, opts = {}) {
   const list = [...files];
   const apk = list.find((x) => /\.apk$/i.test(x.name));
   if (apk) await onApkFiles([apk]);
-  for (const f of list) if (f !== apk && !/\.apk$/i.test(f.name)) await sendFileToPhone(f);
+  for (const f of list) if (f !== apk && !/\.apk$/i.test(f.name)) await sendFileToPhone(f, opts);
 }
 for (const target of [$('apk-drop'), $('screen-wrap')]) {
   target.addEventListener('dragover', (e) => {
@@ -1533,7 +1542,7 @@ for (const target of [$('apk-drop'), $('screen-wrap')]) {
     target.classList.remove('over');
     if (osValue() !== 'android' || !e.dataTransfer?.files.length) return;
     e.preventDefault();
-    onDroppedFiles(e.dataTransfer.files);
+    onDroppedFiles(e.dataTransfer.files, dropOptions);
   });
 }
 $('apk-file').addEventListener('change', (e) => onApkFiles(e.target.files));
@@ -1733,6 +1742,10 @@ async function start() {
     // ?coresvia=adb (a measurement knob, ADR 0084): the guest cores online
     // through adb only, not vetro-files.
     coresVia: q.get('coresvia') === 'adb' ? 'adb' : 'files',
+    // ADR 0098 (a measurement knob): the kept clipboard helper in the
+    // rotation watcher's process (the default) or, with ?clipvia=own, in a
+    // process of its own.
+    clipVia: q.get('clipvia') === 'own' ? 'own' : 'watcher',
     // ?clockwhen=idle (a measurement knob, ADR 0084): the guest clock and
     // time zone set once the restored guest has caught up with the real
     // clock (45 s at most) instead of as soon as adb connects. Measured: the

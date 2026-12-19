@@ -122,9 +122,9 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
-import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
+import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_CLIP, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
 import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
-import { CLIP_DEX_PATH, CLIP_GET, CLIP_MAX_BYTES, CLIP_SET, clipDex, clipGetResult } from '../node/clipboard.mjs';
+import { CLIP_DEX_PATH, CLIP_MAX_BYTES, CLIP_SERVE, ClipServer, clipDex } from '../node/clipboard.mjs';
 import { DROP_DIR, dropPlanCommand, dropRefusal, nameCandidates, parseDropPlan, safeFileName, scanCommand } from '../node/file-drop.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
@@ -1703,9 +1703,18 @@ function watchRotation(a) {
   // `turn` (the default): RotationTurn, which also says when the composition
   // has the rotation (`shown`); `watch`: RotationWatch; `log`: WindowManager's log.
   const src = cfg.rotate;
-  const push = src === 'turn' ? adb.push(ROTATION_TURN_DEX_PATH, rotationTurnDex()) : src === 'watch' ? adb.push(ROTATION_DEX_PATH, rotationDex()) : Promise.resolve();
+  // ADR 0098: the clipboard helper in the same process (the default source).
+  const clip = src === 'turn' && clipVia() === 'watcher';
+  if (clip) {
+    w.clip = new ClipServer((bytes) => {
+      if (!w.stream) throw new Error('the rotation watcher has no stream yet');
+      w.stream.send(bytes);
+    });
+  }
+  const push = src === 'turn' ? Promise.all([adb.push(ROTATION_TURN_DEX_PATH, rotationTurnDex()), clip ? clipHelper() : null]) : src === 'watch' ? adb.push(ROTATION_DEX_PATH, rotationDex()) : Promise.resolve();
   push
-    .then(() => adb.lines(src === 'turn' ? ROTATION_TURN : src === 'watch' ? ROTATION_WATCH : ROTATION_LOG, (line) => {
+    .then(() => adb.lines(src === 'turn' ? (clip ? ROTATION_TURN_CLIP : ROTATION_TURN) : src === 'watch' ? ROTATION_WATCH : ROTATION_LOG, (line) => {
+      if (w.clip?.line(line)) return;
       const t = src === 'turn' ? parseTurnLine(line) : null;
       const r = src === 'turn' ? (t ? t.rotation : null) : parseRotationLine(line);
       if (r === null || a.adb !== adb) return;
@@ -1718,9 +1727,13 @@ function watchRotation(a) {
       if (!w.seen) post({ type: 'rotation', rotation: a.turn.shown, watching: true });
       w.seen = true;
     }))
-    .then((s) => s.done)
+    .then((s) => {
+      w.stream = s;
+      return s.done;
+    })
     .catch(() => {})
     .finally(() => {
+      w.clip?.end('the rotation watcher ended');
       if (a.rotationWatch !== w) return;
       a.rotationWatch = null;
       a.rotationRetryNs = m.guestNs + ADB_RETRY_NS;
@@ -1829,22 +1842,76 @@ function clipHelper() {
 }
 
 /** ADR 0098: Android's clipboard set to `text` (on the helper's stdin, never a command line). */
-async function clipSet(text) {
-  const bytes = new TextEncoder().encode(String(text ?? ''));
-  if (bytes.length > CLIP_MAX_BYTES) throw new Error(`the text is too long to paste: ${(bytes.length / 1024).toFixed(0)} KiB, at most ${CLIP_MAX_BYTES / 1024} KiB`);
-  const t0 = performance.now();
+/** ADR 0098: the kept helper as a process of its own (a ClipServer), or null. */
+let ownClip = null;
+
+/** ADR 0098: where the kept helper runs: in the rotation watcher's process (the default source only) or its own. */
+function clipVia() {
+  return cfg.clipVia === 'own' || cfg.rotate !== 'turn' ? 'own' : 'watcher';
+}
+
+/**
+ * ADR 0098: the kept clipboard helper, started on the first request that
+ * needs it: the rotation watcher (asked to start now if it has not yet), or
+ * a process of its own on its own stream. Resolves once it said "ready".
+ */
+async function clipServer() {
+  const a = android;
+  if (clipVia() === 'watcher') {
+    a.rotationGate.ask();
+    const t0 = performance.now();
+    for (;;) {
+      const c = a.rotationWatch?.clip;
+      if (c && !c.ended) {
+        await c.ready;
+        return c;
+      }
+      if (performance.now() - t0 > CLIP_START_MS) throw new Error('the rotation watcher (and its clipboard helper) did not start');
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+  }
+  if (ownClip && !ownClip.ended) {
+    await ownClip.ready;
+    return ownClip;
+  }
   await clipHelper();
+  let stream = null;
+  const srv = new ClipServer((bytes) => {
+    if (!stream) throw new Error('the clipboard helper has no stream yet');
+    stream.send(bytes);
+  });
+  ownClip = srv;
+  try {
+    stream = await a.adb.lines(CLIP_SERVE, (l) => srv.line(l));
+    stream.done.then(() => srv.end());
+  } catch (e) {
+    srv.end(String(e.message ?? e));
+  }
+  await srv.ready;
+  return srv;
+}
+
+/** At most this long for the kept helper to start (ms). */
+const CLIP_START_MS = 240_000;
+
+/** ADR 0098: Android's clipboard set to `text` (base64 on the kept helper's stdin, never a command line). */
+async function clipSet(text) {
+  text = String(text ?? '');
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes > CLIP_MAX_BYTES) throw new Error(`the text is too long to paste: ${(bytes / 1024).toFixed(0)} KiB, at most ${CLIP_MAX_BYTES / 1024} KiB`);
+  const t0 = performance.now();
+  const srv = await clipServer();
   const t1 = performance.now();
-  const r = await android.adb.shell(CLIP_SET, { stdin: bytes });
-  if (r.exitCode !== 0) throw new Error(`clipboard: ${(r.stderr || r.stdout).trim().split('\n')[0] || `exit code ${r.exitCode}`}`);
-  return { bytes: bytes.length, dexMs: Math.round(t1 - t0), shellMs: Math.round(performance.now() - t1) };
+  await srv.set(text);
+  return { bytes, via: clipVia(), startMs: Math.round(t1 - t0), shellMs: Math.round(performance.now() - t1) };
 }
 
 /** ADR 0098: Android clipboard's text: { text } or { empty } or { notText }. */
 async function clipGet() {
-  await clipHelper();
   const t0 = performance.now();
-  return { ...clipGetResult(await android.adb.shell(CLIP_GET)), shellMs: Math.round(performance.now() - t0) };
+  const srv = await clipServer();
+  const t1 = performance.now();
+  return { ...(await srv.get()), via: clipVia(), startMs: Math.round(t1 - t0), shellMs: Math.round(performance.now() - t1) };
 }
 
 /**
@@ -1858,7 +1925,9 @@ async function pushFile(file, msg) {
   const early = dropRefusal(size);
   if (early) throw new Error(early);
   const safe = safeFileName(msg.name ?? file.name);
+  const tPlan = performance.now();
   const plan = parseDropPlan((await adb.shell(dropPlanCommand(nameCandidates(safe)))).stdout);
+  const planMs = performance.now() - tPlan;
   const late = dropRefusal(size, plan.freeBytes);
   if (late) throw new Error(late);
   if (!plan.name) throw new Error(`${safe}: too many files with that name in Download`);
@@ -1875,13 +1944,21 @@ async function pushFile(file, msg) {
     onProgress: (sent, total) => post({ type: 'adb-progress', id: msg.id, text: `sending ${name} (${(sent / 1024).toFixed(0)} of ${kib} KiB)`, fraction: total ? sent / total : 1 }),
   });
   const pushMs = performance.now() - t0;
-  const scan = await adb.shell(scanCommand(path));
+  // MediaProvider indexes a file written through the shared storage when it
+  // is closed; the scanner broadcast (an `am`, one more runtime start) only
+  // when asked for (`scan`, a measurement knob, ADR 0098).
+  let scanMs = null;
+  if (msg.scan) {
+    const t1 = performance.now();
+    await adb.shell(scanCommand(path));
+    scanMs = Math.round(performance.now() - t1);
+  }
   if (store && msg.save !== false) {
     saveRequested = true;
     saveRequestedAt = performance.now();
     saveWhy = 'file added';
   }
-  return { name, path, size, pushMs: Math.round(pushMs), scanned: scan.exitCode === 0 || scan.exitCode === null };
+  return { name, path, size, planMs: Math.round(planMs), pushMs: Math.round(pushMs), scanMs };
 }
 
 /** Launcher activities resolved in this session (package to component): later openings skip the lookup. */

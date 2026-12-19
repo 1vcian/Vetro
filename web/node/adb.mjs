@@ -39,6 +39,18 @@ const PROGRESS_BATCH = 1 << 20;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+/**
+ * A shell protocol v2 packet: 1-byte id (0 stdin, 1 stdout, 2 stderr, 3
+ * exit, 4 close stdin), little-endian length, payload.
+ */
+export function shellPacket(id, data) {
+  const p = new Uint8Array(5 + data.length);
+  p[0] = id;
+  new DataView(p.buffer).setUint32(1, data.length, true);
+  p.set(data, 5);
+  return p;
+}
+
 /** A sync service request: 4-byte id, little-endian length, payload. */
 function syncRequest(id, payload) {
   const p = new Uint8Array(8 + payload.length);
@@ -490,16 +502,9 @@ export class AdbClient {
       }
     };
     if (stdin) {
-      const pkt = (id, data) => {
-        const p = new Uint8Array(5 + data.length);
-        p[0] = id;
-        new DataView(p.buffer).setUint32(1, data.length, true);
-        p.set(data, 5);
-        return p;
-      };
-      s.write(pkt(0, stdin));
+      s.write(shellPacket(0, stdin));
       // kIdCloseStdin (adb shell_protocol.h); 3 is kIdExit, which adbd ignores.
-      s.write(pkt(4, new Uint8Array()));
+      s.write(shellPacket(4, new Uint8Array()));
     }
     await s.done;
     const join = (parts) => dec.decode(parts.reduce(concat, new Uint8Array()));
@@ -510,7 +515,8 @@ export class AdbClient {
    * Runs a long-lived command and hands each line of its stdout to
    * `onLine` as it arrives (the guest's rotation watcher, ADR 0081). Returns
    * the stream once open: `close()` ends the command (adbd closes its
-   * stdin), `done` resolves when it ends by itself.
+   * stdin), `done` resolves when it ends by itself, `send(bytes)` writes to
+   * its stdin (the clipboard helper's requests, ADR 0098).
    */
   async lines(cmd, onLine) {
     const v2 = this.features.includes('shell_v2');
@@ -535,6 +541,7 @@ export class AdbClient {
         buf = buf.slice(5 + len);
       }
     };
+    s.send = (bytes) => s.write(v2 ? shellPacket(0, bytes) : bytes);
     return s;
   }
 

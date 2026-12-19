@@ -71,10 +71,14 @@ run(async () => {
   if (outDir) mkdirSync(outDir, { recursive: true });
   const srv = process.env.VETRO_APP_URL ? null : await serve({ mounts: appMounts(), port: 8080 });
   const base = srv ? `${srv.url}/app/?os=android&` : `${process.env.VETRO_APP_URL}&`;
-  const url = `${base}profile=${PROFILE}`;
+  // ADR 0098's measurement knob: the kept helper in the rotation watcher (the default) or its own process.
+  const VIA = process.env.VETRO_CLIPDROP_VIA === 'own' ? 'own' : 'watcher';
+  const url = `${base}profile=${PROFILE}${VIA === 'own' ? '&clipvia=own' : ''}`;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-clipdrop-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
-  const results = { profile: PROFILE, probe: {}, paste: null, copy: null, round: null, drops: [] };
+  const results = { profile: PROFILE, via: VIA, probe: {}, paste: null, copy: null, round: null, drops: [] };
+  /** The bar for an action once the helper runs (ms, from the action to the guest's answer). */
+  const BAR_MS = 2000;
   const save = () => outDir && writeFileSync(join(outDir, 'clipdrop.json'), JSON.stringify(results, null, 1));
   try {
     const { page } = await openPage(cdp, url);
@@ -166,12 +170,17 @@ run(async () => {
     const n0 = (await clipLog()).length;
     // Ctrl down, V down with Chrome's own paste command (what the keyboard
     // shortcut runs), V up, Ctrl up.
-    const ctrl = { key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, nativeVirtualKeyCode: 17, modifiers: 2 };
-    const v = { key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 86, modifiers: 2 };
-    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...ctrl }, page.s);
-    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...v, commands: ['paste'] }, page.s);
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...v }, page.s);
-    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...ctrl, modifiers: 0 }, page.s);
+    const ctrlV = async () => {
+      const ctrl = { key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, nativeVirtualKeyCode: 17, modifiers: 2 };
+      const v = { key: 'v', code: 'KeyV', windowsVirtualKeyCode: 86, nativeVirtualKeyCode: 86, modifiers: 2 };
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...ctrl }, page.s);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...v, commands: ['paste'] }, page.s);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...v }, page.s);
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...ctrl, modifiers: 0 }, page.s);
+    };
+    results.watcherBeforePaste = (await sh('pidof vetro-rotation')).trim() || null;
+    log(`before the first paste: the rotation watcher's pid ${results.watcherBeforePaste ?? '(none)'}`);
+    await ctrlV();
     const pasted = await waitClip(n0 + 1, 'the paste after Ctrl+V');
     log(`paste: ${JSON.stringify(pasted)}`);
     check(pasted.how === 'shortcut' && pasted.result === 'set', `the shortcut's paste event set the guest clipboard (${pasted.result} ${pasted.error ?? ''})`);
@@ -188,7 +197,20 @@ run(async () => {
     results.paste = { setMs: pasted.ms, guest: g1.text, field: shown };
     save();
     check(shown === FIELD_TEXT, `the focused field shows the pasted text (${JSON.stringify(shown)})`);
-    log(`paste: OK (${pasted.ms} ms from the paste to the guest clipboard set; the helper's own run ${pasted.shellMs} ms, the dex push ${pasted.dexMs} ms)`);
+    log(`first paste (${pasted.via}): ${pasted.ms} ms from the paste to Ctrl+V in the guest; the helper's start ${pasted.startMs} ms, its answer ${pasted.shellMs} ms`);
+
+    // ---- a second paste: the helper already runs ----
+    const SECOND = 'second paste ✓';
+    check(await hostWrite(SECOND), "the computer's clipboard written (second)");
+    await ev("document.getElementById('screen').focus({ preventScroll: true })");
+    await ctrlV();
+    const pasted2 = await waitClip(n0 + 2, 'the second paste');
+    results.paste2 = pasted2;
+    log(`second paste (${pasted2.via}): ${pasted2.ms} ms; the helper's start ${pasted2.startMs} ms, its answer ${pasted2.shellMs} ms`);
+    check(pasted2.result === 'set', `the second paste set the guest clipboard (${JSON.stringify(pasted2)})`);
+    const g1b = await guestClip();
+    check(g1b.text === SECOND, `the guest clipboard holds the second text (${JSON.stringify(g1b.text)})`);
+    check(pasted2.ms < BAR_MS, `the second paste took ${pasted2.ms} ms, under ${BAR_MS} ms`);
 
     // ---- copy: text copied inside the phone, out with the Copy button ----
     // The field cleared, a word typed in the guest, selected and copied by
@@ -209,7 +231,8 @@ run(async () => {
     results.copy = { entry: copied, host: host1 };
     save();
     check(copied.result === 'copied' && host1 === 'guestword123', `Copy put the phone's text on the computer's clipboard (${JSON.stringify(copied)}; ${JSON.stringify(host1)})`);
-    log(`copy: OK (${copied.ms} ms for the helper to read the guest clipboard)`);
+    log(`copy (${copied.via}): ${copied.ms} ms from the click to the guest's text; the helper's start ${copied.startMs} ms, its answer ${copied.shellMs} ms`);
+    check(copied.ms < BAR_MS, `Copy took ${copied.ms} ms, under ${BAR_MS} ms`);
 
     // ---- round: multi-line Unicode in with Paste, out with Copy ----
     check(await hostWrite(ROUND_TEXT), "the computer's clipboard written (multi-line)");
@@ -226,7 +249,13 @@ run(async () => {
     results.round = { paste: pb, copy: cb, back: host2 };
     save();
     check(cb.result === 'copied' && host2 === ROUND_TEXT, `round trip: the same text back on the computer (${JSON.stringify(host2)})`);
-    log('round trip: OK');
+    log(`round trip: OK (Paste ${pb.ms} ms, Copy ${cb.ms} ms)`);
+    // The helper's processes: one, and what it holds.
+    const procs = await sh('for n in vetro-rotation vetro-clip; do for p in $(pidof $n); do echo "pid $p $n"; grep -E "^(Rss|Pss):" /proc/$p/smaps_rollup; done; done');
+    results.processes = procs.trim();
+    log(`helper processes:\n${procs.trim()}`);
+    const count = (n) => procs.split('\n').filter((l) => l.startsWith('pid ') && l.endsWith(` ${n}`)).length;
+    check(VIA === 'own' ? count('vetro-clip') === 1 : count('vetro-clip') === 0 && count('vetro-rotation') === 1, `one kept helper, ${VIA === 'own' ? 'its own process' : 'in the rotation watcher'} (vetro-rotation ${count('vetro-rotation')}, vetro-clip ${count('vetro-clip')})`);
     await sh('input keyevent KEYCODE_HOME');
 
     // ---- drops ----
@@ -279,6 +308,7 @@ run(async () => {
     ]);
     const drops = (await waitDrops(d0 + 3, 'the three drops')).slice(d0);
     log(`drops: ${JSON.stringify(drops)}`);
+    for (const d of drops) log(`drop ${d.saved}: ${d.ms} ms in all; name check ${d.planMs} ms, push ${d.pushMs} ms, no scanner broadcast`);
     results.drops.push(...drops);
     save();
     for (const [d, bytes, name] of [[drops[0], png, pngName], [drops[1], txt, txtName]]) {
@@ -298,6 +328,14 @@ run(async () => {
     check(await inStore('images/media', pngName), `${pngName}: in MediaStore's images (the gallery)`);
     check(await inStore('downloads', txtName), `${txtName}: in MediaStore's downloads (the Files app)`);
     check(await inStore('file', txtName), `${txtName}: in MediaStore's files`);
+    // For the record: the same drop with the scanner broadcast (an `am`).
+    await ev('window.vetroAndroid.dropOptions({ scan: true })');
+    const { n: ds } = await drop([{ name: `scan-${pngName}`, b64: pngB64 }]);
+    const sd = (await waitDrops(ds + 1, 'the drop with the scanner broadcast'))[ds];
+    await ev('window.vetroAndroid.dropOptions({})');
+    results.scanDrop = sd;
+    log(`drop with the scanner broadcast: ${sd.ms} ms in all; name check ${sd.planMs} ms, push ${sd.pushMs} ms, broadcast ${sd.scanMs} ms`);
+    check(sd.ok, `the drop with the broadcast went through (${JSON.stringify(sd)})`);
     // The hostile name: under its safe name, nothing ran.
     const hs = safeFileName(hostileName);
     const dh = drops[2];

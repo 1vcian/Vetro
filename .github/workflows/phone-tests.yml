@@ -150,6 +150,14 @@ jobs:
             apks: true
             limit: 50
             run: node tests/web/browser-clipdrop.mjs --out target/phone-tests/clipdrop
+          # The same with the kept clipboard helper in a process of its own
+          # (ADR 0098's measurement knob, ?clipvia=own).
+          - name: clipdrop-own
+            profile: phone-light
+            serve: true
+            apks: true
+            limit: 50
+            run: VETRO_CLIPDROP_VIA=own node tests/web/browser-clipdrop.mjs --out target/phone-tests/clipdrop-own
           # The M7 HTTPS fixture: tests/apps/vetro-probe's POST through the gateway.
           - name: android-https-fixture
             profile: ""
