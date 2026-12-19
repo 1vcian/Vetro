@@ -41,7 +41,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 import { navGlyphs, navKeys } from './navkeys.mjs';
-import { toShown } from '../../web/app/rotation.mjs';
+import { toPhysical, toShown } from '../../web/app/rotation.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
@@ -122,11 +122,19 @@ run(async () => {
       // turned to portrait (rotation 1), tablet-light's taskbar draws its keys about 78 pixels
       // from the screen's edge, over the app, above its empty 56-pixel bar (image 160cb2d,
       // phone-tests run 50424768276). A phone's keys are in its bar.
+      // Only along the edge where the system's bar is (its middle, from the guest's logical
+      // coordinates to the physical frame): elsewhere the app's own content would pass for keys.
       const t = thick || 54;
       const inward = { bottom: [0, -1], top: [0, 1], left: [1, 0], right: [-1, 0] };
+      let barEdge = null;
+      if (b) {
+        const [lw, lh] = rot % 2 ? [fb.h, fb.w] : [fb.w, fb.h];
+        const [px, py] = toPhysical((b[0] + b[2]) / 2 / lw, (b[1] + b[3]) / 2 / lh, rot);
+        barEdge = Object.entries({ left: px, right: 1 - px, top: py, bottom: 1 - py }).sort((p, q) => p[1] - q[1])[0][0];
+      }
       for (const [edge, rect0] of Object.entries(edges(t))) {
         let best = null;
-        for (let d = 0; d <= (isTablet ? 2 * t : 0); d += 8) {
+        for (let d = 0; d <= (isTablet && edge === barEdge ? 2 * t : 0); d += 8) {
           const [ix, iy] = inward[edge];
           const rect = [rect0[0] + ix * d, rect0[1] + iy * d, rect0[2] + ix * d, rect0[3] + iy * d];
           const runs = navGlyphs(data, fb.w, rect);
@@ -137,7 +145,7 @@ run(async () => {
         found[edge] = best;
       }
       const side = await pageSide();
-      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn, ...(v.drawn ? { insideBarEdge: v.inside } : {}) }])))}; the page: ${JSON.stringify(side)}`);
+      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), on the ${barEdge ?? '?'} edge, keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn, ...(v.drawn ? { insideBarEdge: v.inside } : {}) }])))}; the page: ${JSON.stringify(side)}`);
       await shot(`rotation-${rot}`);
       return { bar: b, found, side };
     };
