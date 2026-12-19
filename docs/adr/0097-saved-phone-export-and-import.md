@@ -1,6 +1,6 @@
 # ADR 0097 — A saved phone exported to a file and imported back
 
-- Status: proposed (M6, 2026-12-19, branch `web/snapshot-export-import`).
+- Status: accepted (M6, 2026-12-19, branch `web/snapshot-export-import`).
   Extends ADR 0052 (the visitor's saved phone), 0087 (a saved phone keeps
   its image), 0088 (a save without room is refused) and 0091 (the kill-safe
   swap of a save). No change to the snapshot format the machine writes
@@ -86,7 +86,7 @@ are not exported (hints, rebuilt on their own).
 
 ### 3. Streaming, and which browser gets what
 
-Measured and read on 2026-12-19:
+Chosen on 2026-12-19 from what each browser offers (and measured, below):
 
 - **Chrome and Edge** (`showSaveFilePicker`): the page asks where to save,
   hands the file handle to the machine's Worker, and the Worker writes the
@@ -111,7 +111,12 @@ Measured and read on 2026-12-19:
 
 Import is the same everywhere: an `<input type="file">` gives a `File`
 (disk-backed in every browser), posted to the Worker (a handle, not its
-bytes), read with `slice(a, b).arrayBuffer()` 16 MiB at a time.
+bytes), read 16 MiB at a time into one buffer through the Blob's byte
+stream (a BYOB reader; a plain reader's pieces copied, or `arrayBuffer()`,
+where there is none). Reading each piece with `slice(a, b).arrayBuffer()`
+(a new 16 MiB buffer each) and then with the stream's own pieces left the
+page holding 363 MiB more on a 707 MiB import (measured below): the
+buffers are collected late in the machine's Worker.
 
 The size is shown before the download starts: the first click on
 **Export** computes the header (a read of the saved phone, about one
@@ -164,6 +169,33 @@ takes no save at all (the running machine would overwrite what was just
 imported) and the page reloads, which restores the imported phone by the
 ordinary path. An import is refused while the phone is still arriving
 (lazy restore, ADR 0078) or before the machine runs.
+
+## Measured
+
+The default phone (tablet profile, image 160cb2d, 4 cores) on GitHub's
+hosted `ubuntu-24.04` runners, headless Chrome,
+`tests/web/android-snapfile.mjs` through `phone-tests`, 2026-12-19. The
+saved phone is 707 MiB; the file 741,668,876 bytes (header 94 KiB).
+"Page held" is the peak above the start of the JS heaps and ArrayBuffer
+backing stores of the page and all its Workers (`Runtime.getHeapUsage`);
+Chrome's RSS (all its processes) moves by 78-147 MiB in 10 s with the phone
+running alone, so it is reported, not checked.
+
+| Step | Time | Page held (ArrayBuffers) | Chrome's RSS, peak above start |
+|---|---|---|---|
+| Export: read and hash (first click) | 1.0-2.0 s | | |
+| Export through the picker | 3.0-5.0 s | 78 MiB | 32-264 MiB |
+| Export through the download | 2.5-5.0 s | 20 MiB | 30-115 MiB |
+| Phone running alone, 10 s (control) | | 70 MiB | 78-147 MiB |
+| Import, `arrayBuffer()` per piece | 10.2-11.2 s | | 272-407 MiB |
+| Import, the stream's own pieces | 7.5 s | 363 MiB | 420 MiB |
+| Import, BYOB into one buffer | 9.5 s | 133 MiB | 166 MiB |
+
+Runs: 50425887861, 50426375091, 50426945899 (before the buffer change),
+50432934939 (stream pieces), 50435099585 (BYOB). After the import the page
+reloads, restores the phone from the browser's storage and adb reads the
+marker written before the export. The Linux demo's numbers are in the CI
+pages job's log (`tests/web/browser-snapfile.mjs`).
 
 ## Consequences
 
