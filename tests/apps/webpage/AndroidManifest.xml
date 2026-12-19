@@ -3,6 +3,8 @@
     package="it.vetro.webpage"
     android:versionCode="1"
     android:versionName="1.0">
+    <!-- For the out-of-band HTTPS test's page (tests/web/android-tls.mjs). -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="Web page" android:allowBackup="false" android:hardwareAccelerated="true">
         <activity android:name=".Main" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">

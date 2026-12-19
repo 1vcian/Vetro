@@ -72,6 +72,12 @@ echo "==> vetro-wasm threads build (ADR 0042)"
 rm -rf "$out"
 mkdir -p "$out"/{wasm,guest,sources}
 cp -R "$root/web/app" "$out/app"
+# The commit this site is built from, in the app page (the diagnostic report,
+# ADR 0095): `dev` in the repository, the commit here (`-dirty` with changes).
+build_id=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
+[ -n "$(git -C "$root" status --porcelain -- web 2>/dev/null)" ] && build_id="$build_id-dirty"
+sed "s|<meta name=\"vetro-build\" content=\"dev\">|<meta name=\"vetro-build\" content=\"$build_id\">|" "$root/web/app/index.html" > "$out/app/index.html"
+grep -q "<meta name=\"vetro-build\" content=\"$build_id\">" "$out/app/index.html" || { echo "app/index.html: the build stamp was not written" >&2; exit 1; }
 cp -R "$root/web/node" "$out/node"
 cp "$root/target/wasm32-unknown-unknown/release/vetro_wasm.wasm" "$out/wasm/"
 cp "$root/target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm" "$out/wasm/"

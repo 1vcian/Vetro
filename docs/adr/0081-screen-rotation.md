@@ -450,3 +450,18 @@ the viewer then behaves as before (rotation 0). The command's start costs
 the guest what the table above says, once per boot. The first boot on a
 slow computer (QEMU's TCG) waits for `sys.boot_completed` before the
 command runs, so the rotation is followed from the home screen on.
+
+## Amendment (2026-12-19, ADR 0098): the clipboard helper in the watcher's process
+
+With the default source (`turn`), the watcher's command is now
+`ROTATION_TURN_CLIP` (`web/node/rotation-watch.mjs`): RotationTurn's dex
+(unchanged) and the clipboard helper's dex on one class path, the process
+started as `VetroClip serve RotationTurn` under the same name
+(`vetro-rotation`, stopped by name first as before, and a `vetro-clip` left
+by a restored phone too). VetroClip runs RotationTurn's `main` on a thread
+with a standard input that ends when the stream's does, so RotationTurn
+behaves as before: the same lines, the same exit. The helper's own lines
+start with `clip` and are taken off before the rotation parser sees them.
+A clipboard action before the watcher started asks it to start now, as an
+install does. The `watch` and `log` sources are unchanged. Why and the
+measurements: ADR 0098's amendment.

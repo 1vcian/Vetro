@@ -116,6 +116,10 @@ pub struct SockLayout {
     pub skc_dport: u64,
     pub skc_num: u64,
     pub skc_family: u64,
+    /// IPv6 addresses (`CONFIG_IPV6`): Android's Java sockets are IPv6
+    /// sockets with IPv4-mapped addresses.
+    pub skc_v6_daddr: Option<u64>,
+    pub skc_v6_rcv_saddr: Option<u64>,
 }
 
 impl SockLayout {
@@ -128,6 +132,8 @@ impl SockLayout {
             skc_dport: b.offset_of("sock_common", "skc_dport")?,
             skc_num: b.offset_of("sock_common", "skc_num")?,
             skc_family: b.offset_of("sock_common", "skc_family")?,
+            skc_v6_daddr: b.offset_of("sock_common", "skc_v6_daddr"),
+            skc_v6_rcv_saddr: b.offset_of("sock_common", "skc_v6_rcv_saddr"),
         })
     }
 }

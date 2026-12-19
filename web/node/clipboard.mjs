@@ -1,0 +1,169 @@
+// The guest's clipboard from the page (ADR 0098): a tiny Java program
+// (clipboard-helper/VetroClip.java, built by clipboard-helper/build.sh) run
+// with app_process through adb. The image has no shell command for the
+// clipboard (`cmd clipboard` has no shell implementation). The helper is
+// started once and kept on one adb stream (`serve`): either inside the
+// rotation watcher's process (ROTATION_TURN_CLIP in rotation-watch.mjs, ADR
+// 0081 amended) or as a process of its own (CLIP_SERVE), and answers one
+// line per request (ClipServer below). The one-shot `set` and `get` remain
+// for a shell. The Worker (worker.mjs) pushes the dex and holds the
+// ClipServer. No Node API: the Worker imports it.
+
+/** The helper's dex (base64), written by clipboard-helper/build.sh. */
+export const CLIP_DEX_B64 = 'ZGV4CjAzOQC/X+F/Fj1VPIliJXgp2ydG16vVn/TKs1JcHwAAcAAAAHhWNBIAAAAAAAAAAIweAACrAAAAcAAAADIAAAAcAwAANgAAAOQDAAAMAAAAbAYAAFEAAADMBgAAAwAAAFQJAACoFQAAtAkAAM4TAADQEwAA0xMAAO4TAADxEwAA9BMAAPgTAAACFAAAChQAAA0UAAAhFAAAKBQAACsUAAAvFAAAMhQAADUUAAA6FAAAPhQAAEIUAABGFAAASxQAAFEUAAB4FAAAhxQAAJQUAACYFAAAuRQAANUUAADrFAAAABUAACUVAABFFQAAYRUAAHsVAACcFQAArBUAAMYVAADiFQAA+RUAABYWAAAtFgAAPxYAAFQWAABuFgAAgRYAAJgWAACtFgAAzxYAAPIWAAAGFwAAHBcAADAXAABLFwAAXxcAAHMXAACKFwAAphcAAMIXAADnFwAAAxgAAB8YAAAzGAAAWhgAAGMYAABpGAAAcBgAAHMYAAB3GAAAexgAAH8YAACEGAAAihgAAI8YAACWGAAAphgAAKkYAACtGAAAsRgAAMUYAADaGAAA7xgAAAwZAAAZGQAAOhkAAFUZAABdGQAAahkAAHEZAAB3GQAAgxkAAI4ZAACtGQAAxxkAANQZAADdGQAA6RkAAPUZAAABGgAADBoAAB8aAAApGgAANBoAAEMaAABLGgAAWxoAAGMaAABoGgAAcBoAAHYaAAB7GgAAgBoAAIYaAACNGgAAlhoAAJsaAACuGgAAuBoAAMIaAADMGgAA2BoAAOQaAADxGgAA/BoAAAobAAAVGwAAIRsAACobAAA9GwAATRsAAFkbAABiGwAAZhsAAHEbAAB5GwAAghsAAJIbAACYGwAAnhsAAKwbAADCGwAAzhsAANMbAADaGwAA4xsAAOkbAADyGwAA/BsAAAUcAAAKHAAAERwAABYcAAAcHAAAIxwAADMcAAA6HAAAQRwAAEgcAABUHAAAXxwAAGUcAAB7HAAAkxwAAKAcAACqHAAAsBwAANwcAADnHAAA7hwAAPccAAAFHQAADB0AAAgAAAALAAAADQAAABUAAAAWAAAAFwAAABkAAAAaAAAAGwAAABwAAAAdAAAAHgAAAB8AAAAgAAAAIQAAACIAAAAjAAAAJAAAACUAAAAmAAAAJwAAACgAAAApAAAAKgAAACsAAAAsAAAALQAAAC4AAAAvAAAAMAAAADEAAAAyAAAAMwAAADQAAAA1AAAANgAAADcAAAA4AAAAOQAAADoAAAA7AAAAPAAAAD0AAABBAAAASgAAAEwAAABNAAAATgAAAE8AAABQAAAACwAAAAEAAAAAAAAADAAAAAEAAAAAEwAADQAAAAIAAAAAAAAAEAAAAAYAAAAIEwAAEwAAAAcAAAAQEwAAGAAAABYAAAAYEwAADgAAABcAAAAAAAAAEgAAABcAAAAgEwAADgAAABgAAAAAAAAAEgAAABgAAAAoEwAAEAAAABoAAAAIEwAADgAAAB0AAAAAAAAAFAAAAB0AAAAwEwAAEwAAAB0AAAA8EwAADgAAAB8AAAAAAAAADwAAAB8AAABEEwAAEAAAAB8AAAAIEwAAEQAAAB8AAABMEwAAEgAAAB8AAAAgEwAAEgAAAB8AAAAAEwAAEgAAACAAAAAoEwAADgAAACIAAAAAAAAADgAAACMAAAAAAAAAEwAAACQAAABUEwAADgAAACcAAAAAAAAADgAAACgAAAAAAAAAQQAAACsAAAAAAAAAQgAAACsAAAAIEwAAQwAAACsAAABMEwAARAAAACsAAABcEwAARAAAACsAAABkEwAARwAAACsAAABsEwAARAAAACsAAAB0EwAARwAAACsAAAB8EwAARAAAACsAAAAoEwAARQAAACsAAACEEwAARwAAACsAAACMEwAARwAAACsAAACUEwAARAAAACsAAACcEwAARAAAACsAAAAAEwAARgAAACsAAACkEwAARwAAACsAAACwEwAARAAAACsAAAC4EwAASgAAACwAAAAAAAAASwAAACwAAADAEwAASwAAACwAAAAgEwAASwAAACwAAAAoEwAADgAAAC0AAAAAAAAAEgAAAC0AAABkEwAAEgAAAC0AAAAoEwAAEgAAAC0AAADIEwAADgAAAC4AAAAAAAAAEgAAADAAAAAoEwAADgAAADEAAAAAAAAAAwAkAGwAAAADAB8AbQAAAAQAKgClAAAABQAfAAoAAAAFAB8APgAAABAAEACMAAAAFgAYAD8AAAAaABgAPwAAACEAFABpAAAAIQASAIIAAAAhABQAjAAAACYAJQBAAAAAAwAlAAcAAAADABoAkwAAAAQAJgAHAAAABAAAAI8AAAAFABoABgAAAAUAGgAHAAAABQAMAFcAAAAFAAsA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b3NpbmdNZXRob2Q7AB5MZGFsdmlrL2Fubm90YXRpb24vSW5uZXJDbGFzczsAGkxkYWx2aWsvYW5ub3RhdGlvbi9UaHJvd3M7ABhMamF2YS9pby9CdWZmZXJlZFJlYWRlcjsAH0xqYXZhL2lvL0J5dGVBcnJheU91dHB1dFN0cmVhbTsADkxqYXZhL2lvL0ZpbGU7ABhMamF2YS9pby9GaWxlRGVzY3JpcHRvcjsAGkxqYXZhL2lvL0ZpbGVPdXRwdXRTdHJlYW07ABVMamF2YS9pby9JbnB1dFN0cmVhbTsAG0xqYXZhL2lvL0lucHV0U3RyZWFtUmVhZGVyOwAVTGphdmEvaW8vUHJpbnRTdHJlYW07ABBMamF2YS9pby9SZWFkZXI7ABNMamF2YS9sYW5nL0Jvb2xlYW47ABhMamF2YS9sYW5nL0NoYXJTZXF1ZW5jZTsAEUxqYXZhL2xhbmcvQ2xhc3M7ABVMamF2YS9sYW5nL0V4Y2VwdGlvbjsAE0xqYXZhL2xhbmcvSW50ZWdlcjsAIExqYXZhL2xhbmcvSW50ZXJydXB0ZWRFeGNlcHRpb247ACFMamF2YS9sYW5nL05vU3VjaE1ldGhvZEV4Y2VwdGlvbjsAEkxqYXZhL2xhbmcvT2JqZWN0OwAUTGphdmEvbGFuZy9SdW5uYWJsZTsAEkxqYXZhL2xhbmcvU3RyaW5nOwAZTGphdmEvbGFuZy9TdHJpbmdCdWlsZGVyOwASTGphdmEvbGFuZy9TeXN0ZW07ABJMamF2YS9sYW5nL1RocmVhZDsAFUxqYXZhL2xhbmcvVGhyb3dhYmxlOwAaTGphdmEvbGFuZy9yZWZsZWN0L01ldGhvZDsAGkxqYXZhL25pby9jaGFyc2V0L0NoYXJzZXQ7ACNMamF2YS9uaW8vY2hhcnNldC9TdGFuZGFyZENoYXJzZXRzOwAaTGphdmEvdXRpbC9CYXNlNjQkRGVjb2RlcjsAGkxqYXZhL3V0aWwvQmFzZTY0JEVuY29kZXI7ABJMamF2YS91dGlsL0Jhc2U2NDsAJUxqYXZhL3V0aWwvY29uY3VycmVudC9Db3VudERvd25MYXRjaDsAB1BBQ0tBR0UABFRZUEUABVVURl84AAFWAAJWSQACVkoAAlZMAANWTEkABFZMSUkAA1ZMTAAFVmV0cm8ADlZldHJvQ2xpcC5qYXZhAAFaAAJaTAACW0IAEltMamF2YS9sYW5nL0NsYXNzOwATW0xqYXZhL2xhbmcvT2JqZWN0OwATW0xqYXZhL2xhbmcvU3RyaW5nOwAbW0xqYXZhL2xhbmcvcmVmbGVjdC9NZXRob2Q7AAthY2Nlc3NGbGFncwAfYW5kcm9pZC5jb250ZW50LklDbGlwYm9hcmQkU3R1YgAZYW5kcm9pZC5vcy5TZXJ2aWNlTWFuYWdlcgAGYXBwZW5kAAthc0ludGVyZmFjZQAFYXdhaXQABGNhbGwACmNsaXAgZW1wdHkACWNsaXAgZXJyIAAdY2xpcCBlcnIgbm8gY2xpcGJvYXJkIHNlcnZpY2UAGGNsaXAgZXJyIHVua25vd24gcmVxdWVzdAALY2xpcCBub3RleHQAB2NsaXAgb2sACmNsaXAgcGxhbiAACmNsaXAgcmVhZHkACmNsaXAgdGV4dCAACWNsaXBib2FyZAARY29tLmFuZHJvaWQuc2hlbGwACGNvbnRhaW5zAAljb3VudERvd24ADWN1cnJlbnRUaHJlYWQABmRlY29kZQAOZW5jb2RlVG9TdHJpbmcABmVxdWFscwADZXJyAAZleGlzdHMABGV4aXQAA2YkMAADZiQxAARmYWlsAAVmbHVzaAAHZm9yTmFtZQADZ2V0ABFnZXRBdmFpbGFibGVCeXRlcwAIZ2V0Qnl0ZXMACGdldENhdXNlAAhnZXRDbGFzcwAKZ2V0RGVjb2RlcgAKZ2V0RW5jb2RlcgALZ2V0SHRtbFRleHQACWdldEl0ZW1BdAAMZ2V0SXRlbUNvdW50AAlnZXRNZXRob2QACmdldE1ldGhvZHMAB2dldE5hbWUAEWdldFBhcmFtZXRlclR5cGVzAA5nZXRQcmltYXJ5Q2xpcAAKZ2V0U2VydmljZQAHZ2V0VGV4dAACaW4ACWludGVycnVwdAAGaW52b2tlAAdpc0VtcHR5AA5sYW1iZGEkc2VydmUkMAAEbWFpbgAEbmFtZQAMbmV3UGxhaW5UZXh0ABRubyBjbGlwYm9hcmQgc2VydmljZQAKbm8gbWV0aG9kIAADb3V0AAVwbGFuIAAHcHJpbnRsbgAEcmVhZAAHcmVhZEFsbAAIcmVhZExpbmUAB3JlcGxhY2UAA3J1bgAFc2VydmUAA3NldAAEc2V0IAAFc2V0SW4ADnNldFByaW1hcnlDbGlwAAVzbGVlcAAFc3BsaXQABXN0YXJ0AApzdGFydHNXaXRoAAlzdWJzdHJpbmcABHRleHQAFHRoZSBjbGlwIGhhcyBubyB0ZXh0ABZ0aGUgY2xpcGJvYXJkIGlzIGVtcHR5AAt0b0J5dGVBcnJheQAIdG9TdHJpbmcABHRyaW0AKnVzYWdlOiBWZXRyb0NsaXAgc2VydmUgW0NsYXNzXSB8IHNldCB8IGdldAAJdmFsJGVuZGVkAAV2YWx1ZQAHdmFsdWVPZgAMdmV0cm8tY2xpcDogAAV3cml0ZQCeAX5+RDh7ImJhY2tlbmQiOiJkZXgiLCJjb21waWxhdGlvbi1tb2RlIjoicmVsZWFzZSIsImhhcy1jaGVja3N1bXMiOmZhbHNlLCJtaW4tYXBpIjozNSwic2hhLTEiOiI3NTBhMjFiNGY0MjgxYjFmNDUzYjY0OWUwYjg0ZjFiYTljMDRmNGZjIiwidmVyc2lvbiI6IjkuMC4zLWRldiJ9AAIKAaYBGg0CCwJRBACIAR4CDAGmARwBGBkAAgEBAJEgAZEgAIGgBLQTARHUEwABAQECkCACgIAEsBQDAfQTAgALAAMaARoEiIAEgBkBgYAEpBkBCuwVAQrwFwEKvBkBiCD8GQEJ9BoBCpwdAQrMFAEKxB0BCpAVAh4XYgIAAACtHQAAtB0AAAEAAAC9HQAAKB4AAAAAAAAAAAAAAAAAAAAAAAAAAAAABgAAAAAAAAAGAAAANB4AAAcAAAA0HgAACgAAADQeAAAMAAAANB4AAA0AAAA0HgAADgAAADQeAAARAAAAAAAAAAEAAAAAAAAAAQAAAKsAAABwAAAAAgAAADIAAAAcAwAAAwAAADYAAADkAwAABAAAAAwAAABsBgAABQAAAFEAAADMBgAABgAAAAMAAABUCQAAASAAAA8AAAC0CQAAAyAAAA8AAAA/EgAAARAAABoAAAD4EgAAAiAAAKsAAADOEwAABCAAAAMAAACtHQAAACAAAAMAAADGHQAABSAAAAEAAAAkHgAAAxAAAAIAAAAoHgAABiAAAAIAAAA8HgAAABAAAAEAAACMHgAA';
+/** SHA-256 of the dex, written by clipboard-helper/build.sh (checked by tests/web/unit.mjs). */
+export const CLIP_DEX_SHA256 = '377fab2c0ff9568c7ff9a5c8c36120aeead6e910850431dc453e09ae62cf463e';
+
+/** Where the dex goes in the guest (the shell user's own directory). */
+export const CLIP_DEX_PATH = '/data/local/tmp/vetro-clip.dex';
+
+/** The helper's process name (`--nice-name`). */
+export const CLIP_PROCESS = 'vetro-clip';
+
+/**
+ * Stops every process named `name` (a helper left by a restored phone: its
+ * stream belonged to the machine that saved it). SIGKILL through pidof: the
+ * ready-made phone's own watcher outlived `pkill -x` (SIGTERM) in phone-tests
+ * run 50436816471, two `vetro-rotation` after the restore.
+ */
+export const stopByName = (name) => `kill -9 $(pidof ${name}) 2>/dev/null;`;
+
+/** The kept helper as a process of its own; one left by a restored phone is stopped first. */
+export const CLIP_SERVE = `${stopByName(CLIP_PROCESS)} CLASSPATH=${CLIP_DEX_PATH} exec app_process / --nice-name=${CLIP_PROCESS} VetroClip serve`;
+
+const run = (op) => `CLASSPATH=${CLIP_DEX_PATH} exec app_process / --nice-name=${CLIP_PROCESS} VetroClip ${op}`;
+
+/** Sets the guest's clipboard to the command's standard input (UTF-8). */
+export const CLIP_SET = run('set');
+
+/** Prints the guest clipboard's text; exit code 3: empty, 4: not text. */
+export const CLIP_GET = run('get');
+
+/**
+ * The most text a paste sends, in UTF-8 bytes: the clip crosses one binder
+ * transaction (1 MiB, shared by the process), as UTF-16.
+ */
+export const CLIP_MAX_BYTES = 256 * 1024;
+
+/** The dex as bytes. */
+export function clipDex() {
+  const s = atob(CLIP_DEX_B64);
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+/**
+ * What `get` returned, for the page: { text } or { empty: true } (exit code
+ * 3), { notText: true } (4); throws with the helper's message otherwise.
+ */
+export function clipGetResult({ stdout, stderr, exitCode }) {
+  if (exitCode === 0) return { text: stdout };
+  if (exitCode === 3) return { empty: true };
+  if (exitCode === 4) return { notText: true };
+  throw new Error(`clipboard: ${(stderr || stdout).trim().split('\n')[0] || `exit code ${exitCode}`}`);
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+/** Base64 of UTF-8 text (no Node API). */
+export function textToB64(text) {
+  const b = enc.encode(text);
+  let s = '';
+  for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+/** UTF-8 text from base64. */
+export function b64ToText(b64) {
+  const s = atob(b64);
+  const b = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i);
+  return dec.decode(b);
+}
+
+/**
+ * The page's side of the kept helper (`VetroClip serve`): requests written
+ * with `send(bytes)` (the stream's stdin), answers handed to `line()` as they
+ * come (lines starting with "clip "; others belong to the process's other
+ * class and are left alone: line() returns false). One answer per request,
+ * in order. `end(why)` when the stream ends: every waiting request fails.
+ */
+export class ClipServer {
+  #send;
+  #waiting = [];
+  #readyOk;
+  #readyKo;
+  ended = null;
+  /** True once "clip ready" came (and until the stream ends). */
+  isReady = false;
+
+  constructor(send) {
+    this.#send = send;
+    this.ready = new Promise((ok, ko) => {
+      this.#readyOk = ok;
+      this.#readyKo = ko;
+    });
+    // Not every caller waits for ready: no unhandled rejection.
+    this.ready.catch(() => {});
+  }
+
+  /** An output line of the process: true if it was the helper's. */
+  line(l) {
+    if (!l.startsWith('clip ')) return false;
+    const rest = l.slice(5).trim();
+    if (rest === 'ready') {
+      this.isReady = true;
+      this.#readyOk();
+    }
+    else if (this.#waiting.length) this.#waiting.shift().ok(rest);
+    else if (rest.startsWith('err ')) this.#readyKo(new Error(`clipboard: ${rest.slice(4)}`));
+    return true;
+  }
+
+  end(why = 'the clipboard helper ended') {
+    if (this.ended) return;
+    this.ended = why;
+    this.isReady = false;
+    const e = new Error(why);
+    this.#readyKo(e);
+    for (const w of this.#waiting.splice(0)) w.ko(e);
+  }
+
+  async #ask(request) {
+    await this.ready;
+    if (this.ended) throw new Error(this.ended);
+    return new Promise((ok, ko) => {
+      this.#waiting.push({ ok, ko });
+      this.#send(enc.encode(`${request}\n`));
+    });
+  }
+
+  /** Android's clipboard set to `text`. */
+  async set(text) {
+    const r = await this.#ask(`set ${textToB64(text)}`);
+    if (r !== 'ok') throw new Error(`clipboard: ${r.replace(/^err /, '')}`);
+  }
+
+  /**
+   * A dropped file's name and room (ADR 0098), without a shell: { freeBytes,
+   * name } with the first of `candidates` not in `dir` (null if all are).
+   */
+  async plan(dir, candidates) {
+    const r = await this.#ask(`plan ${[dir, ...candidates].map(textToB64).join(' ')}`);
+    const m = /^plan (\d+) (\S+)$/.exec(r);
+    if (!m) throw new Error(`clipboard helper: ${r.replace(/^err /, '')}`);
+    return { freeBytes: Number(m[1]), name: m[2] === '-' ? null : b64ToText(m[2]) };
+  }
+
+  /** The clipboard's text: { text } or { empty: true } or { notText: true }. */
+  async get() {
+    const r = await this.#ask('get');
+    if (r.startsWith('text ')) return { text: b64ToText(r.slice(5)) };
+    if (r === 'text') return { text: '' };
+    if (r === 'empty') return { empty: true };
+    if (r === 'notext') return { notText: true };
+    throw new Error(`clipboard: ${r.replace(/^err /, '')}`);
+  }
+}

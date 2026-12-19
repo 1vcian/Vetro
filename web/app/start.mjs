@@ -9,6 +9,12 @@
 // (local-key.mjs); a reload finds it again in this tab.
 import { connectLocalUrl, peekLocalKey } from './local-key.mjs';
 
+// The diagnostic report (ADR 0095), loaded on its own and not awaited: it
+// opens even if the app fails to load, and a report that cannot load (a
+// failed request, a syntax this browser lacks) never keeps the app or the
+// browser notice from starting. Its buttons stay hidden until it has loaded.
+import('./report.mjs').then((m) => m.installReport()).catch((e) => console.warn(`diagnostic report not available: ${e.message ?? e}`));
+
 const gateway = new URLSearchParams(location.search).get('gateway');
 const localKey = peekLocalKey();
 const local = /^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(gateway ?? '') && /^local=|^$/.test(location.hash.slice(1)) && localKey !== '';

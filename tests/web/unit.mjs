@@ -12,14 +12,16 @@
 // icon of an APK, the app catalog's parsing, minimum image version, SHA-256
 // check, download and install states (web/node/catalog.mjs, ADR 0033), the
 // zero-choice launch plan and the browser check (web/app/launch.mjs, M10),
-// the address of Connect's local display (relay/py/vetro_connect/viewer).
+// the address of Connect's local display (relay/py/vetro_connect/viewer),
+// the diagnostic report's allow-list and reducer (web/app/report.mjs, ADR 0095).
 //
 //   node tests/web/unit.mjs
 
 import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
@@ -37,7 +39,10 @@ import {
   PREBUILT_PROFILES, profileMachine, profileMismatches, profileUrl, STARTER_PROFILES,
 } from '../../web/node/profiles.mjs';
 import { parseRange, serve } from '../../tools/web-serve.mjs';
-import { absAxis, BUTTONS, evdevCode } from '../../web/app/keymap.mjs';
+import { absAxis, BUTTONS, evdevCode, isPasteShortcut, macEditKey } from '../../web/app/keymap.mjs';
+import { b64ToText, CLIP_DEX_SHA256, CLIP_GET, CLIP_PROCESS, CLIP_SERVE, CLIP_SET, ClipServer, clipDex, clipGetResult, textToB64 } from '../../web/node/clipboard.mjs';
+import { ROTATION_TURN_CLIP } from '../../web/node/rotation-watch.mjs';
+import { dropPlanCommand, dropRefusal, FILE_DROP_MAX, nameCandidates, parseDropPlan, safeFileName, scanCommand, shellQuote } from '../../web/node/file-drop.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
@@ -56,10 +61,11 @@ import { followFrames } from '../../tools/aosp/follow-frames.mjs';
 import { installsVerdict, sessionVerdict } from '../../tools/aosp/soak-verdict.mjs';
 import { watchdog } from '../../tools/aosp/watchdog.mjs';
 import { KNOWN_CRASHES, mergeEntries, plainTitle, settingsEntries, settingsVerdict } from './settings-entries.mjs';
-import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
+import { navGlyphs, navKeys, navKeysDrawn } from './navkeys.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { connectLocalUrl, LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
+import { allowed, buildReport, gather, leafPaths, LOG_LINES, logLine, REPORT_FIELDS, scrub } from '../../web/app/report.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
@@ -1016,6 +1022,15 @@ test('navigation keys found in the guest\'s frame (tests/web/navkeys.mjs, ADR 00
   };
   eq(navKeysDrawn(navGlyphs(lightBar([190, 470, 752]), W, bar), bar), true, 'dark keys on a light bar');
   eq(navKeysDrawn(navGlyphs(lightBar([]), W, bar), bar), false, 'a plain light bar: none');
+  // A tablet's taskbar (tablet-light, image 160cb2d): the apps button and three apps in the
+  // middle, the three keys right-aligned at the end.
+  const tablet = { minSpread: 0.12, ends: 0.3 };
+  const taskbar = navGlyphs(lightBar([362, 444, 508, 572, 786, 846, 905]), W, bar);
+  eq(taskbar.length, 7, 'seven glyphs in the taskbar');
+  eq(navKeysDrawn(taskbar, bar), false, 'seven glyphs are not three keys without ends');
+  eq(navKeys(taskbar, bar, tablet)?.map((r) => r.from), [786, 846, 905], 'the three keys at the taskbar\'s end');
+  eq(navKeysDrawn(navGlyphs(lightBar([362, 444, 508, 572]), W, bar), bar, tablet), false, 'the taskbar\'s apps without keys: none');
+  eq(navKeysDrawn(navGlyphs(lightBar([60, 120, 180, 444, 508]), W, bar), bar, tablet), true, 'the keys at the other end (the screen turned)');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {
@@ -4668,6 +4683,247 @@ test('saved phone file: the imported metadata keeps only known fields of the rig
   eq(importMeta(null, { size: 5 }), { size: 5 }, 'no metadata');
 });
 
+
+test('diagnostic report: the allow-list, nothing from the guest, free text reduced (web/app/report.mjs, ADR 0095)', () => {
+  // Guest data and the visitor's own, planted everywhere the page keeps state.
+  const SECRET = ['GUEST-TYPED-7f3a', 'com.secret.banking', 'Secret Banking', 'CLIPBOARD-9c1e', '/data/data/com.secret.banking/files/x.db',
+    'tracker.example.net', '192.168.7.42', 'fe80::1ff:fe23:4567:890a', 'q=hunter2', 'my-photo.apk', 'adb-stdout-55aa'];
+  const state = {
+    run: { os: 'android', image: 'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d', profile: 'tablet-light', coresChosen: 2, cores: 4, coresOnline: 2, threadsBuild: true, jit: true, gpu: 'webgl', lazy: false, readyMade: true, online: true },
+    progress: 'Ready', progressNote: null,
+    statusLog: [
+      '1.2 loading vetro-wasm',
+      '2.0 downloading the home-screen snapshot (724 MiB)',
+      '3.1 Android image: https://pub.example.r2.dev/aosp/v1/manifest.json?token=q=hunter2#frag',
+      '4.0 network: online through 192.168.7.42:8443',
+      '5.5 restored from the snapshot of 19/12/2026, 10:00:00 (724.0 MiB, restore 900 ms, ready in 3.20 s)',
+      '6.0 my-photo.apk: sending to the Worker (120 KiB)',
+      '7.0 com.secret.banking installed (3.1 s) and opened',
+      '8.0 Installing Secret Banking…',
+      '9.0 error: failed reading /data/data/com.secret.banking/files/x.db from fe80::1ff:fe23:4567:890a',
+      '9.5 adb-stdout-55aa',
+    ],
+    stats: {
+      guestSecs: 123.45, mips: 88.8, parallelCores: 2, timeCores: 2, coresOnline: { online: 2, via: 'files' },
+      jit: { calls: 10, blocks: 20, modules: 3, name: 'com.secret.banking' },
+      gateway: { hosts: ['tracker.example.net'], connections: 3 },
+      disks: [{ http: { url: 'https://x/disk?q=hunter2' } }],
+      lazy: { waits: 1, waitMs: 20, trace: [1, 2, 3] },
+    },
+    boot: { mode: 'snapshot', ms: 3200, prebuilt: true, size: 724 * 2 ** 20, times: { restore: 900, fetch: 1200 }, apps: ['com.secret.banking'], app: 'com.secret.banking', front: 'com.secret.banking/.Main' },
+    gpu: { mode: 'webgl', why: null, stats: { batches: 5, frames: 4 }, errors: { contextLost: false, kinds: [{ error: 'INVALID_OPERATION', frame: 3 }] }, log: ['GUEST-TYPED-7f3a'] },
+    lifecycle: { state: 'running', reason: null, hidden: false, previous: 'ended', log: [{ t: 1000, from: 'starting', to: 'running', why: null }] },
+    storage: { persisted: true }, saveRefused: null, storageWarning: null,
+    snapshots: [{ why: 'app installed', background: true, size: 724 * 2 ** 20, saveMs: 200, writeMs: 9000, at: 60000, apps: ['com.secret.banking'] }],
+    support: [{ id: 'opfs', fatal: false, text: 'This browser has no private storage' }],
+    memory: 3 * 2 ** 30, firstFrame: 2100,
+    clipboard: 'CLIPBOARD-9c1e', typed: 'GUEST-TYPED-7f3a', homeFocus: 'com.secret.banking/.Main', embedRequest: { app: 'Secret Banking' },
+    stopped: null,
+  };
+  const android = {
+    prebuilt: { state: 'done', size: 724 * 2 ** 20, ms: 41000, retries: 1 },
+    installs: [{ name: 'my-photo.apk', info: { package: 'com.secret.banking' } }],
+    adb: { devices: [{ serial: 'adb-stdout-55aa' }] },
+    profile: { id: 'tablet-light', setup: ['settings put secure x GUEST-TYPED-7f3a'] },
+  };
+  const env = {
+    build: 'abc123def456', origin: 'https://1vcian.me', path: '/Vetro/app/', mode: 'simple', embedded: false, uptimeMs: 65000,
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', brands: ['Chromium 143', 'Google Chrome 143'], platform: 'Linux', mobile: false,
+    threads: 8, memoryGB: 8, gpu: 'ANGLE (Apple, M2 Pro)', crossOriginIsolated: true, sharedArrayBuffer: true, opfs: true, webgl2: true, webgpu: true, serviceWorker: true,
+  };
+  const input = { state, android, env, storage: { usage: 900 * 2 ** 20, quota: 100 * 2 ** 30 }, errors: ['unhandled: cannot open http://192.168.7.42/x?q=hunter2'], now: new Date('2026-12-19T10:00:00Z') };
+
+  // Every field the builder gathers is on the list: a new field must be added there.
+  const outside = leafPaths(gather(input)).filter((p) => !allowed(p));
+  eq(outside, [], 'fields gathered outside REPORT_FIELDS');
+  check(REPORT_FIELDS.every((f) => /^[a-zA-Z0-9.[\]*]+$/.test(f)), 'REPORT_FIELDS: plain paths');
+  check(!allowed('jit.name.x') && !allowed('gateway.hosts[]') && !allowed('boot.apps[]') && allowed('jit.calls'), 'allowed(): `*` is one name, unlisted paths are out');
+
+  const { fields, text } = buildReport(input);
+  for (const sec of SECRET) check(!text.includes(sec), `the report holds ${sec}:\n${text}`);
+  check(!/[?#](?!…)/.test(text.replace(/\?…/g, '')), `a query string or fragment in the report:\n${text}`);
+  // What should be there is.
+  for (const want of ['build: abc123def456', 'origin: https://1vcian.me', 'version: android-15.0.0_r36-BP1A.250505.005.D1-160cb2d', 'profile: tablet-light',
+    'coresChosen: 2', 'threads: 8', 'memoryGB: 8', 'crossOriginIsolated: true', 'mode: webgl', 'errors: INVALID_OPERATION', 'state: running', 'previous: ended',
+    'usageMiB: 900', 'times.restore: 900', 'jit: ', 'calls: 10', 'blocks: 20', 'state: done', 'retries: 1', 'why=app installed', 'loading vetro-wasm',
+    'Android image: https://pub.example.r2.dev/aosp/v1/manifest.json', 'network: online through [ip]:8443', '[guest path]', 'unhandled: cannot open http://[ip]/x']) {
+    check(text.includes(want), `the report lacks "${want}":\n${text}`);
+  }
+  eq(fields.jit, { calls: 10, blocks: 20, modules: 3 }, 'JIT counters: numbers only');
+  eq(fields.log.withheld, 4, 'log lines not on LOG_LINES are withheld');
+  eq(fields.log.lines.length, 6, 'known log lines kept');
+  check(!('gateway' in fields.machine) && !fields.boot.apps && !fields.saves[0].apps, 'no gateway, no app lists');
+
+  // The free-text reducer.
+  eq(scrub('see https://a.example/p/q.json?x=1#y and ?cpus=4'), 'see https://a.example/p/q.json and ?…', 'scrub: queries and fragments');
+  eq(scrub('from 10.0.2.15 and 2001:db8:0:0:0:0:2:1 and ::1'), 'from [ip] and [ip] and [ip]', 'scrub: IP addresses');
+  eq(scrub('at 12:30:45, 1.5 s, worker.mjs:12'), 'at 12:30:45, 1.5 s, worker.mjs:12', 'scrub: times and file positions stay');
+  eq(scrub('org.fdroid.fdroid crashed in /sdcard/Download/a.apk'), '[package] crashed in [guest path]', 'scrub: packages and guest paths');
+  eq(scrub('file:///Users/lucy/x.json /home/bob/y C:\\Users\\Ann\\z'), 'file:///Users/lucy/x.json [home]/y [home]\\z', 'scrub: home folders (a file URL keeps its path)');
+  check(scrub('x'.repeat(1000)).length === 300, 'scrub: at most 300 characters');
+  check(logLine('3.0 Installing Secret Banking…') === null && logLine('3.0 boot: zygote (40 s of guest time)') === '3.0 boot: zygote (40 s of guest time)', 'logLine: templates only');
+  check(LOG_LINES.every((re) => re instanceof RegExp && re.source.startsWith('^')), 'LOG_LINES: anchored');
+  // Safari before 16.4 cannot parse a regex lookbehind: the module must load there (ADR 0095).
+  check(!/\(\?<[=!]/.test(readFileSync(join(root, 'web/app/report.mjs'), 'utf8')), 'report.mjs uses a regex lookbehind');
+  check(/import\('\.\/report\.mjs'\)[^;]*\.catch\(/.test(readFileSync(join(root, 'web/app/start.mjs'), 'utf8')), 'start.mjs must load report.mjs with a caught dynamic import');
+
+  // The app never loaded (main.mjs failed, or an unsupported browser before it): still a report.
+  const bare = buildReport({ state: null, env: { build: 'dev', origin: 'http://127.0.0.1:8080', path: '/app/', userAgent: 'UA' }, errors: ['TypeError: x is not a function (main.mjs:12)'], now: new Date(0) });
+  check(bare.text.includes('appLoaded: false') && bare.text.includes('origin: http://127.0.0.1:8080') && bare.text.includes('TypeError: x is not a function (main.mjs:12)'), `the bare report:\n${bare.text}`);
+  eq(leafPaths(bare.fields).filter((p) => !allowed(p)), [], 'the bare report: allowed paths only');
+  // An IP address as the page's host is not shown.
+  check(buildReport({ env: { origin: 'http://192.168.1.5:8080' }, now: new Date(0) }).fields.page.origin === 'http://[ip]:8080', 'page origin: an IP host is replaced');
+  // An unsupported browser: the problem ids, not their text.
+  const unsup = buildReport({ state: { support: [{ id: 'simd', fatal: true, text: 'no SIMD' }], progress: 'Vetro cannot run in this browser: see the notice below.' }, env: { progressKind: 'error' }, now: new Date(0) });
+  eq(unsup.fields.support, [{ id: 'simd', fatal: true }], 'unsupported: the problem ids');
+  check(unsup.text.includes('\nsupport: id=simd, fatal=true\n'), `unsupported: the problem's line:\n${unsup.text}`);
+  check(unsup.text.includes('kind: error') && unsup.text.includes('text: Vetro cannot run in this browser'), `unsupported:\n${unsup.text}`);
+});
+
+test('file drop (ADR 0098): hostile names made safe', () => {
+  const SAFE = /^[\p{L}\p{N}\p{M} _\-.,()[\]+=@]+$/u;
+  const hostile = [
+    "$(touch /data/local/tmp/pwned).png", '`reboot`.txt', "a'; rm -rf / #.txt", 'x"y.txt', 'a;b|c&d>e<f.txt',
+    '../../../../data/local/tmp/evil.sh', '..\\..\\windows.ini', '-rf', '--help.txt', '.bashrc', '..', '.', '',
+    'line\nbreak.txt', 'tab\there.txt', 'nul\u0000byte.txt', 'bell\u0007.txt', 'del\u007f.txt', 'c1\u0085.txt',
+    '%s%n.txt', '{a,b}.txt', 'star*.txt', 'q?.txt', 'bang!.txt', 'hash#.txt', 'tilde~.txt', 'colon:.txt', 'back\\slash.txt',
+    '\u202etxt.exe', 'zero\u200bwidth.txt', ' spaced  name .txt ', 'x'.repeat(400) + '.jpg', 'é'.repeat(300), '😀'.repeat(80) + '.png',
+  ];
+  for (const h of hostile) {
+    const s = safeFileName(h);
+    check(s.length > 0 && SAFE.test(s), `safe characters only: ${JSON.stringify(h.slice(0, 30))} -> ${JSON.stringify(s)}`);
+    check(!/^[.\- ]/.test(s) && !s.includes('/') && s !== '.' && s !== '..', `no leading dot, dash or slash: ${JSON.stringify(s)}`);
+    check(new TextEncoder().encode(s).length <= 200, `at most 200 bytes: ${new TextEncoder().encode(s).length}`);
+    eq(safeFileName(s), s, `safe names stay as they are (${JSON.stringify(s.slice(0, 30))})`);
+  }
+  eq(safeFileName('Holiday photo (2).JPG'), 'Holiday photo (2).JPG', 'an ordinary name is kept');
+  eq(safeFileName('Résumé — final.pdf'), 'Résumé _ final.pdf', 'accented letters kept, a dash sign that is not ASCII made _');
+  eq(safeFileName('C:\\Users\\me\\notes.txt'), 'notes.txt', 'last component of a Windows path');
+  eq(safeFileName('../../etc/passwd'), 'passwd', 'no path traversal');
+  eq(safeFileName('$(reboot).txt'), '_(reboot).txt', 'no command substitution');
+  eq(safeFileName('.hidden'), 'hidden', 'not hidden');
+  eq(safeFileName('-rf'), 'rf', 'not an option');
+  eq(safeFileName("'''"), 'file', 'nothing left: file');
+  check(safeFileName('x'.repeat(400) + '.jpg').endsWith('.jpg'), 'a long name keeps its extension');
+  eq(nameCandidates('a b.tar.gz', 3), ['a b.tar.gz', 'a b.tar (1).gz', 'a b.tar (2).gz'], 'candidates');
+  eq(nameCandidates('README', 2), ['README', 'README (1)'], 'candidates without an extension');
+  check(scanCommand('/sdcard/Download/a b (1).txt').includes("-d 'file:///sdcard/Download/a%20b%20(1).txt'"), scanCommand('/sdcard/Download/a b (1).txt'));
+  const DF = 'Filesystem     1K-blocks    Used Available Use% Mounted on\n/dev/fuse       5000000 4876544    123456  98% /storage/emulated\n';
+  eq(parseDropPlan(`${DF}--\nphoto (1).png\n`), { freeBytes: 123456 * 1024, name: 'photo (1).png' }, 'the plan');
+  eq(parseDropPlan(`${DF}--\n`), { freeBytes: 123456 * 1024, name: null }, 'every candidate taken');
+  eq(parseDropPlan(''), { freeBytes: null, name: null }, 'no df answer');
+  check(dropRefusal(FILE_DROP_MAX + 1)?.startsWith('too large: 256 MiB'), dropRefusal(FILE_DROP_MAX + 1));
+  check(dropRefusal(100 << 20, 120 << 20)?.startsWith('not enough room in the phone'), dropRefusal(100 << 20, 120 << 20));
+  eq(dropRefusal(10 << 20, 1 << 30), null, 'room enough');
+  eq(dropRefusal(FILE_DROP_MAX), null, 'the limit itself is allowed');
+});
+
+test('file drop (ADR 0098): names quoted for a real shell, no injection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vetro-drop-'));
+  try {
+    // Raw hostile strings, not made safe first: the quoting alone must hold.
+    // An injection would create the file `pwned` in the shell's directory.
+    const raw = ['$(touch pwned)', '`touch pwned`', "'; touch pwned; '", '"; touch pwned; "', 'a\'b"c$d\\e', '\n; touch pwned', '*', '-n'];
+    const work = join(dir, 'Download x');
+    mkdirSync(work);
+    const injected = () => existsSync(join(dir, 'pwned')) || existsSync(join(work, 'pwned'));
+    for (const r of raw) {
+      const out = execFileSync('sh', ['-c', `printf '%s' ${shellQuote(r)}`], { encoding: 'utf8', cwd: dir });
+      eq(out, r, `shellQuote round trip: ${JSON.stringify(r)}`);
+    }
+    // The plan command in a real shell, a directory standing for Download:
+    // the first candidates exist, the next free one is printed as given.
+    const cands = raw.slice(0, 4);
+    writeFileSync(join(work, cands[0]), '');
+    writeFileSync(join(work, cands[1]), '');
+    const plan = parseDropPlan(execFileSync('sh', ['-c', dropPlanCommand(cands, work)], { encoding: 'utf8', cwd: dir }));
+    eq(plan.name, cands[2], 'the plan picks the first free candidate, quoted');
+    check(plan.freeBytes > 0, `the plan reads the free space (${plan.freeBytes})`);
+    check(!injected(), 'no command ran from a name');
+    // And a made-safe name of each hostile one through the plan.
+    const safe = cands.map(safeFileName);
+    const plan2 = parseDropPlan(execFileSync('sh', ['-c', dropPlanCommand(safe, work)], { encoding: 'utf8', cwd: dir }));
+    eq(plan2.name, safe[0], 'a safe name through the plan');
+    check(!injected(), 'still no command ran');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('clipboard (ADR 0098): the helper, its commands and answers, the shortcut', () => {
+  const dex = clipDex();
+  eq(new TextDecoder().decode(dex.subarray(0, 4)), 'dex\n', 'a dex file');
+  eq(createHash('sha256').update(dex).digest('hex'), CLIP_DEX_SHA256, 'the dex build.sh wrote');
+  check(dex.length < 8192, `small: ${dex.length} bytes`);
+  check(CLIP_SET.endsWith('VetroClip set') && CLIP_GET.endsWith('VetroClip get') && !/\$|`/.test(CLIP_SET), `${CLIP_SET} / ${CLIP_GET}`);
+  const src = readFileSync(join(root, 'web/node/clipboard-helper/VetroClip.java'), 'utf8');
+  check(/readAll\(System\.in\)/.test(src), 'set takes the text on stdin, never a command line');
+  eq(clipGetResult({ stdout: 'héllo\n😀', stderr: '', exitCode: 0 }), { text: 'héllo\n😀' }, 'text as printed');
+  eq(clipGetResult({ stdout: '', stderr: 'vetro-clip: the clipboard is empty\n', exitCode: 3 }), { empty: true }, 'empty');
+  eq(clipGetResult({ stdout: '', stderr: '', exitCode: 4 }), { notText: true }, 'not text');
+  let err = null;
+  try {
+    clipGetResult({ stdout: '', stderr: 'java.lang.SecurityException: no\n\tat x', exitCode: 1 });
+  } catch (e) {
+    err = e.message;
+  }
+  eq(err, 'clipboard: java.lang.SecurityException: no', 'an error with its first line');
+  // The kept helper (ADR 0098): one process per stream, a restored phone's stopped by name.
+  check(CLIP_SERVE.startsWith(`kill -9 $(pidof ${CLIP_PROCESS}) 2>/dev/null; `) && CLIP_SERVE.endsWith('VetroClip serve'), CLIP_SERVE);
+  check(ROTATION_TURN_CLIP.startsWith('kill -9 $(pidof vetro-rotation) 2>/dev/null; kill -9 $(pidof vetro-clip) 2>/dev/null; ') && ROTATION_TURN_CLIP.includes('vetro-rotation-turn.dex:/data/local/tmp/vetro-clip.dex exec app_process / --nice-name=vetro-rotation VetroClip serve RotationTurn'), ROTATION_TURN_CLIP);
+  check(/System\.setIn/.test(src) && /ended\.countDown\(\)/.test(src), 'serve: the other class gets a stdin that ends when the real one ends');
+  for (const t of ['', 'a', 'héllo\n😀\tx', 'x'.repeat(100_000) + '中']) eq(b64ToText(textToB64(t)), t, `base64 round trip (${t.length} chars)`);
+});
+
+test('clipboard (ADR 0098): ClipServer, the kept helper\'s line protocol', async () => {
+  const sent = [];
+  const srv = new ClipServer((b) => sent.push(new TextDecoder().decode(b)));
+  const early = srv.set('é\nx');
+  // Nothing is sent before "clip ready"; other lines (RotationTurn's) are not its own.
+  eq(sent, [], 'waits for ready');
+  eq([srv.line('rotation 0 1234'), srv.line('shown 0 1240'), srv.line('clip ready')], [false, false, true], 'its lines only');
+  await Promise.resolve();
+  await Promise.resolve();
+  eq(sent, [`set ${textToB64('é\nx')}\n`], 'set: the text as base64 on one line');
+  const get = srv.get();
+  check(srv.line('clip ok'), 'ok taken');
+  await early;
+  await Promise.resolve();
+  eq(sent.at(-1), 'get\n', 'get');
+  srv.line(`clip text ${textToB64('copied 😀')}`);
+  eq(await get, { text: 'copied 😀' }, 'the answers in order');
+  const e1 = srv.get();
+  await Promise.resolve();
+  srv.line('clip empty');
+  eq(await e1, { empty: true }, 'empty');
+  const e2 = srv.get();
+  await Promise.resolve();
+  srv.line('clip notext');
+  eq(await e2, { notText: true }, 'not text');
+  const bad = srv.set('x');
+  await Promise.resolve();
+  srv.line('clip err java.lang.SecurityException: denied');
+  eq(await bad.then(() => null, (e) => e.message), 'clipboard: java.lang.SecurityException: denied', 'an error answer');
+  const hang = srv.get();
+  await Promise.resolve();
+  srv.end('the rotation watcher ended');
+  eq(await hang.then(() => null, (e) => e.message), 'the rotation watcher ended', 'the stream\'s end fails what waits');
+  eq(await srv.get().then(() => null, (e) => e.message), 'the rotation watcher ended', 'and what comes after');
+  const never = new ClipServer(() => {});
+  never.line('clip err no clipboard service');
+  eq(await never.ready.then(() => null, (e) => e.message), 'clipboard: no clipboard service', 'an error before ready fails ready');
+});
+
+test('clipboard (ADR 0098): the paste shortcut', () => {
+  const k = (code, mods = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
+  eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), false), isPasteShortcut(k('KeyV', { metaKey: true }), true)], [true, true], 'Ctrl+V; Cmd+V on a Mac');
+  eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), true), isPasteShortcut(k('KeyV', { metaKey: true }), false)], [false, false], 'Ctrl+V on a Mac and Meta+V elsewhere go to the guest');
+  eq([isPasteShortcut(k('KeyV', { ctrlKey: true, shiftKey: true }), false), isPasteShortcut(k('KeyV', { ctrlKey: true, altKey: true }), false), isPasteShortcut(k('KeyC', { ctrlKey: true }), false), isPasteShortcut(k('KeyV'), false)], [false, false, false, false], 'not with Shift or Alt, not another key, not V alone');
+  eq(['KeyC', 'KeyX', 'KeyA', 'KeyZ'].map((c) => macEditKey(k(c, { metaKey: true }), true)), [46, 45, 30, 44], 'Cmd+C/X/A/Z on a Mac: Ctrl+letter to Android');
+  eq(macEditKey(k('KeyZ', { metaKey: true, shiftKey: true }), true), 44, 'Cmd+Shift+Z (redo)');
+  eq([macEditKey(k('KeyC', { metaKey: true }), false), macEditKey(k('KeyC', { ctrlKey: true }), true), macEditKey(k('KeyV', { metaKey: true }), true), macEditKey(k('KeyB', { metaKey: true }), true), macEditKey(k('KeyC', { metaKey: true, altKey: true }), true)],
+    [null, null, null, null, null], 'not elsewhere, not Ctrl, not V (the paste), not other letters, not with Alt');
+});
 
 run(async () => {
   for (const [name, f] of cases) {

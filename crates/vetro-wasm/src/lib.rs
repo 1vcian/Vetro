@@ -45,6 +45,7 @@ pub mod net;
 pub mod parallel;
 pub mod relay;
 pub mod replay;
+pub mod tls;
 
 use std::alloc::Layout;
 
@@ -119,7 +120,10 @@ use display::WebDisplay;
 /// `vetro_host.lazy_fetch`.
 /// 28: virtio-snd audio playback: device bit `SND`, `vetro_audio_take`,
 /// `vetro_audio_rate`.
-pub const ABI_VERSION: u32 = 28;
+/// 29: HTTPS in clear from outside (ADR 0092): `vetro_tls_set`,
+/// `vetro_tls_pump`, `vetro_tls_state`, `vetro_tls_keylog`,
+/// `vetro_tls_streams`, `vetro_inspect_pcapng_keys`.
+pub const ABI_VERSION: u32 = 29;
 
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
@@ -232,7 +236,7 @@ pub struct Vm {
     capture_dropped: u64,
     capture_gen: u64,
     /// Analysis of the last capture, with the number of frames it covered.
-    analysis: Option<(usize, vetro_analysis::net::NetworkAnalysis)>,
+    analysis: Option<(u64, vetro_analysis::net::NetworkAnalysis)>,
     /// Input→effects timeline and input describer.
     timeline: vetro_analysis::timeline::Timeline,
     describer: analysis::Describer,
@@ -245,6 +249,8 @@ pub struct Vm {
     replay_active: bool,
     /// Out-of-band process memory scanner & value freezer (`memscan`).
     memscan: memscan::MemScanner,
+    /// HTTPS decryption from outside (ADR 0092): `None` unless turned on.
+    tls: Option<tls::TlsState>,
 }
 
 /// The persistent overlay of a disk on the Rust side: where every
@@ -335,6 +341,7 @@ impl Vm {
             kf_sizes: Vec::new(),
             replay_active: false,
             memscan: memscan::MemScanner::default(),
+            tls: None,
         };
         // Without `Machine::gpu`: changing backend must not make the GPU be serviced.
         vm.with_gpu(|g| g.set_backend(Box::new(WebDisplay::default())));
@@ -582,6 +589,9 @@ impl Vm {
     pub fn run(&mut self, budget: u64) -> u32 {
         let stop = self.m.run(budget);
         self.collect_capture();
+        if self.tls.is_some() {
+            self.tls_feed();
+        }
         match stop {
             Stop::Budget => stop::BUDGET,
             Stop::PowerOff => stop::POWER_OFF,

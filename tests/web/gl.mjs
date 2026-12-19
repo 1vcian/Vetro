@@ -385,7 +385,10 @@ async function graphicsMode(chrome) {
           // The Worker answers with a `gpu` message only on the accelerated
           // path, right after loading vetro-wasm and before the image (whose
           // manifest is missing here: the page then says so).
-          await page.waitFor('the missing manifest', () => page.eval("document.getElementById('status')?.textContent.includes('manifest')"), 60_000);
+          // The status log, not the status line: the Worker fetches the manifest
+          // and the disk map at once, and the line ends on whichever 404 comes
+          // first (CI run 50424521690 ended on web/disk.json's).
+          await page.waitFor('the missing manifest', () => page.eval("(window.vetroState?.statusLog ?? []).some((l) => l.includes('manifest.json')) && /error/.test(document.getElementById('status')?.textContent ?? '')"), 60_000);
           const r = (await page.eval('window.vetroState?.gpu ?? null')) ?? { mode: 'none' };
           const want = !asked ? 'none' : webgl ? 'webgl' : 'swiftshader';
           check(r?.mode === want, `Chrome ${webgl ? 'with' : 'without'} WebGL2, query '${q}': mode ${JSON.stringify(r)}, expected ${want}`);

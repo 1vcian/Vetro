@@ -47,6 +47,7 @@ pub mod net;
 pub mod profile;
 mod psci;
 pub mod record;
+pub mod socktap;
 pub mod tls;
 pub mod tls_secrets;
 

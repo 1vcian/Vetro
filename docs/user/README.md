@@ -32,6 +32,8 @@ Connect, a small program on your computer
 4. [Using the phone](using-the-phone.md): touch, keyboard, sound and the
    hardware buttons, screen rotation, installing apps from the catalog or
    an APK by drag and drop, and the adb line.
+   [Copy, paste and files](clipboard-and-files.md): text between your
+   computer and the phone, and any file dropped onto it.
 5. [Internet for the phone](internet.md): Vetro Connect, the small program
    on your own computer that puts the phone online, and can also run the
    phone itself.
@@ -45,6 +47,8 @@ Connect, a small program on your computer
 - [Memory scanner and VM pause](memory-scanner.md): freeze the entire phone at any instruction, search and refine any process's RAM out-of-band, edit or freeze values live, and inspect hex dumps.
 - [Network inspector and timeline](network-and-timeline.md): the requests
   apps make, and which of your actions caused them.
+- [HTTPS in clear](https.md): the apps' HTTPS decrypted from outside, with
+  nothing installed in the phone, and a capture Wireshark decrypts.
 - [File manager](file-manager.md): browse, view and edit the files in the
   guest while it runs (including `/data/data`, SQLite and SharedPreferences).
 - [Record and replay](record-and-replay.md): record a session, replay it
@@ -71,6 +75,9 @@ Connect, a small program on your computer
 - [Troubleshooting](troubleshooting.md): memory, browser support, slow
   starts, clearing data.
 - [FAQ](faq.md): short answers to common questions.
+- [Diagnostic report](diagnostic-report.md): what the page can tell about a
+  problem, shown to you before you copy it into a bug report; it sends
+  nothing.
 
 ## Status
 

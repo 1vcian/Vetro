@@ -118,8 +118,10 @@ interface in `docs/specs/`.
 | [0089](0089-sound-tablet-default-and-project-domains.md) | Sound, the tablet as the default profile, and the project's own domains | accepted, recorded after the change | M5/M10, 2026-12-08 (recorded 2026-12-10) |
 | [0090](0090-first-half-minute-of-a-first-visit.md) | The first half minute of a first visit: prefetch lists shipped with the site | accepted | M10, 2026-12-18 |
 | [0091](0091-page-lifecycle.md) | The page lifecycle: machine states, saves when the page is hidden, and a way back after a crash | proposed | M6, 2026-12-18 |
-| [0092](0092-tls-secrets-from-outside.md) | HTTPS in clear from outside: TLS secrets found in the app's memory | proposed | M7, 2026-12-18 |
+| [0092](0092-tls-secrets-from-outside.md) | HTTPS in clear from outside: TLS secrets found in the app's memory | accepted (TLS 1.3: M3 guest; Android 160cb2d, Conscrypt and WebView) | M7, 2026-12-18 |
 | [0093](0093-isb-drops-stale-code.md) | An ISB drops the code another core rewrote | accepted | M4, 2026-12-18 |
 | [0094](0094-ci-checks-that-check.md) | CI checks that check: Chrome on the arm runner, tests that follow the default phone, tools that ask the guest for little | accepted | M5, 2026-12-18 |
+| [0095](0095-diagnostic-report.md) | A diagnostic report the visitor shows, copies and sends himself | accepted | M10, 2026-12-19 |
 | [0096](0096-gpu-snapshot-test-reads-every-batch.md) | The GPU snapshot test hands over every readback batch | accepted | M4, 2026-12-18 |
 | [0097](0097-saved-phone-export-and-import.md) | A saved phone exported to a file and imported back | accepted | M6, 2026-12-19 |
+| [0098](0098-clipboard-and-file-drop.md) | The clipboard both ways, and any file dropped on the phone | accepted | M5, 2026-12-19 |
