@@ -518,10 +518,15 @@ impl Machine {
     /// counter goes on from its current value, `speed` times slower per
     /// instruction. Through [`Machine::input`] it is recorded
     /// ([`crate::Input::Speed`]). False (nothing changes) if `speed` is not
-    /// in `1..=MAX_SPEED` or the cores run in parallel (stop them first).
+    /// in `1..=MAX_SPEED`. With the cores in parallel the other cores pause
+    /// for the change (ADR 0103, `set_speed_parallel`), which fails if one
+    /// of them does not pause in time.
     pub(crate) fn set_speed(&mut self, speed: u32) -> bool {
-        if speed == 0 || speed > MAX_SPEED || self.is_parallel() {
+        if speed == 0 || speed > MAX_SPEED {
             return false;
+        }
+        if self.is_parallel() {
+            return u64::from(speed) == self.speed || self.set_speed_parallel(u64::from(speed));
         }
         let mut c = self.guest_clock();
         c.set_speed(self.steps, u64::from(speed));

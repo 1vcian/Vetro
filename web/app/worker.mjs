@@ -130,6 +130,7 @@ import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
+import { nextSpeed, SPEED_WINDOW_MS } from './speed.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
@@ -154,26 +155,10 @@ import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, f
 const JIT_THRESHOLD = 256;
 const JIT_BATCH = 16;
 
-/**
- * The guest CPU speed (ADR 0051): how many instructions per core make 10 ns
- * of guest time. At 1 (the reference machine's 100 MHz) a host that can run
- * more than 100 M instructions per second waits for real time while the
- * guest still has work. The Worker measures what the host really executes
- * (instructions run, not the idle time the clock skips, over the time spent
- * running them) in windows of SPEED_WINDOW_MS, and sets the speed to the
- * power of two that covers SPEED_FILL of it: the guest's clock then allows
- * what the host can do, and guest time stays between about half of real
- * time and real time while the guest works. A window with little work
- * (SPEED_MIN_STEPS, SPEED_MIN_MS) says nothing and changes nothing; going
- * up is at once, going down after SPEED_PATIENCE windows that agree. Every
- * change is a recorded input. `?speed=N` fixes it instead.
- */
-const SPEED_WINDOW_MS = 1000;
-const SPEED_FILL = 0.85;
-const SPEED_MIN_STEPS = 20_000_000;
-const SPEED_MIN_MS = 150;
-const SPEED_PATIENCE = 2;
-const SPEED_MAX = 16;
+// The guest CPU speed (ADR 0051, ADR 0103): the rule is `nextSpeed`
+// (speed.mjs), applied once every SPEED_WINDOW_MS, also with the cores in
+// parallel. Every change is a machine input (recorded when a recording
+// runs, which needs the cores in turns). `?speed=N` fixes it instead.
 
 /** Largest quantum (instructions). */
 const QUANTUM = 1_000_000;
@@ -2527,7 +2512,8 @@ async function loop() {
   if (cfg.speed && cfg.speed !== speed && m.setSpeed(cfg.speed)) speed = cfg.speed;
   // Instructions really executed: the clock's steps without the idle time it skipped.
   const executed = () => Number(m.steps) - (m.perf()?.wfiSteps ?? 0);
-  const speedWindow = { t: performance.now(), x: executed(), runMs: 0, lower: 0 };
+  // `g` and `paused`: guest time and the host's waits at the window's start.
+  const speedWindow = { t: performance.now(), x: executed(), runMs: 0, lower: 0, g: m.guestNs, paused: clock.paused };
   /** Share of the last speed window the Worker spent running the machine. */
   let busy = 1;
   const adjustSpeed = (now) => {
@@ -2536,25 +2522,30 @@ async function loop() {
     // The machine's own value: a replay or a restore may have changed it.
     speed = m.speed;
     const x = executed();
-    const ran = x - w.x;
-    // Not while replaying (the changes come from the log) and not with the
-    // cores in parallel (the machine refuses it there).
-    if (!cfg.speed && mode === 'live' && !m.parallel && ran >= SPEED_MIN_STEPS && w.runMs >= SPEED_MIN_MS) {
-      // Instructions per ms the host ran, against the 100 000 per core that
-      // speed 1 allows.
+    const g = m.guestNs;
+    // Not while replaying (the changes come from the log). With the cores in
+    // parallel too (ADR 0103): the machine pauses them for the change.
+    if (!cfg.speed && mode === 'live') {
       // Per core that shares guest time: in turns the cores that are on, so
-      // the cores parked with CPU hotplug do not count (ADR 0074).
-      const fits = (SPEED_FILL * ran) / w.runMs / (STEPS_PER_MS * (m.timeCores ?? cfg.cpus ?? 1));
-      const target = Math.min(SPEED_MAX, 2 ** Math.max(0, Math.ceil(Math.log2(fits))));
-      if (target >= speed) w.lower = 0;
-      if (target > speed || (target < speed && ++w.lower >= SPEED_PATIENCE)) {
-        if (m.setSpeed(target)) speed = target;
-        w.lower = 0;
-      }
+      // the cores parked with CPU hotplug do not count (ADR 0074); in
+      // parallel all of them (the clock's divisor).
+      const next = nextSpeed({
+        speed,
+        ran: x - w.x,
+        runMs: w.runMs,
+        timeCores: m.timeCores ?? cfg.cpus ?? 1,
+        guestMs: Number(g - w.g) / 1e6,
+        wallMs: (now - w.t - (clock.paused - w.paused)) * (cfg.pace ?? 1),
+        lower: w.lower,
+      });
+      w.lower = next.lower;
+      if (next.speed !== speed && m.setSpeed(next.speed)) speed = next.speed;
     }
     busy = w.runMs / (now - w.t);
     w.t = now;
     w.x = x;
+    w.g = g;
+    w.paused = clock.paused;
     w.runMs = 0;
   };
   /** Guest time ahead of the real clock (ms). */

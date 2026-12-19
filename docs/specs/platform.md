@@ -206,7 +206,13 @@ RAM does not go through the MMIO bus: the CPU/MMU memory handles it.
   (ADR 0051) changes with `Machine::input(Input::Speed(k))`, `k` in 1..=64,
   recorded for replay: the bias is set so that the nominal steps, and with
   them CNTPCT and guest time, go on from their value, and from then on `k`
-  instructions per core make one. Refused while the cores run in parallel.
+  instructions per core make one. With the cores in parallel (ADR 0103)
+  the other cores pause for the change (their steps in the clock), the
+  shared clock is re-based the same way and the clock values kept for
+  later (the horizon, the network's deadline, a waiting core's wake-up)
+  are computed again; the timers' deadlines are in counter ticks and stay.
+  A core that does not pause within about a second makes it fail, and
+  nothing changes.
   `cores` is the cores that are on (PSCI), at least one, with the cores in
   turns (ADR 0074): CPU_ON and CPU_OFF change it with the bias
   set the same way, so a core parked with CPU hotplug, or not yet started,
