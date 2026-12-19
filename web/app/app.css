@@ -1676,7 +1676,8 @@ button.quiet:hover:not(:disabled),
 
 /* Back, Home, Recents: one bar, as on the phone. */
 #nav,
-#vol {
+#vol,
+#clip {
   gap: 0;
   border: 1.5px solid var(--line);
   border-radius: 11px;
@@ -1685,16 +1686,19 @@ button.quiet:hover:not(:disabled),
   box-shadow: inset 0 1px 0 var(--rim), 3px 3px 0 rgba(5, 13, 36, 0.65);
 }
 
-#vol {
+#vol,
+#clip {
   display: inline-flex;
 }
 
-#vol[hidden] {
+#vol[hidden],
+#clip[hidden] {
   display: none;
 }
 
 #nav button,
 #vol button,
+#clip button,
 #power {
   display: inline-flex;
   align-items: center;
@@ -1707,7 +1711,8 @@ button.quiet:hover:not(:disabled),
 }
 
 #nav button,
-#vol button {
+#vol button,
+#clip button {
   border-radius: 0;
   padding: 8px 14px;
   border-right: 1px solid var(--line);
@@ -1718,7 +1723,8 @@ button.quiet:hover:not(:disabled),
 }
 
 #nav button:last-child,
-#vol button:last-child {
+#vol button:last-child,
+#clip button:last-child {
   border-right: 0;
 }
 
@@ -1728,6 +1734,7 @@ button.quiet:hover:not(:disabled),
 
 #nav button:hover,
 #vol button:hover,
+#clip button:hover,
 #power:hover {
   filter: none;
   transform: none;

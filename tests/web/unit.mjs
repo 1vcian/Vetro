@@ -19,7 +19,8 @@
 import { execFileSync } from 'node:child_process';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
@@ -37,7 +38,9 @@ import {
   PREBUILT_PROFILES, profileMachine, profileMismatches, profileUrl, STARTER_PROFILES,
 } from '../../web/node/profiles.mjs';
 import { parseRange, serve } from '../../tools/web-serve.mjs';
-import { absAxis, BUTTONS, evdevCode } from '../../web/app/keymap.mjs';
+import { absAxis, BUTTONS, evdevCode, isPasteShortcut } from '../../web/app/keymap.mjs';
+import { CLIP_DEX_SHA256, CLIP_GET, CLIP_SET, clipDex, clipGetResult } from '../../web/node/clipboard.mjs';
+import { dropPlanCommand, dropRefusal, FILE_DROP_MAX, nameCandidates, parseDropPlan, safeFileName, scanCommand, shellQuote } from '../../web/node/file-drop.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
@@ -4386,6 +4389,99 @@ test('virtio-snd audio playback and volume keys (ABI 28: web/app/audio.mjs, keym
   ring.push(new Float32Array(20)); // 10 frames > trimFrames (6)
   eq(ring.len, 6, 'ring trims excess frames to cap latency');
   check(ring.droppedFrames === 4, `dropped excess frames (${ring.droppedFrames})`);
+});
+
+test('file drop (ADR 0098): hostile names made safe', () => {
+  const SAFE = /^[\p{L}\p{N}\p{M} _\-.,()[\]+=@]+$/u;
+  const hostile = [
+    "$(touch /data/local/tmp/pwned).png", '`reboot`.txt', "a'; rm -rf / #.txt", 'x"y.txt', 'a;b|c&d>e<f.txt',
+    '../../../../data/local/tmp/evil.sh', '..\\..\\windows.ini', '-rf', '--help.txt', '.bashrc', '..', '.', '',
+    'line\nbreak.txt', 'tab\there.txt', 'nul\u0000byte.txt', 'bell\u0007.txt', 'del\u007f.txt', 'c1\u0085.txt',
+    '%s%n.txt', '{a,b}.txt', 'star*.txt', 'q?.txt', 'bang!.txt', 'hash#.txt', 'tilde~.txt', 'colon:.txt', 'back\\slash.txt',
+    '\u202etxt.exe', 'zero\u200bwidth.txt', ' spaced  name .txt ', 'x'.repeat(400) + '.jpg', 'é'.repeat(300), '😀'.repeat(80) + '.png',
+  ];
+  for (const h of hostile) {
+    const s = safeFileName(h);
+    check(s.length > 0 && SAFE.test(s), `safe characters only: ${JSON.stringify(h.slice(0, 30))} -> ${JSON.stringify(s)}`);
+    check(!/^[.\- ]/.test(s) && !s.includes('/') && s !== '.' && s !== '..', `no leading dot, dash or slash: ${JSON.stringify(s)}`);
+    check(new TextEncoder().encode(s).length <= 200, `at most 200 bytes: ${new TextEncoder().encode(s).length}`);
+    eq(safeFileName(s), s, `safe names stay as they are (${JSON.stringify(s.slice(0, 30))})`);
+  }
+  eq(safeFileName('Holiday photo (2).JPG'), 'Holiday photo (2).JPG', 'an ordinary name is kept');
+  eq(safeFileName('Résumé — final.pdf'), 'Résumé _ final.pdf', 'accented letters kept, a dash sign that is not ASCII made _');
+  eq(safeFileName('C:\\Users\\me\\notes.txt'), 'notes.txt', 'last component of a Windows path');
+  eq(safeFileName('../../etc/passwd'), 'passwd', 'no path traversal');
+  eq(safeFileName('$(reboot).txt'), '_(reboot).txt', 'no command substitution');
+  eq(safeFileName('.hidden'), 'hidden', 'not hidden');
+  eq(safeFileName('-rf'), 'rf', 'not an option');
+  eq(safeFileName("'''"), 'file', 'nothing left: file');
+  check(safeFileName('x'.repeat(400) + '.jpg').endsWith('.jpg'), 'a long name keeps its extension');
+  eq(nameCandidates('a b.tar.gz', 3), ['a b.tar.gz', 'a b.tar (1).gz', 'a b.tar (2).gz'], 'candidates');
+  eq(nameCandidates('README', 2), ['README', 'README (1)'], 'candidates without an extension');
+  check(scanCommand('/sdcard/Download/a b (1).txt').includes("-d 'file:///sdcard/Download/a%20b%20(1).txt'"), scanCommand('/sdcard/Download/a b (1).txt'));
+  eq(parseDropPlan('123456\nphoto (1).png\n'), { freeBytes: 123456 * 1024, name: 'photo (1).png' }, 'the plan');
+  eq(parseDropPlan('123456\n'), { freeBytes: 123456 * 1024, name: null }, 'every candidate taken');
+  eq(parseDropPlan(''), { freeBytes: null, name: null }, 'no df answer');
+  check(dropRefusal(FILE_DROP_MAX + 1)?.startsWith('too large: 256 MiB'), dropRefusal(FILE_DROP_MAX + 1));
+  check(dropRefusal(100 << 20, 120 << 20)?.startsWith('not enough room in the phone'), dropRefusal(100 << 20, 120 << 20));
+  eq(dropRefusal(10 << 20, 1 << 30), null, 'room enough');
+  eq(dropRefusal(FILE_DROP_MAX), null, 'the limit itself is allowed');
+});
+
+test('file drop (ADR 0098): names quoted for a real shell, no injection', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vetro-drop-'));
+  try {
+    // Raw hostile strings, not made safe first: the quoting alone must hold.
+    // An injection would create the file `pwned` in the shell's directory.
+    const raw = ['$(touch pwned)', '`touch pwned`', "'; touch pwned; '", '"; touch pwned; "', 'a\'b"c$d\\e', '\n; touch pwned', '*', '-n'];
+    const work = join(dir, 'Download x');
+    mkdirSync(work);
+    const injected = () => existsSync(join(dir, 'pwned')) || existsSync(join(work, 'pwned'));
+    for (const r of raw) {
+      const out = execFileSync('sh', ['-c', `printf '%s' ${shellQuote(r)}`], { encoding: 'utf8', cwd: dir });
+      eq(out, r, `shellQuote round trip: ${JSON.stringify(r)}`);
+    }
+    // The plan command in a real shell, a directory standing for Download:
+    // the first candidates exist, the next free one is printed as given.
+    const cands = raw.slice(0, 4);
+    writeFileSync(join(work, cands[0]), '');
+    writeFileSync(join(work, cands[1]), '');
+    const plan = parseDropPlan(execFileSync('sh', ['-c', dropPlanCommand(cands, work)], { encoding: 'utf8', cwd: dir }));
+    eq(plan.name, cands[2], 'the plan picks the first free candidate, quoted');
+    check(plan.freeBytes > 0, `the plan reads the free space (${plan.freeBytes})`);
+    check(!injected(), 'no command ran from a name');
+    // And a made-safe name of each hostile one through the plan.
+    const safe = cands.map(safeFileName);
+    const plan2 = parseDropPlan(execFileSync('sh', ['-c', dropPlanCommand(safe, work)], { encoding: 'utf8', cwd: dir }));
+    eq(plan2.name, safe[0], 'a safe name through the plan');
+    check(!injected(), 'still no command ran');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('clipboard (ADR 0098): the helper, its commands and answers, the shortcut', () => {
+  const dex = clipDex();
+  eq(new TextDecoder().decode(dex.subarray(0, 4)), 'dex\n', 'a dex file');
+  eq(createHash('sha256').update(dex).digest('hex'), CLIP_DEX_SHA256, 'the dex build.sh wrote');
+  check(dex.length < 8192, `small: ${dex.length} bytes`);
+  check(CLIP_SET.endsWith('VetroClip set') && CLIP_GET.endsWith('VetroClip get') && !/\$|`/.test(CLIP_SET), `${CLIP_SET} / ${CLIP_GET}`);
+  const src = readFileSync(join(root, 'web/node/clipboard-helper/VetroClip.java'), 'utf8');
+  check(/readAll\(System\.in\)/.test(src), 'set takes the text on stdin, never a command line');
+  eq(clipGetResult({ stdout: 'héllo\n😀', stderr: '', exitCode: 0 }), { text: 'héllo\n😀' }, 'text as printed');
+  eq(clipGetResult({ stdout: '', stderr: 'vetro-clip: the clipboard is empty\n', exitCode: 3 }), { empty: true }, 'empty');
+  eq(clipGetResult({ stdout: '', stderr: '', exitCode: 4 }), { notText: true }, 'not text');
+  let err = null;
+  try {
+    clipGetResult({ stdout: '', stderr: 'java.lang.SecurityException: no\n\tat x', exitCode: 1 });
+  } catch (e) {
+    err = e.message;
+  }
+  eq(err, 'clipboard: java.lang.SecurityException: no', 'an error with its first line');
+  const k = (code, mods = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...mods });
+  eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), false), isPasteShortcut(k('KeyV', { metaKey: true }), true)], [true, true], 'Ctrl+V; Cmd+V on a Mac');
+  eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), true), isPasteShortcut(k('KeyV', { metaKey: true }), false)], [false, false], 'Ctrl+V on a Mac and Meta+V elsewhere go to the guest');
+  eq([isPasteShortcut(k('KeyV', { ctrlKey: true, shiftKey: true }), false), isPasteShortcut(k('KeyV', { ctrlKey: true, altKey: true }), false), isPasteShortcut(k('KeyC', { ctrlKey: true }), false), isPasteShortcut(k('KeyV'), false)], [false, false, false, false], 'not with Shift or Alt, not another key, not V alone');
 });
 
 run(async () => {

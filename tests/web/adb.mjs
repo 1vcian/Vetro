@@ -64,6 +64,21 @@ async function main() {
   await drive(c, c.push('/sdcard/a.txt', enc.encode('ciao'), { mode: 0o600, mtime: 1234 }));
   const f = adbd.files.get('/sdcard/a.txt');
   check(f && dec.decode(f.bytes) === 'ciao' && f.mode === 0o600 && f.mtime === 1234, 'push: content, mode and mtime');
+  // A dropped file (ADR 0098) is a Blob: read one 1 MiB batch at a time,
+  // never whole; same bytes on the device, progress per batch.
+  const blobBytes = new Uint8Array(2_300_000).map((_, i) => (i * 31 + 7) & 0xff);
+  const blob = new Blob([blobBytes]);
+  const sliced = [];
+  const slice = blob.slice.bind(blob);
+  blob.slice = (a, b) => (sliced.push(b - a), slice(a, b));
+  const blobSeen = [];
+  await drive(c, c.push('/sdcard/Download/b.bin', blob, { onProgress: (sent, total) => blobSeen.push([sent, total]) }));
+  const fb = adbd.files.get('/sdcard/Download/b.bin');
+  check(fb && fb.bytes.length === blobBytes.length && fb.bytes.every((x, i) => x === blobBytes[i]), 'push of a Blob: same bytes on the device');
+  check(sliced.join() === `${1 << 20},${1 << 20},${blobBytes.length - (2 << 20)}` && blobSeen.map(([s]) => s).join() === `${1 << 20},${2 << 20},${blobBytes.length}`,
+    `push of a Blob: read in 1 MiB slices, progress per slice (${sliced.join()}; ${JSON.stringify(blobSeen)})`);
+  const blobFail = await drive(c, c.push('/proc/y', new Blob([enc.encode('x')])).then(() => null, (err) => err));
+  check(blobFail instanceof Error && blobFail.message.includes('read-only file system'), 'push of a Blob: device FAIL reported');
 
   // A long-lived command's lines as they come (the rotation watcher, ADR
   // 0081): a line split across two writes arrives whole, stderr is not a

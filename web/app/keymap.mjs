@@ -61,3 +61,20 @@ export const VOLUME_KEYS = Object.freeze({ down: [114], up: [115] });
 export function absAxis(fraction) {
   return Math.max(0, Math.min(0x7fff, Math.round(fraction * 0x7fff)));
 }
+
+/**
+ * The paste shortcut that brings the computer's clipboard to the phone (ADR
+ * 0098): Ctrl+V, on a Mac Cmd+V; no Alt or Shift, not both Ctrl and Cmd.
+ * `e` has a KeyboardEvent's code, ctrlKey, metaKey, altKey and shiftKey.
+ */
+export function isPasteShortcut(e, mac) {
+  if (e.code !== 'KeyV' || e.altKey || e.shiftKey) return false;
+  return mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+}
+
+/** Android's paste on the virtio keyboard: KEY_LEFTCTRL held around KEY_V. */
+export const PASTE_KEYS = Object.freeze([29, 47]);
+
+/** The keys that are Ctrl and Meta (Cmd) to the guest. */
+export const CTRL_KEYS = Object.freeze([29, 97]);
+export const META_KEYS = Object.freeze([125, 126]);

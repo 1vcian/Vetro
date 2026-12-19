@@ -124,6 +124,8 @@ import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchB
 import { AdbClient } from '../node/adb.mjs';
 import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
 import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
+import { CLIP_DEX_PATH, CLIP_GET, CLIP_MAX_BYTES, CLIP_SET, clipDex, clipGetResult } from '../node/clipboard.mjs';
+import { DROP_DIR, dropPlanCommand, dropRefusal, nameCandidates, parseDropPlan, safeFileName, scanCommand } from '../node/file-drop.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
@@ -1746,7 +1748,8 @@ function turnWithFrame(why) {
 function runAdbOp(msg) {
   const a = android;
   a.busy = true;
-  inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package }]);
+  // ADR 0098: a paste's text and a dropped file are not logged, only their size.
+  inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package, ...(msg.text === undefined ? {} : { length: msg.text.length }), ...(msg.file ? { size: msg.file.size } : {}) }]);
   const reply = (r) => post({ type: 'adb-reply', id: msg.id, ...r });
   const t0 = performance.now();
   // ADR 0081: an app the page opens or installs may turn the screen, so the
@@ -1766,6 +1769,17 @@ function runAdbOp(msg) {
       break;
     case 'open':
       p = adbOpen(msg.package, msg.launcher ?? null, msg);
+      break;
+    case 'clip-set':
+      m.timelineInput(TIMELINE_INPUT.OTHER, 'paste into the guest clipboard');
+      p = clipSet(msg.text);
+      break;
+    case 'clip-get':
+      m.timelineInput(TIMELINE_INPUT.OTHER, 'copy from the guest clipboard');
+      p = clipGet();
+      break;
+    case 'push-file':
+      p = pushFile(msg.file, msg);
       break;
     default:
       p = Promise.reject(new Error(`unknown adb operation ${msg.op}`));
@@ -1800,6 +1814,73 @@ async function adbInstall(bytes, msg) {
     saveWhy = 'app installed';
   }
   return { info, output, component, start, installMs, openMs: performance.now() - t0 - installMs };
+}
+
+/** ADR 0098: the clipboard helper's dex pushed in this session (a Promise), or null. */
+let clipDexPushed = null;
+
+/** The clipboard helper in the guest, pushed once per session. */
+function clipHelper() {
+  clipDexPushed ??= android.adb.push(CLIP_DEX_PATH, clipDex()).catch((e) => {
+    clipDexPushed = null;
+    throw e;
+  });
+  return clipDexPushed;
+}
+
+/** ADR 0098: Android's clipboard set to `text` (on the helper's stdin, never a command line). */
+async function clipSet(text) {
+  const bytes = new TextEncoder().encode(String(text ?? ''));
+  if (bytes.length > CLIP_MAX_BYTES) throw new Error(`the text is too long to paste: ${(bytes.length / 1024).toFixed(0)} KiB, at most ${CLIP_MAX_BYTES / 1024} KiB`);
+  await clipHelper();
+  const t0 = performance.now();
+  const r = await android.adb.shell(CLIP_SET, { stdin: bytes });
+  if (r.exitCode !== 0) throw new Error(`clipboard: ${(r.stderr || r.stdout).trim().split('\n')[0] || `exit code ${r.exitCode}`}`);
+  return { bytes: bytes.length, ms: Math.round(performance.now() - t0) };
+}
+
+/** ADR 0098: Android clipboard's text: { text } or { empty } or { notText }. */
+async function clipGet() {
+  await clipHelper();
+  const t0 = performance.now();
+  return { ...clipGetResult(await android.adb.shell(CLIP_GET)), ms: Math.round(performance.now() - t0) };
+}
+
+/**
+ * ADR 0098: a dropped file (a File or Blob, read in slices, never whole) to
+ * the guest's Download folder under a safe name that does not exist yet,
+ * then the media scanner told. Progress as `adb-progress`.
+ */
+async function pushFile(file, msg) {
+  const adb = android.adb;
+  const size = file.size;
+  const early = dropRefusal(size);
+  if (early) throw new Error(early);
+  const safe = safeFileName(msg.name ?? file.name);
+  const plan = parseDropPlan((await adb.shell(dropPlanCommand(nameCandidates(safe)))).stdout);
+  const late = dropRefusal(size, plan.freeBytes);
+  if (late) throw new Error(late);
+  if (!plan.name) throw new Error(`${safe}: too many files with that name in Download`);
+  const name = safeFileName(plan.name);
+  if (name !== plan.name) throw new Error(`unexpected name from the guest: ${plan.name}`);
+  const path = `${DROP_DIR}/${name}`;
+  m.timelineInput(TIMELINE_INPUT.OTHER, `file to ${path}`);
+  const kib = (size / 1024).toFixed(0);
+  post({ type: 'adb-progress', id: msg.id, text: `sending ${name} (${kib} KiB)`, fraction: 0 });
+  const t0 = performance.now();
+  await adb.push(path, file, {
+    // The file's own time (not the clock: ADR 0098 keeps the guest's inputs host data only).
+    mtime: Math.floor((file.lastModified ?? 0) / 1000),
+    onProgress: (sent, total) => post({ type: 'adb-progress', id: msg.id, text: `sending ${name} (${(sent / 1024).toFixed(0)} of ${kib} KiB)`, fraction: total ? sent / total : 1 }),
+  });
+  const pushMs = performance.now() - t0;
+  const scan = await adb.shell(scanCommand(path));
+  if (store && msg.save !== false) {
+    saveRequested = true;
+    saveRequestedAt = performance.now();
+    saveWhy = 'file added';
+  }
+  return { name, path, size, pushMs: Math.round(pushMs), scanned: scan.exitCode === 0 || scan.exitCode === null };
 }
 
 /** Launcher activities resolved in this session (package to component): later openings skip the lookup. */

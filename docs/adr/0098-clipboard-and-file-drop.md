@@ -1,0 +1,184 @@
+# ADR 0098 — The clipboard both ways, and any file dropped on the phone
+
+- Status: proposed (M5, 2026-12-19). Code on branch
+  `web/clipboard-and-file-drop`; the results are in "Verification" below.
+
+## Context
+
+Two everyday gaps on the app page (roadmap item 7,
+`docs/research/post-launch-roadmap.md`):
+
+- Text could not cross between the computer and the phone. The visitor's
+  paste shortcut on the screen sent Ctrl+V (or Cmd+V) to Android, which
+  pasted Android's own clipboard; text copied in the phone stayed there.
+- Only APK files could be dropped on the phone. Any other file went to the
+  installer and failed.
+
+The published image (`android-15.0.0_r36-BP1A.250505.005.D1-160cb2d`) cannot
+be rebuilt in this unit, so everything below must work with that image as it
+is.
+
+What already exists and is reused:
+
+- The page's adb client (`web/node/adb.mjs`, ADR 0028), held by the Worker:
+  `shell` (with standard input, shell protocol v2) and `push` (the sync
+  service). A dropped APK reaches the guest through it (`adb-request
+  install`: push to `/data/local/tmp`, `pm install`).
+- The rotation watcher (ADR 0081): a tiny Java program pushed as a dex and
+  run with `app_process` over adb, which reaches a hidden system interface
+  (IWindowManager) with no change to the image. The same technique serves the
+  clipboard.
+- The keyboard path: `KeyboardEvent.code` to a Linux key code, sent to the
+  guest's virtio keyboard (`web/app/keymap.mjs`).
+
+## Decision
+
+### Android's clipboard from the page: a helper run once per action
+
+The image has no shell command that sets or reads the clipboard: Android 15's
+clipboard service implements no `cmd clipboard` (checked on the image, see
+"Verification"). The page brings a helper instead,
+`web/node/clipboard-helper/VetroClip.java`, about 4 KiB of dex in
+`web/node/clipboard.mjs`. It talks to the clipboard service the way an app's
+`ClipboardManager` does, through its binder interface
+(`android.content.IClipboard`), as the shell package (`com.android.shell`,
+the identity adb's shell has). The interface is hidden, so the helper reaches
+it by reflection and builds against the public SDK (`build.sh` needs only a
+JDK and the Android SDK, unlike the rotation watcher, which needs an AOSP
+tree). The arguments that changed between Android versions (attribution tag,
+user, device) are filled by type, so one dex fits the image's signature.
+
+- `VetroClip set` reads its standard input (UTF-8) and makes it the primary
+  clip, plain text.
+- `VetroClip get` prints the primary clip's text; exit code 3 if the
+  clipboard is empty, 4 if the clip has no text (an image, a URI).
+
+The Worker pushes the dex once per session (to
+`/data/local/tmp/vetro-clip.dex`) and runs one helper per action: nothing
+keeps running in the guest between actions. The text goes to the helper on
+its standard input, never on a command line, so no text needs quoting.
+
+### Paste into the phone
+
+- **When the computer's clipboard is read.** Only on an explicit action of
+  the visitor: the paste shortcut (Ctrl+V; on a Mac Cmd+V) while the phone's
+  screen has the keyboard focus, or the **Paste** button under the screen.
+  Never in the background, never on page load, never on focus. The shortcut
+  uses the browser's own `paste` event, which hands the page the text of that
+  one paste and needs no permission; the button uses
+  `navigator.clipboard.readText()`, for which Chrome asks the visitor's
+  permission the first time.
+- **What is read.** The clipboard's plain text only (`text/plain`); images and
+  files on the clipboard are not read.
+- **Where it goes.** To the guest only: the Worker sets Android's clipboard
+  with it (the helper above) and then presses Ctrl+V on the guest's keyboard,
+  so the focused field pastes it as if typed. It is not stored by the page,
+  not saved anywhere but the guest (where Android keeps its clipboard in
+  memory; a saved phone keeps the guest's memory), not logged (the Worker's
+  input log records that a paste happened and its length, not its text), and
+  not sent over the network.
+- **Limit.** 256 KiB of UTF-8 text (the clip crosses one binder transaction);
+  more is refused with a message.
+- **Which clipboard wins.** The shortcut used to paste Android's own clipboard
+  (text copied inside the phone). It still does when the computer's clipboard
+  has not changed since the last paste through the page: the page remembers
+  the last text it sent (in memory, for the session) and, if the shortcut
+  brings the same text again, only presses Ctrl+V in the guest. So text
+  copied inside the phone can still be pasted inside the phone, unless the
+  computer's clipboard changed in between. The very first paste of a session
+  always sends the computer's text.
+- **Mac.** Cmd is the Meta key to Android (pressed alone it opens the app
+  list). When Cmd+V is taken as a paste, the page sends Android a Ctrl press
+  while Cmd is down (so Android does not take the Cmd release as Cmd alone)
+  and Cmd's release before the guest's Ctrl+V (Android's text fields paste on
+  Ctrl+V with no other modifier).
+
+### Copy out of the phone
+
+The visitor copies text inside the phone as usual (select, Copy), then uses
+the **Copy** button under the screen: the Worker runs `VetroClip get` and the
+page writes the text to the computer's clipboard. Browsers let a page write
+the clipboard only during a user gesture; the guest's answer takes longer than
+the gesture lasts, so the page calls `navigator.clipboard.write()` at once,
+inside the click, with a `ClipboardItem` whose text is a Promise resolved when
+the guest answers (Chrome supports this). The guest's clipboard is read only
+on that click: the page does not watch it. An empty clipboard, or a clip that
+is not text, is reported under the screen and leaves the computer's
+clipboard unchanged.
+
+No keyboard shortcut copies out in this unit: Ctrl+C (Cmd+C) keeps going to
+the guest, where it copies inside the phone. A shortcut would have to press
+Ctrl+C in the guest, wait for the app to copy, then read the clipboard, with
+no signal of when the app has copied.
+
+### Any file dropped on the phone
+
+- A dropped file whose name ends in `.apk` is installed and opened exactly as
+  before (the same message, the same code path). Every other dropped file
+  goes to the phone's **Download** folder (`/sdcard/Download`). A drop of
+  several files installs the first APK and copies the others.
+- **No double buffering.** The page hands the `File` itself to the Worker
+  (structured clone: a handle, not the bytes); the Worker's adb client reads
+  it one 1 MiB slice at a time (`push` of a Blob) and waits for the guest to
+  take each slice before reading the next. The file is never whole in the
+  page's memory. (An APK still goes as one buffer: the installer reads its
+  manifest first. That path is unchanged.)
+- **Size.** At most 256 MiB per file (the guest's storage lives in the page's
+  memory, ADR 0088), and not more than the guest's free space minus 64 MiB.
+  A refused file is named with the reason under the screen.
+- **The name is untrusted input.** `safeFileName` (`web/node/file-drop.mjs`)
+  keeps the last path component only, keeps letters, digits, marks, spaces
+  and `_-.,()[]+=@`, turns every other character (control characters,
+  slashes, quotes, `$`, backquotes, `;`, `&`, `|`, `<`, `>`, `*`, `?`, `!`,
+  `#`, `~`, `%`, `{`, `}`, `:`, `\`) into `_`, removes leading dots and
+  dashes (no hidden file, nothing that reads as an option), and limits the
+  name to 200 bytes of UTF-8 keeping the extension. On top of that, every
+  shell command that carries a name single-quotes it (`shellQuote`), and the
+  copy itself goes through the sync service, not a shell. An existing file is
+  not overwritten: `name (1).ext`, `name (2).ext`, ... are tried.
+- **Visible to the Files app and the gallery.** The file is written through
+  the shared storage (the FUSE view MediaProvider serves), and the media
+  scanner is told about it (`ACTION_MEDIA_SCANNER_SCAN_FILE`), so an image is
+  in the gallery's index at once.
+
+### Where this lives
+
+`web/app/main.mjs` (the shortcut, the buttons, the drop), `web/app/worker.mjs`
+(the adb operations `clip-set`, `clip-get`, `push-file`),
+`web/node/clipboard.mjs` and `web/node/file-drop.mjs` (no Node API; the
+Worker imports them), `web/node/adb.mjs` (`push` of a Blob). Vetro Connect's
+viewer has its own drop and keyboard code (`relay/py/vetro_connect/viewer/
+workspace.js`): it is not changed in this unit; the modules above are ready
+for it.
+
+## Alternatives not taken
+
+- **Typing the text** (`input text`, or key presses): no need, since the
+  helper sets the clipboard. Typing would also lose characters the guest's
+  keyboard layout has no key for, and be slow for long text.
+- **A helper that stays running and watches the guest's clipboard** (a
+  primary-clip listener): the text would reach the page every time the guest
+  copies, without the visitor asking. Reading on the click is enough.
+- **Reading the computer's clipboard when the phone gets the focus**, to have
+  it ready: that is reading it in the background. Not done.
+- **Writing the dropped file with the file manager's daemon** (`vetro-files`,
+  ADR 0020): it writes under `/data/media` as root, past MediaProvider, so the
+  gallery would not see the file and its owner would be wrong.
+
+## Verification
+
+See `docs/progress/M5.md` (2026-12-19) for the runs. Tests:
+
+- `tests/web/unit.mjs`: `safeFileName` with hostile names (shell
+  metacharacters, path traversal, control characters, long names), the
+  candidates, the quoting (a hostile name run through a real `sh`), the
+  drop's refusal, the helper's dex against its SHA-256, `clipGetResult`.
+- `tests/web/adb.mjs`: `push` of a Blob: the same bytes on the device, read
+  in 1 MiB slices.
+- `tests/web/browser-clipdrop.mjs` (phone in Chrome, `phone-tests` job
+  `clipdrop`): paste through the page's paste event into the guest's
+  clipboard and into a text field; Copy back to the computer's clipboard
+  (Unicode, several lines); a dropped PNG and a dropped text file in
+  `/sdcard/Download` with the same bytes (SHA-256) and in MediaStore; a
+  hostile name; a file over the limit refused; an APK drop installed and
+  opened as before.

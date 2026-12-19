@@ -63,7 +63,7 @@
 // mode is DEFAULT_GPU (web/node/android.mjs). `window.vetroState.gpu` holds the
 // mode and the counters.
 
-import { absAxis, BUTTONS, evdevCode, NAV_KEYS, VOLUME_KEYS } from './keymap.mjs';
+import { absAxis, BUTTONS, CTRL_KEYS, evdevCode, isPasteShortcut, META_KEYS, NAV_KEYS, PASTE_KEYS, VOLUME_KEYS } from './keymap.mjs';
 import { AudioPlayer } from './audio.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
 import { normRotation, rotateSource, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
@@ -572,6 +572,18 @@ const send = (msg) => worker?.postMessage({ ...msg, t: absNow() });
 const held = new Set();
 
 screen.addEventListener('keydown', (e) => {
+  // ADR 0098: the paste shortcut is neither sent nor prevented, so the
+  // browser's paste event follows (pasteFromShortcut below).
+  if (osValue() === 'android' && isPasteShortcut(e, IS_MAC)) {
+    if (e.repeat) return;
+    // Cmd is Meta to Android, which takes Meta pressed alone as "all apps":
+    // a Ctrl press while it is down makes it a combination.
+    if (META_KEYS.some((c) => held.has(c))) {
+      send({ type: 'key', code: CTRL_KEYS[0], down: true });
+      send({ type: 'key', code: CTRL_KEYS[0], down: false });
+    }
+    return;
+  }
   const code = evdevCode(e.code);
   if (code === undefined) return;
   e.preventDefault();
@@ -591,6 +603,115 @@ screen.addEventListener('blur', () => {
   for (const code of held) send({ type: 'key', code, down: false });
   held.clear();
 });
+
+// ---- Clipboard (ADR 0098) ----------------------------------------------------
+
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform ?? '');
+/**
+ * The last text the page set as the guest's clipboard (in memory, this
+ * session only): the shortcut bringing the same text again pastes the
+ * guest's own clipboard, which may hold text copied in the phone since.
+ */
+let lastPasted = null;
+
+/** The clipboard's actions, for the tests (vetroAndroid.state().clipboard). */
+const clipLog = [];
+
+/** Ctrl+V on the guest's keyboard (Cmd released first: Android pastes on Ctrl+V alone). */
+function pressGuestPaste() {
+  for (const c of META_KEYS) {
+    if (!held.has(c)) continue;
+    held.delete(c);
+    send({ type: 'key', code: c, down: false });
+  }
+  const ctrlHeld = CTRL_KEYS.some((c) => held.has(c));
+  const [ctrl, v] = PASTE_KEYS;
+  if (!ctrlHeld) send({ type: 'key', code: ctrl, down: true });
+  send({ type: 'key', code: v, down: true });
+  setTimeout(() => {
+    send({ type: 'key', code: v, down: false });
+    if (!ctrlHeld) send({ type: 'key', code: ctrl, down: false });
+  }, NAV_HOLD_MS);
+}
+
+/**
+ * The computer's text into the phone: Android's clipboard set to it, then
+ * Ctrl+V in the guest. `how` is 'shortcut' (the same text as last time only
+ * presses Ctrl+V) or 'button'.
+ */
+async function pasteIntoPhone(text, how) {
+  const entry = { op: 'paste', how, chars: text.length, at: performance.now() };
+  clipLog.push(entry);
+  if (!text) {
+    entry.result = 'no text';
+    setStatus("paste: your computer's clipboard has no text");
+    return entry;
+  }
+  try {
+    if (how === 'shortcut' && text === lastPasted) entry.result = 'guest clipboard';
+    else {
+      setStatus(`paste: sending ${text.length} characters to the phone`);
+      const r = await adbRequest('clip-set', { text });
+      lastPasted = text;
+      entry.result = 'set';
+      entry.ms = r.ms;
+    }
+    pressGuestPaste();
+    setStatus(entry.result === 'set' ? `pasted ${text.length} characters into the phone` : "pasted the phone's own clipboard (your computer's text was already pasted)");
+  } catch (e) {
+    entry.result = 'error';
+    entry.error = e.message;
+    setStatus(`paste: ${e.message}`);
+  }
+  return entry;
+}
+
+// The paste shortcut on the screen: the browser hands over the text of this
+// paste only (no permission needed). The target is the document: the screen
+// is not an editable element.
+document.addEventListener('paste', (e) => {
+  if (document.activeElement !== screen || osValue() !== 'android') return;
+  e.preventDefault();
+  pasteIntoPhone(e.clipboardData?.getData('text/plain') ?? '', 'shortcut');
+});
+
+$('clip-paste')?.addEventListener('mousedown', (e) => e.preventDefault());
+$('clip-paste')?.addEventListener('click', async () => {
+  let text;
+  try {
+    text = await navigator.clipboard.readText();
+  } catch (e) {
+    clipLog.push({ op: 'paste', how: 'button', result: 'error', error: e.message });
+    setStatus(`paste: the browser did not let the page read the clipboard (${e.message})`);
+    return;
+  }
+  pasteIntoPhone(text, 'button');
+});
+
+/** Copy: the guest clipboard's text to the computer's (inside the click: the write starts now, its text follows). */
+async function copyFromPhone() {
+  const entry = { op: 'copy', at: performance.now() };
+  clipLog.push(entry);
+  const text = adbRequest('clip-get').then((r) => {
+    if (r.text === undefined) throw new Error(r.empty ? "the phone's clipboard is empty" : "the phone's clipboard holds no text");
+    entry.chars = r.text.length;
+    entry.ms = r.ms;
+    return r.text;
+  });
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text.then((t) => new Blob([t], { type: 'text/plain' })) })]);
+    entry.result = 'copied';
+    setStatus(`copied ${entry.chars} characters from the phone to your computer`);
+  } catch (e) {
+    const why = await text.then(() => e.message, (err) => err.message);
+    entry.result = 'error';
+    entry.error = why;
+    setStatus(`copy: ${why}`);
+  }
+  return entry;
+}
+$('clip-copy')?.addEventListener('mousedown', (e) => e.preventDefault());
+$('clip-copy')?.addEventListener('click', () => copyFromPhone());
 
 /**
  * The pointer on the touchscreen's axes. The box of a turned canvas
@@ -968,7 +1089,7 @@ async function showPrebuiltHint() {
 }
 
 /** AOSP state for tests: phases, home screen, adb, installs. */
-const androidState = { phases: [], booted: null, adb: { state: 'none' }, installs: [], prebuilt: null };
+const androidState = { phases: [], booted: null, adb: { state: 'none' }, installs: [], prebuilt: null, clipboard: clipLog, drops: [] };
 let adbId = 0;
 const adbPending = new Map();
 
@@ -1185,6 +1306,10 @@ window.vetroAndroid = {
   install: installApk,
   shell: (cmd) => adbRequest('shell', { cmd }),
   devices: () => adbRequest('devices'),
+  /** ADR 0098, for the tests: what a drop of these files does (the drop handler's path). */
+  drop: (files) => onDroppedFiles(files),
+  /** ADR 0098, for the tests: the Copy button's action (needs a user gesture in a page, not under CDP's userGesture). */
+  copyFromPhone,
 };
 
 function renderPhases() {
@@ -1359,6 +1484,40 @@ async function onApkFiles(files) {
   if (!f) return;
   await installApk(await f.arrayBuffer(), f.name).catch(() => {});
 }
+
+/** Files dropped on the phone (ADR 0098), for the tests (vetroAndroid.state().drops). */
+const dropLog = androidState.drops;
+
+/**
+ * A non-APK file to the phone's Download folder (ADR 0098): the File itself
+ * goes to the Worker (a handle, not its bytes), which reads it in slices.
+ */
+async function sendFileToPhone(file) {
+  const entry = { name: file.name, size: file.size, at: performance.now() };
+  dropLog.push(entry);
+  const show = (t) => ($('apk-status').textContent = t);
+  show(`${file.name}: sending to the phone's Download folder`);
+  try {
+    const r = await adbRequest('push-file', { file, name: file.name }, [], (p) => show(p.text));
+    Object.assign(entry, { ok: true, saved: r.name, path: r.path, ms: r.ms, scanned: r.scanned });
+    show(`${file.name}: in the phone's Download folder as ${r.name} (${(r.ms / 1000).toFixed(1)} s)`);
+  } catch (e) {
+    Object.assign(entry, { ok: false, error: e.message });
+    show(`${file.name}: not sent: ${e.message}`);
+  }
+  return entry;
+}
+
+/**
+ * Dropped files: an APK is installed exactly as before (the first one); the
+ * other files go to the Download folder, one after the other.
+ */
+async function onDroppedFiles(files) {
+  const list = [...files];
+  const apk = list.find((x) => /\.apk$/i.test(x.name));
+  if (apk) await onApkFiles([apk]);
+  for (const f of list) if (f !== apk && !/\.apk$/i.test(f.name)) await sendFileToPhone(f);
+}
 for (const target of [$('apk-drop'), $('screen-wrap')]) {
   target.addEventListener('dragover', (e) => {
     if (osValue() !== 'android' || !e.dataTransfer?.types.includes('Files')) return;
@@ -1370,7 +1529,7 @@ for (const target of [$('apk-drop'), $('screen-wrap')]) {
     target.classList.remove('over');
     if (osValue() !== 'android' || !e.dataTransfer?.files.length) return;
     e.preventDefault();
-    onApkFiles(e.dataTransfer.files);
+    onDroppedFiles(e.dataTransfer.files);
   });
 }
 $('apk-file').addEventListener('change', (e) => onApkFiles(e.target.files));
@@ -1657,6 +1816,7 @@ async function start() {
     }
   }
   if ($('vol')) $('vol').hidden = !android || plan.embed;
+  if ($('clip')) $('clip').hidden = !android || plan.embed;
   if ($('vm-pause')) $('vm-pause').hidden = plan.embed;
   if ($('mute')) $('mute').hidden = !config.snd;
   // Android without a gateway is offline (the sinkhole): one line says how to

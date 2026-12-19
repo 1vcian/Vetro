@@ -101,6 +101,13 @@ jobs:
             serve: false
             limit: 60
             run: VETRO_RUN_PORT=8080 node tests/web/android-save.mjs
+          # The clipboard both ways and files dropped on the phone (ADR 0098).
+          - name: clipdrop
+            profile: phone-light
+            serve: true
+            apks: true
+            limit: 50
+            run: node tests/web/browser-clipdrop.mjs --out target/phone-tests/clipdrop
           # The M7 HTTPS fixture: tests/apps/vetro-probe's POST through the gateway.
           - name: android-https-fixture
             profile: ""
