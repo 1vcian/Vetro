@@ -1223,6 +1223,9 @@ async function start(c) {
     // the last saved phone is intact (a save writes a new file and replaces
     // the old one only when it is complete).
     if (e instanceof WebAssembly.RuntimeError) {
+      // Where it trapped (the Rust frames under the panic), for the
+      // diagnostic report and the status line (ADR 0107).
+      status(`trap: ${String(e.stack ?? '').split('\n').filter((l) => /wasm-function/.test(l) && !/panic|abort|backtrace|begin_unwind/.test(l)).slice(0, 6).map((l) => l.trim().replace(/^at /, '').replace(/ \(wasm:.*$/, '')).join(' < ')}`);
       post({ type: 'stopped', reason: `the machine failed (${e.message}); reload the page to resume from the last saved phone`, steps: Number(m?.steps ?? 0) });
       return;
     }
