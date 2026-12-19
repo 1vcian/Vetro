@@ -59,7 +59,7 @@ import { followFrames } from '../../tools/aosp/follow-frames.mjs';
 import { installsVerdict, sessionVerdict } from '../../tools/aosp/soak-verdict.mjs';
 import { watchdog } from '../../tools/aosp/watchdog.mjs';
 import { KNOWN_CRASHES, mergeEntries, plainTitle, settingsEntries, settingsVerdict } from './settings-entries.mjs';
-import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
+import { navGlyphs, navKeys, navKeysDrawn } from './navkeys.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { connectLocalUrl, LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
@@ -1018,6 +1018,15 @@ test('navigation keys found in the guest\'s frame (tests/web/navkeys.mjs, ADR 00
   };
   eq(navKeysDrawn(navGlyphs(lightBar([190, 470, 752]), W, bar), bar), true, 'dark keys on a light bar');
   eq(navKeysDrawn(navGlyphs(lightBar([]), W, bar), bar), false, 'a plain light bar: none');
+  // A tablet's taskbar (tablet-light, image 160cb2d): the apps button and three apps in the
+  // middle, the three keys right-aligned at the end.
+  const tablet = { minSpread: 0.12, ends: 0.3 };
+  const taskbar = navGlyphs(lightBar([362, 444, 508, 572, 786, 846, 905]), W, bar);
+  eq(taskbar.length, 7, 'seven glyphs in the taskbar');
+  eq(navKeysDrawn(taskbar, bar), false, 'seven glyphs are not three keys without ends');
+  eq(navKeys(taskbar, bar, tablet)?.map((r) => r.from), [786, 846, 905], 'the three keys at the taskbar\'s end');
+  eq(navKeysDrawn(navGlyphs(lightBar([362, 444, 508, 572]), W, bar), bar, tablet), false, 'the taskbar\'s apps without keys: none');
+  eq(navKeysDrawn(navGlyphs(lightBar([60, 120, 180, 444, 508]), W, bar), bar, tablet), true, 'the keys at the other end (the screen turned)');
 });
 
 test('SQLite: varint and CREATE TABLE', () => {

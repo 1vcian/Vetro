@@ -20,6 +20,12 @@
 // page shows none, or the bar is empty and the page shows its own; both or
 // neither fails.
 //
+// Since image 160cb2d (ADR 0089) the ready-made profiles are tablet-light
+// and phone-light, both drawing Android's own keys: on the tablet in its
+// taskbar (with its apps, the keys at its end), on the phone in its bar.
+// light has no ready-made phone there. On hosted runners:
+// .github/workflows/phone-tests.yml, navkeys-tablet and navkeys-phone.
+//
 // Heavy (a phone in Chrome): on the build VM, through its queue, the phone
 // from a mirror (tools/remote/README.md), e.g.
 //   tools/remote/vm-run.sh --no-artifacts functional OWNER 30 -- tools/remote/with-app.sh --build \
@@ -34,8 +40,8 @@ import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
-import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
-import { toShown } from '../../web/app/rotation.mjs';
+import { navGlyphs, navKeys } from './navkeys.mjs';
+import { toPhysical, toShown } from '../../web/app/rotation.mjs';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? args[args.indexOf('--shots') + 1] : null;
@@ -95,10 +101,10 @@ run(async () => {
     const look = async (rot) => {
       // The launcher keeps its own orientation, so the turned case is
       // Settings with the display fixed to the user rotation (ADR 0081's way).
-      // On sw600dp tablets, also open Settings in rotation 0 so the taskbar has
-      // a solid background behind its right-aligned nav glyphs.
-      if (rot === 0 && !isTablet) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; input keyevent KEYCODE_HOME');
-      else if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; am start -W -n com.android.settings/.Settings | tail -n 1');
+      // Settings in rotation 0 on every profile: its plain bar behind the keys. Over the home
+      // screen's wallpaper (phone-light, image 160cb2d) a bubble in the bar read as a fourth glyph
+      // (phone-tests run 50423763893).
+      if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; am start -W -n com.android.settings/.Settings | tail -n 1');
       else await sh(`wm fixed-to-user-rotation enabled; cmd window user-rotation lock ${rot}; am start -W -n com.android.settings/.Settings | tail -n 1`);
       await until(`the page at rotation ${rot}`, `(window.vetroState.rotation ?? 0) === ${rot}`, 4 * 60_000);
       await sleep(15_000);
@@ -110,13 +116,36 @@ run(async () => {
       const thick = b ? Math.min(b[2] - b[0], b[3] - b[1]) : 0;
       const data = await frame();
       const found = {};
-      const opts = isTablet ? { minSpread: 0.12 } : {};
-      for (const [edge, rect] of Object.entries(edges(thick || 54))) {
-        const runs = navGlyphs(data, fb.w, rect);
-        found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect, opts), spans: runs, rect };
+      // A tablet's taskbar also holds its apps: the keys are the three at one of its ends.
+      const opts = isTablet ? { minSpread: 0.12, ends: 0.3 } : {};
+      // On a tablet the keys are looked for in the bar and up to two bars' thickness inside it:
+      // turned to portrait (rotation 1), tablet-light's taskbar draws its keys about 78 pixels
+      // from the screen's edge, over the app, above its empty 56-pixel bar (image 160cb2d,
+      // phone-tests run 50424768276). A phone's keys are in its bar.
+      // Only along the edge where the system's bar is (its middle, from the guest's logical
+      // coordinates to the physical frame): elsewhere the app's own content would pass for keys.
+      const t = thick || 54;
+      const inward = { bottom: [0, -1], top: [0, 1], left: [1, 0], right: [-1, 0] };
+      let barEdge = null;
+      if (b) {
+        const [lw, lh] = rot % 2 ? [fb.h, fb.w] : [fb.w, fb.h];
+        const [px, py] = toPhysical((b[0] + b[2]) / 2 / lw, (b[1] + b[3]) / 2 / lh, rot);
+        barEdge = Object.entries({ left: px, right: 1 - px, top: py, bottom: 1 - py }).sort((p, q) => p[1] - q[1])[0][0];
+      }
+      for (const [edge, rect0] of Object.entries(edges(t))) {
+        let best = null;
+        for (let d = 0; d <= (isTablet && edge === barEdge ? 2 * t : 0); d += 8) {
+          const [ix, iy] = inward[edge];
+          const rect = [rect0[0] + ix * d, rect0[1] + iy * d, rect0[2] + ix * d, rect0[3] + iy * d];
+          const runs = navGlyphs(data, fb.w, rect);
+          const keys = navKeys(runs, rect, opts);
+          if (keys !== null) { best = { runs: runs.length, drawn: true, spans: keys, rect, inside: d }; break; }
+          if (d === 0) best = { runs: runs.length, drawn: false, spans: runs, rect, inside: 0 };
+        }
+        found[edge] = best;
       }
       const side = await pageSide();
-      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn }])))}; the page: ${JSON.stringify(side)}`);
+      log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), on the ${barEdge ?? '?'} edge, keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn, ...(v.drawn ? { insideBarEdge: v.inside } : {}) }])))}; the page: ${JSON.stringify(side)}`);
       await shot(`rotation-${rot}`);
       return { bar: b, found, side };
     };
@@ -174,7 +203,7 @@ run(async () => {
     }
     await sh('wm fixed-to-user-rotation default; cmd window user-rotation free; input keyevent KEYCODE_HOME');
   } finally {
-    await closeChrome(proc, cdp);
+    await closeChrome(proc, cdp, profile);
     srv?.close();
   }
 });
