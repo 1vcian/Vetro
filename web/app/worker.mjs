@@ -131,6 +131,7 @@ import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
@@ -236,6 +237,8 @@ let overlays = [];
 let store = null;
 /** The machine's snapshot key: the prebuilt snapshots' key on the server too (ADR 0031). */
 let snapKey = null;
+/** The parts `snapKey` was made of (an export names them, to explain a mismatch: ADR 0097). */
+let snapKeyParts = null;
 /**
  * Where this machine's phone is kept in OPFS: `snapKey`, or `snapKey-<source>`
  * for a phone that started from an app's or the demo's prebuilt snapshot
@@ -259,6 +262,16 @@ let wasmModule = null;
 let saver = null;
 /** The deferred save in progress (BackgroundSave), or null. */
 let bgSave = null;
+/** A save in the foreground in progress (its promise), or null. */
+let savingNow = null;
+/**
+ * ADR 0097: an export or an import of the saved phone in progress
+ * ({ what }: the page's saves wait meanwhile), and whether a phone was
+ * imported (then this page saves nothing more: the running machine would
+ * overwrite it; the page reloads to restore it).
+ */
+let phoneTransfer = null;
+let phoneImported = false;
 /**
  * The JIT hint of ADR 0063: region starts seeded at restore (and where they
  * came from: `local`, or `prebuilt` for the one published next to the
@@ -880,10 +893,12 @@ async function start(c) {
       if (android) {
         const k = await androidSnapshotKey(m, { machine: c, devices: devicesOf(c), manifest: android.manifest, images: android.images, params: android.params, layout: sources[0] });
         snapKey = k.key;
+        snapKeyParts = k.parts;
         // For tools (tools/aosp/prebuilt-chrome.mjs): the key and its parts.
         post({ type: 'snapshot-key', key: k.key, parts: k.parts });
       } else {
-        snapKey = await snapshotKey({ ...common, kernel: await sha256Hex(kernel), initrd: initrd ? await sha256Hex(initrd) : null, cmdline: c.cmdline });
+        snapKeyParts = { ...common, kernel: await sha256Hex(kernel), initrd: initrd ? await sha256Hex(initrd) : null, cmdline: c.cmdline };
+        snapKey = await snapshotKey(snapKeyParts);
       }
       times.key = performance.now() - t1;
       const t2 = performance.now();
@@ -2622,15 +2637,18 @@ async function loop() {
     // One piece per slice while the guest runs (a few ms of copies), as many
     // as the saver takes while the guest waits.
     if (bgSave) bgSave.pump(stop === 'Idle' ? Infinity : now - lastUserInputAt >= SAVE_QUIET_MS || m.snapshotKept > KEPT_MAX ? 1 : 0);
-    if (store && mode === 'live' && !bgSave && (saveNow || (!saveRequested && atRest && (!lastSnapshot || String(generations()) !== String(lastSnapshot.generations))))) {
+    if (store && mode === 'live' && !bgSave && !phoneTransfer && !phoneImported && (saveNow || (!saveRequested && atRest && (!lastSnapshot || String(generations()) !== String(lastSnapshot.generations))))) {
       const why = saveNow ? saveWhy : lastSnapshot ? 'disks changed' : 'boot finished';
       saveRequested = false;
       saveWhy = 'requested';
       status(`saving the snapshot (${why})`);
-      await saveSnapshot(why).catch((e) => {
+      savingNow = saveSnapshot(why);
+      await savingNow.catch((e) => {
         // A trap (ADR 0088): the machine stops, the loop ends (start's catch).
         if (e instanceof WebAssembly.RuntimeError) throw e;
         status(`snapshot not saved: ${e.message ?? e}`);
+      }).finally(() => {
+        savingNow = null;
       });
     }
     // After a replay the counter can go back.
@@ -2798,6 +2816,169 @@ async function inspect(msg) {
   }
 }
 
+// ---- The saved phone to a file and back (ADR 0097) ------------------------
+
+/** What the file must match: this page's phone (phonefile.mjs checkIdentity). */
+function phonePage() {
+  return {
+    os: android ? 'android' : 'linux', image: android ? android.manifest.version : null, key: phoneKey, machineKey: snapKey,
+    keyParts: snapKeyParts, snapshotFormat: m.snapshotVersion, configHash: configHashHex(m.snapshotConfigHash),
+  };
+}
+
+/** The page's saves wait from now until `phoneTransfer` is cleared; a save in progress ends first. */
+async function holdSaves(what) {
+  if (phoneImported) throw new PhoneFileRefusal('imported');
+  if (phoneTransfer) throw new PhoneFileRefusal('busy');
+  phoneTransfer = { what };
+  await savingNow?.catch(() => {});
+  while (bgSave) {
+    await bgSave.done.catch(() => {});
+    await new Promise((ok) => setTimeout(ok, 0));
+  }
+}
+
+/** Whether the phone can be exported or imported now (throws the refusal). */
+function phoneFileReady() {
+  if (!store || !phoneKey) throw new PhoneFileRefusal('no-store');
+  if (!running) throw new PhoneFileRefusal('not-running');
+  if (lazyPhone && !lazyPhone.done) throw new PhoneFileRefusal('arriving');
+  // A machine with its disks kept apart (persistent overlays, ADR 0017).
+  if (overlays.some(Boolean)) throw new PhoneFileRefusal('disks-apart');
+}
+
+/** The header of the last save's export: { header, bytes, size, meta }. */
+async function exportPrepare() {
+  const meta = await store.loadMeta(phoneKey);
+  if (!meta) throw new PhoneFileRefusal('nothing-saved');
+  const reader = await store.openReader(phoneKey);
+  try {
+    const out = await exportHeader({
+      page: phonePage(), meta, readAt: reader.readAt,
+      onProgress: (done, total) => post({ type: 'phone-file', op: 'progress', what: 'check', done, total }),
+    });
+    return { ...out, meta };
+  } finally {
+    reader.close();
+  }
+}
+
+/** The export prepared last (`step: 'prepare'`), used again while the saved phone has not changed. */
+let exportReady = null;
+
+/**
+ * An export (`phone-export`, `step`: 'prepare' computes the header and says
+ * the file's size; 'write' writes the file through `handle`, a
+ * FileSystemFileHandle from the page's save picker; 'blob' gives the page
+ * the header and the saved snapshot's File to download) or an import
+ * (`phone-import`, `file`). The answers are `phone-file` messages.
+ */
+/**
+ * An import checked and waiting for the visitor's answer (ADR 0097,
+ * amendment): { file }. Nothing is written until the answer is to go ahead.
+ */
+let importAsked = null;
+
+/** What an import must match and where it reads its room (checkPhoneFile, importPhoneFile). */
+const importArgs = () => ({
+  page: phonePage(),
+  origin: android ? new URL(android.manifestUrl).origin : null,
+  estimate: async () => (await navigator.storage?.estimate?.().catch(() => null)) ?? null,
+});
+
+async function phoneFile(msg) {
+  phoneFileReady();
+  if (msg.type === 'phone-import' && !msg.go) {
+    // The checks that write nothing, then the question: the import replaces
+    // the phone saved here and ends this session, for good.
+    if (phoneImported) throw new PhoneFileRefusal('imported');
+    if (phoneTransfer) throw new PhoneFileRefusal('busy');
+    importAsked = null;
+    const { header, meta } = await checkPhoneFile({ file: msg.file, ...importArgs() });
+    const current = await store.loadMeta(phoneKey);
+    // No phone saved in this browser and nothing done on this one since it
+    // started: nothing to lose, no question.
+    if (current || lastUserInputAt > -Infinity) {
+      importAsked = { file: msg.file };
+      post({
+        type: 'phone-file', op: 'confirm',
+        file: { savedAt: meta.savedAt ?? null, size: header.parts[0].size },
+        current: current ? { savedAt: current.savedAt ?? null, size: current.size } : null,
+        used: lastUserInputAt > -Infinity,
+      });
+      return;
+    }
+    msg = { ...msg, go: true };
+  }
+  if (msg.type === 'phone-import-answer') {
+    const asked = importAsked;
+    importAsked = null;
+    if (!asked) throw new PhoneFileRefusal('not-asked');
+    if (!msg.go) {
+      status('import cancelled: nothing changed');
+      post({ type: 'phone-file', op: 'cancelled' });
+      return;
+    }
+    msg = { type: 'phone-import', file: asked.file, go: true };
+  }
+  await holdSaves(msg.type === 'phone-import' ? 'import' : 'export');
+  try {
+    if (msg.type === 'phone-import') {
+      const t0 = performance.now();
+      status(`importing a saved phone from ${msg.file?.name ?? 'a file'} (${((msg.file?.size ?? 0) / 2 ** 20).toFixed(0)} MiB)`);
+      const r = await importPhoneFile({
+        file: msg.file, store, ...importArgs(),
+        onProgress: (done, total) => post({ type: 'phone-file', op: 'progress', what: 'import', done, total }),
+        pause: cfg.phoneFilePause > 0 ? () => new Promise((ok) => setTimeout(ok, cfg.phoneFilePause)) : null,
+      });
+      // From here this page saves nothing: the reload restores the file's phone.
+      phoneImported = true;
+      exportReady = null;
+      status(`saved phone imported (${(r.size / 2 ** 20).toFixed(0)} MiB in ${((performance.now() - t0) / 1000).toFixed(1)} s): reload to resume it`);
+      post({ type: 'phone-file', op: 'imported', savedAt: r.meta.savedAt ?? null, size: r.size, ms: performance.now() - t0, reader: r.reader });
+      return;
+    }
+    const meta = await store.loadMeta(phoneKey);
+    if (!meta) throw new PhoneFileRefusal('nothing-saved');
+    if (msg.step === 'prepare' || !exportReady || exportReady.meta.savedAt !== meta.savedAt || exportReady.meta.size !== meta.size) {
+      const t0 = performance.now();
+      exportReady = await exportPrepare();
+      exportReady.ms = performance.now() - t0;
+    }
+    const { header, bytes, size } = exportReady;
+    const name = exportName(header);
+    if (msg.step === 'prepare') {
+      post({ type: 'phone-file', op: 'prepared', size, name, savedAt: exportReady.meta.savedAt ?? null, ms: exportReady.ms });
+      return;
+    }
+    if (msg.step === 'blob') {
+      // The download reads the OPFS file itself as it goes (ADR 0097).
+      const file = await store.snapFile(phoneKey);
+      post({ type: 'phone-file', op: 'blob', header: bytes, file, name, size });
+      return;
+    }
+    const t0 = performance.now();
+    const out = await msg.handle.createWritable();
+    const reader = await store.openReader(phoneKey);
+    try {
+      await writePhoneFile({
+        header, bytes, readAt: reader.readAt, write: (v) => out.write(v),
+        onProgress: (done, total) => post({ type: 'phone-file', op: 'progress', what: 'export', done, total }),
+      });
+      await out.close();
+    } catch (e) {
+      await out.abort().catch(() => {});
+      throw e;
+    } finally {
+      reader.close();
+    }
+    status(`saved phone exported to ${msg.handle.name} (${(size / 2 ** 20).toFixed(0)} MiB in ${((performance.now() - t0) / 1000).toFixed(1)} s)`);
+    post({ type: 'phone-file', op: 'exported', name: msg.handle.name, size, ms: performance.now() - t0 });
+  } finally {
+    phoneTransfer = null;
+  }
+}
+
 onmessage = (e) => {
   const msg = e.data;
   if (msg.type === 'start') {
@@ -2807,6 +2988,11 @@ onmessage = (e) => {
   }
   // ADR 0091: the page's liveness check, answered from the event loop.
   if (msg.type === 'ping') return post({ type: 'pong' });
+  // ADR 0097: answered even before the machine runs (with a refusal then).
+  if (msg.type === 'phone-export' || msg.type === 'phone-import' || msg.type === 'phone-import-answer') {
+    phoneFile(msg).catch((e) => post({ type: 'phone-file', op: 'refused', what: msg.type === 'phone-export' ? 'export' : 'import', code: e?.code ?? null, text: refusalText(e) }));
+    return;
+  }
   if (!m) return;
   if (msg.type === 'rr') {
     control.push(msg);

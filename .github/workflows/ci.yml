@@ -318,6 +318,20 @@ jobs:
           node tests/web/browser-lifecycle.mjs 2>&1 | tee lifecycle-test.log
         env:
           VETRO_REQUIRE_BROWSER: "1"
+      # A saved machine exported to a file and imported back (ADR 0097), the
+      # Linux demo: picker and download, the origin wiped, a truncated file
+      # refused, an import cut by a crash, the round trip; Chrome's memory.
+      - name: Saved phone export and import in the browser
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          node tests/web/browser-snapfile.mjs 2>&1 | tee snapfile-test.log
+        env:
+          VETRO_REQUIRE_BROWSER: "1"
+      - if: always()
+        run: |
+          [ -s snapfile-test.log ] && echo "::notice title=Saved phone file::$(grep -vE '^\s*$' snapfile-test.log | tail -n 12 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       # The diagnostic report (ADR 0095): shown, copied and downloaded with no
       # request; healthy, a core Worker dead, a browser without SIMD.
       - name: Diagnostic report in the browser
@@ -333,7 +347,7 @@ jobs:
           [ -s report-test.log ] && echo "::notice title=Diagnostic report::$(grep -vE '^\s*$' report-test.log | tail -n 8 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: failure()
         run: |
-          for f in pages-build.log pages-test.log lifecycle-test.log report-test.log; do
+          for f in pages-build.log pages-test.log lifecycle-test.log snapfile-test.log report-test.log; do
             [ -s "$f" ] || continue
             echo "::error title=$f::$(grep -vE '^\s*$' "$f" | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           done

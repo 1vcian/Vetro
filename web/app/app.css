@@ -269,12 +269,17 @@ main {
 }
 
 #stats,
-#snapinfo {
+#snapinfo,
+#phone-file-info {
   color: var(--dim);
   font: 12px ui-monospace, monospace;
 }
 
 #save,
+#phone-export,
+#phone-import,
+#phone-import-go,
+#phone-import-cancel,
 #forget {
   background: transparent;
   color: var(--text);
@@ -1657,6 +1662,10 @@ button:hover:not(:disabled) {
 button.quiet,
 .file-button,
 #save,
+#phone-export,
+#phone-import,
+#phone-import-go,
+#phone-import-cancel,
 #forget {
   border-radius: 10px;
   border: 1.5px solid var(--line);
@@ -1668,6 +1677,10 @@ button.quiet,
 button.quiet:hover:not(:disabled),
 .file-button:hover,
 #save:hover:not(:disabled),
+#phone-export:hover:not(:disabled),
+#phone-import:hover:not(:disabled),
+#phone-import-go:hover:not(:disabled),
+#phone-import-cancel:hover:not(:disabled),
 #forget:hover:not(:disabled) {
   border-color: rgba(77, 233, 245, 0.45);
   color: var(--cyan);

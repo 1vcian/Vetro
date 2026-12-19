@@ -121,6 +121,21 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
   (line 574): it detects corruption, not deliberate tampering. Snapshots live
   in the site's own browser storage, and writing there needs control of the
   browser (out of scope).
+- A saved phone imported from a file (ADR 0097,
+  [`web/node/phonefile.mjs`](../web/node/phonefile.mjs)) is untrusted input:
+  anyone can hand a visitor a file. Before anything is written the page
+  checks its format and version, a header of at most 1 MiB with every
+  field's type, the declared sizes against the file's real length (at most
+  8 GiB), the image and machine it is for, the snapshot's own header, and
+  the room left; each 16 MiB piece is checked against its SHA-256 as it is
+  written, and the file replaces the saved phone only through the
+  kill-safe swap, so a refused or cut import leaves it as it was. Only known
+  metadata fields are kept (the address the JIT hint is fetched from only on
+  the image's own origin). The SHA-256 list is in the same file: it detects
+  a damaged copy, not a crafted one. A crafted file with matching hashes
+  reaches the snapshot parser, whose defence is the one above (no fuzzer).
+  The export holds everything in the phone, in clear; the user guide says
+  so.
 - Catalog entries are validated (for example a 64-hex-digit SHA-256) before
   use ([`web/node/catalog.mjs`](../web/node/catalog.mjs) lines 28, 68-69).
 

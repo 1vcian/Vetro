@@ -58,6 +58,8 @@ Connect, a small program on your computer
 
 - [Snapshots and saved data](snapshots-and-data.md): what is saved, when,
   and how to start over.
+- [Keep your phone in a file](export-and-import.md): export the saved
+  phone and import it in another browser or on another computer.
 - [Device profiles](device-profiles.md): phone, small phone or tablet:
   screen size, density, memory and device name.
 - [Address options](url-parameters.md): every option you can add to the

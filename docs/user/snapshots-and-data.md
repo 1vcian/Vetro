@@ -46,6 +46,9 @@ reload resumes the last save.
 Everything is kept in your browser's private storage for the site (the
 Origin Private File System, OPFS). It is not visible as normal files on your
 computer, and it is not sent anywhere.
+To keep your phone outside the browser, or move it to another browser or
+computer, export it to a file and import it there:
+[Keep your phone in a file](export-and-import.md).
 
 | What | Why | Size |
 |---|---|---|

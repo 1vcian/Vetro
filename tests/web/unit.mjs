@@ -44,7 +44,7 @@ import { b64ToText, CLIP_DEX_SHA256, CLIP_GET, CLIP_PROCESS, CLIP_SERVE, CLIP_SE
 import { ROTATION_TURN_CLIP } from '../../web/node/rotation-watch.mjs';
 import { dropPlanCommand, dropRefusal, FILE_DROP_MAX, nameCandidates, parseDropPlan, safeFileName, scanCommand, shellQuote } from '../../web/node/file-drop.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
-import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
 import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
@@ -76,6 +76,7 @@ import {
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 import { SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
+import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
 
 import {
   BUCKET_AOSP, checkUrl, ghCommand, guideTable, imageAssetName, withGuideTable, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
@@ -4402,6 +4403,290 @@ test('virtio-snd audio playback and volume keys (ABI 28: web/app/audio.mjs, keym
   eq(ring.len, 6, 'ring trims excess frames to cap latency');
   check(ring.droppedFrames === 4, `dropped excess frames (${ring.droppedFrames})`);
 });
+
+// ---- A saved phone exported to a file and imported back (ADR 0097) ----------
+
+/** A synthetic snapshot of `size` bytes: the container's header (VETROSNP), then bytes from `seed`. */
+function fakeSnap(size, seed, { format = 4, config = 0x0123456789abcdefn } = {}) {
+  const b = new Uint8Array(size);
+  for (let i = SNAPSHOT_HEAD; i < size; i++) b[i] = (i * 31 + seed) & 255;
+  b.set(new TextEncoder().encode('VETROSNP'));
+  const dv = new DataView(b.buffer);
+  dv.setUint32(8, format, true);
+  dv.setBigUint64(12, config, true);
+  dv.setBigUint64(20, BigInt(size - SNAPSHOT_HEAD), true);
+  return b;
+}
+
+const PF_KEY = 'a'.repeat(32);
+const pfPage = (over = {}) => ({
+  os: 'android', image: 'img-a', key: PF_KEY, machineKey: PF_KEY,
+  keyParts: { width: 960, height: 600, ramMiB: 4096 }, snapshotFormat: 4, configHash: '0123456789abcdef', ...over,
+});
+
+/** The saved phone `key` of `store` exported as a Blob (both passes, as the Worker does). */
+async function pfExport(store, page, key = page.key) {
+  const meta = await store.loadMeta(key);
+  const r = await store.openReader(key);
+  try {
+    const { header, bytes, size } = await exportHeader({ page, meta, readAt: r.readAt, now: new Date('2026-12-19T10:20:00Z') });
+    const parts = [];
+    await writePhoneFile({ header, bytes, readAt: r.readAt, write: async (v) => parts.push(v.slice()) });
+    const blob = new Blob(parts);
+    eq(blob.size, size, 'the file is the size the export announced');
+    return { blob, header, dataAt: bytes.length };
+  } finally {
+    r.close();
+  }
+}
+
+/** The same file with its header changed by `mutate` (a deep copy), the data as it was (or `data`). */
+function pfRewrite({ blob, header, dataAt }, mutate, data = blob.slice(dataAt)) {
+  const h = structuredClone(header);
+  mutate(h);
+  return new Blob([encodeHeader(h), data]);
+}
+
+/** Refused with `code`: returns the refusal. */
+async function pfRefused(p, code, what) {
+  let err = null;
+  try {
+    await p;
+  } catch (e) {
+    err = e;
+  }
+  check(err instanceof PhoneFileRefusal, `${what}: not refused (${err?.stack ?? 'went through'})`);
+  eq(err.code, code, `${what}: the refusal`);
+  return err;
+}
+
+test('saved phone file: export, then import into an empty browser, byte for byte (web/node/phonefile.mjs, ADR 0097)', async () => {
+  const size = 2 * PHONE_CHUNK + 12345;
+  const snap = fakeSnap(size, 7);
+  const a = SnapshotStore.memory();
+  await a.save(PF_KEY, { savedAt: '2026-12-19T10:00:00.000Z', why: 'requested', image: 'img-a', steps: '123', generations: [null], extra: 'dropped', from: 'https://evil.example/x/' }, snap);
+  const { blob, header } = await pfExport(a, pfPage());
+  eq(header.parts[0].sha256.length, 3, 'one hash per 16 MiB piece');
+  eq([header.format, header.version, header.image, header.parts[0].size], ['vetro-phone', 1, 'img-a', size], 'the header states format, image and size');
+  eq(exportName(header).replace(/-\d{4}\.vetrophone$/, ''), 'vetro-phone-img-a-2026-12-19', 'the file name');
+  // The checks the page makes before it asks the visitor: nothing written (no store given).
+  const checked = await checkPhoneFile({ file: blob, page: pfPage(), origin: 'https://bucket.example' });
+  eq([checked.meta.savedAt, checked.header.parts[0].size], ['2026-12-19T10:00:00.000Z', size], 'checked before the question: its save time and size');
+  await pfRefused(checkPhoneFile({ file: blob, page: pfPage({ image: 'img-b' }) }), 'other-image', 'checked before the question: another image');
+  // Another browser: nothing saved there.
+  const b = SnapshotStore.memory();
+  const progress = [];
+  const r = await importPhoneFile({ file: blob, page: pfPage(), store: b, origin: 'https://bucket.example', onProgress: (done, total) => progress.push([done, total]) });
+  eq(r.key, PF_KEY, 'imported under the page key');
+  const got = await b.load(PF_KEY);
+  check(got && got.bytes.length === size && got.bytes.every((x, i) => x === snap[i]), 'the snapshot bytes, identical');
+  eq(got.meta, { savedAt: '2026-12-19T10:00:00.000Z', why: 'requested', image: 'img-a', steps: '123', generations: [null], size }, 'the metadata: known fields only, `from` of another origin dropped');
+  eq(progress.at(-1), [size, size], 'progress up to the whole part');
+  // Over a phone already saved there: replaced.
+  await b.save(PF_KEY, { savedAt: 'old' }, fakeSnap(5000, 1));
+  await importPhoneFile({ file: blob, page: pfPage(), store: b });
+  eq((await b.loadMeta(PF_KEY)).savedAt, '2026-12-19T10:00:00.000Z', 'the older saved phone replaced');
+});
+
+test('saved phone file: every malformed, lying, foreign or damaged file is refused before the saved phone changes (ADR 0097)', async () => {
+  const size = 2 * PHONE_CHUNK + 999;
+  const src = SnapshotStore.memory();
+  await src.save(PF_KEY, { savedAt: 'exported', image: 'img-a', generations: [null] }, fakeSnap(size, 3));
+  const file = await pfExport(src, pfPage());
+  const { blob, dataAt } = file;
+  // The visitor's own saved phone, in an OPFS-like directory.
+  const dir = new KillableDir();
+  const store = new SnapshotStore(dir, null);
+  const own = fakeSnap(4096 + 77, 9);
+  await store.saveStream(PF_KEY, { savedAt: 'own' }, (write) => (write(own, 0), own.length));
+  const untouched = async (what) => {
+    const l = await store.load(PF_KEY);
+    check(l?.meta.savedAt === 'own' && l.bytes.length === own.length && l.bytes.every((x, i) => x === own[i]), `${what}: the saved phone changed`);
+    eq([...dir.files.keys()].sort(), [`${PF_KEY}.json`, `${PF_KEY}.snap`], `${what}: nothing left beside it`);
+  };
+  const imp = (f, page = pfPage(), more = {}) => importPhoneFile({ file: f, page, store, ...more });
+  const prefix = (magic, version, hlen) => {
+    const b = new Uint8Array(16);
+    b.set(new TextEncoder().encode(magic));
+    new DataView(b.buffer).setUint32(8, version, true);
+    new DataView(b.buffer).setUint32(12, hlen, true);
+    return b;
+  };
+  const cases = [
+    ['empty', new Blob([]), 'not-phone-file'],
+    ['a few bytes', new Blob([new Uint8Array(10)]), 'not-phone-file'],
+    ['another file (a PNG)', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2])]), 'not-phone-file'],
+    ['a snapshot itself, not an export', new Blob([fakeSnap(5000, 1)]), 'not-phone-file'],
+    ['version 2 (newer)', new Blob([prefix('VETROPHN', 2, 2), '{}']), 'newer'],
+    ['version 0', new Blob([prefix('VETROPHN', 0, 2), '{}']), 'not-phone-file'],
+    ['header length past 1 MiB', new Blob([prefix('VETROPHN', 1, (1 << 20) + 1), new Uint8Array(100)]), 'damaged-header'],
+    ['header cut', new Blob([prefix('VETROPHN', 1, 5000), '{"format":']), 'incomplete'],
+    ['header not JSON', new Blob([prefix('VETROPHN', 1, 4), 'abcd']), 'damaged-header'],
+    ['header not UTF-8', new Blob([prefix('VETROPHN', 1, 2), new Uint8Array([0xff, 0xfe])]), 'damaged-header'],
+    ['header of another format', new Blob([prefix('VETROPHN', 1, 14), '{"format":"x"}']), 'not-phone-file'],
+    ['truncated by one byte', blob.slice(0, blob.size - 1), 'incomplete'],
+    ['truncated in half', blob.slice(0, Math.floor(blob.size / 2)), 'incomplete'],
+    ['one byte too many', new Blob([blob, new Uint8Array(1)]), 'longer'],
+    ['states a smaller part (lying size)', pfRewrite(file, (h) => { h.parts[0].size -= 1; h.meta.size -= 1; }), 'longer'],
+    ['states a larger part (lying size)', pfRewrite(file, (h) => { h.parts[0].size += PHONE_CHUNK; h.meta.size += PHONE_CHUNK; h.parts[0].sha256.push('0'.repeat(64)); }), 'incomplete'],
+    ['metadata size differs from the part', pfRewrite(file, (h) => { h.meta.size = 5; }), 'damaged-header'],
+    ['hash list one short', pfRewrite(file, (h) => { h.parts[0].sha256.pop(); }), 'damaged-header'],
+    ['a hash not hex', pfRewrite(file, (h) => { h.parts[0].sha256[0] = 'z'.repeat(64); }), 'damaged-header'],
+    ['other piece size', pfRewrite(file, (h) => { h.parts[0].chunk = 1 << 20; }), 'damaged-header'],
+    ['two parts', pfRewrite(file, (h) => { h.parts.push(h.parts[0]); }), 'damaged-header'],
+    ['a part of another name', pfRewrite(file, (h) => { h.parts[0].name = 'overlay'; }), 'damaged-header'],
+    ['key not a key', pfRewrite(file, (h) => { h.key = '../../x'; }), 'damaged-header'],
+    ['key of another machine than it states', pfRewrite(file, (h) => { h.key = 'b'.repeat(32); }), 'damaged-header'],
+    ['oversized (9 GiB stated)', pfRewrite(file, (h) => { h.parts[0].size = 9 * 2 ** 30; h.meta.size = h.parts[0].size; }), 'too-big'],
+    ['another image', pfRewrite(file, (h) => { h.image = 'img-old'; }), 'other-image'],
+    ['the Linux demo', pfRewrite(file, (h) => { h.os = 'linux'; h.image = null; }), 'other-os'],
+    ['another snapshot format', pfRewrite(file, (h) => { h.snapshot.format = 3; }), 'other-vetro'],
+    ['another device profile', pfRewrite(file, (h) => { h.machineKey = 'c'.repeat(32); h.key = h.machineKey; h.keyParts = { width: 1080, height: 2400, ramMiB: 4096 }; }), 'other-profile'],
+    ['another machine', pfRewrite(file, (h) => { h.machineKey = 'c'.repeat(32); h.key = h.machineKey; }), 'other-machine'],
+    ["an app's phone", pfRewrite(file, (h) => { h.key = `${PF_KEY}-minesweeper`; }), 'other-phone'],
+    ['another configuration hash', pfRewrite(file, (h) => { h.snapshot.configHash = 'f'.repeat(16); }), 'other-machine'],
+    ['disks kept apart', pfRewrite(file, (h) => { h.meta.generations = [3]; }), 'disks-apart'],
+  ];
+  for (const [what, f, code] of cases) {
+    const e = await pfRefused(imp(f), code, what);
+    check(/Your saved phone was not changed\.$/.test(refusalText(e)), `${what}: the sentence ends saying so: ${refusalText(e)}`);
+    await untouched(what);
+  }
+  // The visitor's words for another image (ADR 0087).
+  const other = await pfRefused(imp(pfRewrite(file, (h) => { h.image = 'img-old'; })), 'other-image', 'another image');
+  eq(refusalText(other), 'This file holds a phone of system img-old, and this page runs system img-a. A saved phone runs only on the system it was saved with. Your saved phone was not changed.', 'the sentence for another image');
+  // The snapshot inside, with hashes that match (a crafted file): its own header is checked.
+  const crafted = async (edit) => {
+    const bytes = new Uint8Array(await blob.slice(dataAt).arrayBuffer());
+    edit(new DataView(bytes.buffer), bytes);
+    const sha = [];
+    for (let at = 0; at < bytes.length; at += PHONE_CHUNK) sha.push(await sha256Hex(bytes.subarray(at, Math.min(bytes.length, at + PHONE_CHUNK))));
+    return pfRewrite(file, (h) => { h.parts[0].sha256 = sha; }, bytes);
+  };
+  for (const [what, edit] of [
+    ['inner magic', (dv, b) => { b[0] = 0; }],
+    ['inner version', (dv) => dv.setUint32(8, 5, true)],
+    ['inner configuration', (dv) => dv.setBigUint64(12, 1n, true)],
+    ['inner length', (dv) => dv.setBigUint64(20, 10n, true)],
+  ]) {
+    await pfRefused(imp(await crafted(edit)), 'not-snapshot', what);
+    await untouched(what);
+  }
+  // A damaged piece (no new hashes): refused while writing, the partial file removed.
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  bytes[dataAt + PHONE_CHUNK + 5] ^= 1;
+  const dmg = await pfRefused(imp(new Blob([bytes])), 'damaged-data', 'a damaged piece');
+  eq(dmg.details.at, PHONE_CHUNK, 'the damaged piece named');
+  await untouched('a damaged piece');
+  // The file cannot be read any more halfway (the visitor deleted it).
+  let reads = 0;
+  const vanishing = { size: blob.size, slice: (a, b) => ({ arrayBuffer: async () => { if (++reads > 4) throw new Error('NotFoundError'); return blob.slice(a, b).arrayBuffer(); } }) };
+  await pfRefused(imp(vanishing), 'read-failed', 'a file gone halfway');
+  await untouched('a file gone halfway');
+  // No room (ADR 0088): refused before writing.
+  const room = await pfRefused(imp(blob, pfPage(), { estimate: async () => ({ quota: 100 << 20, usage: 90 << 20 }) }), 'no-room', 'no room');
+  check(/not enough room/.test(refusalText(room)), 'the words for no room');
+  await untouched('no room');
+  // With room, and nothing else wrong: it goes through.
+  await imp(blob, pfPage(), { estimate: async () => ({ quota: 2 ** 40, usage: 0 }) });
+  eq((await store.loadMeta(PF_KEY)).savedAt, 'exported', 'the valid file imported after all the refusals');
+  // An export of a phone whose disks are kept apart (the Linux demo with overlays): refused.
+  const lin = SnapshotStore.memory();
+  await lin.save(PF_KEY, { generations: [4] }, fakeSnap(5000, 1));
+  await pfRefused(pfExport(lin, pfPage({ os: 'linux', image: null })), 'disks-apart', 'export with overlays');
+});
+
+test('saved phone file: an import killed at any step leaves the saved phone, old or new, whole (ADR 0097, ADR 0091 swap)', async () => {
+  const size = PHONE_CHUNK + 500;
+  const src = SnapshotStore.memory();
+  await src.save(PF_KEY, { savedAt: 'new' }, fakeSnap(size, 2));
+  const { blob } = await pfExport(src, pfPage());
+  const own = fakeSnap(3000, 1);
+  const outcomes = new Set();
+  let k = 1;
+  for (; k < 500; k++) {
+    const dir = new KillableDir();
+    await new SnapshotStore(dir, null).saveStream(PF_KEY, { savedAt: 'old' }, (write) => (write(own, 0), own.length));
+    dir.ops = 0;
+    dir.killAt = k;
+    try {
+      await importPhoneFile({ file: blob, page: pfPage(), store: new SnapshotStore(dir, null) });
+    } catch (e) {
+      if (!dir.dead) throw e;
+    }
+    const killed = dir.dead;
+    dir.restart();
+    const store = new SnapshotStore(dir, null);
+    const l = await store.load(PF_KEY);
+    check(l?.meta.savedAt === 'old' || l?.meta.savedAt === 'new', `killed at step ${k}: no saved phone (${JSON.stringify(l?.meta)}; files ${[...dir.files.keys()]})`);
+    const want = l.meta.savedAt === 'old' ? own : fakeSnap(size, 2);
+    check(l.bytes.length === want.length && l.bytes.every((x, i) => x === want[i]), `killed at step ${k}: the ${l.meta.savedAt} phone's bytes`);
+    outcomes.add(l.meta.savedAt);
+    if (!killed) break;
+  }
+  eq([...outcomes].sort(), ['new', 'old'], `both outcomes met across ${k} kill points`);
+});
+
+test('saved phone file: export and import stream, 512 MiB through 16 MiB pieces (ADR 0097)', () => {
+  // In a Node of its own with the collector at hand: the ArrayBuffers held
+  // above the start while a 512 MiB snapshot, which exists nowhere whole
+  // (each piece made when read), is exported and imported.
+  const lib = new URL('../../web/node/phonefile.mjs', import.meta.url).href;
+  const code = `
+    import { exportHeader, importPhoneFile, PHONE_CHUNK, SNAPSHOT_HEAD, writePhoneFile } from ${JSON.stringify(lib)};
+    const size = 32 * PHONE_CHUNK;
+    const piece = (view, at) => {
+      view.fill((at / PHONE_CHUNK) & 255);
+      if (at !== 0) return;
+      view.set(new TextEncoder().encode('VETROSNP'));
+      const dv = new DataView(view.buffer, view.byteOffset);
+      dv.setUint32(8, 4, true);
+      dv.setBigUint64(12, 0x0123456789abcdefn, true);
+      dv.setBigUint64(20, BigInt(size - SNAPSHOT_HEAD), true);
+    };
+    const page = { os: 'linux', image: null, key: 'a'.repeat(32), machineKey: 'a'.repeat(32), keyParts: null, snapshotFormat: 4, configHash: '0123456789abcdef' };
+    gc();
+    const base = process.memoryUsage().arrayBuffers;
+    let peak = 0;
+    const sample = () => (peak = Math.max(peak, process.memoryUsage().arrayBuffers - base));
+    const { header, bytes } = await exportHeader({ page, meta: { size }, readAt: piece, onProgress: sample });
+    let written = 0;
+    await writePhoneFile({ header, bytes, readAt: piece, write: async (v) => { written += v.length; sample(); } });
+    const file = {
+      size: bytes.length + size,
+      slice: (a, b) => ({ arrayBuffer: async () => {
+        if (b <= bytes.length) return bytes.slice(a, b).buffer;
+        const v = new Uint8Array(b - a);
+        piece(v, a - bytes.length);
+        return v.buffer;
+      } }),
+    };
+    let imported = 0;
+    const store = { importTarget: async () => ({ file: { write: (v) => (sample(), imported += v.length, v.length) }, finish: async () => {}, abort: async () => {} }) };
+    await importPhoneFile({ file, page, store, onProgress: sample });
+    console.log(JSON.stringify({ written, imported, peak }));
+  `;
+  const r = JSON.parse(execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', code], { encoding: 'utf8' }).trim().split('\n').at(-1));
+  check(r.written > 32 * PHONE_CHUNK && r.imported === 32 * PHONE_CHUNK, `the whole part exported and imported: ${JSON.stringify(r)}`);
+  console.log(`  512 MiB exported and imported: at most ${(r.peak / 2 ** 20).toFixed(0)} MiB of ArrayBuffers above the start`);
+  check(r.peak < 160 << 20, `the reader and writer held ${(r.peak / 2 ** 20).toFixed(0)} MiB at most, which is not streaming`);
+});
+
+test('saved phone file: the imported metadata keeps only known fields of the right type (ADR 0097)', () => {
+  const m = importMeta({
+    savedAt: 's', why: 'w', image: 'i', steps: '12', console: 'QUJD', generations: [null, 2], rotation: 1, prebuilt: true,
+    apps: ['minesweeper', 'flowit'], app: 'flowit', front: 'launcher', from: 'https://bucket.example/aosp/v/apps/demo/',
+    progress: [{ phase: 'kernel', label: 'Kernel', guestSecs: 1.5, extra: 1 }, { phase: 3 }], size: 1, x: { y: 1 },
+  }, { origin: 'https://bucket.example', size: 999 });
+  eq(m, {
+    savedAt: 's', why: 'w', image: 'i', steps: '12', console: 'QUJD', generations: [null, 2], progress: [{ phase: 'kernel', label: 'Kernel', guestSecs: 1.5 }],
+    apps: ['minesweeper', 'flowit'], app: 'flowit', front: 'launcher', from: 'https://bucket.example/aosp/v/apps/demo/', rotation: 1, prebuilt: true, size: 999,
+  }, 'known fields kept');
+  eq(importMeta({ steps: '1e9', console: '<script>', apps: ['../x'], app: 'A', front: '../', from: 'javascript:alert(1)', rotation: 7, prebuilt: 'yes', generations: [-1] }, { origin: 'https://bucket.example', size: 5 }), { size: 5 }, 'wrong types dropped');
+  eq(importMeta({ from: 'https://bucket.example/x/' }, { origin: null, size: 5 }), { size: 5 }, '`from` dropped without an origin to check it against');
+  eq(importMeta(null, { size: 5 }), { size: 5 }, 'no metadata');
+});
+
 
 test('diagnostic report: the allow-list, nothing from the guest, free text reduced (web/app/report.mjs, ADR 0095)', () => {
   // Guest data and the visitor's own, planted everywhere the page keeps state.

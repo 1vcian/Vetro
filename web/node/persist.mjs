@@ -478,6 +478,34 @@ export class SnapshotStore {
   }
 
   /**
+   * Where an imported snapshot is written (ADR 0097): `saveTarget`, whose
+   * `finish` puts it in place with the kill-safe swap (ADR 0091). Throws
+   * (code `NoMove`) where OPFS cannot move a file: there the new snapshot
+   * would be written over the old one, and an import cut short would lose
+   * the saved phone.
+   */
+  async importTarget(key) {
+    if (!this.#mem) {
+      const fh = await this.#dir.getFileHandle(`${key}.new`, { create: true });
+      if (typeof fh.move !== 'function') {
+        await this.#remove(`${key}.new`);
+        throw Object.assign(new Error('this browser cannot move a file in its private storage'), { code: 'NoMove' });
+      }
+    }
+    return this.saveTarget(key);
+  }
+
+  /**
+   * Snapshot `key`'s bytes as a Blob read from storage as it is used (in
+   * OPFS the file itself, `getFile()`: not a copy in memory), for a
+   * download (ADR 0097). It stops being readable once a save replaces it.
+   */
+  async snapFile(key) {
+    if (this.#mem) return new Blob([this.#mem.get(`${key}.snap`)]);
+    return (await this.#dir.getFileHandle(`${key}.snap`)).getFile();
+  }
+
+  /**
    * Where a snapshot downloaded from elsewhere (the prebuilt one, ADR 0031)
    * is written: `{ file, resume, saveResume(state), finish(meta), close() }`.
    * `file` is the snapshot file itself; the metadata is removed first and

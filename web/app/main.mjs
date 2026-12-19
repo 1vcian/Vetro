@@ -1705,6 +1705,9 @@ async function start() {
     // foreground may ask for; above it the save is refused as when the heap
     // has no room (tests/web/android-save.mjs).
     saveLimit: Number(q.get('savelimit') ?? 0) * 2 ** 20,
+    // A test knob (ADR 0097): `?phonefilepause=MS`, a pause after each 16 MiB
+    // piece of an import, so a test can cut one midway.
+    phoneFilePause: Number(q.get('phonefilepause') ?? 0),
     // A test knob (ADR 0091): `?automin=S`, the ceiling between the page's
     // own saves in seconds (default AUTO_SAVE_MIN_MS), so a test need not
     // wait ten minutes after the save at the start.
@@ -2022,7 +2025,7 @@ async function start() {
           progressNote('previous', resumedText(previousPage, lastOwnSaveIso));
           setTimeout(() => progressNote('previous', null), 60_000);
         }
-        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null, apps: msg.apps ?? null, front: msg.front ?? null };
+        vetroState.boot = { mode: 'snapshot', ms: performance.now() - startedAt, steps: msg.steps, size: msg.size, times: msg.times, memory: msg.memory, prebuilt: !!msg.prebuilt, app: msg.app ?? null, apps: msg.apps ?? null, front: msg.front ?? null, savedAt: msg.savedAt ?? null };
         if (msg.progress) {
           androidState.phases = msg.progress.map((p) => ({ ...p, wallMs: undefined }));
           androidState.booted = { restored: true };
@@ -2069,6 +2072,9 @@ async function start() {
         break;
       case 'status':
         setStatus(msg.text);
+        break;
+      case 'phone-file':
+        onPhoneFile(msg);
         break;
       case 'save-refused':
         // A save the machine had no memory for (ADR 0088): the phone goes on
@@ -2142,6 +2148,171 @@ async function start() {
 }
 
 $('save').addEventListener('click', () => send({ type: 'save' }));
+
+// ---- The saved phone to a file and back (ADR 0097) ------------------------
+// Export: the first click reads the last save and says the file's size, the
+// second asks where to keep it (Chrome, Edge: the save picker, written by the
+// Worker as it goes) or downloads it (elsewhere: a Blob of the header and the
+// saved snapshot's own file, read by the browser as it downloads). Import: a
+// file chosen, checked and written by the Worker, then the page reloads.
+
+const PHONE_EXPORT_LABEL = $('phone-export').textContent;
+const mib = (n) => `${(n / 2 ** 20).toFixed(0)} MiB`;
+/** The export prepared by the first click ({ size, name, savedAt }), and when it lapses. */
+let phoneExport = null;
+let phoneExportLapse = null;
+
+function phoneFileInfo(text) {
+  $('phone-file-info').textContent = text ?? '';
+  vetroState.phoneFile = { ...(vetroState.phoneFile ?? {}), info: text ?? null };
+}
+
+function phoneExportReset() {
+  clearTimeout(phoneExportLapse);
+  phoneExport = null;
+  $('phone-export').textContent = PHONE_EXPORT_LABEL;
+  $('phone-export').disabled = false;
+}
+
+const savedTime = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? 'an earlier visit' : d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+};
+
+function onPhoneFile(msg) {
+  const st = (vetroState.phoneFile ??= {});
+  switch (msg.op) {
+    case 'progress': {
+      st.progress = { what: msg.what, done: msg.done, total: msg.total };
+      const verb = { check: 'Reading your saved phone', export: 'Exporting', import: 'Importing' }[msg.what] ?? msg.what;
+      phoneFileInfo(`${verb}: ${mib(msg.done)} of ${mib(msg.total)}`);
+      break;
+    }
+    case 'prepared':
+      st.prepared = { size: msg.size, name: msg.name, savedAt: msg.savedAt, ms: msg.ms };
+      phoneExport = st.prepared;
+      $('phone-export').textContent = `Download (${mib(msg.size)})`;
+      $('phone-export').disabled = false;
+      phoneFileInfo(`Your saved phone from ${savedTime(msg.savedAt)}, ${mib(msg.size)}. What you did after that save is not in it: click Save state first to include it. Click Download to keep the file.`);
+      clearTimeout(phoneExportLapse);
+      phoneExportLapse = setTimeout(phoneExportReset, 120_000);
+      break;
+    case 'blob': {
+      // A Blob of the header and the OPFS file: nothing copied into memory.
+      const url = URL.createObjectURL(new Blob([msg.header, msg.file], { type: 'application/octet-stream' }));
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = msg.name;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30 * 60_000);
+      st.blob = { name: msg.name, size: msg.size };
+      phoneExportReset();
+      phoneFileInfo(`Your browser is downloading ${msg.name} (${mib(msg.size)}). Do not click Save state until the download has finished.`);
+      break;
+    }
+    case 'exported':
+      st.exported = { name: msg.name, size: msg.size, ms: msg.ms };
+      phoneExportReset();
+      phoneFileInfo(`Exported to ${msg.name} (${mib(msg.size)}).`);
+      break;
+    case 'confirm': {
+      // ADR 0097 amendment: the import replaces the visitor's phone for good;
+      // the page says what with, and waits for an answer.
+      st.confirm = { file: msg.file, current: msg.current, used: msg.used };
+      const file = `This file holds a phone saved on ${savedTime(msg.file.savedAt)} (${mib(msg.file.size)}).`;
+      const lose = msg.current
+        ? `Importing it replaces the phone saved in this browser on ${savedTime(msg.current.savedAt)} (${mib(msg.current.size)}) and the one running now: they cannot be brought back. To keep a copy, click Cancel, then Export saved phone.`
+        : 'There is no phone saved in this browser: importing it replaces the phone running now, which cannot be brought back. To keep it, click Cancel, then Save state and Export saved phone.';
+      phoneFileInfo(`${file} ${lose}`);
+      $('phone-import-ask').hidden = false;
+      $('phone-import-go').disabled = false;
+      $('phone-import-cancel').disabled = false;
+      break;
+    }
+    case 'cancelled':
+      st.cancelled = true;
+      $('phone-import-ask').hidden = true;
+      $('phone-import').disabled = false;
+      phoneFileInfo('Import cancelled: nothing was changed.');
+      break;
+    case 'imported':
+      st.imported = { savedAt: msg.savedAt, size: msg.size, ms: msg.ms, reader: msg.reader };
+      $('phone-import').disabled = true;
+      phoneFileInfo('Imported. The page reloads to resume that phone…');
+      progress('Imported. The page reloads to resume that phone…');
+      setTimeout(() => location.reload(), 1500);
+      break;
+    case 'refused':
+      st.refused = { what: msg.what, code: msg.code, text: msg.text };
+      $('phone-import-ask').hidden = true;
+      phoneExportReset();
+      $('phone-import').disabled = false;
+      phoneFileInfo(msg.text);
+      setStatus(`${msg.what} refused: ${msg.code ?? msg.text}`);
+      break;
+  }
+}
+
+$('phone-export').addEventListener('click', async () => {
+  if (!worker) return phoneFileInfo('The phone is not running.');
+  const ready = phoneExport;
+  if (!ready) {
+    vetroState.phoneFile = { info: null };
+    $('phone-export').disabled = true;
+    phoneFileInfo('Reading your saved phone…');
+    worker.postMessage({ type: 'phone-export', step: 'prepare' });
+    return;
+  }
+  phoneExportReset();
+  $('phone-export').disabled = true;
+  // Called before any await: the picker needs this click.
+  if (typeof window.showSaveFilePicker === 'function') {
+    let handle = null;
+    try {
+      handle = await window.showSaveFilePicker({ suggestedName: ready.name, types: [{ description: 'Vetro saved phone', accept: { 'application/octet-stream': ['.vetrophone'] } }] });
+    } catch (e) {
+      if (e?.name === 'AbortError') {
+        phoneExportReset();
+        return phoneFileInfo('Export cancelled.');
+      }
+      // Refused here (an embedded page, a policy): the download below.
+    }
+    if (handle) {
+      phoneFileInfo(`Exporting ${mib(ready.size)}…`);
+      worker.postMessage({ type: 'phone-export', step: 'write', handle });
+      return;
+    }
+  }
+  worker.postMessage({ type: 'phone-export', step: 'blob' });
+});
+
+$('phone-import').addEventListener('click', () => $('phone-import-file').click());
+/** The answer to the question before an import (ADR 0097 amendment). */
+function answerImport(go) {
+  $('phone-import-go').disabled = true;
+  $('phone-import-cancel').disabled = true;
+  if (!worker) return phoneFileInfo('The phone is not running.');
+  if (go) {
+    $('phone-import-ask').hidden = true;
+    phoneFileInfo('Importing…');
+  }
+  worker.postMessage({ type: 'phone-import-answer', go });
+}
+$('phone-import-go').addEventListener('click', () => answerImport(true));
+$('phone-import-cancel').addEventListener('click', () => answerImport(false));
+$('phone-import-file').addEventListener('change', () => {
+  const input = $('phone-import-file');
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (!worker) return phoneFileInfo('The phone is not running.');
+  vetroState.phoneFile = { info: null, importing: file.name };
+  $('phone-import').disabled = true;
+  phoneFileInfo(`Checking ${file.name} (${mib(file.size)})…`);
+  worker.postMessage({ type: 'phone-import', file });
+});
 
 /** The OPFS folders of the saved data (snapshots, disk overlays, block cache, recordings). */
 const SAVED_DATA = ['vetro-snapshots', 'vetro-overlays', 'vetro-disks', 'vetro-recordings'];

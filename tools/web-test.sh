@@ -91,6 +91,8 @@
 #      renderer crashed (the hidden save resumed, the page says so), a core
 #      Worker dead (stopped, the resume button), the machine Worker closed
 #      (silent);
+#  18a2. a saved machine exported to a file and imported back
+#      (tests/web/browser-snapfile.mjs, ADR 0097);
 #  18c. the diagnostic report (tests/web/browser-report.mjs, ADR 0095): shown,
 #      copied and downloaded with no request, nothing from the guest in it,
 #      reachable when a core Worker died and in a browser without SIMD;
@@ -255,6 +257,8 @@ $limit 15 node tests/web/browser-smp.mjs
 echo "==> the page lifecycle: hidden, frozen, crashed, a core Worker and the machine Worker gone (ADR 0091)"
 $limit 15 node tests/web/browser-lifecycle.mjs
 
+echo "==> a saved machine exported to a file and imported back (ADR 0097)"
+$limit 15 node tests/web/browser-snapfile.mjs
 echo "==> the diagnostic report: healthy, stopped, unsupported browser (ADR 0095)"
 $limit 10 node tests/web/browser-report.mjs
 
