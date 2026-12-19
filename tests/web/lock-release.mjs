@@ -18,6 +18,9 @@
 // VETRO_LOCK_OS=linux (default): the Linux demo served here (needs
 // target/guest-kernel). VETRO_LOCK_OS=android: the phone at VETRO_APP_URL
 // (phone-tests.yml). VETRO_LOCK_N: rounds per way of leaving (default 8).
+// VETRO_LOCK_MODE=app: no probe; the next page is the app itself (the same
+// tab reloaded, or a new tab), and what is measured is how long it waited
+// for the machine lock (vetroState.machineLock.waitedMs).
 //
 //   node tests/web/lock-release.mjs
 
@@ -115,6 +118,30 @@ run(async () => {
         const notCached = [];
         const onEv = (method, params, session) => { if (session === a.page.s && method === 'Page.backForwardCacheNotUsed') notCached.push(params.notRestoredExplanations?.map((x) => x.reason).join(',') ?? '?'); };
         cdp.events.add(onEv);
+        if (process.env.VETRO_LOCK_MODE === 'app') {
+          // The page itself as the next one (ADR 0091 amendment): how long a
+          // new tab of the app waits for the machine lock after the page is left.
+          // The old page's own record out of the way (a reload keeps the tab).
+          await a.page.eval('window.vetroState.machineLock = null; 1');
+          const t0 = Date.now();
+          if (how === 'reload') await cdp.send('Page.reload', {}, a.page.s);
+          else if (how === 'navigate') await cdp.send('Page.navigate', { url: 'about:blank' }, a.page.s);
+          else if (how === 'navigate-site') await cdp.send('Page.navigate', { url: `${origin}/lock-elsewhere` }, a.page.s);
+          else await cdp.send('Target.closeTarget', { targetId: a.targetId });
+          const b = how === 'reload' ? a : await tab(cdp, url);
+          const lock = await b.page.waitFor('the next page holds the machine lock', async () => {
+            const l = await b.page.eval('window.vetroState?.machineLock ?? null').catch(() => null);
+            return l && !l.waiting && l.waitedMs !== null ? l : null;
+          }, 300_000);
+          cdp.events.delete(onEv);
+          const hide = await b.page.eval("localStorage.getItem('lock-probe-hide')");
+          const row = { os, how, round: i, mode: 'app', start: mode, waitedMs: lock.waitedMs, sinceLeftMs: Date.now() - t0, pagehide: hide && JSON.parse(hide) };
+          rows.push(row);
+          console.log(`ROW ${JSON.stringify(row)}`);
+          for (const t of new Set([a.targetId, b.targetId])) await cdp.send('Target.closeTarget', { targetId: t }).catch(() => {});
+          await probe.page.waitFor('the lock free', () => probe.page.eval("navigator.locks.query().then((q) => q.held.length === 0 && q.pending.length === 0)"), 300_000);
+          continue;
+        }
         await probe.page.eval(PROBE);
         const t0 = Date.now();
         if (how === 'reload') await cdp.send('Page.reload', {}, a.page.s);
@@ -150,6 +177,13 @@ run(async () => {
   } finally {
     await closeChrome(proc, cdp, profile);
     await srv?.close();
+  }
+  if (process.env.VETRO_LOCK_MODE === 'app') {
+    for (const how of WAYS) {
+      const w = rows.filter((x) => x.how === how).map((x) => x.waitedMs);
+      console.log(`SUMMARY ${os} ${how} (the app as the next page): n=${w.length} waited ms min ${Math.min(...w)} median ${pct(w, 0.5)} max ${Math.max(...w)}`);
+    }
+    return;
   }
   for (const how of WAYS) {
     const r = rows.filter((x) => x.how === how);
