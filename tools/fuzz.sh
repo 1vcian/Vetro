@@ -31,7 +31,7 @@ while [ $# -gt 0 ]; do
     *) targets+=("$1"); shift ;;
   esac
 done
-[ ${#targets[@]} -gt 0 ] || targets=(snapshot net-stack net-analysis)
+[ ${#targets[@]} -gt 0 ] || targets=(snapshot net-stack virtio net-analysis)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 

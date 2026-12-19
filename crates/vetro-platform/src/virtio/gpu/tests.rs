@@ -366,3 +366,28 @@ fn reset_libera_le_risorse() {
     assert!(display(&mut d).screens.is_empty());
     create(&mut d, 1, PixelFormat::B8G8R8X8, 16, 16);
 }
+
+/// A control command whose chain states more than [`MAX_COMMAND`] readable
+/// bytes (a descriptor of almost 4 GiB after the header) is refused with
+/// ERR_OUT_OF_MEMORY, its fence kept, before anything that long is
+/// allocated: reading it whole allocated what the guest stated, which in
+/// wasm ends the machine (found by fuzzing, ADR 0100,
+/// `fuzz/regressions/virtio/gpu-command-of-4-gib.bin`).
+#[test]
+fn a_command_longer_than_the_limit_is_refused_unread() {
+    let mut d = driver();
+    let mut c = cmd(CMD_GET_DISPLAY_INFO, &[]);
+    c[4..8].copy_from_slice(&FLAG_FENCE.to_le_bytes());
+    c[8..16].copy_from_slice(&77u64.to_le_bytes());
+    let a = d.buf(&c);
+    let r = d.alloc(24, 8);
+    d.add(CTRLQ, &[(a, c.len() as u32, false), (a, 0xffff_fff0, false), (r, 24, true)]);
+    d.service();
+    let (_, len) = d.pop_used(CTRLQ).expect("response");
+    let resp = d.mem(r, len as usize);
+    assert_eq!(resp_type(&resp), RESP_ERR_OUT_OF_MEMORY);
+    assert_eq!(le32(&resp, 4) & FLAG_FENCE, FLAG_FENCE, "the fence is kept");
+    assert_eq!(u64::from_le_bytes(resp[8..16].try_into().unwrap()), 77, "the fence id is kept");
+    // Commands of an ordinary length are read as before.
+    assert_eq!(err(&mut d, &cmd(CMD_RESOURCE_UNREF, &[9, 0])), RESP_ERR_INVALID_RESOURCE_ID);
+}

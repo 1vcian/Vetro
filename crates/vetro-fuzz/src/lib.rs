@@ -5,6 +5,8 @@
 //!   `vetro-phone` file imported by a visitor reaches it, ADR 0097);
 //! - [`net`]: the network stack, fed frames by the guest and frames by the
 //!   gateway (any app in the phone, and the gateway's WebSocket);
+//! - [`virtio`]: the virtio devices driven by a guest driver (the guest
+//!   kernel's to write: rings, registers, configuration);
 //! - [`analysis`]: the network inspector's decoders over captured frames
 //!   (HTTP, DNS, TLS, gzip, JSON: what apps send).
 //!
@@ -17,6 +19,7 @@ pub mod analysis;
 pub mod input;
 pub mod net;
 pub mod snapshot;
+pub mod virtio;
 
 /// One fuzz target.
 pub struct Target {
@@ -33,5 +36,6 @@ pub struct Target {
 pub const TARGETS: &[Target] = &[
     Target { name: "snapshot", run: snapshot::run, seeds: snapshot::seeds },
     Target { name: "net-stack", run: net::run, seeds: net::seeds },
+    Target { name: "virtio", run: virtio::run, seeds: virtio::seeds },
     Target { name: "net-analysis", run: analysis::run, seeds: analysis::seeds },
 ];

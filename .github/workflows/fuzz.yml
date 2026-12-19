@@ -31,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [snapshot, net-stack, net-analysis]
+        target: [snapshot, net-stack, virtio, net-analysis]
     name: ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
@@ -57,8 +57,13 @@ jobs:
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: cargo-fuzz-0.13.1-${{ runner.os }}
+      # Built with stable Rust: its locked dependencies do not build on the
+      # pinned nightly (rustix, run 50466123649). It runs the pinned one.
       - name: cargo-fuzz
-        run: command -v cargo-fuzz || cargo install cargo-fuzz --version 0.13.1 --locked
+        run: |
+          command -v cargo-fuzz && exit 0
+          rustup toolchain install stable --profile minimal
+          cd "$RUNNER_TEMP" && cargo +stable install cargo-fuzz --version 0.13.1 --locked
       # The corpus of earlier runs of this target (the newest), saved again at the end.
       - uses: actions/cache/restore@v5
         with:

@@ -43,6 +43,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "virtio"
+path = "fuzz_targets/virtio.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "net-analysis"
 path = "fuzz_targets/net-analysis.rs"
 test = false

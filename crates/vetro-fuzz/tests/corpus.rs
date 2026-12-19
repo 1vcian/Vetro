@@ -1,7 +1,8 @@
 //! The regression pass of the fuzz targets (ADR 0100), on every
 //! `cargo test --workspace`: each target's seeds and every input saved under
 //! `fuzz/regressions/<target>/` (the minimal inputs of the findings, named
-//! after them) run without a panic, each in a bounded time.
+//! after them) run without a panic and without an allocation over 1 GiB,
+//! each in a bounded time.
 //!
 //! `VETRO_FUZZ_SEEDS=<dir>` also writes the seeds to `<dir>/<target>/`, the
 //! starting corpus of `fuzz/` (`tools/fuzz.sh` does it).
@@ -10,6 +11,42 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use vetro_fuzz::TARGETS;
+
+/// libFuzzer's `-malloc_limit_mb=1024` (tools/fuzz.sh) here too: a single
+/// allocation over 1 GiB fails, which aborts the test. Natively a huge
+/// zeroed allocation succeeds lazily and goes unnoticed; in wasm it ends
+/// the visitor's machine, so a saved out-of-memory input must fail here.
+struct Limited;
+
+const MALLOC_LIMIT: usize = 1 << 30;
+
+// SAFETY: every call goes to the system allocator unchanged, or fails.
+unsafe impl std::alloc::GlobalAlloc for Limited {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        if l.size() > MALLOC_LIMIT {
+            return std::ptr::null_mut();
+        }
+        unsafe { std::alloc::System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        if l.size() > MALLOC_LIMIT {
+            return std::ptr::null_mut();
+        }
+        unsafe { std::alloc::System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        if n > MALLOC_LIMIT {
+            return std::ptr::null_mut();
+        }
+        unsafe { std::alloc::System.realloc(p, l, n) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: Limited = Limited;
 
 /// Time one input may take here (debug build): far above what any takes.
 const PER_INPUT: Duration = Duration::from_secs(20);
@@ -68,6 +105,18 @@ fn saved_regressions_run_clean() {
 fn snapshot_seeds_restore() {
     for (n, s) in vetro_fuzz::snapshot::seeds().iter().enumerate() {
         assert!(vetro_fuzz::snapshot::restores(s), "seed {n} does not restore");
+    }
+}
+
+/// The virtio seeds get answers: the handshake worked and every device
+/// used a chain of its seed.
+#[test]
+fn virtio_seeds_reach_the_devices() {
+    for (n, s) in vetro_fuzz::virtio::seeds().iter().enumerate() {
+        let used = vetro_fuzz::virtio::used(s);
+        eprintln!("device {n}: used {used:?}");
+        assert!(!used.is_empty(), "device {n}: no queue set up");
+        assert!(used.iter().any(|&u| u > 0), "device {n}: no chain used ({used:?})");
     }
 }
 
