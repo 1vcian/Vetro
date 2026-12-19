@@ -130,3 +130,4 @@ interface in `docs/specs/`.
 | [0101](0101-firefox-and-safari-runs.md) | Firefox and Safari, driven by the standards and measured on hosted runners | accepted | M5, 2026-12-19 |
 | [0102](0102-two-cores-on-small-hosts.md) | Two cores on a 4-thread host: the renderer's 8 GiB data limit, and the guest speed fixed at 1 in parallel | accepted | M4, 2026-12-19 |
 | [0104](0104-renderer-memory-over-an-hour.md) | The renderer's memory over an hour: parked cores are posted no JIT modules | accepted | M4, 2026-12-19 |
+| [0106](0106-adb-silent-with-four-cores.md) | An adb that goes silent with four guest cores: what a stall leaves behind | proposed | M4, 2026-12-19 |
