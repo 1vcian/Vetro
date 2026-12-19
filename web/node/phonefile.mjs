@@ -287,16 +287,20 @@ export async function importPhoneFile({ file, page, store, origin = null, estima
   checkRoom(p.size, await estimate());
   const target = await store.importTarget(h.key);
   let finishing = false;
+  // One buffer for every piece (a new 16 MiB one per piece grew Chrome's
+  // memory by up to 407 MiB on a 707 MiB import: phone-tests run 50426375091).
+  const buf = new Uint8Array(Math.min(PHONE_CHUNK, p.size));
   try {
     for (let i = 0, at = 0; at < p.size; i++, at += PHONE_CHUNK) {
       const n = Math.min(PHONE_CHUNK, p.size - at);
-      let bytes;
+      const bytes = buf.subarray(0, n);
+      let got;
       try {
-        bytes = new Uint8Array(await file.slice(dataAt + at, dataAt + at + n).arrayBuffer());
+        got = await readPiece(file, dataAt + at, bytes);
       } catch (e) {
         refuse('read-failed', { at, error: String(e?.message ?? e) });
       }
-      if (bytes.length !== n) refuse('incomplete', { have: dataAt + at + bytes.length, want: dataAt + p.size });
+      if (got !== n) refuse('incomplete', { have: dataAt + at + got, want: dataAt + p.size });
       if ((await digest(bytes)) !== p.sha256[i]) refuse('damaged-data', { at });
       if (target.file.write(bytes, { at }) !== n) throw new Error('short write to the browser storage');
       onProgress(at + n, p.size);
@@ -311,6 +315,29 @@ export async function importPhoneFile({ file, page, store, origin = null, estima
     throw e;
   }
   return { key: h.key, meta, size: p.size, header: h };
+}
+
+/**
+ * Reads `view.length` bytes of `file` from `from` into `view`; returns how
+ * many there were. Through the Blob's stream where there is one (its small
+ * pieces copied into `view`), else `arrayBuffer()`.
+ */
+async function readPiece(file, from, view) {
+  const part = file.slice(from, from + view.length);
+  if (typeof part.stream !== 'function') {
+    const b = new Uint8Array(await part.arrayBuffer());
+    view.set(b.subarray(0, view.length));
+    return Math.min(b.length, view.length);
+  }
+  const reader = part.stream().getReader();
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return n;
+    const k = Math.min(value.length, view.length - n);
+    view.set(value.subarray(0, k), n);
+    n += k;
+  }
 }
 
 /** The file name of an export. */
