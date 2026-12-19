@@ -68,7 +68,11 @@ const HOSTILE = "$(touch pwned) `touch pwned2`; it's \"x\" & y | z > w.txt";
  * unchanged pastes the phone's own clipboard.
  */
 async function macPath({ cdp, page, ev, sh, hostWrite, clipLog, waitClip, guestClip, fieldText, results, save, shot }) {
-  const focus = async () => (await sh('dumpsys window | grep mCurrentFocus')).trim();
+  // The focused window's name, without its token (a new window of the same activity is the same).
+  const focus = async () => {
+    const t = (await sh('dumpsys window | grep mCurrentFocus')).trim();
+    return /Window\{\S+ \S+ (.+)\}/.exec(t)?.[1] ?? t;
+  };
   const META = { key: 'Meta', code: 'MetaLeft', windowsVirtualKeyCode: 91, nativeVirtualKeyCode: 91 };
   const letter = (c) => ({ key: c.toLowerCase(), code: `Key${c}`, windowsVirtualKeyCode: c.charCodeAt(0), nativeVirtualKeyCode: c.charCodeAt(0) });
   const key = (type, k, modifiers, extra = {}) => cdp.send('Input.dispatchKeyEvent', { type, ...k, modifiers, ...extra }, page.s);
@@ -95,7 +99,16 @@ async function macPath({ cdp, page, ev, sh, hostWrite, clipLog, waitClip, guestC
   const metaOpens = afterMeta !== settingsFocus;
   log(metaOpens ? 'control: Cmd alone left Settings (the app list)' : 'control: Cmd alone did NOT change the focus on this image: the next check cannot show the app list');
   check(metaOpens, `control: Cmd pressed alone changes the focus (${afterMeta})`);
-  await sh('am start -W -a com.android.settings.action.SETTINGS_SEARCH >/dev/null 2>&1');
+  // Back to Settings' search with the focus there (the app list closed:
+  // Back, then the search again, until the focus is the search's).
+  let back = null;
+  for (let i = 0; i < 4 && back !== settingsFocus; i++) {
+    if (i) await sh('input keyevent KEYCODE_BACK');
+    await sh('am start -W -a com.android.settings.action.SETTINGS_SEARCH >/dev/null 2>&1');
+    for (let j = 0; j < 10 && (back = await focus()) !== settingsFocus; j++) await sleep(2000);
+  }
+  log(`back in Settings' search: ${back}`);
+  check(back === settingsFocus, `the focus is Settings' search again after the control (${back})`);
   let f = null;
   for (let i = 0; i < 30 && f === null; i++) {
     await sleep(2000);
