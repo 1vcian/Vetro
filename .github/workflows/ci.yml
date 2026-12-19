@@ -4,8 +4,9 @@ on:
   push:
     # android-run/* and android-snapshot/* branches only run nightly.yml's Android jobs,
     # connect-build/* only connect.yml's builds, smp-run/* and smp-android/*
-    # only the core-scaling measurements (smp-bench.yml, smp-android.yml).
-    branches-ignore: ["android-run/**", "android-snapshot/**", "connect-build/**", "smp-run/**", "smp-android/**"]
+    # only the core-scaling measurements (smp-bench.yml, smp-android.yml),
+    # phone-tests/* only the phone tests of phone-tests.yml (ADR 0094).
+    branches-ignore: ["android-run/**", "android-snapshot/**", "connect-build/**", "smp-run/**", "smp-android/**", "phone-tests/**"]
   pull_request:
   # Full run by hand (all jobs, kselftest included). The nightly schedule
   # ("0 3 * * *") is paused since 2026-10-10 with the project.
@@ -173,6 +174,28 @@ jobs:
         run: |
           set -o pipefail
           cargo test --release -p vetro-boot-tests -- --nocapture --test-threads=1 2>&1 | tee boot-test.log
+      # Temporary (ADR 0092 follow-up): the TLS session thirty times in a
+      # row, to show tls.rs stable; the sessions where tshark's HTTP
+      # dissector counts fewer responses keep their pcapng (artifact below).
+      - name: TLS from outside, thirty sessions
+        timeout-minutes: 150
+        if: needs.changes.outputs.boot == 'true'
+        run: |
+          set -o pipefail
+          cargo test --release -p vetro-boot-tests --test tls -- --nocapture 2>&1 | tee tls-repeat.log
+          echo "::notice title=TLS repeat::$(grep -c '^TLS session' tls-repeat.log) sessions, $(grep -c '^TLS-SHORT-COUNT' tls-repeat.log) with a short tshark count"
+          grep -E '^(TLS-SHORT-COUNT|tshark:)' tls-repeat.log | head -n 40 | sed 's/^/::notice title=TLS repeat::/' || true
+        env:
+          VETRO_TLS_RUNS: "30"
+      - if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: tls-captures
+          path: |
+            target/guest-kernel/tls.pcapng
+            target/guest-kernel/tls-short-*.pcapng
+            target/guest-kernel/tls.keys
+          if-no-files-found: ignore
       # M4 (ADR 0013): the same boot with the system-mode JIT
       # (wasmtime) must give the same instructions and the same log, byte for
       # byte, as the interpreter (the test runs both and compares them).
@@ -198,14 +221,23 @@ jobs:
           set -o pipefail
           tools/wasm-boot.sh --jit 2>&1 | tee wasm-boot.log
           grep -A4 '^==> timings' wasm-boot.log | sed 's/^/::notice title=boot timings::/'
+      # The arm runner has no browser: Google Chrome stable for arm64 from
+      # Google's signed apt repository, so web-test.sh's Chrome tests run
+      # here instead of saying SKIP (ADR 0094).
+      - name: Google Chrome (arm64)
+        timeout-minutes: 10
+        run: tools/ci-chrome.sh
       # M5: the web app and the vetro-wasm device API in Node: disk
       # via HTTP Range (same instructions and same log as a local disk),
-      # framebuffer and inputs; the app in headless Chrome if the runner has it.
-      - name: Web app (Node, headless Chrome if available)
-        timeout-minutes: 60
+      # framebuffer and inputs; the app in headless Chrome.
+      - name: Web app (Node and headless Chrome)
+        timeout-minutes: 120
         run: |
           set -o pipefail
           tools/web-test.sh 2>&1 | tee web-test.log
+        env:
+          # A missing Chrome is a failure, not a SKIP (ADR 0094).
+          VETRO_REQUIRE_BROWSER: "1"
       - if: failure()
         run: |
           for f in boot-build.log boot-test.log boot-jit.log wasm-boot.log web-test.log; do
@@ -276,9 +308,22 @@ jobs:
           VETRO_REQUIRE_BROWSER: "1"
           # R2's CORS allows http://127.0.0.1:8080: the default page reaches the phone's download.
           VETRO_WEB_PORT: "8080"
+      # The page lifecycle (ADR 0091) with the Linux demo and two cores: the
+      # boot job's arm runner has no Chrome (its browser tests SKIP there),
+      # this one has, and the site build made both wasm builds.
+      - name: Page lifecycle in the browser
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          node tests/web/browser-lifecycle.mjs 2>&1 | tee lifecycle-test.log
+        env:
+          VETRO_REQUIRE_BROWSER: "1"
+      - if: always()
+        run: |
+          [ -s lifecycle-test.log ] && echo "::notice title=Page lifecycle::$(grep -vE '^\s*$' lifecycle-test.log | tail -n 12 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: failure()
         run: |
-          for f in pages-build.log pages-test.log; do
+          for f in pages-build.log pages-test.log lifecycle-test.log; do
             [ -s "$f" ] || continue
             echo "::error title=$f::$(grep -vE '^\s*$' "$f" | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           done

@@ -5,7 +5,7 @@
 //    keeps its size, the turned screen is shown whole inside it (smaller,
 //    centred, never cropped); a screenshot of what its visitor sees;
 // 2. a phone saved turned and restored on a later visit (the same Chrome
-//    profile, the main page, the light profile): the page shows it turned at
+//    profile, the main page, the tablet-light profile): the page shows it turned at
 //    once, before adb, and the source then confirms it and follows it back.
 // The display is turned with the user rotation (Settings in front, fixed to
 // the user rotation), as tests/web/browser-rotation.mjs does. Upright is
@@ -307,7 +307,10 @@ run(async () => {
   // ---- 2. Saved turned, restored on a later visit --------------------------
   {
     const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-rotpages-later-'));
-    const url = `${base}&profile=light`;
+    // The landscape profile with a ready-made phone on the default image:
+    // tablet-light since ADR 0089 (light, the one this was written for, has
+    // none on image 160cb2d). VETRO_ROTATE_PAGES_PROFILE for another.
+    const url = `${base}&profile=${process.env.VETRO_ROTATE_PAGES_PROFILE ?? 'tablet-light'}`;
     let chromeRun = await launch(chrome, profile, { webgl: true });
     try {
       let { page } = await openPage(chromeRun.cdp, url);

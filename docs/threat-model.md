@@ -159,8 +159,12 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
   in the repository. The snapshot parser has a deterministic test of
   truncated and damaged files (`crates/vetro-machine/tests/snapshot_versions.rs`:
   refused with an error, no panic), which is not a fuzzer.
-- No handling of the browser's page lifecycle (background tabs, discarded
-  pages) and no periodic save: a crash loses the session since the last save.
+- The page lifecycle is handled (ADR 0091: a save when the page is hidden
+  and every 30 minutes while it is used, at least 10 minutes apart, a save
+  swap that survives a kill, the previous page's end said), but nothing is
+  saved when the tab is closed: a crash or a close of a tab in front loses
+  up to the last 30 minutes. A visitor's snapshot damaged by a power loss
+  fails its checksum and the phone boots from scratch.
 - Disk pieces fetched by HTTP Range are not checked against a hash. The
   page's SHA-256 lists are not signed.
 - Code modified across cores is tested for the architecture's required

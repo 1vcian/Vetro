@@ -30,9 +30,10 @@
 
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { autoCpus } from '../../web/app/launch.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openFramed, openPage, serveHost } from './chrome.mjs';
 
@@ -177,12 +178,18 @@ run(async () => {
       { label: `embedded, ${n}`, url: `${base}&demo=1${n === 1 ? '&dip=0' : `&cpus=${n}`}`, front: 'launcher', install: null, settings: true, isolatedExpected: n > 1 },
       { label: `page, ${n}`, url: `${topBase}&demo=1&cpus=${n}`, front: 'launcher', install: null, settings: true, isolatedExpected: n > 1, top: true },
     ];
+    // `auto` isolates only where it picks more than one core (launch.mjs
+    // autoCpus: from 6 host threads; the build VM had 8). Below that, as
+    // tests/web/browser-dip-embed.mjs does, the isolated cases ask for two
+    // cores (a hosted runner has 4 threads, ADR 0094).
+    const ask = autoCpus(availableParallelism()) > 1 ? '' : '&cpus=2';
+    if (ask) console.log(`${availableParallelism()} host threads: auto runs one core here, the isolated cases ask for two`);
     const cases = process.argv.includes('--compare') ? [...pair(4), ...pair(2), ...pair(1), ...pair(4)] : [
-      { label: 'demo', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true },
-      { label: 'app', extra: '&app=minesweeper', front: 'minesweeper', install: 'chromium', isolatedExpected: true },
+      { label: 'demo', extra: `&demo=1${ask}`, front: 'launcher', install: 'flowit', isolatedExpected: true },
+      { label: 'app', extra: `&app=minesweeper${ask}`, front: 'minesweeper', install: 'chromium', isolatedExpected: true },
       { label: 'dip=0', extra: '&demo=1&dip=0', front: 'launcher', install: null, isolatedExpected: false },
       // For comparison (--only top): the standalone page with the demo phone.
-      ...(arg('only', null) === 'top' ? [{ label: 'top', extra: '&demo=1', front: 'launcher', install: 'flowit', isolatedExpected: true, top: true }] : []),
+      ...(arg('only', null) === 'top' ? [{ label: 'top', extra: `&demo=1${ask}`, front: 'launcher', install: 'flowit', isolatedExpected: true, top: true }] : []),
     ].filter((c) => !arg('only', null) || arg('only') === c.label);
     check(cases.length, `no case ${arg('only', '')}`);
     const results = [];

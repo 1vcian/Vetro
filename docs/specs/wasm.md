@@ -715,7 +715,11 @@ R2; `tools/web-serve.mjs` also serves `target/aosp/out` at `/aosp/`) and
   removes the OPFS folders `vetro-snapshots`, `vetro-overlays`,
   `vetro-disks`, `vetro-recordings`; a second click confirms). After
   a restore it shows the snapshot's console tail again without
-  replying to the terminal's queries. `window.vetroState` (`boot`:
+  replying to the terminal's queries. The page lifecycle (ADR 0091,
+  `lifecycle.mjs`): the machine's states, `save` messages with a `why`
+  (`page hidden`, `periodic`) the Worker takes only if something changed
+  (`save-skipped` otherwise), and `ping`/`pong` while the page is visible.
+  `window.vetroState` (`boot`:
   `{ mode: 'cold' | 'snapshot', ms, times }`, `snapshots`, `disks`) for the
   tests.
 - File manager (M8, ADR 0020, `docs/specs/files.md`): option on by

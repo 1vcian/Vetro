@@ -122,7 +122,9 @@ export function findChrome() {
  * accelerated path (ADR 0037); otherwise the GPU is off.
  */
 export async function launch(chrome, profile, { webgl = false } = {}) {
-  const gpu = webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu'];
+  // VETRO_CHROME_GPU=host: the host's own GPU (a desktop Mac measuring what a
+  // visitor gets, ADR 0090), neither SwiftShader nor the GPU turned off.
+  const gpu = process.env.VETRO_CHROME_GPU === 'host' ? [] : webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-gpu'];
   const proc = spawn(chrome, [
     '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run',
     '--no-default-browser-check', ...gpu, '--window-size=1400,1000',

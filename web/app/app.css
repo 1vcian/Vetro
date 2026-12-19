@@ -67,6 +67,9 @@ body[data-mode='simple'] #status {
   font-size: 13px;
 }
 #progress-note[hidden] { display: none; }
+/* A stopped phone's way back (ADR 0091); usable on the embedded pill too. */
+#resume { pointer-events: auto; padding: 4px 12px; }
+#resume[hidden] { display: none; }
 
 #progress-bar {
   width: 14rem;

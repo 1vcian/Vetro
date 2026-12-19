@@ -1,0 +1,189 @@
+name: phone-tests
+
+# The phone-in-Chrome tests that ran only on the build VM (gone since
+# 2026-12, ADR 0094), on GitHub's hosted runners, on demand only: never on
+# an ordinary push. Two ways to start them:
+#   - push a branch named phone-tests/<anything> (ci.yml ignores those
+#     names): every test below, on that commit; phone-tests/<anything>--a,b
+#     runs only the tests named a and b;
+#   - run the workflow by hand (workflow_dispatch) with the tests' names
+#     (space-separated; empty: every test).
+# Where the VM gave a test its page and the bucket's mirror
+# (tools/remote/with-app.sh: VETRO_APP_URL, VETRO_MIRROR_QUERY,
+# VETRO_RUN_PORT), here the app is served on port 8080 and the phone is read
+# from the bucket itself, whose CORS allows that port. A test whose device
+# profile has no ready-made phone for the default image fails at once,
+# saying so (a cold boot takes hours on a hosted runner, ADR 0031).
+on:
+  push:
+    branches: ["phone-tests/**"]
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: "Tests to run, space-separated (empty: all)"
+        type: string
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+  VETRO_REQUIRE_BROWSER: "1"
+
+jobs:
+  phone:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Audio through virtio-snd and the page's Volume and Sound controls.
+          # The profile does not matter to it: the default phone.
+          - name: audio
+            profile: tablet-light
+            serve: true
+            limit: 40
+            run: VETRO_AUDIO_PROFILE=tablet-light node tests/web/browser-audio.mjs
+          # Not here: tests/web/browser-navkeys.mjs (Android's own keys on a
+          # landscape phone, the light profile: no ready-made phone on image
+          # 160cb2d, whose landscape default is a 600 dp tablet with a
+          # taskbar), tests/web/browser-older-image.mjs (needs two published
+          # images; one is), tests/web/android.mjs (boots the image from the
+          # build's own files, target/aosp, not the published one). ADR 0094.
+          # Short taps on a slow host open what they press.
+          - name: taps
+            profile: phone-light
+            serve: true
+            limit: 50
+            run: node tests/web/browser-taps.mjs
+          # Every top-level Settings entry opened (a report: which crash).
+          - name: settings-entries
+            profile: phone-light
+            serve: true
+            limit: 50
+            run: node tests/web/browser-settings-entries.mjs --out target/phone-tests/settings-entries.json
+          # The page follows the display's rotation (ADR 0081): the portrait
+          # phone turned by the user rotation.
+          - name: rotation
+            profile: phone-light
+            serve: true
+            limit: 40
+            run: VETRO_ROTATE_PROFILE=phone-light node tests/web/browser-rotation.mjs --shots target/phone-tests/rotation
+          # Rotation on pages that do not expect it (the landscape default).
+          - name: rotation-pages
+            profile: tablet-light
+            serve: true
+            limit: 50
+            run: node tests/web/browser-rotation-pages.mjs
+          # The app catalog on the image (M6, ADR 0033).
+          - name: android-catalog
+            profile: ""
+            serve: false
+            limit: 60
+            run: VETRO_ANDROID=1 VETRO_WEB_PORT=8080 node tests/web/android-catalog.mjs
+          # Responsiveness (tap to redraw, frames, guest time) and the probe,
+          # from a Chrome profile left by android-chrome.mjs's prebuilt run.
+          - name: android-responsiveness
+            profile: ""
+            serve: false
+            apks: true
+            limit: 90
+            run: |
+              VETRO_ANDROID=1 VETRO_ANDROID_PREBUILT=1 VETRO_WEB_PORT=8080 VETRO_ANDROID_PROFILE="$RUNNER_TEMP/android-profile" node tests/web/android-chrome.mjs
+              VETRO_ANDROID=1 VETRO_WEB_PORT=8080 VETRO_ANDROID_PROFILE="$RUNNER_TEMP/android-profile" node tests/web/android-responsiveness.mjs
+              VETRO_ANDROID=1 VETRO_WEB_PORT=8080 VETRO_ANDROID_PROFILE="$RUNNER_TEMP/android-profile" node tests/web/android-probe.mjs 'getprop ro.serialno' 'cat /proc/loadavg'
+          # The embedded phone isolated by Document-Isolation-Policy (ADR 0076).
+          - name: android-dip-embed
+            profile: ""
+            serve: false
+            limit: 60
+            run: VETRO_RUN_PORTS=8080-8082 node tests/web/android-dip-embed.mjs --bucket
+          # A save in the foreground: refused, saved, storage full (ADR 0088).
+          - name: android-save
+            profile: ""
+            serve: false
+            limit: 60
+            run: VETRO_RUN_PORT=8080 node tests/web/android-save.mjs
+          # The M7 HTTPS fixture: tests/apps/vetro-probe's POST through the gateway.
+          - name: android-https-fixture
+            profile: ""
+            serve: false
+            probe: true
+            limit: 40
+            run: VETRO_WEB_PORT=8080 node tests/web/android-https-fixture.mjs
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - id: want
+        env:
+          TESTS: ${{ inputs.tests }}
+          REF: ${{ github.ref_name }}
+        run: |
+          case "$REF" in *--*) [ -n "$TESTS" ] || TESTS=$(printf '%s' "${REF##*--}" | tr ',' ' ') ;; esac
+          if [ -z "$TESTS" ] || printf ' %s ' "$TESTS" | grep -q " ${{ matrix.name }} "; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.want.outputs.run == 'true'
+        uses: actions/checkout@v5
+      - if: steps.want.outputs.run == 'true'
+        run: rustup show active-toolchain || rustup toolchain install
+      - if: steps.want.outputs.run == 'true'
+        uses: Swatinem/rust-cache@v2
+      - if: steps.want.outputs.run == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - if: steps.want.outputs.run == 'true'
+        run: tools/ci-chrome.sh
+      - if: steps.want.outputs.run == 'true'
+        run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      # Several cores, and the pages isolated by their service worker, load the threads build.
+      - if: steps.want.outputs.run == 'true'
+        run: tools/wasm-threads.sh
+      - if: steps.want.outputs.run == 'true'
+        run: npm ci --prefix relay --omit=dev --ignore-scripts --no-audit --no-fund
+      - if: steps.want.outputs.run == 'true' && matrix.apks
+        name: Test APKs (Android SDK of the runner)
+        run: |
+          plat=$(ls "$ANDROID_HOME/platforms" | sort -V | tail -1)
+          bt=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)
+          VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/tocco/build.sh
+          VETRO_ANDROID_PLATFORM="$plat" VETRO_ANDROID_BUILD_TOOLS="$bt" tests/apps/webpage/build.sh
+      - if: steps.want.outputs.run == 'true' && matrix.probe
+        name: vetro-probe APK (Android SDK of the runner)
+        run: BT=$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1) tests/apps/vetro-probe/build.sh
+      # The test's device profile must have a ready-made phone for this
+      # vetro-wasm on the default image; otherwise the page would cold boot.
+      - if: steps.want.outputs.run == 'true' && matrix.profile != ''
+        name: Ready-made phone for ${{ matrix.profile }}
+        run: node tools/aosp/prebuilt-key.mjs --profile=${{ matrix.profile }} --require
+      - if: steps.want.outputs.run == 'true'
+        name: ${{ matrix.name }}
+        env:
+          RUN: ${{ matrix.run }}
+          SERVE: ${{ matrix.serve }}
+        run: |
+          set -o pipefail
+          mkdir -p target/phone-tests
+          if [ "$SERVE" = true ]; then
+            node tools/web-serve.mjs --port 8080 --host 127.0.0.1 > web-serve.log 2>&1 &
+            for _ in $(seq 1 50); do curl -fsS -o /dev/null http://127.0.0.1:8080/app/ && break; sleep 0.2; done
+            export VETRO_APP_URL="http://127.0.0.1:8080/app/?os=android"
+          fi
+          # tools/remote/with-app.sh's names, pointing at the bucket.
+          manifest=$(node -e "import('./web/node/android.mjs').then((m) => console.log(m.DEFAULT_MANIFEST))")
+          catalog=$(node -e "import('./web/node/catalog.mjs').then((m) => console.log(m.CATALOG_URL))")
+          export VETRO_MIRROR_QUERY="manifest=$manifest&catalog=$catalog"
+          export VETRO_ANDROID_MANIFEST="$manifest"
+          export VETRO_RUN_TMP="$RUNNER_TEMP"
+          tools/with-limit.sh ${{ matrix.limit }} bash -eo pipefail -c "$RUN" 2>&1 | tee target/phone-tests/${{ matrix.name }}.log
+      - if: always() && steps.want.outputs.run == 'true'
+        run: |
+          f=target/phone-tests/${{ matrix.name }}.log
+          [ -s "$f" ] || exit 0
+          echo "::notice title=${{ matrix.name }}::$(grep -vE '^\s*$' "$f" | tail -n 40 | cut -c1-400 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
+      - if: always() && steps.want.outputs.run == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: phone-tests-${{ matrix.name }}
+          path: |
+            target/phone-tests/
+            target/aosp/*.png
+            target/aosp/*.json
+          if-no-files-found: ignore

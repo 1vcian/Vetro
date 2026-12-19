@@ -14,6 +14,12 @@ With the phone, Vetro saves a snapshot:
 - about five seconds (of phone time) after the home screen first appears;
 - after you install an app;
 - whenever you click **Save state**, under **Tools** below the screen.
+- when the page has been in the background for 20 seconds (another tab in
+  front, the window minimised), and every 30 minutes while you use it, if
+  you did something on the phone since the last save. These saves are at
+  least 10 minutes apart (each writes about 0.7 GB, so at most about 4 GB
+  an hour). The phone keeps running meanwhile (taps are not slower; a save
+  takes about ten seconds); the save waits for a pause in your taps.
 
 The line next to that button says when the last snapshot was saved, how big
 it is and how long it took.
@@ -22,6 +28,18 @@ it is and how long it took.
 it (a setting you changed, a file an app wrote) is not in it. Before closing
 the tab, click **Save state** (under **Tools**) if you want to keep your
 latest changes.
+
+If the browser ends the page on its own (Chrome closes background tabs to
+free memory, or the tab crashes), the next visit resumes from the last
+snapshot too, and a note under the progress line says what happened and
+which save the phone came back from. A save cut short by such an end never
+damages the previous one: the phone comes back from the previous save or
+the new one, whole.
+
+If the phone stops (an error, or a part of it that failed), the page says
+so and offers **Resume from the last save**, which reloads the page. If it
+stops answering without a word, a note says so after about 45 seconds; a
+reload resumes the last save.
 
 ## Where it is kept
 
