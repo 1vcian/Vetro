@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { check } from './lib.mjs';
+import { Page } from './chrome.mjs';
 import { PHONE_CHUNK, readPhoneHeader } from '../../web/node/phonefile.mjs';
 
 export const MiB = (n) => Math.round(n / 2 ** 20);
@@ -86,11 +87,52 @@ export function chromeRss(pgid) {
 }
 
 /**
- * Samples Chrome's memory every 200 ms until `stop()`: { base, peak } in
- * bytes (all its processes), and `top`, the processes that grew most
- * (their own peak above their start, MiB).
+ * A new tab on `url`, with its Workers (nested ones too) followed:
+ * `sessions` holds the page's session and every live Worker's.
  */
-export function sampler(pgid) {
+export async function openTab(cdp, url) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = new Page(cdp, sessionId);
+  const sessions = new Set([sessionId]);
+  cdp.events.add((method, params, session) => {
+    if (method === 'Target.attachedToTarget' && sessions.has(session) && params.targetInfo.type === 'worker') {
+      sessions.add(params.sessionId);
+      cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, params.sessionId).catch(() => {});
+    }
+    if (method === 'Target.detachedFromTarget') sessions.delete(params.sessionId);
+  });
+  await cdp.send('Page.enable', {}, sessionId);
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  await cdp.send('Page.navigate', { url }, sessionId);
+  return { page, targetId, sessions };
+}
+
+/** The JS heaps and ArrayBuffer backing stores of a tab's page and Workers (Runtime.getHeapUsage), bytes. */
+async function jsMemory(cdp, sessions) {
+  let used = 0;
+  let backing = 0;
+  let known = true;
+  await Promise.all([...sessions].map(async (s) => {
+    const h = await cdp.send('Runtime.getHeapUsage', {}, s).catch(() => null);
+    if (!h) return;
+    used += h.usedSize ?? 0;
+    if (typeof h.backingStorageSize === 'number') backing += h.backingStorageSize;
+    else known = false;
+  }));
+  return { used, backing: known ? backing : null };
+}
+
+/**
+ * Samples Chrome's memory every 200 ms until `stop()` (async): { base,
+ * peak } in bytes (the RSS of all its processes), `top`, the processes that
+ * grew most (their own peak above their start, MiB), and with `tab`
+ * (openTab) `js`: the peak above the start of the tab's JS heaps and of its
+ * ArrayBuffers (the buffers an export or an import would hold), MiB. RSS
+ * moves by about 150 MiB in 10 s with the phone running alone; the
+ * ArrayBuffers are what the page itself holds.
+ */
+export function sampler(pgid, tab = null) {
   const start = chromeProcs(pgid);
   const own = new Map();
   let base = 0;
@@ -106,17 +148,35 @@ export function sampler(pgid) {
     }
     peak = Math.max(peak, sum);
   };
+  let js0 = null;
+  let jsPeak = { used: 0, backing: 0 };
+  let busy = null;
+  const takeJs = () => {
+    if (!tab || busy) return busy;
+    busy = jsMemory(tab.page.cdp, tab.sessions).then((m) => {
+      js0 ??= m;
+      jsPeak = { used: Math.max(jsPeak.used, m.used - js0.used), backing: m.backing === null || js0.backing === null ? null : Math.max(jsPeak.backing ?? 0, m.backing - js0.backing) };
+    }).finally(() => {
+      busy = null;
+    });
+    return busy;
+  };
+  takeJs();
   const t = setInterval(() => {
     try {
       take();
     } catch {}
+    takeJs();
   }, 200);
   return {
-    stop: () => {
+    stop: async () => {
       clearInterval(t);
       take();
+      await busy;
+      await takeJs();
       const top = [...own.values()].sort((a, b) => b.up - a.up).slice(0, 3).map((p) => `${p.kind} +${Math.round(p.up / 2 ** 20)}`);
-      return { base, peak, top };
+      const js = tab ? { heapAboveMiB: Math.round(jsPeak.used / 2 ** 20), buffersAboveMiB: jsPeak.backing === null ? null : Math.round(jsPeak.backing / 2 ** 20) } : null;
+      return { base, peak, top, js };
     },
   };
 }
