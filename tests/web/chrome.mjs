@@ -194,6 +194,8 @@ export async function closeChrome(proc, cdp, profile) {
   }
   await exited;
   await new Promise((ok) => setTimeout(ok, 300));
+  // No profile: the caller keeps it (a later visit with the same one).
+  if (profile === null || profile === undefined) return;
   try {
     rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   } catch (e) {

@@ -40,8 +40,26 @@ export function navGlyphs(data, width, bar, { band = 8, contrast = 70, gap = 6, 
   return runs.filter((r) => r.to - r.from + 1 >= min);
 }
 
-/** Three keys along the bar: exactly three glyphs, outer ones over `minSpread` of its length apart (0.4 on phones, 0.12 on sw600dp tablets where Taskbar groups them right-aligned). */
-export function navKeysDrawn(runs, bar, { minSpread = 0.4 } = {}) {
+/**
+ * The three keys along the bar, or null: exactly three glyphs, outer ones
+ * over `minSpread` of its length apart (0.4 on phones, 0.12 on sw600dp
+ * tablets where Taskbar groups them right-aligned). `ends` (a fraction of
+ * the bar's length, or null): only the glyphs whose middle lies within that
+ * much of either end count, one end at a time. On a tablet the taskbar also
+ * draws its apps in the same bar (image 160cb2d: the apps button and three
+ * hotseat apps, seven glyphs in all on tablet-light, phone-tests run
+ * 50423763893), its three keys at the end.
+ */
+export function navKeys(runs, bar, { minSpread = 0.4, ends = null } = {}) {
+  const start = Math.abs(bar[2] - bar[0]) >= Math.abs(bar[3] - bar[1]) ? bar[0] : bar[1];
   const long = Math.max(bar[2] - bar[0], bar[3] - bar[1]);
-  return runs.length === 3 && runs[2].to - runs[0].from > minSpread * long;
+  const three = (rs) => (rs.length === 3 && rs[2].to - rs[0].from > minSpread * long ? rs : null);
+  if (ends === null) return three(runs);
+  const mid = (r) => (r.from + r.to) / 2 - start;
+  return three(runs.filter((r) => mid(r) <= ends * long)) ?? three(runs.filter((r) => mid(r) >= (1 - ends) * long));
+}
+
+/** Whether the three keys are drawn along the bar (navKeys). */
+export function navKeysDrawn(runs, bar, opts = {}) {
+  return navKeys(runs, bar, opts) !== null;
 }
