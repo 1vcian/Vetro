@@ -110,6 +110,7 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
     const swapFree = Number(/SwapFree:\s+(\d+)/.exec(read('/proc/meminfo') ?? '')?.[1] ?? 0) >> 10;
     const rss = {};
     const maps = {};
+    const perms = {};
     const vm = {};
     for (const pid of new Set([...ticks.values()].map((t) => t.pid))) {
       const kb = Number(/VmRSS:\s+(\d+)/.exec(read(`/proc/${pid}/status`) ?? '')?.[1] ?? 0);
@@ -118,7 +119,21 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
       // Its memory mappings (vm.max_map_count bounds them; V8 fails to
       // commit wasm code past it).
       if (type === 'renderer') {
-        maps[`${type}/${pid}`] = (read(`/proc/${pid}/maps`) ?? '').split('\n').length - 1;
+        const lines = (read(`/proc/${pid}/maps`) ?? '').split('\n').filter(Boolean);
+        maps[`${type}/${pid}`] = lines.length;
+        // MiB and count per permission (private): rwxp is V8's wasm code
+        // space, rw-p the heaps and the guest's memory.
+        const by = {};
+        for (const l of lines) {
+          const [range, perms, , , inode] = l.split(/\s+/);
+          const [a, b] = range.split('-').map((x) => parseInt(x, 16));
+          const k = `${perms}${inode === '0' ? '' : 'f'}`;
+          const e = (by[k] ??= { mib: 0, n: 0 });
+          e.mib += (b - a) / 2 ** 20;
+          e.n++;
+        }
+        for (const e of Object.values(by)) e.mib = Math.round(e.mib);
+        perms[`${type}/${pid}`] = by;
         // Its data and address-space sizes against its limits (Chrome's
         // sandbox sets RLIMIT_DATA and RLIMIT_AS for renderers; a private
         // writable mapping past RLIMIT_DATA fails with ENOMEM).
@@ -133,7 +148,7 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
     }
     const states = {};
     for (const t of ticks.values()) states[t.state] = (states[t.state] ?? 0) + 1;
-    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, maps, vm, limits: Object.fromEntries(limits), states,
+    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, maps, perms, vm, limits: Object.fromEntries(limits), states,
       threads: threads.slice(0, keep) });
     last = { at, ticks, host };
   }, everyMs);
