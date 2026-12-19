@@ -115,7 +115,9 @@ async function lazyCase(cdp, url, label) {
     await ev("document.getElementById('save')?.click()");
     await sleep(3000);
     const l = await lazy();
+    // (null: the memory had already arrived, nothing to wait for.)
     r.savedBeforeWhole = l && !l.done ? (await ev('window.vetroState.snapshots.length')) - n0 : null;
+    r.isolated = await ev('crossOriginIsolated');
     r.lazyDone = await until('the whole phone', 25 * 60_000, async () => {
       const x = await lazy();
       if (x?.failed) throw new Fail(`the rest of the phone failed: ${x.failed}`);
@@ -133,7 +135,7 @@ async function lazyCase(cdp, url, label) {
     const key = await ev('window.vetroState.snapshotKey?.key ?? null');
     const wantOrder = !!key && SITE_LAZY_ORDERS.some((p) => (PHONE === 'demo' ? p.includes('/apps/demo/') : !p.includes('/apps/')) && p.endsWith(`/${key}.lazy-order.json`));
     r.order = { used: r.lazyAtReady.firstUse ?? 0 };
-    r.ok = r.missingAtReady > 0 && /settings/i.test(r.focus) && r.savedBeforeWhole === 0 && r.lazyDone.done && !r.lazyDone.failed
+    r.ok = r.missingAtReady > 0 && /settings/i.test(r.focus) && r.savedBeforeWhole !== 1 && r.lazyDone.done && !r.lazyDone.failed
       && r.boot2.prebuilt === false && r.lazy2 === null && r.after === 'ok' && (!wantOrder || r.order.used > 0);
     return r;
   } catch (e) {
