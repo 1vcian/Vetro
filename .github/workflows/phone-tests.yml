@@ -150,6 +150,19 @@ jobs:
             serve: false
             limit: 60
             run: VETRO_RUN_PORT=8080 node tests/web/android-snapfile.mjs
+          # The lazy restore in Chrome (ADR 0078, 0105): the demo phone used
+          # while its memory arrives, saved once whole and restored from the
+          # browser, a reload that resumes, and lazy=0; then the tablet.
+          - name: lazy
+            profile: ""
+            serve: false
+            limit: 140
+            run: VETRO_RUN_PORT=8080 node tests/web/android-lazy.mjs
+          - name: lazy-tablet
+            profile: tablet-light
+            serve: false
+            limit: 100
+            run: VETRO_RUN_PORT=8080 VETRO_LAZY_PHONE=tablet-light node tests/web/android-lazy.mjs --only use
           # The clipboard both ways and files dropped on the phone (ADR 0098).
           - name: clipdrop
             profile: phone-light

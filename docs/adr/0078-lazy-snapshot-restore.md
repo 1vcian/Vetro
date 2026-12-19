@@ -545,6 +545,13 @@ switch and ADR 0084's order stays; if not, a rule for the cores after a
 lazy restore is proposed first. The flip is a separate last commit
 (`?lazy=0` keeps the whole download).
 
+**Amendment (2026-12-19, ADR 0105):** decided again on image 160cb2d's
+phones, on GitHub's hosted runners: not flipped. The order of first use now
+ships with the site (`web/app/prefetch/`, not in the side files), the
+fetcher's 3 s wait is fixed, and at 50 Mbit/s the phone shows at 22 s but
+the first action gets no outcome within 60-90 s; the numbers and what would
+remove that are in ADR 0105.
+
 Follow-ups, not needed for the default:
 
 1. Where the disk prefetch list (ADR 0044, 0084) starts with a lazy

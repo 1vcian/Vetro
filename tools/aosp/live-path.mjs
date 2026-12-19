@@ -283,6 +283,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
   // The guest CPU speed at the end (ADR 0051, 0103).
   speed: s1.speed,
+  // A lazy restore (ADR 0078): the waits for a piece of RAM during the action.
+  lazyWaits: s0.lazy && s1.lazy ? s1.lazy.waits - s0.lazy.waits : null, lazyWaitS: s0.lazy && s1.lazy ? (s1.lazy.waitMs - s0.lazy.waitMs) / 1000 : null,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -1035,7 +1037,8 @@ async function firstAction() {
     first.dmesg = (await sh('su 0 dmesg | tail -n 300')).split('\n');
   }
   if (FIRST === 'drawer' || FIRST === 'settings') {
-    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: 60_000 }));
+    // --first-limit S: how long the first action may take (default 60 s).
+    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: Number(arg('first-limit', 60)) * 1000 }));
   }
   if (FIRST === 'settings' && done[0].doneMs !== null) {
     const icon = await settingsAt(W, H);
@@ -1097,6 +1100,8 @@ async function firstAction() {
   const consoleText = await ev("document.getElementById('console')?.textContent ?? ''");
   first.kernelCores = consoleText.split('\n').filter((l) => /secondary processor|CPU\d+: shutdown|CPU\d+ killed|psci: CPU\d+/.test(l)).slice(-24);
   firstTimes();
+  // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace of first use).
+  result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
   log(`adb ready ${first.adbReady?.fromShownS} s after the phone showed; cores ${first.coresOnline?.online ?? '(none)'} online ${first.coresOnline?.fromShownS ?? '-'} s after it (${first.coresOnline?.fromTapS ?? '-'} s from the tap)`);
   save();
 }

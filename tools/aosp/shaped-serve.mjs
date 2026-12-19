@@ -14,9 +14,13 @@
 // COOP/COEP headers as tools/web-serve.mjs. --log: one JSON line per request
 // (time, path, range, bytes, ms to the last byte). /__ctl/drop?ms=N and
 // /__ctl/up cut and mend the line (a dropped connection, lazy-check.mjs).
+// --fallback URL: a file missing under /img/ is first downloaded whole from
+// URL + its path under /img/ (e.g. https://cdn.1vcian.me/: the bucket) into
+// DIR, then served from there through the line (a hosted runner's mirror,
+// built on demand; the download itself is not shaped and not timed).
 
 import { createServer } from 'node:http';
-import { open, stat } from 'node:fs/promises';
+import { mkdir, open, rename, stat, writeFile } from 'node:fs/promises';
 import { appendFileSync } from 'node:fs';
 import { extname, join, normalize, resolve, sep, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +33,7 @@ const RATE = Number(opt('--mbit', '0')) * 1e6 / 8; // bytes per second
 const RTT = Number(opt('--rtt', '0'));
 const LOG = opt('--log', null);
 const IMAGE = opt('--image', null);
+const FALLBACK = opt('--fallback', null);
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const mounts = [
   ['/wasm/', join(root, 'target/wasm32-unknown-unknown/release')],
@@ -60,6 +65,35 @@ function locate(pathname) {
   return null;
 }
 
+// --fallback: a missing image file downloaded once into the mirror (one
+// download per path at a time); false when the bucket has no such file.
+const fetching = new Map();
+function mirrorFile(pathname, file) {
+  if (!FALLBACK || !IMAGE || !pathname.startsWith('/img/') || !file) return Promise.resolve(false);
+  let p = fetching.get(file);
+  if (!p) {
+    p = (async () => {
+      const remote = new URL(pathname.slice('/img/'.length), FALLBACK).href;
+      const r = await fetch(remote);
+      if (!r.ok) {
+        console.log(`fallback ${remote}: ${r.status}`);
+        return false;
+      }
+      await mkdir(dirname(file), { recursive: true });
+      const tmp = `${file}.part${process.pid}`;
+      await writeFile(tmp, Buffer.from(await r.arrayBuffer()));
+      await rename(tmp, file);
+      console.log(`fallback ${remote}: mirrored`);
+      return true;
+    })().catch((e) => {
+      console.log(`fallback ${pathname}: ${e.message}`);
+      return false;
+    }).finally(() => fetching.delete(file));
+    fetching.set(file, p);
+  }
+  return p;
+}
+
 // The line cut (tools/aosp/lazy-check.mjs): until `cutUntil` (ms, Infinity:
 // for good) every open response is destroyed and every new request's socket
 // too. GET /__ctl/drop?ms=N cuts it for N ms (-1: for good); /__ctl/up mends it.
@@ -86,11 +120,14 @@ createServer(async (req, res) => {
   if (RTT) await sleep(RTT);
   let file = locate(url.pathname);
   let st;
-  try {
-    st = file && (await stat(file));
-    if (st?.isDirectory()) st = await stat((file = join(file, 'index.html')));
-  } catch {
-    st = null;
+  for (let k = 0; k < 2; k++) {
+    try {
+      st = file && (await stat(file));
+      if (st?.isDirectory()) st = await stat((file = join(file, 'index.html')));
+    } catch {
+      st = null;
+    }
+    if (st || k || !(await mirrorFile(url.pathname, file))) break;
   }
   if (!st) {
     res.writeHead(404, head);

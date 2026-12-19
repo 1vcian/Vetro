@@ -128,7 +128,7 @@ import { CLIP_DEX_PATH, CLIP_MAX_BYTES, CLIP_SERVE, ClipServer, clipDex } from '
 import { DROP_DIR, dropPlanCommand, dropRefusal, nameCandidates, parseDropPlan, safeFileName, scanCommand } from '../node/file-drop.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
-import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
+import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { nextSpeed, speedBackoff, SPEED_WINDOW_MS } from './speed.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
@@ -136,7 +136,7 @@ import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFil
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { LazyPhone, lazyIndexUrl, lazyStopText } from '../node/lazy.mjs';
+import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout, downloadTrace, STEP_MS } from '../node/prebuilt.mjs';
 
@@ -1438,6 +1438,14 @@ async function fetchPrebuilt(times, found) {
 async function lazyPrebuilt(times, found) {
   const t0 = performance.now();
   const { base, info } = found;
+  // ADR 0105: without cross-origin isolation there is no shared memory, so
+  // no fetcher Worker: the machine's own Worker would download the rest
+  // between slices (adb after 398 s and more on a 4-thread host). The whole
+  // phone instead, said in the status line.
+  if (typeof SharedArrayBuffer === 'undefined') {
+    status('lazy restore not used: this page is not cross-origin isolated (one core); the whole phone is downloaded');
+    return null;
+  }
   let index = null;
   try {
     index = await withTimeout(FETCH_TIMEOUT_MS, 'the lazy-restore side file', async (signal) => {
@@ -1451,10 +1459,11 @@ async function lazyPrebuilt(times, found) {
   }
   ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
+  const firstUse = cfg.lazyOrder === false ? null : await siteLazyOrder(base, index);
   const target = await store.downloadTarget(phoneKey);
   let lp;
   try {
-    lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
+    lp = new LazyPhone({ firstUse, m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
       // The background download in a Worker of its own (needs the isolation's SharedArrayBuffer).
       fetcher: () => new Worker(new URL('./lazy-fetcher.mjs', import.meta.url), { type: 'module' }),
       hostCheck: cfg.lazyHostCheck !== false, giver: cfg.lazyGiver !== false,
@@ -1483,12 +1492,39 @@ async function lazyPrebuilt(times, found) {
   setLazyWaitHook((ms, bytes) => lp.noteWait(ms, bytes));
   times.prebuilt = performance.now() - t0;
   times.lazyHead = lp.stats.headMs;
+  // ADR 0105: the head was downloaded on this visit, so its rate is the
+  // line's for the site's disk prefetch list (ADR 0090's rule), as the whole
+  // phone's is for an eager download (a resumed head counts what it fetched).
+  const fetched = lp.headLen - Math.min(lp.headLen, lp.resumed ?? 0);
+  if (fetched > 16 << 20 && lp.stats.headMs > 0) phoneDownload = { bytes: fetched, ms: lp.stats.headMs };
   times.restore = lp.stats.restoreMs ?? Math.max(0, times.prebuilt - (lp.stats.headMs ?? 0));
   post({ type: 'prebuilt', state: 'done', size: info.size, bytes: lp.headLen, ms: times.prebuilt, lazy: true });
   lazyPhone = lp;
   lp.target = target;
   lp.meta = { ...info.meta, image: android.manifest.version, from: base };
   return { ...lp.meta, size: info.size };
+}
+
+/**
+ * ADR 0105: the order of first use the site ships for this phone's side
+ * file (web/app/prefetch/, `SITE_LAZY_ORDERS`), as piece numbers, or null
+ * (none for this phone, or not this side file's: then the side file's own
+ * order). Never fails the start.
+ */
+async function siteLazyOrder(base, index) {
+  const at = sitePrefetchList(lazyIndexUrl(base, snapKey).replace(/\.lazy$/, '.lazy-order.json'), android.manifest.version, SITE_LAZY_ORDERS);
+  if (!at) return null;
+  try {
+    const url = new URL(`prefetch/${at}`, import.meta.url).href;
+    const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {
+      const { res, bytes } = await fetchBytes((...a) => fetch(...a), url, { cache: 'no-cache', signal });
+      return res.ok ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+    });
+    return json ? lazyOrderPieces(json, index) : null;
+  } catch (e) {
+    status(`the site's order for the lazy restore not used: ${e.message ?? e}`);
+    return null;
+  }
 }
 
 /** The rest of a lazily restored phone, in the background; then kept as a whole in the cache. */

@@ -73,7 +73,7 @@ import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/vi
 import { connectLocalUrl, LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { allowed, buildReport, gather, leafPaths, LOG_LINES, logLine, REPORT_FIELDS, scrub } from '../../web/app/report.mjs';
 import { CODE_BUDGET, engineBudget, JitEngine } from '../../web/node/jit-engine.mjs';
-import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
+import { attachStore, fetchPieces, firstUseOrder, groupPieces, LAZY_ORDER_FORMAT, LazyPhone, lazyIndexHead, lazyIndexPieces, lazyIndexSum, lazyOrderPieces, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateSource, RotationGate, rotationStart, parseTurnLine, SHOWN_GRACE_GUEST_MS, TURN_CAP_GUEST_MS, TurnOnFrame, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
@@ -81,7 +81,7 @@ import {
   downloadPrebuilt, downloadTrace, STEP_MS, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
-import { SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
+import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
 import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
 
 import {
@@ -4500,6 +4500,145 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   }
   check(/msg\.lazy\s*\?\s*`Downloaded and verified the first \$\{mibText\(msg\.bytes\)\}/.test(mainJs), 'a lazy restore does not say the whole phone was downloaded');
   check(/performance\.now\(\) - lastStatsAt < LAZY_STALL_MS/.test(mainJs) && /progressNote\('lazy', 'Waiting for the network/.test(mainJs), 'the page says it waits for the network');
+});
+
+test('lazy restore: the order of first use shipped with the site (web/node/lazy.mjs, web/app/prefetch, ADR 0105)', async () => {
+  // A side file as far as the order list sees it: its head, its piece count, its own SHA-256 at the end.
+  const sideOf = (pieces, seed) => {
+    const b = new Uint8Array(200);
+    b.set(new TextEncoder().encode('VETROLZY'));
+    const dv = new DataView(b.buffer);
+    dv.setUint32(8, 1, true);
+    dv.setUint32(52, pieces, true);
+    b[100] = seed;
+    b.set(createHash('sha256').update(b.subarray(0, 168)).digest(), 168);
+    return b;
+  };
+  const side = sideOf(10, 1);
+  eq(lazyIndexPieces(side), 10, 'piece count');
+  eq(lazyIndexSum(side), createHash('sha256').update(side.subarray(0, 168)).digest('hex'), 'the side file\'s own SHA-256');
+  const list = (o) => ({ format: LAZY_ORDER_FORMAT, version: 1, side: lazyIndexSum(side), pieces: 10, ...o });
+  eq(lazyOrderPieces(list({ order: [[7, 2], [2, 1], [8, 1], 0] }), side), [7, 8, 2, 0], 'runs, repeats dropped');
+  const refused = (o, s = side) => {
+    try {
+      lazyOrderPieces(o, s);
+      return null;
+    } catch (e) {
+      return e.message;
+    }
+  };
+  check(/another side file/.test(refused(list({ order: [] }), sideOf(10, 2))), 'another side file (same piece count): refused');
+  check(/for 9 pieces/.test(refused(list({ pieces: 9, order: [] }))), 'another piece count: refused');
+  check(/run/.test(refused(list({ order: [[9, 2]] }))) && /run/.test(refused(list({ order: [[-1, 1]] }))) && /run/.test(refused(list({ order: [[1.5, 1]] }))), 'a run outside the side file: refused');
+  check(/not a lazy order/.test(refused({ ...list({ order: [] }), format: 'x' })) && /not a lazy order/.test(refused({ ...list({ order: [] }), version: 2 })), 'another format or version: refused');
+  check(/without runs/.test(refused(list({ order: null }))), 'no runs: refused');
+  // The background download's order: the site's first, then the module's.
+  const ps = [0, 1, 2, 3, 4, 5].map((p) => ({ piece: p, at: 100 * p, len: 100 }));
+  eq(firstUseOrder(ps, [4, 9, 1]).map((p) => p.piece), [4, 1, 0, 2, 3, 5], 'first use first; a piece the module has not listed skipped');
+  eq(firstUseOrder(ps, null), ps, 'no order: unchanged');
+  // LazyPhone without the fetcher Worker: its requests follow the site's order first.
+  {
+    const size = PREBUILT_CHUNK + 8 * 4096;
+    const snap = new Uint8Array(size);
+    for (let i = 0; i < size; i++) snap[i] = (i * 31) & 255;
+    const headLen = PREBUILT_CHUNK - 16 - 4096;
+    const head = new Uint8Array(200);
+    head.set(sideOf(9, 3));
+    const dv = new DataView(head.buffer);
+    dv.setBigUint64(12, BigInt(size), true);
+    dv.setBigUint64(36, BigInt(headLen), true);
+    const pieces = [];
+    for (let i = 0, at = headLen + 16; at < size; i++, at += 4096) pieces.push({ piece: i, at, len: Math.min(4096, size - at) });
+    const given = new Set();
+    const m = { snapshotRestoreLazy: () => {}, lazyNext: (max) => pieces.filter((p) => !given.has(p.piece)).slice(0, max), lazyGive: (p) => given.add(p) };
+    const info = { size, chunks: [PREBUILT_CHUNK, size].map((b, c) => createHash('sha256').update(snap.subarray(c * PREBUILT_CHUNK, Math.min(size, b))).digest('hex')) };
+    const requests = [];
+    const fetchRange = async (url, { headers }) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number);
+      requests.push(a);
+      return { status: 206, arrayBuffer: async () => snap.slice(a, b + 1).buffer };
+    };
+    const lp = new LazyPhone({ m, info, url: 'x', index: head, file: new MemFile(), fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), inFlight: 1, firstUse: [6, 3, 7] });
+    await lp.restore();
+    eq(lp.stats.firstUse, 3, 'the order counted');
+    requests.length = 0;
+    await lp.run();
+    // Piece 0 lies in the head's chunk (given at once); then 6, 3, 7; then the rest.
+    eq(requests.slice(0, 3), [pieces[6].at, pieces[3].at, pieces[7].at], 'the site\'s pieces first, in its order');
+    check(lp.done && given.size === pieces.length, 'every piece given');
+  }
+  // The fetcher's requests on one event loop: a request waiting for pool
+  // slots must not hold the response of one already on its way (a fault may
+  // be waiting for that piece while the pool waits for the fault's thread).
+  {
+    const ps = Array.from({ length: 8 }, (_, i) => ({ piece: i, at: 100 * i, len: 100 }));
+    const store = PieceStore.create(ps.length, 3, 100);
+    store.lens = ps.map((p) => p.len);
+    const t0 = performance.now();
+    let landed = null;
+    let freeing = false;
+    const slow = async (url, { headers }) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number);
+      await new Promise((ok) => setTimeout(ok, a === 100 ? 300 : 5));
+      return { status: 206, arrayBuffer: async () => new Uint8Array(b + 1 - a).buffer };
+    };
+    // Another thread frees the pool after 1.5 s whatever happens (so a
+    // fetcher that blocks its own thread ends, late, instead of hanging).
+    const { Worker: ThreadWorker } = await import('node:worker_threads');
+    const freer = new ThreadWorker(`const { workerData: { sab, n, slots } } = require('node:worker_threads');
+      const own = new Int32Array(sab, 4 * n, slots); const ctl = new Int32Array(sab, 4 * (n + slots), 4); const st = new Int32Array(sab, 0, n);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+      for (let p = 0; p < n; p++) { const x = Atomics.load(st, p); if (x >= 0) { Atomics.store(st, p, -3); Atomics.store(own, x, -1); Atomics.add(ctl, 1, 1); Atomics.add(ctl, 0, 1); Atomics.notify(ctl, 0); } }`,
+    { eval: true, workerData: store.shared });
+    await fetchPieces({ url: 'x', store, order: ps, inFlight: 2, maxGroup: 100, fetch: slow,
+      onArrived: (got) => {
+        if (got.includes(1)) (landed = performance.now() - t0), (freeing = true);
+        // Nobody takes the pieces until piece 1 is in (the machine's Worker blocked on it).
+        if (freeing) for (let p = 0; p < ps.length; p++) store.take(p);
+      } });
+    await freer.terminate();
+    check(landed !== null && landed < 700, `a piece on its way lands while another request waits for slots (${landed?.toFixed(0)} ms; 1000 ms and more when the wait blocked the fetcher)`);
+  }
+  // What the site ships: every order named, every one named shipped, each
+  // bound to the side file published next to its phone (their SHA-256 and
+  // piece counts, read from the bucket on 2026-12-19), and holding every
+  // piece of the traces it was made from.
+  const sides = {
+    'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/snapshots/7d11bd86292c75a1667c5062cd80648a': ['4f42f603848c7b82dc0bd40291f77750fc27740b072f107a725f0a07f7129726', 9740],
+    'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/snapshots/4fb6b9a2c85dc2cefd4b15e50f1ee653': ['503616e592bf1a45a6a18fc0e99d779d26fc328b68720477a010238bed246273', 9726],
+    'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/apps/demo/snapshots/4fb6b9a2c85dc2cefd4b15e50f1ee653': ['5c343f3826043325eae640e9b43d53d968d50148b32833293b37ac3c9a286fe1', 9833],
+  };
+  const dir = join(root, 'web/app/prefetch');
+  const files = [];
+  const walk = (d) => { for (const e of readdirSync(join(dir, d), { withFileTypes: true })) { const p = d ? `${d}/${e.name}` : e.name; if (e.isDirectory()) walk(p); else if (p.endsWith('.lazy-order.json')) files.push(p); } };
+  walk('');
+  eq(files.sort(), [...SITE_LAZY_ORDERS].sort(), 'web/app/prefetch/lists.mjs names exactly the orders shipped');
+  for (const rel of SITE_LAZY_ORDERS) {
+    const phone = rel.replace('.lazy-order.json', '');
+    check(!!sides[phone], `${rel}: a published side file this test knows`);
+    const [sum, n] = sides[phone];
+    const json = JSON.parse(readFileSync(join(dir, rel), 'utf8'));
+    eq([json.format, json.version, json.side, json.pieces], [LAZY_ORDER_FORMAT, 1, sum, n], `${rel}: bound to its side file`);
+    const fake = sideOf(n, 0);
+    fake.set(Buffer.from(sum, 'hex'), 168);
+    const order = lazyOrderPieces(json, fake);
+    check(order.length > 0 && order.length < n, `${rel}: ${order.length} of ${n} pieces`);
+    const at = new Set(order);
+    const traces = join(root, 'tools/aosp/lazy-traces', phone);
+    const tf = readdirSync(traces);
+    check(tf.length > 0, `${rel}: its traces are kept`);
+    for (const f of tf) {
+      const t = JSON.parse(readFileSync(join(traces, f), 'utf8'));
+      const miss = t.filter((p) => !at.has(p)).length;
+      eq(miss, 0, `${rel}: every piece of ${f} is in it`);
+    }
+  }
+  // The page: `?lazyorder=0` leaves it out; the Worker asks for it next to the disk lists.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/lazyOrder: q\.get\('lazyorder'\) !== '0'/.test(readFileSync(join(root, 'web/app/main.mjs'), 'utf8')), '?lazyorder=0 parsed, on by default');
+  check(/cfg\.lazyOrder === false \? null : await siteLazyOrder\(base, index\)/.test(w) && /sitePrefetchList\(lazyIndexUrl\(base, snapKey\)\.replace\(/.test(w), 'the Worker looks up the site\'s order for the side file it restores with');
+  check(/async function lazyPrebuilt\([^]*?if \(typeof SharedArrayBuffer === 'undefined'\) \{\n\s*status\('lazy restore not used: this page is not cross-origin isolated[^]*?return null;[^]*?lazyIndexUrl\(base, snapKey\)/.test(w), 'a page that is not cross-origin isolated downloads the whole phone, before asking for the side file');
+  check(/if \(fetched > 16 << 20 && lp\.stats\.headMs > 0\) phoneDownload = \{ bytes: fetched, ms: lp\.stats\.headMs \};/.test(w), 'a lazy restore\'s head download gives the line\'s rate for the site\'s disk list');
 });
 
 test('screen rotation: the turned canvas and the touch mapping agree in all four rotations (ADR 0081)', () => {

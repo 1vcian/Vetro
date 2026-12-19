@@ -1764,6 +1764,9 @@ async function start() {
     // pieces arrived (a save after a download that failed part-way).
     lazyBgFail: Number(q.get('lazybgfail')) > 0 ? Number(q.get('lazybgfail')) : 0,
     lazyHostCheck: q.get('lazycheck') !== 'module',
+    // ADR 0105, measurements: `?lazyorder=0` leaves out the site's order of
+    // first use (web/app/prefetch/, the side file's own order then).
+    lazyOrder: q.get('lazyorder') !== '0',
     // A test knob (ADR 0099, amendment): `?diskwait=0`, a disk read the
     // network cannot serve is an I/O error for the guest, as before.
     diskWait: q.get('diskwait') !== '0',
