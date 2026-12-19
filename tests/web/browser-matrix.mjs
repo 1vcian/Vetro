@@ -180,6 +180,27 @@ const SUPPORT = `(() => {
   };
 })()`;
 
+/** What the page drew on its screen canvas: frame counts and a coarse look at its pixels. */
+const SCREEN = `(() => {
+  const c = document.getElementById('screen');
+  const s = window.vetroState ?? {};
+  const r = { w: c.width, h: c.height, frames: s.perf?.frames ?? 0, glFrames: s.gpu?.frames ?? 0, firstFrameMs: s.firstFrame ?? null,
+    gpuErrors: s.gpu?.errors?.kinds ? s.gpu.errors.kinds.slice(0, 10).map((k) => k.key) : null, distinct: 0, mean: null, readError: null };
+  try {
+    const t = document.createElement('canvas');
+    t.width = 64; t.height = 64;
+    const x = t.getContext('2d');
+    x.drawImage(c, 0, 0, 64, 64);
+    const d = x.getImageData(0, 0, 64, 64).data;
+    const seen = new Set();
+    let sum = 0;
+    for (let i = 0; i < d.length; i += 4) { seen.add((d[i] >> 4) << 8 | (d[i + 1] >> 4) << 4 | (d[i + 2] >> 4)); sum += d[i] + d[i + 1] + d[i + 2]; }
+    r.distinct = seen.size;
+    r.mean = Math.round(sum / (d.length / 4) / 3);
+  } catch (e) { r.readError = String(e.message ?? e); }
+  return r;
+})()`;
+
 const STATUS = "(() => ({ progress: document.getElementById('progress-text')?.textContent ?? null, statusLog: (window.vetroState?.statusLog ?? []).slice(-40), stats: window.vetroState?.stats ? { parallelCores: window.vetroState.stats.parallelCores ?? null, coresOnline: window.vetroState.stats.coresOnline ?? null } : null, gpu: window.vetroState?.gpu ? { mode: window.vetroState.gpu.mode ?? null, why: window.vetroState.gpu.why ?? null } : null }))()";
 
 run(async () => {
@@ -340,9 +361,27 @@ run(async () => {
       }
       res.focus = focus;
       res.homeMs = Date.now() - t0;
-      await shot(page, 'phone-home');
-      if (!/launcher/i.test(focus)) throw new Fail(`the launcher is not in front: ${focus}`);
+      if (!/launcher/i.test(focus)) {
+        await shot(page, 'phone-home');
+        throw new Fail(`the launcher is not in front: ${focus}`);
+      }
       log(`home screen (launcher in front) at ${(res.homeMs / 1000).toFixed(0)} s: ${focus}`);
+      // The visitor must see it: frames reached the page's canvas, and the
+      // canvas is not one flat colour (read back from the page itself, not
+      // from the browser's screenshot).
+      const seen = await page.waitFor('the home screen drawn on the page', async () => {
+        const v = await ev(SCREEN, 30_000).catch(() => null);
+        return v && v.frames > 0 && v.distinct > 8 ? v : null;
+      }, 90_000).catch(async (e) => {
+        res.screen = await ev(SCREEN, 30_000).catch((x) => x.message);
+        res.status = await ev(STATUS, 20_000).catch(() => null);
+        res.gpuState = await ev("(() => { const g = window.vetroState?.gpu ?? {}; return Object.fromEntries(Object.entries(g).filter(([k]) => k !== 'ring').map(([k, v]) => [k, JSON.stringify(v)?.slice(0, 1500)])); })()", 20_000).catch((x) => x.message);
+        await shot(page, 'phone-home');
+        throw new Fail(`${e.message.split('\n')[0]}: ${JSON.stringify(res.screen)}`);
+      });
+      res.screen = seen;
+      log(`drawn: ${JSON.stringify(seen)}`);
+      await shot(page, 'phone-home');
       res.status = await ev(STATUS, 20_000).catch(() => null);
       return {};
     });
