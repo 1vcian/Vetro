@@ -1830,7 +1830,8 @@ async function start() {
     jitThreshold: Number(q.get('jitthreshold')) || null,
     jitBatch: Number(q.get('jitbatch')) || null,
     jitBudget: Number(q.get('jitbudget')) ? Number(q.get('jitbudget')) << 20 : null,
-    // ADR 0104 (measurement knobs): ?jittune=adopt-whole,peers-running.
+    // ADR 0104 (measurement knobs): ?jittune=adopt-whole,peers-all (every
+    // core's engine posted the others' modules, parked ones included, as before).
     jitTune: (q.get('jittune') ?? '').split(',').filter(Boolean),
     // ART's dexopt filter for adb installs (ADR 0067): `skip` by default;
     // ?installdexopt=guest keeps the guest's own, another value sets it.

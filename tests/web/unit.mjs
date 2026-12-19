@@ -54,7 +54,7 @@ import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
   prefsToXml, sizeString,
 } from '../../web/app/files.mjs';
-import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
+import { encodeSqlArgs, pathBytes, pathString, sharePairs, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
@@ -1424,6 +1424,20 @@ test('a JIT engine counts what it holds and what it let go (ADR 0104)', async ()
     p.disconnect();
     r.disconnect();
   }
+});
+
+test('only the JIT engines of the cores that run share modules; a parked core is posted nothing (ADR 0104)', () => {
+  // The 4-core phone with two cores online: engines 0 and 1 run, 2 and 3 are
+  // parked (their Workers wait in Rust and never read their messages).
+  eq(sharePairs(4, 2), [[0, 1]], 'two online of four: one pair');
+  eq(sharePairs(4, 4), [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]], 'four online: every pair');
+  eq(sharePairs(4, 1), [], 'one online: nothing posted');
+  eq(sharePairs(4, null), sharePairs(4, 4), 'unknown: all run');
+  eq(sharePairs(4, 9), sharePairs(4, 4), 'more than there are: all');
+  eq(sharePairs(4, 2, 'all').length, 6, 'peers-all: every pair, parked ones included (before ADR 0104)');
+  // The page passes the cores it brings online and keeps the default.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/running: cfg\.hotplug \? cfg\.onlineCores : null/.test(w) && /sharePeers: jitTune\('peers-all'\) \? 'all' : 'running'/.test(w), 'the page shares among the running cores');
 });
 
 test('the JIT code budget is split by the cores that run, not by the parked ones (ADR 0102)', () => {

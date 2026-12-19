@@ -663,7 +663,7 @@ async function resumeCores() {
     // The core Workers' script from the app's own folder: inside the scope
     // of coi-serviceworker where it provides the isolation (core-worker.mjs).
     // ADR 0104: the JIT measurement knobs (?jittune=).
-    const tune = { adoptWhole: jitTune('adopt-whole'), sharePeers: jitTune('peers-running') ? 'running' : 'all' };
+    const tune = { adoptWhole: jitTune('adopt-whole'), sharePeers: jitTune('peers-all') ? 'all' : 'running' };
     const n = await m.startParallel({
       jit: cfg.jit ? { threshold: cfg.jitThreshold ?? JIT_THRESHOLD, batch: cfg.jitBatch ?? JIT_BATCH, adoptWhole: tune.adoptWhole } : null,
       sharePeers: tune.sharePeers,
