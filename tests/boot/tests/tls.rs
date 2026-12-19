@@ -601,6 +601,9 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
         client_ports.push(c.client.port());
     }
     let keylog = tracer.keylog();
+    // Owned copies of what the capture check below needs: the tracer's borrow
+    // of the machine must end before the tap is taken.
+    let moved: Vec<_> = conns.iter().map(|c| (c.client, c.server, c.bytes)).collect();
 
     // The wire carries no plaintext.
     let mut cap = Capture::new();
@@ -618,19 +621,17 @@ fn session(image: &Path, initrd: &Path, client: &Path) {
     // no hole, and both FINs.
     assert!(cap.frames().windows(2).all(|w| w[0].at_us <= w[1].at_us), "frames out of time order");
     let wire = NetworkAnalysis::from_frames(cap.frames());
-    for c in &conns {
+    for (client, server, bytes) in &moved {
         let f = wire
             .flows
             .tcp
             .iter()
-            .find(|f| f.client == c.client && f.server == c.server)
-            .unwrap_or_else(|| panic!("{} -> {} not in the capture", c.client, c.server));
+            .find(|f| f.client == *client && f.server == *server)
+            .unwrap_or_else(|| panic!("{client} -> {server} not in the capture"));
         assert_eq!(
             (f.client_data.bytes.len() as u64, f.server_data.bytes.len() as u64),
-            c.bytes,
-            "{} -> {}: bytes in the capture against bytes through the socket",
-            c.client,
-            c.server
+            *bytes,
+            "{client} -> {server}: bytes in the capture against bytes through the socket"
         );
         assert_eq!((f.client_data.missing, f.server_data.missing), (0, 0), "holes in the capture");
         assert!(f.client_data.fin && f.server_data.fin, "both FINs in the capture");
