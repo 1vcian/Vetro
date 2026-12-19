@@ -128,14 +128,14 @@ import { CLIP_DEX_PATH, CLIP_MAX_BYTES, CLIP_SERVE, ClipServer, clipDex } from '
 import { DROP_DIR, dropPlanCommand, dropRefusal, nameCandidates, parseDropPlan, safeFileName, scanCommand } from '../node/file-drop.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
-import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
+import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { LazyPhone, lazyIndexUrl, lazyStopText } from '../node/lazy.mjs';
+import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout, downloadTrace, STEP_MS } from '../node/prebuilt.mjs';
 
@@ -1459,10 +1459,11 @@ async function lazyPrebuilt(times, found) {
   }
   ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
+  const firstUse = cfg.lazyOrder === false ? null : await siteLazyOrder(base, index);
   const target = await store.downloadTarget(phoneKey);
   let lp;
   try {
-    lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
+    lp = new LazyPhone({ firstUse, m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
       // The background download in a Worker of its own (needs the isolation's SharedArrayBuffer).
       fetcher: () => new Worker(new URL('./lazy-fetcher.mjs', import.meta.url), { type: 'module' }),
       hostCheck: cfg.lazyHostCheck !== false, giver: cfg.lazyGiver !== false,
@@ -1497,6 +1498,28 @@ async function lazyPrebuilt(times, found) {
   lp.target = target;
   lp.meta = { ...info.meta, image: android.manifest.version, from: base };
   return { ...lp.meta, size: info.size };
+}
+
+/**
+ * ADR 0105: the order of first use the site ships for this phone's side
+ * file (web/app/prefetch/, `SITE_LAZY_ORDERS`), as piece numbers, or null
+ * (none for this phone, or not this side file's: then the side file's own
+ * order). Never fails the start.
+ */
+async function siteLazyOrder(base, index) {
+  const at = sitePrefetchList(lazyIndexUrl(base, snapKey).replace(/\.lazy$/, '.lazy-order.json'), android.manifest.version, SITE_LAZY_ORDERS);
+  if (!at) return null;
+  try {
+    const url = new URL(`prefetch/${at}`, import.meta.url).href;
+    const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {
+      const { res, bytes } = await fetchBytes((...a) => fetch(...a), url, { cache: 'no-cache', signal });
+      return res.ok ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+    });
+    return json ? lazyOrderPieces(json, index) : null;
+  } catch (e) {
+    status(`the site's order for the lazy restore not used: ${e.message ?? e}`);
+    return null;
+  }
 }
 
 /** The rest of a lazily restored phone, in the background; then kept as a whole in the cache. */
