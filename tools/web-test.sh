@@ -91,6 +91,8 @@
 #      renderer crashed (the hidden save resumed, the page says so), a core
 #      Worker dead (stopped, the resume button), the machine Worker closed
 #      (silent);
+#  18a2. a saved machine exported to a file and imported back
+#      (tests/web/browser-snapfile.mjs, ADR 0097);
 #  18b. the saved data of retired Android images (snapshots, boot images,
 #      block cache) deleted from Chrome's OPFS, the rest kept
 #      (tests/web/browser-retired.mjs);
@@ -251,6 +253,9 @@ $limit 15 node tests/web/browser-smp.mjs
 
 echo "==> the page lifecycle: hidden, frozen, crashed, a core Worker and the machine Worker gone (ADR 0091)"
 $limit 15 node tests/web/browser-lifecycle.mjs
+
+echo "==> a saved machine exported to a file and imported back (ADR 0097)"
+$limit 15 node tests/web/browser-snapfile.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 $limit 15 node tests/web/browser-retired.mjs

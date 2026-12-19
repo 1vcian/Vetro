@@ -248,11 +248,15 @@
       <div id="tools-body">
         <div id="tools-bar">
           <button id="save" type="button" title="Save the machine snapshot and the disks now (OPFS)">Save state</button>
+          <button id="phone-export" type="button" title="Downloads your saved phone (its last save) as a file: keep it, or import it in another browser or on another computer">Export saved phone</button>
+          <button id="phone-import" type="button" title="Replaces the saved phone in this browser with one from a file exported from Vetro (the same system and device profile)">Import saved phone</button>
+          <input id="phone-import-file" type="file" accept=".vetrophone" hidden>
           <button id="forget" type="button" title="Stops the machine and deletes snapshots, persistent disks, the block cache and recordings from this browser (OPFS)">Delete saved data</button>
           <button id="gl-capture" type="button" hidden title="Records the graphics of the next frames (a keyframe of every GPU object, then the guest's WebGL batches) into a file that replays them outside the page, with the GPU and the GL errors: attach it to a bug report">Capture graphics</button>
           <button id="gl-error-capture" type="button" hidden>Download error capture</button>
           <span id="gl-diag" class="dim"></span>
           <span id="snapinfo"></span>
+          <span id="phone-file-info" role="status" aria-live="polite"></span>
           <span id="stats"></span>
         </div>
         <section id="android-dev" hidden>
