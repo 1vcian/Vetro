@@ -78,6 +78,10 @@ jobs:
           # One Safari job per push: macOS runners are slower to start and scarcer.
           - name: safari
             os: macos-15
+          # The same on the macOS 26 image, only when named
+          # (browser-run/<name>--safari26): still one Safari job per push.
+          - name: safari26
+            os: macos-26
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 100
@@ -88,7 +92,8 @@ jobs:
           REF: ${{ github.ref_name }}
         run: |
           case "$REF" in *--*) [ -n "$WANT" ] || WANT=$(printf '%s' "${REF##*--}" | tr ',' ' ') ;; esac
-          if [ -z "$WANT" ] || printf ' %s ' "$WANT" | grep -q " ${{ matrix.name }} "; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+          if [ -z "$WANT" ] && [ "${{ matrix.name }}" = safari26 ]; then echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$WANT" ] || printf ' %s ' "$WANT" | grep -q " ${{ matrix.name }} "; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
       - if: steps.want.outputs.run == 'true'
         uses: actions/checkout@v5
       - if: steps.want.outputs.run == 'true'
@@ -100,7 +105,7 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: 22
-      - if: steps.want.outputs.run == 'true' && matrix.name == 'safari'
+      - if: steps.want.outputs.run == 'true' && startsWith(matrix.name, 'safari')
         name: safaridriver
         run: |
           sudo safaridriver --enable
@@ -112,7 +117,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends xvfb xauth libgl1-mesa-dri libegl1 libgles2
-      - if: steps.want.outputs.run == 'true' && matrix.name != 'safari'
+      - if: steps.want.outputs.run == 'true' && !startsWith(matrix.name, 'safari')
         name: Browser and host
         run: |
           firefox --version || true
@@ -122,10 +127,11 @@ jobs:
         name: ${{ matrix.name }}
         env:
           PHASES: ${{ inputs.phases }}
+          BROWSER: ${{ matrix.name == 'safari26' && 'safari' || matrix.name }}
         run: |
           set -o pipefail
           mkdir -p target/browser-matrix
-          cmd=(node tests/web/browser-matrix.mjs --browser "${{ matrix.name }}" --out target/browser-matrix)
+          cmd=(node tests/web/browser-matrix.mjs --browser "${BROWSER}" --out target/browser-matrix)
           [ -z "$PHASES" ] || cmd+=(--phases "$PHASES")
           # Firefox in a window under Xvfb: headless Firefox has no WebGL2
           # (browser-run/browsers-1), which the ready-made phone needs.

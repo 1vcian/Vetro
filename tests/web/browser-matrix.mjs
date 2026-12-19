@@ -194,15 +194,30 @@ const PROBE = `(async () => {
     });
     gw.terminate();
   }
+  // A 2D canvas step by step: which operation fails, if one does.
   for (const alpha of [false, true]) {
+    const steps = [];
     try {
       const c = document.createElement('canvas');
       c.width = 64; c.height = 64;
       const x = c.getContext('2d', { alpha });
+      steps.push(x ? 'context' : 'no context');
       x.fillStyle = '#00ff00';
       x.fillRect(0, 0, 64, 64);
-      r[alpha ? 'canvas2dAsSource' : 'canvas2dOpaqueAsSource'] = read(c);
-    } catch (x) { r[alpha ? 'canvas2dAsSource' : 'canvas2dOpaqueAsSource'] = \`\${x.name}: \${x.message}\`; }
+      steps.push('fill');
+      steps.push(\`own pixel \${Array.from(x.getImageData(32, 32, 1, 1).data.slice(0, 3)).join(',')}\`);
+      const t = document.createElement('canvas');
+      t.width = 64; t.height = 64;
+      const y = t.getContext('2d', { alpha: false });
+      y.drawImage(c, 0, 0);
+      steps.push('drawImage(canvas)');
+      steps.push(\`copied pixel \${Array.from(y.getImageData(32, 32, 1, 1).data.slice(0, 3)).join(',')}\`);
+      const bm = await createImageBitmap(c);
+      y.drawImage(bm, 0, 0);
+      steps.push(\`drawImage(createImageBitmap) \${bm.width}x\${bm.height}\`);
+      steps.push(\`toDataURL \${c.toDataURL().length} chars\`);
+    } catch (x) { steps.push(\`\${x.name}: \${x.message}\`); }
+    r[alpha ? 'canvas2dSteps' : 'canvas2dOpaqueSteps'] = steps.join('; ');
   }
   const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
   const got = await new Promise((ok) => {
