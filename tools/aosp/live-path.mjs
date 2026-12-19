@@ -261,6 +261,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
   kstats: s0.kstats && s1.kstats ? s1.kstats.map((v, i) => v - (s0.kstats[i] ?? 0)) : null,
   perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
+  // The guest CPU speed at the end (ADR 0051, 0103).
+  speed: s1.speed,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -695,7 +697,7 @@ async function cpuBench() {
     for (let k = 0; k < 2; k++) {
       const { cost } = await guestStep(`cpu bench, ${what}`, cmd, 900_000);
       (result.cpuBench ??= []).push(cost);
-      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps})`);
+      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps}), speed ${cost.speed}`);
       save();
     }
   }
@@ -713,7 +715,7 @@ async function guestStep(what, cmd, ms) {
       throw new Error(`${e.message} (meanwhile the guest ran ${c.guestS?.toFixed(1)} s at ${c.mips?.toFixed(0)} MIPS)`);
     });
   const c = costs(s0, await stats());
-  return { out: out.stdout ?? '', cost: { what, ms: Date.now() - t, guestS: c.guestS, mips: c.mips, steps: c.steps } };
+  return { out: out.stdout ?? '', cost: { what, ms: Date.now() - t, guestS: c.guestS, mips: c.mips, steps: c.steps, speed: c.speed ?? null } };
 }
 async function guestLog() {
   const dump = await guestStep('logcat -d to a file',
