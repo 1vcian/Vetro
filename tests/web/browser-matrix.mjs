@@ -58,7 +58,13 @@ const EXPECTED_FAILURES = {
   // Safari has no COEP `credentialless`: coi-serviceworker's responses do
   // not isolate the page (browser-run/browsers-1, Safari 27.2), so the live
   // site runs one core there. Isolated by the server's headers it runs two.
-  safari: { sw: 'no COEP credentialless' },
+  // On the runners (Apple M1 (Virtual), macOS 15.8.3 and 26.7.3, Safari
+  // 27.2) a GPU-backed 2D canvas has no backing store: toBlob gives null,
+  // getImageData throws InvalidStateError, drawImage(ImageBitmap) a
+  // TypeError; a CPU-backed one (willReadFrequently) works. The phone runs
+  // to its home screen (adb, the launcher in front) but the page's screen
+  // stays black (browser-run/browsers-3..8). Unknown on a real Mac.
+  safari: { sw: 'no COEP credentialless', phone: "the runner's Safari draws no GPU-backed 2D canvas" },
 };
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
