@@ -93,6 +93,10 @@ const GUEST_PHASES = process.argv.includes('--guest-phases');
 // host's busy share (Linux /proc, tools/aosp/host-threads.mjs), in
 // `hostThreads`; and Chrome's crash events in `crashes`.
 const HOST_THREADS = process.argv.includes('--host-threads');
+// --cpu-bench N: after the path, a shell loop of N iterations in the guest
+// (pure CPU, one thread), then two of them at once (two threads), each
+// twice: wall time, guest time and the machine's clock steps (`cpuBench`).
+const CPU_BENCH = Number(arg('cpu-bench', 0));
 // --short: the path up to the first Home (three taps, the app drawer,
 // Settings, Home), then the end: no catalog app, no idle minutes.
 const SHORT = process.argv.includes('--short');
@@ -634,6 +638,19 @@ async function guestCpu(label) {
  * `&cpus=2` jobs; ADR 0094): the shell answered, late, and the eval's limit
  * ended the run. Each step's time and guest cost is kept (guestLogCost).
  */
+/** --cpu-bench N: one and two guest threads of pure CPU work (see the top). */
+async function cpuBench() {
+  const loop = `i=0; while [ $i -lt ${CPU_BENCH} ]; do i=$((i+1)); done`;
+  for (const [what, cmd] of [['one thread', loop], ['two threads', `(${loop}) & (${loop}) & wait`]]) {
+    for (let k = 0; k < 2; k++) {
+      const { cost } = await guestStep(`cpu bench, ${what}`, cmd, 900_000);
+      (result.cpuBench ??= []).push(cost);
+      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps})`);
+      save();
+    }
+  }
+}
+
 const GUEST_LOG_PAT = /dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey/;
 const GUEST_LOG_FILE = '/data/local/tmp/vetro-live-guestlog.txt';
 async function guestStep(what, cmd, ms) {
@@ -1085,6 +1102,7 @@ try {
     await timed(`${HOME} 4`, goHome, { until: DARK, limitMs: LONG });
   }
   if (GUEST_PHASES) await guestLog();
+  if (CPU_BENCH) await cpuBench();
   await guestLoad('end');
   // --after FILE: adb shell commands at the end of the session (<out>/<visit>-after.txt).
   if (arg('after', null)) await probe(arg('after'), 'after');
