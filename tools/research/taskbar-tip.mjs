@@ -128,16 +128,14 @@ run(async () => {
       check(new RegExp(`${KEY.replaceAll('.', '\\.')}" value="3"`).test(result.facts.prefsAfter), 'the step is 3 in the file after the restart');
     }
 
-    // The visitor's first app: the drawer opened from Home, Settings' icon tapped.
+    // The visitor's first app: Gallery, tapped in the home screen's hotseat (found with
+    // uiautomator; its place on tablet-light, image 160cb2d, otherwise).
     await sh('input keyevent KEYCODE_HOME');
-    await sleep(3000);
-    await sh('input swipe 480 560 480 150 300');
     await sleep(4000);
     const dump = await sh('uiautomator dump /data/local/tmp/tip-ui.xml >/dev/null 2>&1; cat /data/local/tmp/tip-ui.xml');
-    const m = /text="Settings"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(dump);
-    check(m !== null, 'Settings in the open drawer');
-    const [x0, y0, x1, y1] = m.slice(1).map(Number);
-    const at = [Math.round((x0 + x1) / 2), Math.round(y0 + (y1 - y0) * 0.35)];
+    const m = /(?:text|content-desc)="Gallery"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(dump);
+    const at = m ? [Math.round((+m[1] + +m[3]) / 2), Math.round((+m[2] + +m[4]) / 2)] : [274, 528];
+    result.iconFrom = m ? 'uiautomator' : 'fixed';
     await sleep(2000);
     await sh(`input tap ${at[0]} ${at[1]}`);
     const t1 = Date.now();

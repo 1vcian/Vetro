@@ -34,7 +34,7 @@ import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
-import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
+import { navGlyphs, navKeys } from './navkeys.mjs';
 import { toShown } from '../../web/app/rotation.mjs';
 
 const args = process.argv.slice(2);
@@ -95,10 +95,10 @@ run(async () => {
     const look = async (rot) => {
       // The launcher keeps its own orientation, so the turned case is
       // Settings with the display fixed to the user rotation (ADR 0081's way).
-      // On sw600dp tablets, also open Settings in rotation 0 so the taskbar has
-      // a solid background behind its right-aligned nav glyphs.
-      if (rot === 0 && !isTablet) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; input keyevent KEYCODE_HOME');
-      else if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; am start -W -n com.android.settings/.Settings | tail -n 1');
+      // Settings in rotation 0 on every profile: its plain bar behind the keys. Over the home
+      // screen's wallpaper (phone-light, image 160cb2d) a bubble in the bar read as a fourth glyph
+      // (phone-tests run 50423763893).
+      if (rot === 0) await sh('wm fixed-to-user-rotation default; cmd window user-rotation lock 0; am start -W -n com.android.settings/.Settings | tail -n 1');
       else await sh(`wm fixed-to-user-rotation enabled; cmd window user-rotation lock ${rot}; am start -W -n com.android.settings/.Settings | tail -n 1`);
       await until(`the page at rotation ${rot}`, `(window.vetroState.rotation ?? 0) === ${rot}`, 4 * 60_000);
       await sleep(15_000);
@@ -110,10 +110,12 @@ run(async () => {
       const thick = b ? Math.min(b[2] - b[0], b[3] - b[1]) : 0;
       const data = await frame();
       const found = {};
-      const opts = isTablet ? { minSpread: 0.12 } : {};
+      // A tablet's taskbar also holds its apps: the keys are the three at one of its ends.
+      const opts = isTablet ? { minSpread: 0.12, ends: 0.3 } : {};
       for (const [edge, rect] of Object.entries(edges(thick || 54))) {
         const runs = navGlyphs(data, fb.w, rect);
-        found[edge] = { runs: runs.length, drawn: navKeysDrawn(runs, rect, opts), spans: runs, rect };
+        const keys = navKeys(runs, rect, opts);
+        found[edge] = { runs: runs.length, drawn: keys !== null, spans: keys ?? runs, rect };
       }
       const side = await pageSide();
       log(`rotation ${rot}: bar ${b ? b.join(',') : 'none'} (the guest's coordinates), keys found ${JSON.stringify(Object.fromEntries(Object.entries(found).map(([k, v]) => [k, { runs: v.runs, drawn: v.drawn }])))}; the page: ${JSON.stringify(side)}`);
@@ -174,7 +176,7 @@ run(async () => {
     }
     await sh('wm fixed-to-user-rotation default; cmd window user-rotation free; input keyevent KEYCODE_HOME');
   } finally {
-    await closeChrome(proc, cdp);
+    await closeChrome(proc, cdp, profile);
     srv?.close();
   }
 });

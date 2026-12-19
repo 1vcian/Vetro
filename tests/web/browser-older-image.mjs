@@ -14,8 +14,12 @@
 //
 //   VETRO_OLD_MANIFEST=URL VETRO_NEW_MANIFEST=URL node tests/web/browser-older-image.mjs
 //
-// Heavy (phones in Chrome): on the build VM through its queue, inside
-// tools/remote/with-app.sh (VETRO_APP_URL: its manifest= is replaced here).
+// Heavy (phones in Chrome): it needs two published images, each with a
+// ready-made phone for the profile; until a second image is published after
+// 160cb2d (the only one in ANDROID_VERSIONS since 2026-12-08) it cannot run
+// anywhere. Then: VETRO_OLD_MANIFEST = 160cb2d's, VETRO_NEW_MANIFEST = the
+// new one's, VETRO_APP_URL = the app (.github/workflows/phone-tests.yml
+// serves it on port 8080; its manifest= is replaced here).
 // SKIP without Chrome unless VETRO_REQUIRE_BROWSER=1.
 
 import { mkdtempSync } from 'node:fs';
@@ -23,10 +27,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
+import { DEFAULT_PROFILE } from '../../web/node/profiles.mjs';
 
 const OLD = process.env.VETRO_OLD_MANIFEST;
 const NEW = process.env.VETRO_NEW_MANIFEST;
-const PROFILE = process.env.VETRO_OLDER_PROFILE ?? 'light';
+// The app's default profile (tablet-light since ADR 0089): both images need a ready-made phone
+// for it (light, the earlier default, has none on image 160cb2d).
+const PROFILE = process.env.VETRO_OLDER_PROFILE ?? DEFAULT_PROFILE;
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
 const version = (u) => new URL('.', u).pathname.split('/').at(-2);

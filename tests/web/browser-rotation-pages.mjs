@@ -52,8 +52,14 @@ const UPRIGHT_MIN = 0.7;
  */
 const NEW_AHEAD_MAX_GUEST_MS = 1000;
 
-/** Pearson correlation of two equal-length arrays. */
-function corr(a, b) {
+/**
+ * Pearson correlation of two equal-length arrays, over the indices where
+ * neither is null (cells covered by the page's own keys, see shownGrey).
+ */
+function corr(a0, b0) {
+  const keep = a0.map((x, i) => x !== null && b0[i] !== null);
+  const a = a0.filter((_, i) => keep[i]);
+  const b = b0.filter((_, i) => keep[i]);
   const n = a.length;
   const ma = a.reduce((s, x) => s + x, 0) / n;
   const mb = b.reduce((s, x) => s + x, 0) / n;
@@ -87,11 +93,40 @@ const grey32 = (page, b64) => page.eval(`(async () => {
   }
   return Array.from(sum, (v, i) => Math.round(v / (3 * Math.max(1, n[i])))); })()`);
 
-/** The screen as the visitor sees it: a screenshot of `rect` ({ x, y, width, height } in the page), grey 32 x 32. */
-async function shownGrey(cdp, page, rect) {
+/**
+ * The screen as the visitor sees it: a screenshot of `rect` ({ x, y, width,
+ * height } in the page), grey 32 x 32, with null in every cell that one of
+ * `keys` (rects in the page) covers. Those are the page's own hardware keys
+ * drawn over the screen's edge on an embedded phone (`#embed-hw`, ADR 0089:
+ * the right edge upright, the top edge turned): not the guest's picture, so
+ * not part of judging it upright. Without the mask, Settings turned (a light,
+ * flat picture) scored 0.66 against its own screencap with the three dark
+ * keys over its status bar (phone-tests runs 50377979956 and 50423421678);
+ * with the mask and whole pixels, 0.95 on run 50423421678's pictures.
+ */
+async function shownGrey(cdp, page, box, keys = []) {
+  // Whole pixels inside the box: phone-light turned in the 360-pixel frame is 360 x 202.5, and a
+  // clip of 203 rows took a row of the black around it into the bottom cells (-42 grey in each).
+  const x = Math.ceil(box.x), y = Math.ceil(box.y);
+  const rect = { x, y, width: Math.floor(box.x + box.width) - x, height: Math.floor(box.y + box.height) - y };
   const png = await cdp.send('Page.captureScreenshot', { format: 'png', clip: { ...rect, scale: 1 } }, page.s);
-  return grey32(page, png.data);
+  const grey = await grey32(page, png.data);
+  const M = 2;
+  return grey.map((v, i) => {
+    const [cx, cy] = [i % 32, Math.floor(i / 32)];
+    const x0 = rect.x + (cx * rect.width) / 32, x1 = rect.x + ((cx + 1) * rect.width) / 32;
+    const y0 = rect.y + (cy * rect.height) / 32, y1 = rect.y + ((cy + 1) * rect.height) / 32;
+    return keys.some((k) => x0 < k.x + k.width + M && x1 > k.x - M && y0 < k.y + k.height + M && y1 > k.y - M) ? null : v;
+  });
 }
+
+/**
+ * The page's own hardware keys (`#embed-hw .embed-hw-btn`) as rects in the
+ * window of `doc` (a JS expression for the phone's document), offset by
+ * `[dx, dy]`; only those shown.
+ */
+const KEY_RECTS = (doc) => `Array.from(${doc}.querySelectorAll('#embed-hw .embed-hw-btn')).map((b) => b.getBoundingClientRect())
+  .filter((r) => r.width > 0 && r.height > 0).map((r) => ({ x: r.left, y: r.top, width: r.width, height: r.height }))`;
 
 /** The guest's own picture (`screencap`, upright as the user must see it), grey 32 x 32, and its size. */
 async function guestGrey(page, shell) {
@@ -201,6 +236,11 @@ run(async () => {
       const screenRect = () => page.eval(`(() => { const f = document.getElementById('f'); const r = f.getBoundingClientRect();
         const w = f.contentDocument.getElementById('screen-wrap').getBoundingClientRect();
         return { x: r.left + w.left, y: r.top + w.top, width: w.width, height: w.height }; })()`);
+      /** The embedded page's hardware keys in the host page. */
+      const keyRects = () => page.eval(`(() => { const f = document.getElementById('f'); const r = f.getBoundingClientRect();
+        return ${KEY_RECTS('f.contentDocument')}.map((k) => ({ ...k, x: k.x + r.left, y: k.y + r.top })); })()`);
+      /** The phone's screen as shown, without the page's keys over it. */
+      const shownNow = async () => shownGrey(cdp, page, await screenRect(), await keyRects());
       const watchTurn = async (cmd, want, name) => {
         await sh(cmd);
         const t0 = Date.now();
@@ -224,10 +264,10 @@ run(async () => {
             raw.push({ turn: q.turn, key: q.key, guestMs: q.guestMs });
             if (turnedAt === null && q.turn === want) {
               turnedAt = Date.now();
-              seen['at the turn'] = await shownGrey(cdp, page, await screenRect());
+              seen['at the turn'] = await shownNow();
               await shot(cdp, page, `${name}-at-turn`);
               await sleep(Math.max(0, turnedAt + 250 - Date.now()));
-              seen['250 ms after'] = await shownGrey(cdp, page, await screenRect());
+              seen['250 ms after'] = await shownNow();
               await shot(cdp, page, `${name}-250ms`);
             }
             if (turnedAt === null) lastKey = q.key;
@@ -239,7 +279,7 @@ run(async () => {
           }
           await sleep(250);
         }
-        seen['2 s after'] = await shownGrey(cdp, page, await screenRect());
+        seen['2 s after'] = await shownNow();
         await shot(cdp, page, `${name}-2s`);
         log(`embedded, ${name}: samples (ms after the command:turn:frames:frame:guest ms) ${samples.slice(-40).join(' ')}`);
         // The guest's own picture once settled, the reference for upright.
@@ -248,7 +288,8 @@ run(async () => {
         // The same moment as the reference: what the page shows once the turn has settled, and both
         // pictures kept, so that a low score at the turn can be told apart (system bars drawn late,
         // against a picture shown the wrong way).
-        const settled = await shownGrey(cdp, page, await screenRect());
+        const settled = await shownNow();
+        log(`embedded, ${name}: the page's keys over the screen ${JSON.stringify(await keyRects())}, ${settled.filter((v) => v === null).length} of 1024 cells left out`);
         await shot(cdp, page, `${name}-settled`);
         if (shots) {
           const rect = await screenRect();
@@ -338,7 +379,7 @@ run(async () => {
       const early = await until('the first frame', `window.vetroState.firstFrame ? { turn: document.documentElement.dataset.turn ?? '', rotation: window.vetroState.rotation, adb: window.vetroAndroid.state().adb.state } : null`, 120_000);
       log(`later visit: ${boot.mode}, at the first frame ${JSON.stringify(early)}`);
       const mainRect = () => ev("(() => { const w = document.getElementById('screen-wrap').getBoundingClientRect(); return { x: w.left, y: w.top, width: w.width, height: w.height }; })()");
-      const firstSeen = await shownGrey(chromeRun.cdp, page, await mainRect());
+      const firstSeen = await shownGrey(chromeRun.cdp, page, await mainRect(), await ev(KEY_RECTS('document')));
       await shot(chromeRun.cdp, page, 'later-visit-first-frame');
       // The restored frame is the one saved; whether the guest draws a new one soon.
       const tFirst = Date.now();
