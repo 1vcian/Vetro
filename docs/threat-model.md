@@ -192,11 +192,14 @@ emulated device (CPU features, timing, devices). No anti-detection is claimed.
   the network stack (from the guest and from the gateway), the virtio
   devices, the network inspector's decoders (libFuzzer, `crates/vetro-fuzz`,
   `fuzz/`) and, without coverage feedback, the `vetro-phone` header, the
-  page's adb client and the gateway's lane (`tests/web/fuzz.mjs`). It runs
-  on demand (`fuzz-run/<name>` branches), not on a schedule; every push
-  replays the seeds and the saved findings. Not fuzzed: the instruction
-  decoder (compared with QEMU instead, ADR 0006), the APK parser, the lazy
-  restore's side file, Vetro Connect's Python gateway and the files client.
+  page's adb client, the gateway's lane and the APK parser
+  (`tests/web/fuzz.mjs`; the parser's inflate, string pools, attributes and
+  resource references are bounded since ADR 0100's amendment of
+  2026-12-19). It runs on demand (`fuzz-run/<name>` branches), not on a
+  schedule; every push replays the seeds and the saved findings. Not
+  fuzzed: the instruction decoder (compared with QEMU instead, ADR 0006),
+  the lazy restore's side file, Vetro Connect's Python gateway and the
+  files client.
 - The page lifecycle is handled (ADR 0091: a save when the page is hidden
   and every 30 minutes while it is used, at least 10 minutes apart, a save
   swap that survives a kill, the previous page's end said), but nothing is

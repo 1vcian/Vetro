@@ -202,7 +202,8 @@ async function fromChromium(spec) {
   const zip = new Uint8Array(readFileSync(file));
   const e = zipEntries(zip).get('chrome-android/apks/ChromePublic.apk');
   if (!e) die('chrome-android.zip without apks/ChromePublic.apk');
-  const bytes = await zipRead(zip, e);
+  // ChromePublic.apk is several hundred MiB, past what an APK's own entries need.
+  const bytes = await zipRead(zip, e, { max: 2 ** 32 });
   return {
     bytes,
     origin: `${origin}#chrome-android/apks/ChromePublic.apk`,

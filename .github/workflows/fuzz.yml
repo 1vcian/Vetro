@@ -6,7 +6,10 @@ name: fuzz
 #   - push a branch named fuzz-run/<anything> (ci.yml ignores those names):
 #     every target for 20 minutes; fuzz-run/<anything>--<minutes> for that
 #     many minutes per target (at most 300);
-#   - run the workflow by hand with the minutes.
+#     fuzz-run/<anything>--<minutes>--<target>[,<target>...] only those
+#     targets (Rust: snapshot, net-stack, virtio, net-analysis; JavaScript:
+#     phonefile, adb, gateway, apk), e.g. fuzz-run/apk-1--30--apk;
+#   - run the workflow by hand with the minutes (and the targets).
 # Each Rust target runs on its own hosted runner under tools/fuzz.sh (cargo
 # fuzz, libFuzzer, one process per core); the JavaScript readers run in one
 # job (tests/web/fuzz.mjs). The corpus is kept between runs in the Actions
@@ -22,29 +25,59 @@ on:
         description: "Minutes per target"
         type: string
         default: "20"
+      targets:
+        description: "Targets, comma-separated (empty: all)"
+        type: string
+        default: ""
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The minutes and the targets, from the branch name or the inputs.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      secs: ${{ steps.p.outputs.secs }}
+      rust: ${{ steps.p.outputs.rust }}
+      js: ${{ steps.p.outputs.js }}
+    steps:
+      - id: p
+        env:
+          MINUTES: ${{ inputs.minutes }}
+          TARGETS: ${{ inputs.targets }}
+          REF: ${{ github.ref_name }}
+        run: |
+          rest=${REF#fuzz-run/}
+          case "$rest" in *--*)
+            rest=${rest#*--}
+            [ -n "$MINUTES" ] || MINUTES=${rest%%--*}
+            case "$rest" in *--*) [ -n "$TARGETS" ] || TARGETS=${rest#*--} ;; esac ;;
+          esac
+          case "$MINUTES" in ''|*[!0-9]*) MINUTES=20 ;; esac
+          [ "$MINUTES" -le 300 ] || MINUTES=300
+          want() { [ -z "$TARGETS" ] || case ",$TARGETS," in *",$1,"*) true ;; *) false ;; esac; }
+          rust=""; js=""
+          for t in snapshot net-stack virtio net-analysis; do want $t && rust="$rust\"$t\","; done
+          for t in phonefile adb gateway apk; do want $t && js="$js $t"; done
+          echo "secs=$((MINUTES * 60))" >> "$GITHUB_OUTPUT"
+          echo "rust=[${rust%,}]" >> "$GITHUB_OUTPUT"
+          echo "js=${js# }" >> "$GITHUB_OUTPUT"
+          echo "::notice title=fuzz plan::$MINUTES minutes per target; Rust: [${rust%,}]; JavaScript: ${js# }"
+
   rust:
+    needs: plan
+    if: needs.plan.outputs.rust != '[]'
     strategy:
       fail-fast: false
       matrix:
-        target: [snapshot, net-stack, virtio, net-analysis]
+        target: ${{ fromJSON(needs.plan.outputs.rust) }}
     name: ${{ matrix.target }}
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
       - id: time
-        env:
-          MINUTES: ${{ inputs.minutes }}
-          REF: ${{ github.ref_name }}
-        run: |
-          case "$REF" in *--*) [ -n "$MINUTES" ] || MINUTES=${REF##*--} ;; esac
-          case "$MINUTES" in ''|*[!0-9]*) MINUTES=20 ;; esac
-          [ "$MINUTES" -le 300 ] || MINUTES=300
-          echo "secs=$((MINUTES * 60))" >> "$GITHUB_OUTPUT"
+        run: echo "secs=${{ needs.plan.outputs.secs }}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
       - name: Toolchain (from rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
@@ -98,20 +131,20 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
 
   js:
+    needs: plan
+    if: needs.plan.outputs.js != ''
     name: javascript
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
       - id: time
         env:
-          MINUTES: ${{ inputs.minutes }}
-          REF: ${{ github.ref_name }}
+          SECS: ${{ needs.plan.outputs.secs }}
+          JS: ${{ needs.plan.outputs.js }}
         run: |
-          case "$REF" in *--*) [ -n "$MINUTES" ] || MINUTES=${REF##*--} ;; esac
-          case "$MINUTES" in ''|*[!0-9]*) MINUTES=20 ;; esac
-          [ "$MINUTES" -le 300 ] || MINUTES=300
-          # Three targets in one job, one after the other.
-          echo "secs=$((MINUTES * 60 / 3))" >> "$GITHUB_OUTPUT"
+          # The targets in one job, one after the other, in the minutes one target has.
+          n=$(echo $JS | wc -w)
+          echo "secs=$((SECS / n))" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v6
         with:
@@ -119,7 +152,7 @@ jobs:
       - name: Fuzz
         run: |
           set -o pipefail
-          node --max-old-space-size=2048 tests/web/fuzz.mjs --time ${{ steps.time.outputs.secs }} --out target/fuzz-js 2>&1 | tee fuzz-js.log
+          node --max-old-space-size=2048 tests/web/fuzz.mjs --time ${{ steps.time.outputs.secs }} --out target/fuzz-js ${{ needs.plan.outputs.js }} 2>&1 | tee fuzz-js.log
       - if: always()
         name: Report
         run: |

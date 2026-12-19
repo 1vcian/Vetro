@@ -23,6 +23,7 @@ import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { deflateRawSync } from 'node:zlib';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
@@ -31,7 +32,7 @@ import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
 import { HIDDEN_SAVE_MS, Lifecycle, PERIOD_MS, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
 import { VOLUME_KEYS } from '../../web/app/keymap.mjs';
 import { DEV } from '../../web/node/vetro.mjs';
-import { apkIcon, apkInfo, parseArsc, parseAxml, resolveResource, zipEntries } from '../../web/node/apk.mjs';
+import { ApkError, apkIcon, apkInfo, parseArsc, parseAxml, RESOLVE_BUDGET, resolveResource, ZIP_READ_MAX, zipEntries, zipRead } from '../../web/node/apk.mjs';
 import {
   CATALOG_FORMAT, downloadApk, imageRelease, imageSatisfies, initialState, nextState, parseCatalog, parseEntry, parsePackages, removeEntry, sizeText, STATES, verifyApk,
 } from '../../web/node/catalog.mjs';
@@ -59,6 +60,7 @@ import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, h
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
+import { chainArsc, cyclicArsc, exampleArsc, makeAxml, overlappingPoolAxml, zeroSizeAttributesAxml } from './apk-build.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
 import { followFrames } from '../../tools/aosp/follow-frames.mjs';
 import { installsVerdict, sessionVerdict } from '../../tools/aosp/soak-verdict.mjs';
@@ -2378,177 +2380,93 @@ test('APK: ZIP and binary manifest (testdata/tocco-manifest.axml)', async () => 
   check(threw, 'not a ZIP: rejected');
 });
 
-/**
- * A synthetic resources.arsc: package 0x7f with type 1 (four configurations:
- * dense, 16-bit offsets, sparse, and one without the entry) and type 2 whose
- * entry 0 is a reference to 0x7f010000 and entry 1 a compact entry.
- */
-const u8 = (n) => new Uint8Array(n);
-const joinBytes = (parts) => {
-  const out = u8(parts.reduce((a, p) => a + p.length, 0));
-  let o = 0;
-  for (const p of parts) {
-    out.set(p, o);
-    o += p.length;
+/** What `p` rejects with (or throws), or null if it resolves. */
+async function rejection(f) {
+  try {
+    await f();
+  } catch (e) {
+    return e;
   }
-  return out;
-};
+  return null;
+}
 
-/** A UTF-8 string pool chunk (resources.arsc and binary XML). */
-function stringPoolChunk(strings) {
-  const enc = new TextEncoder();
-  const data = [];
-  const offsets = [];
-  let at = 0;
-  for (const str of strings) {
-    const b = enc.encode(str);
-    const e = joinBytes([new Uint8Array([str.length, b.length]), b, u8(1)]);
-    offsets.push(at);
-    data.push(e);
-    at += e.length;
+test('APK: what a crafted APK cannot make the parser do (ADR 0100, amendment of 2026-12-19)', async () => {
+  const axml = new Uint8Array(readFileSync(join(root, 'tests/web/testdata/tocco-manifest.axml')));
+  const refused = async (what, f, pattern) => {
+    const e = await rejection(f);
+    check(e instanceof ApkError && pattern.test(e.message), `${what}: ${e?.stack ?? 'not refused'}`);
+    return e;
+  };
+  // A deflated manifest that expands past what it states: refused as soon
+  // as the output passes the stated size, without holding the expansion
+  // (the parser used to inflate everything first: 256 MiB from a 255 KB
+  // APK, 854 MiB of memory in Node).
+  const zeros = deflateRawSync(Buffer.alloc(64 * 2 ** 20), { level: 9 });
+  const bomb = makeZip([['AndroidManifest.xml', new Uint8Array(zeros), 8, 1000]]);
+  const rss0 = process.memoryUsage().rss;
+  let peak = rss0;
+  const sampler = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 1);
+  await refused('a manifest that expands past its size', () => apkInfo(bomb), /^the APK is damaged or incomplete \(AndroidManifest\.xml expands past the 1000 bytes it states\)$/);
+  clearInterval(sampler);
+  check(peak - rss0 < 32 * 2 ** 20, `a 64 MiB expansion held ${((peak - rss0) / 2 ** 20).toFixed(0)} MiB`);
+  // A stated size past the cap: refused before inflating; a caller can raise the cap.
+  const big = makeZip([['AndroidManifest.xml', new Uint8Array(zeros), 8, 64 * 2 ** 20 + 1]]);
+  await refused('a manifest over the cap', () => apkInfo(big), /^the APK's AndroidManifest\.xml is too large to read \(64 MiB; the limit is 64 MiB\)$/);
+  const e = zipEntries(big).get('AndroidManifest.xml');
+  await refused('raised cap, wrong size', () => zipRead(big, e, { max: 2 ** 32 }), /is 67108864 bytes, not the 67108865 it states/);
+  eq(ZIP_READ_MAX, 64 * 2 ** 20, 'the cap');
+  // Shorter than stated, cut short, not deflate.
+  const deflated = new Uint8Array(deflateRawSync(axml));
+  await refused('shorter than stated', () => apkInfo(makeZip([['AndroidManifest.xml', deflated, 8, axml.length + 1]])), /AndroidManifest\.xml is 1876 bytes, not the 1877 it states/);
+  await refused('not deflate', () => apkInfo(makeZip([['AndroidManifest.xml', new Uint8Array(64).fill(0xff), 8, 1876]])), /AndroidManifest\.xml does not decompress/);
+  // Every prefix of a real APK is refused with a sentence, never a RangeError.
+  const zip = makeZip([['classes.dex', new TextEncoder().encode('dex\n035'), 0], ['AndroidManifest.xml', deflated, 8, axml.length]]);
+  for (let n = 0; n < zip.length; n += 7) {
+    await refused(`the first ${n} bytes`, () => apkInfo(zip.subarray(0, n)), /^(not an APK, or an APK cut short: there is no ZIP directory at its end|the APK is damaged or incomplete \(.+\))$/);
   }
-  let body = joinBytes(data);
-  if (body.length % 4) body = joinBytes([body, u8(4 - (body.length % 4))]);
-  const pool = u8(28 + 4 * strings.length + body.length);
-  const pv = new DataView(pool.buffer);
-  pv.setUint16(0, 0x0001, true);
-  pv.setUint16(2, 28, true);
-  pv.setUint32(4, pool.length, true);
-  pv.setUint32(8, strings.length, true);
-  pv.setUint32(16, 0x100, true);
-  pv.setUint32(20, 28 + 4 * strings.length, true);
-  offsets.forEach((o, i) => pv.setUint32(28 + 4 * i, o, true));
-  pool.set(body, 28 + 4 * strings.length);
-  return pool;
-}
+  await refused('a ZIP without a manifest', () => apkInfo(makeZip([['hello.txt', new Uint8Array(3), 0]])), /^not an APK: there is no AndroidManifest\.xml inside$/);
+  await refused('a text manifest', () => apkInfo(makeZip([['AndroidManifest.xml', new TextEncoder().encode('<manifest package="a.b"/>'), 0]])), /^the APK's manifest is not binary XML/);
+  // A package that is a number, an activity name that is a number: refused, or no launcher (no TypeError).
+  const numeric = makeAxml(['manifest', { package: [0x10, 7] }]);
+  await refused('a numeric package', () => apkInfo(makeZip([['AndroidManifest.xml', numeric, 0]])), /^the APK's manifest names no package$/);
+  const launcherless = makeAxml(['manifest', { package: [0x03, 'a.b'] }, [['application', {}, [['activity', { name: [0x10, 5] }, [['intent-filter', {}, [['action', { name: [0x03, 'android.intent.action.MAIN'] }], ['category', { name: [0x03, 'android.intent.category.LAUNCHER'] }]]]]]]]]]);
+  eq((await apkInfo(makeZip([['AndroidManifest.xml', launcherless, 0]]))).launcher, null, 'an activity whose name is a number: no launcher');
+  // A string pool whose strings overlap: decoded once per string, it read
+  // the pool over and over (2048 strings in 49 KB: 2.5 s and 1.9 GB; 8192 in
+  // 98 KB: Node out of memory at 4 GB).
+  await refused('overlapping strings', () => parseAxml(overlappingPoolAxml(64)), /a string pool's strings overlap/);
+  // Shared offsets are not overlaps: one string, decoded once.
+  // Attributes of size 0 outside their element: 65535 reads per 56 bytes.
+  await refused('attributes outside their element', () => parseAxml(zeroSizeAttributesAxml(4)), /an element's attributes lie outside it/);
+  // resources.arsc: a reference cycle is not followed round again, and a
+  // chain that fans out is refused past RESOLVE_BUDGET (a cycle in 6
+  // configurations: ten million values, 4.4 s, 1.5 GiB before).
+  const cyc = parseArsc(cyclicArsc(3));
+  const values = resolveResource(cyc, 0x7f010000);
+  eq(values.length, 9, 'a cycle in 3 configurations: 3 x 3 values');
+  check(values.every((v) => v.dataType === 1 && v.data === 0x7f010000), 'the reference back to the start is kept, not followed');
+  const work = { configs: 0 };
+  eq(resolveResource(parseArsc(chainArsc(2)), 0x7f010000, work).length, 2 ** 9, 'a chain of 9 in 2 configurations');
+  eq(work.configs, 2 ** 10 - 2, 'configurations looked at');
+  await refused('a chain that fans out', () => resolveResource(parseArsc(chainArsc(4)), 0x7f010000), new RegExp(`more than ${RESOLVE_BUDGET} values`));
+});
 
-/**
- * A binary XML (AXML): `tree` is [name, { attr: [dataType, data] }, children].
- * Attribute values are typed (no raw strings), like compiled resources.
- */
-function makeAxml(tree) {
-  const strings = [];
-  const str = (x) => (strings.includes(x) ? strings.indexOf(x) : strings.push(x) - 1);
-  const chunks = [];
-  const walk = ([name, attrs, children = []]) => {
-    const list = Object.entries(attrs);
-    const c = u8(36 + 20 * list.length);
-    const v = new DataView(c.buffer);
-    v.setUint16(0, 0x0102, true);
-    v.setUint16(2, 16, true);
-    v.setUint32(4, c.length, true);
-    v.setUint32(12, 0xffffffff, true);
-    v.setUint32(16, 0xffffffff, true);
-    v.setUint32(20, str(name), true);
-    v.setUint16(24, 20, true);
-    v.setUint16(26, 20, true);
-    v.setUint16(28, list.length, true);
-    list.forEach(([k, [type, data]], i) => {
-      const a = 36 + 20 * i;
-      v.setUint32(a, 0xffffffff, true);
-      v.setUint32(a + 4, str(k), true);
-      v.setUint32(a + 8, 0xffffffff, true);
-      v.setUint16(a + 12, 8, true);
-      v.setUint8(a + 15, type);
-      v.setUint32(a + 16, data >>> 0, true);
-    });
-    chunks.push(c);
-    for (const ch of children) walk(ch);
-    const e = u8(24);
-    const ev = new DataView(e.buffer);
-    ev.setUint16(0, 0x0103, true);
-    ev.setUint16(2, 16, true);
-    ev.setUint32(4, 24, true);
-    ev.setUint32(16, 0xffffffff, true);
-    ev.setUint32(20, str(name), true);
-    chunks.push(e);
-  };
-  walk(tree);
-  const body = joinBytes([stringPoolChunk(strings), ...chunks]);
-  const head = u8(8);
-  const hv = new DataView(head.buffer);
-  hv.setUint16(0, 0x0003, true);
-  hv.setUint16(2, 8, true);
-  hv.setUint32(4, 8 + body.length, true);
-  return joinBytes([head, body]);
-}
-
-function makeArsc() {
-  const strings = ['res/mdpi.png', 'res/xxxhdpi.webp', 'res/anydpi.xml', 'res/hdpi.png', 'res/compact.png'];
-  const join = joinBytes;
-  const pool = stringPoolChunk(strings);
-  // A type chunk: entries [dataType, data] or ['compact', dataType, data] (null = no entry).
-  const typeChunk = (id, density, entries, flags = 0) => {
-    const HS = 20 + 64;
-    const count = entries.length;
-    const present = entries.map((e, i) => [i, e]).filter(([, e]) => e);
-    const table = flags & 1 ? 4 * present.length : flags & 2 ? 2 * count : 4 * count;
-    const start = HS + ((table + 3) & ~3);
-    const size = start + 16 * present.length;
-    const b = u8(size);
-    const v = new DataView(b.buffer);
-    v.setUint16(0, 0x0201, true);
-    v.setUint16(2, HS, true);
-    v.setUint32(4, size, true);
-    v.setUint8(8, id);
-    v.setUint8(9, flags);
-    v.setUint32(12, flags & 1 ? present.length : count, true);
-    v.setUint32(16, start, true);
-    v.setUint32(20, 64, true);
-    v.setUint16(20 + 14, density, true);
-    let k = 0;
-    entries.forEach((e, i) => {
-      const off = e ? 16 * present.findIndex(([j]) => j === i) : -1;
-      if (flags & 1) {
-        if (e) {
-          v.setUint16(HS + 4 * k, i, true);
-          v.setUint16(HS + 4 * k + 2, off / 4, true);
-          k++;
-        }
-      } else if (flags & 2) v.setUint16(HS + 2 * i, e ? off / 4 : 0xffff, true);
-      else v.setUint32(HS + 4 * i, e ? off : 0xffffffff, true);
-      if (!e) return;
-      const p = start + off;
-      if (e[0] === 'compact') {
-        v.setUint16(p, 0, true);
-        v.setUint16(p + 2, 0x0008 | (e[1] << 8), true);
-        v.setUint32(p + 4, e[2], true);
-      } else {
-        v.setUint16(p, 8, true);
-        v.setUint16(p + 8, 8, true);
-        v.setUint8(p + 11, e[0]);
-        v.setUint32(p + 12, e[1], true);
-      }
-    });
-    return b;
-  };
-  const types = join([
-    typeChunk(1, 160, [[3, 0], [3, 2]]),
-    typeChunk(1, 640, [[3, 1], null], 2),
-    typeChunk(1, 240, [null, [3, 3]], 1),
-    typeChunk(1, 0xfffe, [[3, 2]]),
-    typeChunk(2, 0, [[1, 0x7f010000], ['compact', 3, 4]]),
-  ]);
-  const pkg = u8(288 + types.length);
-  const kv = new DataView(pkg.buffer);
-  kv.setUint16(0, 0x0200, true);
-  kv.setUint16(2, 288, true);
-  kv.setUint32(4, pkg.length, true);
-  kv.setUint32(8, 0x7f, true);
-  pkg.set(types, 288);
-  const all = u8(12 + pool.length + pkg.length);
-  const av = new DataView(all.buffer);
-  av.setUint16(0, 0x0002, true);
-  av.setUint16(2, 12, true);
-  av.setUint32(4, all.length, true);
-  av.setUint32(8, 1, true);
-  all.set(pool, 12);
-  all.set(pkg, 12 + pool.length);
-  return all;
-}
+test('a dropped APK the browser cannot read: said on the page, no unhandled rejection (web/app/main.mjs)', async () => {
+  const main = readFileSync(join(root, 'web/app/main.mjs'), 'utf8');
+  const from = main.indexOf('async function onApkFiles(files) {');
+  const src = main.slice(from, main.indexOf('\n}\n', from) + 2);
+  const status = { textContent: '' };
+  const ctx = { androidState: { installs: [] }, $: () => status, installed: [], installApk: async (b, name) => ctx.installed.push(name) };
+  const onApkFiles = runInNewContext(`(${src})`, ctx);
+  const unreadable = { name: 'gone.apk', arrayBuffer: () => Promise.reject(new Error('the file was moved')) };
+  await onApkFiles([unreadable]);
+  eq([status.textContent, ctx.androidState.installs], ['gone.apk: the file could not be read (the file was moved)', [{ name: 'gone.apk', error: 'not read: the file was moved' }]], 'said, and recorded for the tests');
+  await onApkFiles([{ name: 'ok.apk', arrayBuffer: async () => new ArrayBuffer(4) }]);
+  eq(ctx.installed, ['ok.apk'], 'a readable file goes on to the install');
+});
 
 test('APK: resources.arsc and the icon (catalog tool, ADR 0033)', async () => {
-  const arsc = makeArsc();
+  const arsc = exampleArsc();
   const table = parseArsc(arsc);
   eq(table.strings.length, 5, 'global strings');
   const icon = resolveResource(table, 0x7f010000).map((r) => [r.density, r.string]);
