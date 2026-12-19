@@ -196,6 +196,117 @@ drawer at +2 s: eager 6.1, lazy 27.6-60.7.
    `lazy-tablet`, from the bucket: the phone shown at 5 s, adb at 398 s, the
    RAM whole at 390 s; `lazy` (demo page): adb not ready within 600 s.
 
+## Second round (2026-12-19, evening)
+
+### End to end: page open to the first outcome (run 50537472643, tree 045bfe5)
+
+The same runner and line as above, a 400 s limit on the first action, the
+order on. "Answer": the page opening to the first change on the screen
+after the tap; "outcome": to Minesweeper settled (demo) or the drawer open,
+then Settings where the tool saw it (tablet). Medians of 3 (tablet lazy at
+50 Mbit/s: 2 of 3, one drawer swipe got no outcome within 400 s).
+
+| line, page | eager: answer / outcome | lazy with the order: answer / outcome | lazy: shown, adb, RAM whole |
+|---|---|---|---|
+| 50 Mbit/s, demo | 132.0 / 169.0 | 26.6 / 170.0 | 23.1, 70.0, 156.5 |
+| 50 Mbit/s, tablet | 134.1 (drawer) | 123.6 (drawer) / 128.6 (Settings) | 19.9, 142.1, 173.5 |
+| 20 Mbit/s, demo | 316.4 / 386.2 | 55.8 / 374.1 | 52.3, 153.9, 350.0 |
+| 20 Mbit/s, tablet | 316.3 (drawer) | 238.9 (drawer) / 249.4 (Settings) | 46.6, 279.6, 366.1 |
+
+So the visitor's first app opens at the same time either way on the demo
+(170 against 169 s at 50, 374 against 386 s at 20): with lazy restore the
+app comes about 14-24 s after the memory is whole, with eager about 40-70 s
+after the phone shows. On the tablet the drawer comes 10 s (50) and 77 s
+(20) earlier. What lazy restore buys is a phone on screen and answering
+(the demo's first change on the screen at 27 against 132 s) long before it
+can do anything costly. The demo's "answer" is the first change of the
+screen after the tap, which may be the launcher's own feedback, not the
+app. The short path's end at 50 Mbit/s (run 50534075051): eager 289.1, lazy
+with the order 278.0.
+
+### The demand curve (run 50537472643, `curve-*`; 64 KiB pieces)
+
+`tools/aosp/lazy-curve.mjs`, unshaped, `?lazy=1&lazybg=0`, 2 visits per
+phone (the second agrees within 2%). Stored MiB (compressed, what a
+download carries) of the pieces first touched, by the phase's end:
+
+| phone (stored RAM) | +5 s | +10 s | +20 s | +30 s | idle 60 s | drawer + 30 s | app + 60 s |
+|---|---|---|---|---|---|---|---|
+| demo (626 MiB) | 87 (guest +0.2 s) | 140 (+1.3) | 334 (+2.1) | 409 (+5.0) | 466 (74%) | 484 | 495 (79%) |
+| tablet (621 MiB) | 67 (+0.1) | 110 (+0.8) | 231 (+1.4) | 343 (+2.2) | 415 (67%) | 451 | 478 (77%) |
+
+(seconds of wall time after the phone showed; in brackets the guest's own
+seconds since the first sample.) **There is no knee: the idle phone touches
+55-65% of its stored RAM within its first 2-5 guest seconds after the
+restore**, and two thirds to three quarters within the idle minute; the
+drawer and an app add 3-5% more.
+
+**Layout:** of 7500-7800 touches per visit, the longest run of consecutive
+pieces is 5 (demo) and 19-22 (tablet), 0-0.6% of touches are in runs of 8
+or more, and 5% continue an ascending walk with gaps of 8 pieces at most.
+Nothing walks memory in physical order: not compaction or khugepaged (the
+guest's counters at the end: `compact_*` 0, `thp_collapse_alloc` 0, THP
+`madvise`, no KSM in this kernel), not our own code (a save, `hash` or any
+whole-RAM reader would fault pieces in file order). The guest's own
+counters say kswapd has scanned 157-163 k file pages since the image's boot
+(cumulative; the part after the restore is not known). Memory at the end:
+`Cached` 689 MB, `Mapped` 611 MB, `AnonPages` 523 MB, with 25 processes of
+110-385 MB RSS (system_server, systemui, gms, the launcher, zygote64, …).
+The touches are the burst of a whole Android system resuming: the same
+scattered pattern whatever the phase. Which code makes the first 2 guest
+seconds' burst is not identified (it needs the guest's PC or process at
+the fault). It is not the cores step at the restore (ADR 0084): run
+50541350526, the same curve with `&coresfirst=0` interleaved, 2 visits
+each: demo 346-352 MiB at +30 s without the step against 359-367 with it,
+450 at the idle minute's end in all four; tablet 396-401 against 396-400,
+436 in all four.
+
+**Page granularity: not measured.** A side file cut one page per piece
+(`VETRO_LAZY_PIECE=1`, 365 731 and 382 195 pieces) made the page post no
+stats at all in 4 of 4 visits (adb never ready in 900 s); not investigated
+within the two pushes. The module only records the piece of each fault, so
+pages touched inside a piece cannot be told from these runs.
+
+### A start that holds until the first-use set is here (computed, not built)
+
+From the curves: the head plus the pieces touched by a phase's end, at the
+line's rate (bytes / rate, no latency):
+
+| set held for | demo: MiB / s at 20 / s at 50 | tablet: MiB / s at 20 / s at 50 |
+|---|---|---|
+| +5 s of idle | 189 / 79 / 32 | 154 / 65 / 26 |
+| +20 s of idle | 436 / 183 / 73 | 318 / 133 / 53 |
+| idle 60 s | 568 / 238 / 95 | 503 / 211 / 84 |
+| drawer and an app | 586 / 246 / 98 | 538 / 226 / 90 |
+| eager (the whole phone) | 728 / 305 / 122 (measured 312 / 128-131) | 708 / 297 / 119 (measured 309-316 / 129-142) |
+
+A start that waited for what the first action needs would save 20% of the
+download (59-82 s at 20 Mbit/s, 24-29 s at 50) and still miss B1 at 50
+Mbit/s by 60-70 s. Holding only for the first 5 s of idle meets B1 but is
+today's lazy restore: the rest is needed within seconds.
+
+### The reload of run 50530634162
+
+Not reproduced, and not general: phone-tests runs 50535807036 and
+50537476111, `android-lazy.mjs`, cross-origin isolated: the lazy `reload`
+restored from what was kept (146 MB resumed, WebGL both times) twice;
+`reload-eager` (a page that downloaded the whole phone, reloaded after
+adb) restored on WebGL. The failing run's pages were not isolated (one
+core on a 4-thread runner, the background download on the machine's own
+Worker, adb never ready in 600 s); the second load came up without WebGL2
+(canvas 2D, so no ready-made phone and a cold boot). Why WebGL2 was missing
+there is not known (the first load's state was not captured). That setup
+no longer restores lazily: a page that is not cross-origin isolated now
+downloads the whole phone and says why (`unisolated` case, run
+50537476111: no lazy restore, the sentence in the status line, adb ready).
+
+### The pool's waits
+
+`reserveAsync`, `reserve` and `put` now read the change counter before
+looking at the free count or the slots, so a release between the two wakes
+the wait instead of costing its timeout. Not tested: the window is between
+two loads on one thread and only another thread can hit it.
+
 ## The decision
 
 **The stop rule is not met; the default stays the whole download.** Rule 1
