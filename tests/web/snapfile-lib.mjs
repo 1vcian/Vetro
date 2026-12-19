@@ -9,6 +9,35 @@ import { PHONE_CHUNK, readPhoneHeader } from '../../web/node/phonefile.mjs';
 
 export const MiB = (n) => Math.round(n / 2 ** 20);
 
+/**
+ * What Storage.clearDataForOrigin wipes: the origin's private files (OPFS),
+ * its databases, local storage, caches and service workers ('all' answered
+ * "Internal error" on a hosted runner, run 50424951520).
+ */
+export const WIPE = 'cookies,file_systems,indexeddb,local_storage,cache_storage,service_workers';
+
+/**
+ * Wipes `origin`'s storage (WIPE); if Chrome refuses the list, type by
+ * type: only the private files (OPFS, where the saved phone is) must go.
+ * Returns the types Chrome refused.
+ */
+export async function wipeOrigin(cdp, origin) {
+  try {
+    await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: WIPE });
+    return [];
+  } catch {}
+  const refused = [];
+  for (const type of WIPE.split(',')) {
+    try {
+      await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: type });
+    } catch (e) {
+      refused.push(`${type}: ${e.message}`);
+    }
+  }
+  check(!refused.some((r) => r.startsWith('file_systems')), `the origin's private files not wiped: ${refused.join('; ')}`);
+  return refused;
+}
+
 /** The resident memory of every process of Chrome's group, in bytes (ps). */
 export function chromeRss(pgid) {
   const out = execFileSync('ps', ['-A', '-o', 'pgid=,rss='], { encoding: 'utf8' });

@@ -26,7 +26,7 @@ import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
-import { checkFile, chooseFile, MiB, sampler } from './snapfile-lib.mjs';
+import { checkFile, chooseFile, MiB, sampler, wipeOrigin } from './snapfile-lib.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -145,7 +145,8 @@ run(async () => {
 
     // 3. The origin's storage wiped: the ready-made phone again, no marker.
     await cdp.send('Target.closeTarget', { targetId: s.targetId });
-    await cdp.send('Storage.clearDataForOrigin', { origin: new URL(appUrl).origin, storageTypes: 'all' });
+    const refusedTypes = await wipeOrigin(cdp, new URL(appUrl).origin);
+    if (refusedTypes.length) console.log(`wipe: Chrome refused ${refusedTypes.join('; ')}`);
     s = await open(cdp, url);
     const boot1 = await phoneUp(s.page, 'after the wipe');
     check(boot1.prebuilt, `after the wipe the phone is not the ready-made one: ${JSON.stringify(boot1)}`);

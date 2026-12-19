@@ -315,7 +315,9 @@ export async function importPhoneFile({ file, page, store, origin = null, estima
 
 /** The file name of an export. */
 export function exportName(header) {
-  const what = (header.os === 'android' ? header.image ?? 'android' : 'linux').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'phone';
+  // An image's version ends with its commit (`...-160cb2d`): that names it.
+  const image = header.image ?? 'android';
+  const what = (header.os === 'android' ? /-([0-9a-f]{7,12})$/i.exec(image)?.[1] ?? image : 'linux').toLowerCase().replace(/[^a-z0-9.-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'phone';
   const d = new Date(header.exportedAt);
   const pad = (n) => String(n).padStart(2, '0');
   const when = Number.isNaN(d.getTime()) ? 'export' : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;

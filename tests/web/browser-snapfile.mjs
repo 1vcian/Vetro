@@ -34,7 +34,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
 import { PHONE_CHUNK } from '../../web/node/phonefile.mjs';
-import { checkFile, chooseFile, MiB, sampler } from './snapfile-lib.mjs';
+import { checkFile, chooseFile, MiB, sampler, wipeOrigin } from './snapfile-lib.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -142,7 +142,8 @@ run(async () => {
 
     // 3. The origin's storage wiped: a new visitor.
     await cdp.send('Target.closeTarget', { targetId: s.targetId });
-    await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' });
+    const refusedTypes = await wipeOrigin(cdp, origin);
+    if (refusedTypes.length) console.log(`wipe: Chrome refused ${refusedTypes.join('; ')}`);
     s = await open(cdp, url);
     at = await s.page.until('# ');
     const cold = await s.page.waitFor('the start after the wipe', async () => (await s.page.state())?.boot, 60_000);
