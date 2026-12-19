@@ -147,6 +147,26 @@ run(async () => {
     // run 50423421678, cold). So: press, then wait for the volume, up to PRESSES times. (`cmd
     // media_session volume --set` is refused to the shell, uid 2000: SecurityException
     // AUDIO_MEDIA_VOLUME; the volume is read, not set.)
+    // After a cold boot the guest stays busy (on a hosted runner about a sixth of real time for
+    // minutes): SystemUI then showed the panel 16 s of guest time after the press, every press
+    // arrived with the panel hidden and AudioService swallowed all four (run 50428748534:
+    // four ADJUST_RAISE with FLAG_SHOW_UI in its volume log, music 5 -> 5). A person pressing then
+    // sees the same until the phone settles; the test waits for the guest to keep up with the
+    // real clock first (at least 0.8 of it over 10 s, at most 15 minutes).
+    if (COLD) {
+      const guestSecs = () => ev('window.vetroState?.stats?.guestSecs ?? null');
+      const t = Date.now();
+      let ratio = 0;
+      while (Date.now() - t < 15 * 60_000) {
+        const g0 = await guestSecs();
+        const r0 = Date.now();
+        await sleep(10_000);
+        const g1 = await guestSecs();
+        ratio = g0 !== null && g1 !== null ? (g1 - g0) / ((Date.now() - r0) / 1000) : 0;
+        if (ratio >= 0.8) break;
+      }
+      log(`the guest keeps up with the real clock (${ratio.toFixed(2)}) after ${((Date.now() - t) / 1000).toFixed(0)} s`);
+    }
     await sh('logcat -c');
     const getVol = async (s) => {
       const out = await sh(`cmd media_session volume --stream ${s} --get 2>&1 || true`);
