@@ -89,6 +89,7 @@ const hostTimes = () => cpus().reduce((a, c) => {
 export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() } = {}) {
   const samples = [];
   if (!existsSync('/proc/self/task') || !root) return { samples, stop() {} };
+  const limits = new Map();
   let last = { at: Date.now(), ticks: threadTicks(root), host: hostTimes() };
   const timer = setInterval(() => {
     const at = Date.now();
@@ -109,17 +110,30 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
     const swapFree = Number(/SwapFree:\s+(\d+)/.exec(read('/proc/meminfo') ?? '')?.[1] ?? 0) >> 10;
     const rss = {};
     const maps = {};
+    const vm = {};
     for (const pid of new Set([...ticks.values()].map((t) => t.pid))) {
       const kb = Number(/VmRSS:\s+(\d+)/.exec(read(`/proc/${pid}/status`) ?? '')?.[1] ?? 0);
       const type = [...ticks.values()].find((t) => t.pid === pid).proc;
       rss[`${type}/${pid}`] = kb >> 10;
       // Its memory mappings (vm.max_map_count bounds them; V8 fails to
       // commit wasm code past it).
-      if (type === 'renderer') maps[`${type}/${pid}`] = (read(`/proc/${pid}/maps`) ?? '').split('\n').length - 1;
+      if (type === 'renderer') {
+        maps[`${type}/${pid}`] = (read(`/proc/${pid}/maps`) ?? '').split('\n').length - 1;
+        // Its data and address-space sizes against its limits (Chrome's
+        // sandbox sets RLIMIT_DATA and RLIMIT_AS for renderers; a private
+        // writable mapping past RLIMIT_DATA fails with ENOMEM).
+        const st = read(`/proc/${pid}/status`) ?? '';
+        const kb = (k) => Number(new RegExp(`${k}:\\s+(\\d+)`).exec(st)?.[1] ?? 0) >> 10;
+        vm[`${type}/${pid}`] = { data: kb('VmData'), size: kb('VmSize') };
+        if (!limits.has(pid)) {
+          const l = read(`/proc/${pid}/limits`) ?? '';
+          limits.set(pid, l.split('\n').filter((x) => /data size|address space/i.test(x)).map((x) => x.replace(/\s+/g, ' ').trim()));
+        }
+      }
     }
     const states = {};
     for (const t of ticks.values()) states[t.state] = (states[t.state] ?? 0) + 1;
-    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, maps, states,
+    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, maps, vm, limits: Object.fromEntries(limits), states,
       threads: threads.slice(0, keep) });
     last = { at, ticks, host };
   }, everyMs);
