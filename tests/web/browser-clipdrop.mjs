@@ -123,8 +123,15 @@ run(async () => {
     const hostRead = () => ev('navigator.clipboard.readText()');
     const hostWrite = (t) => ev(`navigator.clipboard.writeText(${JSON.stringify(t)}).then(() => true)`);
     const clickButton = async (id) => {
-      const p = await ev(`(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, shown: r.width > 0 }; })()`);
-      check(p.shown, `the ${id} button is shown`);
+      const p = await ev(`(() => {
+        const b = document.getElementById(${JSON.stringify(id)});
+        b.scrollIntoView({ block: 'center' });
+        const r = b.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        return { x, y, shown: r.width > 0, hit: document.elementFromPoint(x, y)?.id ?? null };
+      })()`);
+      check(p.shown && p.hit === id, `the ${id} button is shown and under the click (${p.hit})`);
       for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }, page.s);
     };
     /** The focused text field's text (uiautomator), or null. */
@@ -168,6 +175,8 @@ run(async () => {
     const pasted = await waitClip(n0 + 1, 'the paste after Ctrl+V');
     log(`paste: ${JSON.stringify(pasted)}`);
     check(pasted.how === 'shortcut' && pasted.result === 'set', `the shortcut's paste event set the guest clipboard (${pasted.result} ${pasted.error ?? ''})`);
+    // Screen focus back for the later keys (the page scrolls to the buttons).
+    await ev("document.getElementById('screen').focus({ preventScroll: true })");
     const g1 = await guestClip();
     check(g1.exitCode === 0 && g1.text === FIELD_TEXT, `the guest clipboard holds the text exactly (${JSON.stringify(g1)})`);
     let shown = null;
@@ -179,7 +188,7 @@ run(async () => {
     results.paste = { setMs: pasted.ms, guest: g1.text, field: shown };
     save();
     check(shown === FIELD_TEXT, `the focused field shows the pasted text (${JSON.stringify(shown)})`);
-    log(`paste: OK (${pasted.ms} ms to set the guest clipboard)`);
+    log(`paste: OK (${pasted.ms} ms from the paste to the guest clipboard set; the helper's own run ${pasted.shellMs} ms, the dex push ${pasted.dexMs} ms)`);
 
     // ---- copy: text copied inside the phone, out with the Copy button ----
     // The field cleared, a word typed in the guest, selected and copied by
@@ -200,7 +209,7 @@ run(async () => {
     results.copy = { entry: copied, host: host1 };
     save();
     check(copied.result === 'copied' && host1 === 'guestword123', `Copy put the phone's text on the computer's clipboard (${JSON.stringify(copied)}; ${JSON.stringify(host1)})`);
-    log(`copy: OK (${copied.ms} ms to read the guest clipboard)`);
+    log(`copy: OK (${copied.ms} ms for the helper to read the guest clipboard)`);
 
     // ---- round: multi-line Unicode in with Paste, out with Copy ----
     check(await hostWrite(ROUND_TEXT), "the computer's clipboard written (multi-line)");

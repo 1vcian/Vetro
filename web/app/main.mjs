@@ -654,7 +654,9 @@ async function pasteIntoPhone(text, how) {
       const r = await adbRequest('clip-set', { text });
       lastPasted = text;
       entry.result = 'set';
-      entry.ms = r.ms;
+      entry.ms = Math.round(performance.now() - entry.at);
+      entry.dexMs = r.dexMs;
+      entry.shellMs = r.shellMs;
     }
     pressGuestPaste();
     setStatus(entry.result === 'set' ? `pasted ${text.length} characters into the phone` : "pasted the phone's own clipboard (your computer's text was already pasted)");
@@ -696,7 +698,7 @@ async function copyFromPhone() {
     entry.answered = performance.now() - entry.at;
     if (r.text === undefined) throw new Error(r.empty ? "the phone's clipboard is empty" : "the phone's clipboard holds no text");
     entry.chars = r.text.length;
-    entry.ms = r.ms;
+    entry.ms = r.shellMs;
     return r.text;
   });
   try {

@@ -1832,18 +1832,19 @@ function clipHelper() {
 async function clipSet(text) {
   const bytes = new TextEncoder().encode(String(text ?? ''));
   if (bytes.length > CLIP_MAX_BYTES) throw new Error(`the text is too long to paste: ${(bytes.length / 1024).toFixed(0)} KiB, at most ${CLIP_MAX_BYTES / 1024} KiB`);
-  await clipHelper();
   const t0 = performance.now();
+  await clipHelper();
+  const t1 = performance.now();
   const r = await android.adb.shell(CLIP_SET, { stdin: bytes });
   if (r.exitCode !== 0) throw new Error(`clipboard: ${(r.stderr || r.stdout).trim().split('\n')[0] || `exit code ${r.exitCode}`}`);
-  return { bytes: bytes.length, ms: Math.round(performance.now() - t0) };
+  return { bytes: bytes.length, dexMs: Math.round(t1 - t0), shellMs: Math.round(performance.now() - t1) };
 }
 
 /** ADR 0098: Android clipboard's text: { text } or { empty } or { notText }. */
 async function clipGet() {
   await clipHelper();
   const t0 = performance.now();
-  return { ...clipGetResult(await android.adb.shell(CLIP_GET)), ms: Math.round(performance.now() - t0) };
+  return { ...clipGetResult(await android.adb.shell(CLIP_GET)), shellMs: Math.round(performance.now() - t0) };
 }
 
 /**
