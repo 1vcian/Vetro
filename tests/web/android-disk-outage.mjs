@@ -91,9 +91,10 @@ run(async () => {
     await sleep(30_000);
     // A file the phone has not read: the largest in /system/app or /product/app.
     const files = (await sh("ls -S /product/app/*/*.apk /system/app/*/*.apk /system_ext/app/*/*.apk 2>/dev/null | head -n 12")).trim().split('\n').filter(Boolean);
-    const apps = (await sh("pm list packages -e 2>/dev/null | sed 's/package://' | grep -E 'calculator|deskclock|calendar|contacts|gallery|documentsui|camera' | head -n 3")).trim().split('\n').filter(Boolean);
+    // An app with a launcher activity the phone has not opened (not Settings, not the launcher).
+    const apps = (await sh("cmd package query-activities --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER 2>/dev/null | grep / | grep -vE 'settings|launcher|quickstep|Launcher' | head -n 3")).trim().split('\n').filter(Boolean);
     const file = files[1] ?? files[0];
-    const app = apps[0] ?? 'com.android.settings';
+    const app = apps.find((a) => /deskclock|calculator|calendar|contacts|gallery|camera/i.test(a)) ?? apps[0] ?? 'com.android.settings/.Settings';
     const ss0 = (await sh('pidof system_server')).trim();
     const dmesg0 = Number((await sh('dmesg | wc -l')).trim());
     const st0 = (await ev('window.vetroState?.stats?.feeder ?? null')) ?? {};
@@ -106,9 +107,16 @@ run(async () => {
       const p = await ev("({ p: window.vetroState?.progress ?? '', n: window.vetroState?.progressNote ?? '', s: document.getElementById('status')?.textContent ?? '' })", 10_000).catch(() => null);
       if (p && !notes.some((x) => x.s === p.s && x.n === p.n)) notes.push({ t: Math.round((Date.now() - t0) / 1000), ...p });
     }, 2000);
-    const work = sh(`am start -W -n $(cmd package resolve-activity --brief ${app} | tail -n 1) 2>&1 | tail -n 3; cat ${file} > /dev/null; echo cat=$?`, 15 * 60_000)
+    const work = sh(`am start -W -n ${app} 2>&1 | grep -E 'Status|Error|Exception' | head -n 2; cat ${file} > /dev/null; echo cat=$?`, 15 * 60_000)
       .then((out) => ({ out, at: Date.now() - t0 }), (e) => ({ error: String(e.message ?? e), at: Date.now() - t0 }));
-    await Promise.race([sleep(OUTAGE_MS), work]);
+    // A save asked for halfway through the outage (the page's Save button):
+    // it is taken between two slices, so with a read waiting it waits too.
+    const saves0 = (await ev('window.vetroState?.snapshots?.length ?? 0')) ?? 0;
+    await Promise.race([sleep(OUTAGE_MS / 2), work]);
+    await ev("document.getElementById('save')?.click()", 10_000).catch(() => {});
+    const savesMid = async () => (await ev('window.vetroState?.snapshots?.length ?? 0', 10_000).catch(() => null)) ?? 0;
+    await Promise.race([sleep(Math.max(0, OUTAGE_MS - 3000 - (Date.now() - t0))), work]);
+    const savesDuring = (await savesMid()) - saves0;
     const early = await Promise.race([work, sleep(0).then(() => null)]);
     await sleep(Math.max(0, OUTAGE_MS - (Date.now() - t0)));
     px.state.mode = 'ok';
@@ -128,13 +136,16 @@ run(async () => {
     const crash = (await sh("logcat -b crash -d | grep -E 'FATAL EXCEPTION|Process:|Exception' | head -n 12")).trim();
     log(`system_server ${ss0} -> ${ss1}${ss0 === ss1 ? ' (same process)' : ' (restarted)'}; crash buffer:\n${crash || '(empty)'}`);
     // Usable afterwards: a shell, an app opened, the focus on it.
-    const after = (await sh(`am start -W -n $(cmd package resolve-activity --brief com.android.settings | tail -n 1) 2>&1 | tail -n 3; sleep 5; dumpsys window | grep -m1 mCurrentFocus`, 300_000)).trim();
+    const saved = await page.waitFor('the save asked during the outage', async () => ((await savesMid()) > saves0 ? true : null), 300_000).then(() => true, () => false);
+    log(`the save asked halfway: ${savesDuring} taken during the outage, ${saved ? 'taken' : 'not taken'} by now`);
+    const after = (await sh('am start -W -n com.android.settings/.Settings 2>&1 | grep -E "Status|Error"; sleep 5; dumpsys window | grep -m1 mCurrentFocus', 300_000)).trim();
     log(`after: ${after}`);
     log(`the page during the outage:\n${notes.map((x) => `+${x.t} s: ${x.p}${x.n ? ` [${x.n}]` : ''} | status: ${x.s}`).join('\n')}`);
     console.log(`outage ${MODE} ${OUTAGE_MS / 1000} s: ${kernel ? 'kernel errors' : 'no kernel errors'}, work ${done.error ? 'failed' : 'ended'}, system_server ${ss0 === ss1 ? 'kept' : 'restarted'}, settings ${/Settings/.test(after) ? 'opens' : 'does not open'}`);
     if (EXPECT === 'waits') {
       check(!/I\/O error|EXT4-fs error|erofs.*error|Buffer I\/O/i.test(kernel), `the guest saw an I/O error:\n${kernel}`);
-      check(!done.error && /cat=0/.test(done.out), `the shell's read: ${JSON.stringify(done)}`);
+      check(!done.error && /cat=0/.test(done.out) && !/Error|Exception/.test(done.out), `the shell's work (an app started, a file read): ${JSON.stringify(done)}`);
+      check(savesDuring === 0 && saved, `the save asked while the phone waited: ${savesDuring} during the outage, taken after it: ${saved}`);
       check(ss0 === ss1 && /Settings/.test(after), `the phone after the outage: system_server ${ss0} -> ${ss1}, ${after}`);
       check(notes.some((x) => /waiting for the network/i.test(`${x.p} ${x.n}`)), `the page never said it waited for the network:\n${JSON.stringify(notes)}`);
       check((await ev("document.getElementById('status')?.textContent ?? ''") + notes.map((x) => x.s).join('\n')).match(/resumed/), 'the page never said the reads resumed');
