@@ -59,7 +59,6 @@ import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../..
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
-import { nextSpeed, SPEED_MAX, SPEED_MIN_STEPS } from '../../web/app/speed.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { chainArsc, cyclicArsc, exampleArsc, makeAxml, overlappingPoolAxml, zeroSizeAttributesAxml } from './apk-build.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
@@ -1375,37 +1374,6 @@ test('the JIT code budget is split by the cores that run, not by the parked ones
   eq(engineBudget(CODE_BUDGET, 1), CODE_BUDGET, 'one');
   eq(engineBudget(CODE_BUDGET, 0), CODE_BUDGET, 'never divided by zero');
   eq(engineBudget(CODE_BUDGET, null), CODE_BUDGET, 'unknown: one');
-});
-
-test('the guest CPU speed: the same rule in turns and with the cores in parallel (ADR 0051, ADR 0103)', () => {
-  // A window of one second in which the Worker spent `runMs` in Machine.run,
-  // the guest keeping up with real time.
-  const win = (o) => nextSpeed({ speed: 1, ran: 0, runMs: 1000, timeCores: 1, guestMs: 1000, wallMs: 1000, lower: 0, ...o });
-  // One core whose host thread runs 300 M instructions per second: 2.55 of
-  // speed 1's 100 M, so speed 4.
-  eq(win({ ran: 300e6 }), { speed: 4, lower: 0 }, 'one core, a fast host: raised at once');
-  // Two cores in parallel, one busy: the clock counts its steps twice
-  // (cores / running), divided by the two cores that share guest time.
-  eq(win({ ran: 600e6, timeCores: 2 }), { speed: 4, lower: 0 }, 'two cores, one busy on the same host: the same speed');
-  // Both busy on one free host thread: each gets half of it.
-  eq(win({ ran: 300e6, timeCores: 2 }), { speed: 2, lower: 0 }, 'two busy cores sharing one host thread: lower');
-  // The 4-core phone with all four cores in parallel and two online, one busy.
-  eq(win({ ran: 1200e6, timeCores: 4 }), { speed: 4, lower: 0 }, 'four cores, one busy: the same again');
-  eq(win({ ran: 2e9, speed: 4 }).speed, SPEED_MAX, 'at most SPEED_MAX');
-  // A guest behind real time by more than a factor of two is not pushed
-  // further, however fast the time in run says the host is.
-  eq(win({ ran: 600e6, timeCores: 2, guestMs: 400 }), { speed: 1, lower: 0 }, 'behind real time: no raise');
-  eq(win({ ran: 600e6, timeCores: 2, guestMs: 500 }), { speed: 4, lower: 0 }, 'at half of real time: raised');
-  // Down only after two windows that agree, then at once to the target.
-  const one = win({ ran: 150e6, timeCores: 2, speed: 8 });
-  eq(one, { speed: 8, lower: 1 }, 'a first window that wants less: kept');
-  eq(win({ ran: 150e6, timeCores: 2, speed: 8, lower: one.lower }), { speed: 1, lower: 0 }, 'the second: lowered');
-  eq(win({ ran: 1.5e9, timeCores: 2, speed: 8, lower: 1 }), { speed: 8, lower: 0 }, 'a window that agrees with the speed resets the count');
-  // Behind real time, lowering is allowed (it brings the guest back).
-  eq(win({ ran: 150e6, timeCores: 2, speed: 8, lower: 1, guestMs: 100 }).speed, 1, 'behind: lowered all the same');
-  // A window with little work says nothing: an idle guest keeps its speed.
-  eq(win({ ran: SPEED_MIN_STEPS - 1, speed: 8, lower: 1 }), { speed: 8, lower: 1 }, 'idle: nothing changes');
-  eq(win({ ran: 300e6, runMs: 100 }), { speed: 1, lower: 0 }, 'too little time in run: nothing changes');
 });
 
 test('file manager: viewers', () => {

@@ -1078,9 +1078,8 @@ pub unsafe extern "C" fn vetro_time_cores(vm: *const Vm) -> u32 {
 /// Changes the guest CPU speed from this instruction on (ABI 19, ADR 0051):
 /// the guest's clock goes on from its value and then needs `speed` times the
 /// instructions per tick. A host input, recorded for replay. 0 if done, 1 if
-/// refused (`speed` not in 1..=`MAX_SPEED`, a replay in progress, or with
-/// the cores in parallel a core that did not pause for the change, ADR
-/// 0103): then nothing changes.
+/// refused (`speed` not in 1..=`MAX_SPEED`, the cores in parallel, a replay
+/// in progress): then nothing changes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_speed_set(vm: *mut Vm, speed: u32) -> u32 {
     // SAFETY: `vm` comes from `vetro_machine_new`.

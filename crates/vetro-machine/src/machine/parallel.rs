@@ -58,18 +58,6 @@ const LAZY_FLUSH: u64 = 256;
 const MAIN_WAIT: Duration = Duration::from_millis(4);
 const MAIN_NAP: Duration = Duration::from_millis(1);
 
-/// A change of the clock's rate with the cores in parallel (ADR 0103):
-/// how long a paused core sleeps before it looks at the pause again, how
-/// many times core 0 looks before it sleeps, and how many of its
-/// [`MAIN_NAP`]s it waits for the cores to pause before it gives up. A
-/// pause takes microseconds to a few milliseconds (a core stops at its next
-/// block); one blocked longer (a long compilation, a page fetched by a lazy
-/// restore) refuses the change after about 50 ms rather than holding core 0's
-/// thread, and the page tries again a window later.
-const PAUSE_NAP: Duration = Duration::from_millis(1);
-const PAUSE_SPINS: u32 = 1 << 12;
-const PAUSE_NAPS: u32 = 50;
-
 /// Publishes a core's JIT code flag in the RAM's list of that core
 /// (consumer `i`, ADR 0093).
 fn code_sink(ram: &Arc<crate::board::Ram>, i: usize) -> vetro_jit::CodeSink {
@@ -99,9 +87,7 @@ pub(crate) struct ParCore {
     share_rem: u64,
     /// Broadcasts posted by this core still to be acknowledged.
     waits: Vec<(usize, u64)>,
-    /// The clock's divisor (cores × guest CPU speed): CNTPCT is the
-    /// counter of `clock / n`. Reloaded from [`Cores::rate`] after a pause
-    /// and when the core's thread enters [`Core::run`] (ADR 0103).
+    /// The machine's cores.
     n: u64,
     /// CNTVOFF of its generic timer (as of the last sync).
     cntvoff: u64,
@@ -217,26 +203,6 @@ impl ParCore {
         }
     }
 
-    /// A change of the clock's rate (ADR 0103): this core's steps reach
-    /// the clock, it waits until core 0 lowers the pause, then takes the new
-    /// rate. Nothing if there is no pause.
-    fn pause_here(&mut self, cores: &Cores) {
-        if !cores.pause.load(Ordering::SeqCst) {
-            return;
-        }
-        self.flush(cores);
-        let slot = &cores.slots[self.idx];
-        slot.paused.store(true, Ordering::SeqCst);
-        while cores.pause.load(Ordering::SeqCst) {
-            let g = crate::board::lock_slot(&slot.sleep);
-            if cores.pause.load(Ordering::SeqCst) {
-                let _ = slot.wake.wait_timeout(g, PAUSE_NAP);
-            }
-        }
-        self.n = cores.rate.load(Ordering::SeqCst);
-        slot.paused.store(false, Ordering::SeqCst);
-    }
-
     /// CNTPCT at clock value `clock`.
     fn counter(&self, clock: u64) -> u64 {
         counter(clock / self.n)
@@ -292,8 +258,6 @@ impl ParCore {
         let mut spins = 0u32;
         while !cores.acked(&self.waits) {
             self.service(cores);
-            // Core 0 may be changing the clock's rate meanwhile (ADR 0103).
-            self.pause_here(cores);
             if cores.stop.load(Ordering::SeqCst) || cores.halt.load(Ordering::SeqCst) != 0 {
                 return;
             }
@@ -350,10 +314,9 @@ impl ParCore {
             if slot.kick_seen()
                 || slot.has_requests()
                 || cores.stop.load(Ordering::SeqCst)
-                || cores.pause.load(Ordering::SeqCst)
                 || cores.halt.load(Ordering::SeqCst) != 0
             {
-                // Requests, an interrupt, a stop or a pause: back to the loop.
+                // Requests, an interrupt or a stop: back to the loop.
                 return (
                     done,
                     if cores.halt.load(Ordering::SeqCst) != 0 { Event::Halt } else { Event::Budget },
@@ -495,7 +458,7 @@ impl ParCore {
         let slot = &cores.slots[self.idx];
         // The kick count before looking at the line: a kick from here on
         // (an interrupt raised meanwhile) ends the wait.
-        let mut seen = slot.kick.load(Ordering::SeqCst);
+        let seen = slot.kick.load(Ordering::SeqCst);
         self.sync(cell);
         if self.irq(cell) {
             self.unpark(cores);
@@ -565,20 +528,6 @@ impl ParCore {
                     || cores.stop.load(Ordering::SeqCst)
                     || cores.halt.load(Ordering::SeqCst) != 0
                 {
-                    if !main && cores.pause.load(Ordering::SeqCst) {
-                        // A change of the clock's rate (ADR 0103; core 0
-                        // raises the pause before its kick): the core stays
-                        // in WFI through it, no spurious wake-up, and then
-                        // computes its wake-up again in the new rate. What
-                        // else happened meanwhile (a line, a request, a
-                        // stop) is looked at on the next turn.
-                        self.pause_here(cores);
-                        seen = slot.kick.load(Ordering::SeqCst);
-                        target =
-                            self.deadline(cores).map_or(u64::MAX, |d| steps_for(d).saturating_mul(self.n));
-                        slot.wait_until.store(target, Ordering::SeqCst);
-                        continue;
-                    }
                     // An interrupt, a request or the host: the caller looks.
                     out = Wait::Woken;
                     break;
@@ -649,11 +598,6 @@ impl ParCore {
         let slot = &cores.slots[self.idx];
         let mut left = budget;
         loop {
-            // A change of the clock's rate (ADR 0103): never with core 0,
-            // which is the one making it.
-            if !main {
-                self.pause_here(cores);
-            }
             match cores.halt.load(Ordering::SeqCst) {
                 0 => {}
                 how => {
@@ -874,17 +818,7 @@ impl Core {
     /// host asks the cores to stop or the machine stops).
     pub fn run(&mut self, budget: u64) -> Stop {
         let board = self.board.clone();
-        let cores = &board.cores;
-        let slot = &cores.slots[self.core.idx];
-        // Inside, then the pause (ADR 0103): core 0 raises the pause, then
-        // looks at `inside`; so a core it saw outside sees the pause here,
-        // and one that saw no pause here is waited for.
-        slot.inside.store(true, Ordering::SeqCst);
-        self.core.pause_here(cores);
-        self.core.n = cores.rate.load(Ordering::SeqCst);
-        let stop = self.core.run(&board, budget, false);
-        slot.inside.store(false, Ordering::SeqCst);
-        stop
+        self.core.run(&board, budget, false)
     }
 
     /// True once the host asked the cores to stop ([`Machine::request_stop`]):
@@ -955,8 +889,6 @@ impl Machine {
         // the rate: nothing else needs to know about the speed.
         let rate = self.rate();
         cores.clock.store(self.clock(), Ordering::SeqCst);
-        cores.rate.store(rate, Ordering::SeqCst);
-        cores.pause.store(false, Ordering::SeqCst);
         cores.idle.store(0, Ordering::SeqCst);
         cores.stop.store(false, Ordering::SeqCst);
         cores.halt.store(0, Ordering::SeqCst);
@@ -966,8 +898,6 @@ impl Machine {
             s.on.store(smp.vcpus[i].on, Ordering::SeqCst);
             *crate::board::lock_slot(&s.start) = None;
             s.wait_until.store(0, Ordering::SeqCst);
-            s.inside.store(false, Ordering::SeqCst);
-            s.paused.store(false, Ordering::SeqCst);
             cores.take(i);
             s.posted.store(0, Ordering::SeqCst);
             s.applied.store(0, Ordering::SeqCst);
@@ -1228,92 +1158,12 @@ impl Machine {
             self.snd_deadline = next_ns.map(|ns| Self::cnt_at_ns(ns).max(now + 1));
         }
         b.update_irqs();
-        b.cores.net_deadline.store(self.par_net_deadline(), Ordering::SeqCst);
-    }
-
-    /// The clock value of the network's or the sound's next deadline
-    /// (`u64::MAX` none), for the all-idle jump ([`Cores::net_deadline`]).
-    fn par_net_deadline(&self) -> u64 {
         let next_deadline = match (self.net_deadline, self.snd_deadline) {
             (Some(a), Some(c)) => Some(a.min(c)),
             (a, c) => a.or(c),
         };
-        next_deadline.map_or(u64::MAX, |d| steps_for(d).saturating_mul(self.rate()))
-    }
-
-    /// Changes the guest CPU speed with the cores in parallel (ADR 0103),
-    /// on core 0's thread between two of its runs: the other cores pause
-    /// (their steps in the clock), the shared clock is re-based as
-    /// [`GuestClock::set_speed`] does in turns (the counter goes on from its
-    /// value), what is kept as clock values is converted, and the cores go
-    /// on with the new rate. False, and nothing changed, if a core does not
-    /// pause in time (its thread stuck or dead) or the machine stops.
-    ///
-    /// [`GuestClock::set_speed`]: super::GuestClock::set_speed
-    pub(super) fn set_speed_parallel(&mut self, speed: u64) -> bool {
-        let board = self.board.clone();
-        let cores = &board.cores;
-        let gone = || {
-            cores.lost.load(Ordering::SeqCst) != 0
-                || cores.halt.load(Ordering::SeqCst) != 0
-                || cores.stop.load(Ordering::SeqCst)
-        };
-        if gone() {
-            return false;
-        }
-        // Raised before looking at `inside` (see `Core::run`).
-        cores.pause.store(true, Ordering::SeqCst);
-        for i in 1..cores.slots.len() {
-            cores.kick(i);
-        }
-        let mut looks = 0u32;
-        let ready = loop {
-            if cores.slots[1..]
-                .iter()
-                .all(|s| s.paused.load(Ordering::SeqCst) || !s.inside.load(Ordering::SeqCst))
-            {
-                break true;
-            }
-            if gone() || looks >= PAUSE_SPINS + PAUSE_NAPS {
-                break false;
-            }
-            looks += 1;
-            if looks < PAUSE_SPINS {
-                core::hint::spin_loop();
-            } else {
-                let slot = &cores.slots[0];
-                let g = crate::board::lock_slot(&slot.sleep);
-                let _ = slot.wake.wait_timeout(g, MAIN_NAP);
-            }
-        };
-        if ready {
-            // Core 0's own steps first (it is out of `run`: normally none).
-            if let Some(core0) = self.par.as_mut() {
-                core0.flush(cores);
-            }
-            let clock = cores.clock.load(Ordering::SeqCst);
-            self.steps = self.steps_of(clock);
-            let mut c = self.guest_clock();
-            c.set_speed(self.steps, speed);
-            (self.speed, self.bias) = (c.speed, c.bias);
-            let (clock, rate) = (self.clock(), self.rate());
-            cores.clock.store(clock, Ordering::SeqCst);
-            // No core runs past the clock until core 0's next quantum.
-            cores.horizon.store(clock, Ordering::SeqCst);
-            cores.net_deadline.store(self.par_net_deadline(), Ordering::SeqCst);
-            // Core 0 waiting in WFI at the host: its wake-up is at most the
-            // horizon (`ParCore::wait`), computed again when it comes back.
-            if cores.slots[0].wait_until.load(Ordering::SeqCst) != 0 {
-                cores.slots[0].wait_until.store(clock, Ordering::SeqCst);
-            }
-            if let Some(core0) = self.par.as_mut() {
-                core0.n = rate;
-            }
-            cores.rate.store(rate, Ordering::SeqCst);
-        }
-        cores.pause.store(false, Ordering::SeqCst);
-        cores.wake_all();
-        ready
+        let nd = next_deadline.map_or(u64::MAX, |d| steps_for(d).saturating_mul(self.rate()));
+        b.cores.net_deadline.store(nd, Ordering::SeqCst);
     }
 }
 
@@ -1968,251 +1818,5 @@ mod tests {
         // what was left: never more than a slice times the cores.
         assert!(late <= 2 * SLICE, "guest time ran {late} clock steps past the host's quantum");
         assert!(next >= out + quantum, "the next quanta move the clock on ({out} -> {next})");
-    }
-
-    // ---- A change of speed with the cores in parallel (ADR 0103) ---------
-
-    /// Core 0 starts core 1 with PSCI CPU_ON; both read CNTVCT_EL0 all the
-    /// time. Each keeps the last value at R+0x800 (core 0) or R+0x900
-    /// (core 1), and if a read is below the one before, both values at +8
-    /// and +16 (encodings from `tools/a64asm.sh`).
-    const READERS: [u32; 21] = [
-        0xd2800060, // mov x0, #0x3
-        0xf2b88000, // movk x0, #0xc400, lsl #16
-        0xd2800021, // mov x1, #0x1
-        0x100000c2, // adr x2, 0x24 <secondary>
-        0xd2800003, // mov x3, #0x0
-        0xd4000002, // hvc #0
-        0xd2a80014, // mov x20, #0x40000000
-        0x91200294, // add x20, x20, #0x800
-        0x14000003, // b 0x2c <reader>
-        0xd2a80014, // secondary: mov x20, #0x40000000
-        0x91240294, // add x20, x20, #0x900
-        0xd53be042, // reader: mrs x2, CNTVCT_EL0
-        0xd53be041, // loop: mrs x1, CNTVCT_EL0
-        0xeb02003f, // cmp x1, x2
-        0x54000083, // b.lo 0x48 <back>
-        0xaa0103e2, // mov x2, x1
-        0xf9000281, // str x1, [x20]
-        0x17fffffb, // b 0x30 <loop>
-        0xf9000682, // back: str x2, [x20, #0x8]
-        0xf9000a81, // str x1, [x20, #0x10]
-        0x17fffff8, // b 0x30 <loop>
-    ];
-
-    /// Core 0 starts core 1 and spins. Core 1 arms its physical timer
-    /// 0x8000 ticks ahead and waits for it in WFI (again if it wakes early),
-    /// then stores the deadline (R+0x900), the counter it read (+8), how
-    /// many times its WFI ended (+16) and a flag (+24).
-    const SLEEPER: [u32; 27] = [
-        0xd2800060, // mov x0, #0x3
-        0xf2b88000, // movk x0, #0xc400, lsl #16
-        0xd2800021, // mov x1, #0x1
-        0x10000082, // adr x2, 0x1c <secondary>
-        0xd2800003, // mov x3, #0x0
-        0xd4000002, // hvc #0
-        0x14000000, // spin: b 0x18 <spin>
-        0xd2a80014, // secondary: mov x20, #0x40000000
-        0x91240294, // add x20, x20, #0x900
-        0xd2800005, // mov x5, #0x0
-        0xd53be022, // mrs x2, CNTPCT_EL0
-        0xd2900004, // mov x4, #0x8000
-        0x8b040043, // add x3, x2, x4
-        0xd51be243, // msr CNTP_CVAL_EL0, x3
-        0xd2800020, // mov x0, #0x1
-        0xd51be220, // msr CNTP_CTL_EL0, x0
-        0xd503207f, // wait: wfi
-        0x910004a5, // add x5, x5, #0x1
-        0xd53be021, // mrs x1, CNTPCT_EL0
-        0xeb03003f, // cmp x1, x3
-        0x54ffff83, // b.lo 0x40 <wait>
-        0xf9000283, // str x3, [x20]
-        0xf9000681, // str x1, [x20, #0x8]
-        0xf9000a85, // str x5, [x20, #0x10]
-        0xd2800026, // mov x6, #0x1
-        0xf9000e86, // str x6, [x20, #0x18]
-        0x14000000, // park: b 0x68 <park>
-    ];
-
-    /// The counter of the shared clock now, as the cores compute it.
-    fn shared_now(m: &Machine) -> u64 {
-        counter(m.board.cores.clock.load(Ordering::SeqCst) / m.board.cores.rate.load(Ordering::SeqCst))
-    }
-
-    /// Core 1's thread, interpreter only, until the cores stop.
-    fn core_thread(mut c: Core) -> Core {
-        c.set_jit(None);
-        while !c.stopped() {
-            let _ = c.run(1 << 16);
-        }
-        c.drop_jit();
-        c
-    }
-
-    /// The speed changes with the cores in parallel and their threads
-    /// outside `Core::run` (in the page, a Worker at its event loop): the
-    /// change does not wait for them, the counter is exactly where it was,
-    /// from there it needs `speed` times the instructions, and a core that
-    /// comes back takes the new rate. Red before ADR 0103: the machine
-    /// refused the change while the cores ran in parallel.
-    #[test]
-    fn speed_changes_in_parallel_keep_the_counter() {
-        let mut m = with_code(2, &SPIN);
-        while !m.cpu_on(1) {
-            assert_eq!(m.run(10), Stop::Budget);
-        }
-        let mut others = m.start_parallel().expect("parallel");
-        assert_eq!(m.run(10_000), Stop::Budget);
-        let before = shared_now(&m);
-        let steps = m.steps;
-        assert_eq!(m.input(crate::Input::Speed(4)), crate::Reply::Done);
-        assert_eq!(m.speed(), 4);
-        assert_eq!(shared_now(&m), before, "the counter goes on from its value");
-        assert_eq!(m.steps, steps, "and so does the instruction count");
-        assert_eq!(m.board.cores.rate.load(Ordering::SeqCst), 2 * 4, "two cores at speed 4");
-        assert!(!m.board.cores.pause.load(Ordering::SeqCst), "the pause is over");
-        // Core 1 is on and counts as running (its thread is away): core 0's
-        // steps are one for one, and 8 clock steps of two cores at speed 4
-        // are one nominal step.
-        let t0 = shared_now(&m);
-        let c0 = m.board.cores.clock.load(Ordering::SeqCst);
-        assert_eq!(m.run(64_000), Stop::Budget);
-        let moved = m.board.cores.clock.load(Ordering::SeqCst) - c0;
-        let ticks = shared_now(&m) - t0;
-        assert!(moved >= 64_000, "clock +{moved}");
-        assert!(ticks.abs_diff(counter(moved / 8)) <= 1, "{ticks} ticks for {moved} clock steps at rate 8");
-        // Back down to 1: the counter again goes on from its value.
-        let before = shared_now(&m);
-        assert_eq!(m.input(crate::Input::Speed(1)), crate::Reply::Done);
-        assert_eq!(shared_now(&m), before);
-        assert_eq!(m.rate(), 2);
-        // Core 1 comes back after both changes: it takes the rate there.
-        assert_eq!(others[0].core.n, 2, "set at the start: two cores at speed 1");
-        let _ = m.input(crate::Input::Speed(2));
-        let _ = others[0].run(100);
-        assert_eq!(others[0].core.n, 2 * 2, "the rate of now");
-        let t = shared_now(&m);
-        m.request_stop();
-        m.stop_parallel(others);
-        assert_eq!(m.speed(), 2, "the speed stays after the cores return to turns");
-        assert_eq!(m.now(), t, "turns go on from the same counter");
-    }
-
-    /// Two cores on threads read the counter all the time while the speed
-    /// changes up and down: no core ever reads a value below its previous
-    /// one, and none reads one ahead of the machine's counter at the end.
-    /// A core that went on with the old rate on the re-based clock reads a
-    /// counter `speed` times too large or too small.
-    #[test]
-    fn speed_changes_with_the_cores_running_keep_time_monotonic() {
-        let mut m = with_code(2, &READERS);
-        while !m.cpu_on(1) {
-            assert_eq!(m.run(10), Stop::Budget);
-        }
-        let others = m.start_parallel().expect("parallel");
-        let replies = std::thread::scope(|s| {
-            let handles: Vec<_> = others.into_iter().map(|c| s.spawn(move || core_thread(c))).collect();
-            let mut replies = Vec::new();
-            for k in [4u32, 2, 16, 1, 8, 1, 64, 3].repeat(4) {
-                for _ in 0..10 {
-                    assert_eq!(m.run(1 << 14), Stop::Budget);
-                }
-                let before = shared_now(&m);
-                replies.push(m.input(crate::Input::Speed(k)));
-                assert!(shared_now(&m) >= before, "no step back at the change to {k}");
-            }
-            for _ in 0..20 {
-                assert_eq!(m.run(1 << 14), Stop::Budget);
-            }
-            m.request_stop();
-            let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
-            m.stop_parallel(back);
-            replies
-        });
-        assert!(replies.iter().all(|r| *r == crate::Reply::Done), "{replies:?}");
-        assert_eq!(m.speed(), 3);
-        let end = m.now();
-        for (core, at) in [(0, 0x800), (1, 0x900)] {
-            assert_eq!(
-                (word(&m, at + 8), word(&m, at + 16)),
-                (0, 0),
-                "core {core} read the counter going back"
-            );
-            let last = word(&m, at);
-            assert!(last > 0 && last <= end, "core {core}: last read {last}, the counter at the end {end}");
-        }
-    }
-
-    /// A core waiting in WFI for its timer while the speed changes (here
-    /// from 8 to 1, so a wake-up kept in the old rate would come 8 times
-    /// too late): it stays in WFI through the change (one wake-up, not a
-    /// spurious one), and wakes when the counter reaches its deadline.
-    #[test]
-    fn a_timer_deadline_is_kept_across_a_speed_change_in_parallel() {
-        let mut m = with_code(2, &SLEEPER);
-        assert_eq!(m.input(crate::Input::Speed(8)), crate::Reply::Done);
-        while !m.cpu_on(1) {
-            assert_eq!(m.run(10), Stop::Budget);
-        }
-        let board = m.board.clone();
-        let cores = &board.cores;
-        let others = m.start_parallel().expect("parallel");
-        let changed = std::thread::scope(|s| {
-            let handles: Vec<_> = others.into_iter().map(|c| s.spawn(move || core_thread(c))).collect();
-            // Until core 1 waits for its timer.
-            for _ in 0..10_000 {
-                if cores.slots[1].wait_until.load(Ordering::SeqCst) != 0 {
-                    break;
-                }
-                assert_eq!(m.run(1 << 10), Stop::Budget);
-                std::thread::sleep(Duration::from_micros(100));
-            }
-            let waiting = cores.slots[1].wait_until.load(Ordering::SeqCst) != 0;
-            let changed = m.input(crate::Input::Speed(1));
-            // Small quanta, and time for core 1 once it is awake: what it
-            // reads is then close to the moment it woke.
-            for _ in 0..200_000 {
-                if word(&m, 0x918) == 1 {
-                    break;
-                }
-                assert_eq!(m.run(256), Stop::Budget);
-                if cores.idle.load(Ordering::SeqCst) == 0 {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            }
-            m.request_stop();
-            let back: Vec<Core> = handles.into_iter().map(|h| h.join().expect("core thread")).collect();
-            m.stop_parallel(back);
-            (waiting, changed)
-        });
-        assert_eq!(changed, (true, crate::Reply::Done), "core 1 waited in WFI, and the speed changed");
-        assert_eq!(word(&m, 0x918), 1, "core 1 woke");
-        let (deadline, read, wakes) = (word(&m, 0x900), word(&m, 0x908), word(&m, 0x910));
-        assert!(read >= deadline, "woken at {read}, before its deadline {deadline}");
-        assert!(read - deadline < 0x800, "woken {} ticks after its deadline", read - deadline);
-        assert_eq!(wakes, 1, "one wake-up: none at the change");
-    }
-
-    /// A core whose thread is inside `Core::run` and does not pause (in the
-    /// page: stuck in a long compilation, or dead without its report) makes
-    /// the change fail after the wait: nothing changes, and the pause is
-    /// lowered.
-    #[test]
-    fn a_core_that_does_not_pause_refuses_the_change() {
-        let mut m = with_code(2, &SPIN);
-        let others = m.start_parallel().expect("parallel");
-        assert_eq!(m.run(1000), Stop::Budget);
-        let cores = &m.board.cores;
-        cores.slots[1].inside.store(true, Ordering::SeqCst);
-        let (clock, before) = (cores.clock.load(Ordering::SeqCst), shared_now(&m));
-        let reply = m.input(crate::Input::Speed(4));
-        let cores = &m.board.cores;
-        let after = (cores.clock.load(Ordering::SeqCst), shared_now(&m), cores.pause.load(Ordering::SeqCst));
-        cores.slots[1].inside.store(false, Ordering::SeqCst);
-        m.request_stop();
-        m.stop_parallel(others);
-        assert_eq!(reply, crate::Reply::Rejected);
-        assert_eq!(m.speed(), 1);
-        assert_eq!(after, (clock, before, false), "clock, counter, pause");
     }
 }

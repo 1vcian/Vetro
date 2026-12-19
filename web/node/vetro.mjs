@@ -1720,8 +1720,7 @@ export class Machine {
   /**
    * Changes the guest CPU speed from this instruction on: the guest's clock
    * goes on from its value. An input, recorded for replay. False if refused
-   * (out of 1..64, a replay in progress, or with the cores in parallel a
-   * core that did not pause for the change, ADR 0103).
+   * (out of 1..64, the cores in parallel, a replay in progress).
    */
   setSpeed(speed) {
     return this.#x.vetro_speed_set(this.#vm, speed) === 0;
