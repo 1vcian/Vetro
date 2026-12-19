@@ -38,7 +38,7 @@ import {
   PREBUILT_PROFILES, profileMachine, profileMismatches, profileUrl, STARTER_PROFILES,
 } from '../../web/node/profiles.mjs';
 import { parseRange, serve } from '../../tools/web-serve.mjs';
-import { absAxis, BUTTONS, evdevCode, isPasteShortcut } from '../../web/app/keymap.mjs';
+import { absAxis, BUTTONS, evdevCode, isPasteShortcut, macEditKey } from '../../web/app/keymap.mjs';
 import { b64ToText, CLIP_DEX_SHA256, CLIP_GET, CLIP_PROCESS, CLIP_SERVE, CLIP_SET, ClipServer, clipDex, clipGetResult, textToB64 } from '../../web/node/clipboard.mjs';
 import { ROTATION_TURN_CLIP } from '../../web/node/rotation-watch.mjs';
 import { dropPlanCommand, dropRefusal, FILE_DROP_MAX, nameCandidates, parseDropPlan, safeFileName, scanCommand, shellQuote } from '../../web/node/file-drop.mjs';
@@ -4539,6 +4539,10 @@ test('clipboard (ADR 0098): the paste shortcut', () => {
   eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), false), isPasteShortcut(k('KeyV', { metaKey: true }), true)], [true, true], 'Ctrl+V; Cmd+V on a Mac');
   eq([isPasteShortcut(k('KeyV', { ctrlKey: true }), true), isPasteShortcut(k('KeyV', { metaKey: true }), false)], [false, false], 'Ctrl+V on a Mac and Meta+V elsewhere go to the guest');
   eq([isPasteShortcut(k('KeyV', { ctrlKey: true, shiftKey: true }), false), isPasteShortcut(k('KeyV', { ctrlKey: true, altKey: true }), false), isPasteShortcut(k('KeyC', { ctrlKey: true }), false), isPasteShortcut(k('KeyV'), false)], [false, false, false, false], 'not with Shift or Alt, not another key, not V alone');
+  eq(['KeyC', 'KeyX', 'KeyA', 'KeyZ'].map((c) => macEditKey(k(c, { metaKey: true }), true)), [46, 45, 30, 44], 'Cmd+C/X/A/Z on a Mac: Ctrl+letter to Android');
+  eq(macEditKey(k('KeyZ', { metaKey: true, shiftKey: true }), true), 44, 'Cmd+Shift+Z (redo)');
+  eq([macEditKey(k('KeyC', { metaKey: true }), false), macEditKey(k('KeyC', { ctrlKey: true }), true), macEditKey(k('KeyV', { metaKey: true }), true), macEditKey(k('KeyB', { metaKey: true }), true), macEditKey(k('KeyC', { metaKey: true, altKey: true }), true)],
+    [null, null, null, null, null], 'not elsewhere, not Ctrl, not V (the paste), not other letters, not with Alt');
 });
 
 run(async () => {

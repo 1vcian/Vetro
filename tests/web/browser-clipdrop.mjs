@@ -59,6 +59,100 @@ const FIELD_TEXT = 'Vetro paste 42 é ü 中文';
 const ROUND_TEXT = 'first line\nsecond line: é ü ß\n中文 العربية 😀\n\ttab and  two spaces\n$(not a command) `nor this` \'quotes\' "too"';
 const HOSTILE = "$(touch pwned) `touch pwned2`; it's \"x\" & y | z > w.txt";
 
+/**
+ * VETRO_CLIPDROP_MAC=1 (ADR 0098, the Mac path, with navigator.platform
+ * 'MacIntel'): Cmd pressed alone opens Android's app list (the control: so
+ * the next check means something); Cmd+V pastes the computer's text into the
+ * focused field and the app list does not open; Cmd+A, Cmd+C copy inside the
+ * phone (Ctrl+A, Ctrl+C to Android); Cmd+V with the computer's clipboard
+ * unchanged pastes the phone's own clipboard.
+ */
+async function macPath({ cdp, page, ev, sh, hostWrite, clipLog, waitClip, guestClip, fieldText, results, save, shot }) {
+  const focus = async () => (await sh('dumpsys window | grep mCurrentFocus')).trim();
+  const META = { key: 'Meta', code: 'MetaLeft', windowsVirtualKeyCode: 91, nativeVirtualKeyCode: 91 };
+  const letter = (c) => ({ key: c.toLowerCase(), code: `Key${c}`, windowsVirtualKeyCode: c.charCodeAt(0), nativeVirtualKeyCode: c.charCodeAt(0) });
+  const key = (type, k, modifiers, extra = {}) => cdp.send('Input.dispatchKeyEvent', { type, ...k, modifiers, ...extra }, page.s);
+  /** Cmd + letter as a Mac sends it: no keyup for the letter while Cmd is down. */
+  const cmd = async (c, extra = {}) => {
+    await ev("document.getElementById('screen').focus({ preventScroll: true })");
+    await key('rawKeyDown', META, 4);
+    await key('rawKeyDown', letter(c), 4, extra);
+    await sleep(300);
+    await key('keyUp', META, 0);
+  };
+  check(await ev('navigator.platform') === 'MacIntel', 'the page sees a Mac');
+  const settingsFocus = await focus();
+  log(`focus in Settings' search: ${settingsFocus}`);
+  // The control: Cmd alone.
+  await ev("document.getElementById('screen').focus({ preventScroll: true })");
+  await key('rawKeyDown', META, 4);
+  await sleep(200);
+  await key('keyUp', META, 0);
+  await sleep(6000);
+  const afterMeta = await focus();
+  results.mac = { settingsFocus, afterMetaAlone: afterMeta };
+  log(`after Cmd alone: ${afterMeta}`);
+  const metaOpens = afterMeta !== settingsFocus;
+  log(metaOpens ? 'control: Cmd alone left Settings (the app list)' : 'control: Cmd alone did NOT change the focus on this image: the next check cannot show the app list');
+  check(metaOpens, `control: Cmd pressed alone changes the focus (${afterMeta})`);
+  await sh('am start -W -a com.android.settings.action.SETTINGS_SEARCH >/dev/null 2>&1');
+  let f = null;
+  for (let i = 0; i < 30 && f === null; i++) {
+    await sleep(2000);
+    f = await fieldText();
+  }
+  check(f !== null, "Settings' search field again");
+  await sh('input keycombination KEYCODE_CTRL_LEFT KEYCODE_A; input keyevent KEYCODE_DEL');
+  await sleep(2000);
+  // Cmd+V.
+  const TEXT = 'mac paste é';
+  check(await hostWrite(TEXT), "the computer's clipboard written");
+  const n = (await clipLog()).length;
+  await cmd('V', { commands: ['paste'] });
+  const p = await waitClip(n + 1, 'the Cmd+V paste');
+  log(`Cmd+V: ${JSON.stringify(p)}`);
+  check(p.how === 'shortcut' && p.result === 'set', `Cmd+V set the guest clipboard (${p.result})`);
+  let shown = null;
+  for (let i = 0; i < 20 && shown !== TEXT; i++) {
+    await sleep(1500);
+    shown = await fieldText();
+  }
+  const afterPaste = await focus();
+  results.mac.afterPaste = { shown, focus: afterPaste };
+  save();
+  await shot('mac-pasted');
+  check(shown === TEXT, `Cmd+V pasted into the field (${JSON.stringify(shown)})`);
+  check(afterPaste === settingsFocus, `the app list did not open (${afterPaste})`);
+  // Cmd+A, Cmd+C inside the phone: the app copies its own text.
+  await sh('input keycombination KEYCODE_CTRL_LEFT KEYCODE_A; input keyevent KEYCODE_DEL; input text abc');
+  await sleep(3000);
+  await cmd('A');
+  await sleep(1500);
+  await cmd('C');
+  await sleep(3000);
+  const g = await guestClip();
+  const afterCopy = await focus();
+  results.mac.copy = { guest: g.text, focus: afterCopy };
+  check(g.text === 'abc', `Cmd+A, Cmd+C copied inside the phone (${JSON.stringify(g)})`);
+  check(afterCopy === settingsFocus, `Cmd+C opened nothing (${afterCopy})`);
+  // Cmd+V with the computer's clipboard unchanged: the phone's own clipboard.
+  await sh('input keyevent KEYCODE_MOVE_END');
+  await sleep(1500);
+  const n2 = (await clipLog()).length;
+  await cmd('V', { commands: ['paste'] });
+  const p2 = await waitClip(n2 + 1, 'the second Cmd+V');
+  let shown2 = null;
+  for (let i = 0; i < 20 && shown2 !== 'abcabc'; i++) {
+    await sleep(1500);
+    shown2 = await fieldText();
+  }
+  results.mac.ownPaste = { entry: p2, shown: shown2 };
+  save();
+  check(p2.result === 'guest clipboard' && shown2 === 'abcabc', `Cmd+V with the computer's text unchanged pasted the phone's own copy (${p2.result}; ${JSON.stringify(shown2)})`);
+  check((await focus()) === settingsFocus, 'still no app list');
+  log('PASS: the Mac path (Cmd+V, Cmd+A, Cmd+C, Cmd alone as the control)');
+}
+
 run(async () => {
   const chrome = findChrome();
   if (!chrome) {
@@ -73,6 +167,7 @@ run(async () => {
   const base = srv ? `${srv.url}/app/?os=android&` : `${process.env.VETRO_APP_URL}&`;
   // ADR 0098's measurement knob: the kept helper in the rotation watcher (the default) or its own process.
   const VIA = process.env.VETRO_CLIPDROP_VIA === 'own' ? 'own' : 'watcher';
+  const MAC = process.env.VETRO_CLIPDROP_MAC === '1';
   const url = `${base}profile=${PROFILE}${VIA === 'own' ? '&clipvia=own' : ''}`;
   const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-clipdrop-'));
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
@@ -81,7 +176,8 @@ run(async () => {
   const BAR_MS = 2000;
   const save = () => outDir && writeFileSync(join(outDir, 'clipdrop.json'), JSON.stringify(results, null, 1));
   try {
-    const { page } = await openPage(cdp, url);
+    // VETRO_CLIPDROP_MAC=1: the page believes it runs on a Mac (navigator.platform), for the Cmd path.
+    const { page } = await openPage(cdp, url, MAC ? { before: "Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' });" } : {});
     const ev = (e) => page.eval(e);
     const shell = async (cmd) => ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`);
     const sh = async (cmd) => (await shell(cmd)).stdout ?? '';
@@ -165,6 +261,10 @@ run(async () => {
     }
     check(field !== null, "a text field is on the screen (Settings' search)");
     await shot('field-before');
+    if (MAC) {
+      await macPath({ cdp, page, ev, sh, hostWrite, clipLog, waitClip, guestClip, fieldText, results, save, shot });
+      return;
+    }
     check(await hostWrite(FIELD_TEXT), "the computer's clipboard written (Chrome's)");
     await ev("document.getElementById('screen').focus()");
     const n0 = (await clipLog()).length;

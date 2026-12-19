@@ -158,6 +158,13 @@ jobs:
             apks: true
             limit: 50
             run: VETRO_CLIPDROP_VIA=own node tests/web/browser-clipdrop.mjs --out target/phone-tests/clipdrop-own
+          # The Mac keys (Cmd+V, Cmd+A, Cmd+C) with the page told it runs on a Mac.
+          - name: clipdrop-mac
+            profile: phone-light
+            serve: true
+            apks: true
+            limit: 40
+            run: VETRO_CLIPDROP_MAC=1 node tests/web/browser-clipdrop.mjs --out target/phone-tests/clipdrop-mac
           # The M7 HTTPS fixture: tests/apps/vetro-probe's POST through the gateway.
           - name: android-https-fixture
             profile: ""

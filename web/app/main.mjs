@@ -63,7 +63,7 @@
 // mode is DEFAULT_GPU (web/node/android.mjs). `window.vetroState.gpu` holds the
 // mode and the counters.
 
-import { absAxis, BUTTONS, CTRL_KEYS, evdevCode, isPasteShortcut, META_KEYS, NAV_KEYS, PASTE_KEYS, VOLUME_KEYS } from './keymap.mjs';
+import { absAxis, BUTTONS, CTRL_KEYS, evdevCode, isPasteShortcut, macEditKey, META_KEYS, NAV_KEYS, PASTE_KEYS, VOLUME_KEYS } from './keymap.mjs';
 import { AudioPlayer } from './audio.mjs';
 import { wheelDrag, wheelMotion } from './wheel.mjs';
 import { normRotation, rotateSource, screenLayout, systemNavBar, toPhysical } from './rotation.mjs';
@@ -584,6 +584,15 @@ screen.addEventListener('keydown', (e) => {
     }
     return;
   }
+  // ADR 0098: on a Mac, Cmd+C/X/A/Z are Ctrl+letter to Android. The whole
+  // press now: Chrome sends no keyup for a letter released while Cmd is down.
+  const edit = osValue() === 'android' ? macEditKey(e, IS_MAC) : null;
+  if (edit !== null) {
+    e.preventDefault();
+    if (e.repeat) return;
+    pressGuestCtrl(edit, e.shiftKey);
+    return;
+  }
   const code = evdevCode(e.code);
   if (code === undefined) return;
   e.preventDefault();
@@ -617,21 +626,35 @@ let lastPasted = null;
 /** The clipboard's actions, for the tests (vetroAndroid.state().clipboard). */
 const clipLog = [];
 
-/** Ctrl+V on the guest's keyboard (Cmd released first: Android pastes on Ctrl+V alone). */
-function pressGuestPaste() {
+/**
+ * Ctrl+`key` on the guest's keyboard (with Shift if `shift`). A held Cmd
+ * (Meta) is released after Ctrl goes down, so Android sees neither Meta
+ * alone (the app list) nor Meta+Ctrl+key (its text fields act on Ctrl+key
+ * with no other modifier).
+ */
+function pressGuestCtrl(key, shift = false) {
+  const ctrlHeld = CTRL_KEYS.some((c) => held.has(c));
+  const [ctrl] = PASTE_KEYS;
+  const SHIFT = 42;
+  if (!ctrlHeld) send({ type: 'key', code: ctrl, down: true });
   for (const c of META_KEYS) {
     if (!held.has(c)) continue;
     held.delete(c);
     send({ type: 'key', code: c, down: false });
   }
-  const ctrlHeld = CTRL_KEYS.some((c) => held.has(c));
-  const [ctrl, v] = PASTE_KEYS;
-  if (!ctrlHeld) send({ type: 'key', code: ctrl, down: true });
-  send({ type: 'key', code: v, down: true });
+  const shiftNeeded = shift && !held.has(SHIFT);
+  if (shiftNeeded) send({ type: 'key', code: SHIFT, down: true });
+  send({ type: 'key', code: key, down: true });
   setTimeout(() => {
-    send({ type: 'key', code: v, down: false });
+    send({ type: 'key', code: key, down: false });
+    if (shiftNeeded) send({ type: 'key', code: SHIFT, down: false });
     if (!ctrlHeld) send({ type: 'key', code: ctrl, down: false });
   }, NAV_HOLD_MS);
+}
+
+/** Ctrl+V on the guest's keyboard. */
+function pressGuestPaste() {
+  pressGuestCtrl(PASTE_KEYS[1]);
 }
 
 /**

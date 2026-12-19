@@ -1704,14 +1704,21 @@ function watchRotation(a) {
   // has the rotation (`shown`); `watch`: RotationWatch; `log`: WindowManager's log.
   const src = cfg.rotate;
   // ADR 0098: the clipboard helper in the same process (the default source).
-  const clip = src === 'turn' && clipVia() === 'watcher';
+  let clip = src === 'turn' && clipVia() === 'watcher';
   if (clip) {
     w.clip = new ClipServer((bytes) => {
       if (!w.stream) throw new Error('the rotation watcher has no stream yet');
       w.stream.send(bytes);
     });
   }
-  const push = src === 'turn' ? Promise.all([adb.push(ROTATION_TURN_DEX_PATH, rotationTurnDex()), clip ? clipHelper() : null]) : src === 'watch' ? adb.push(ROTATION_DEX_PATH, rotationDex()) : Promise.resolve();
+  // The clipboard's dex failing to arrive never stops the rotation: then the
+  // watcher alone, and the clipboard fails with the reason.
+  const clipDexReady = clip ? clipHelper().then(() => true, (e) => {
+    clip = false;
+    w.clip.end(`the clipboard helper could not be copied to the phone: ${e.message ?? e}`);
+    return false;
+  }) : null;
+  const push = src === 'turn' ? Promise.all([adb.push(ROTATION_TURN_DEX_PATH, rotationTurnDex()), clipDexReady]) : src === 'watch' ? adb.push(ROTATION_DEX_PATH, rotationDex()) : Promise.resolve();
   push
     .then(() => adb.lines(src === 'turn' ? (clip ? ROTATION_TURN_CLIP : ROTATION_TURN) : src === 'watch' ? ROTATION_WATCH : ROTATION_LOG, (line) => {
       if (w.clip?.line(line)) return;

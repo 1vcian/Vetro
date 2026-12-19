@@ -78,3 +78,15 @@ export const PASTE_KEYS = Object.freeze([29, 47]);
 /** The keys that are Ctrl and Meta (Cmd) to the guest. */
 export const CTRL_KEYS = Object.freeze([29, 97]);
 export const META_KEYS = Object.freeze([125, 126]);
+
+/**
+ * On a Mac, Cmd+C, Cmd+X, Cmd+A and Cmd+Z (with Shift: redo) are the edit
+ * shortcuts, which Android takes as Ctrl+letter; Meta+letter would be
+ * Android's own shortcuts (Meta+C opens Contacts). The letter's Linux code,
+ * or null when `e` is not one of them (ADR 0098).
+ */
+export function macEditKey(e, mac) {
+  if (!mac || !e.metaKey || e.ctrlKey || e.altKey) return null;
+  const code = { KeyC: 46, KeyX: 45, KeyA: 30, KeyZ: 44 }[e.code];
+  return code ?? null;
+}
