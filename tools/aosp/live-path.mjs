@@ -261,6 +261,8 @@ const costs = (s0, s1) => (s0 && s1 ? {
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
   kstats: s0.kstats && s1.kstats ? s1.kstats.map((v, i) => v - (s0.kstats[i] ?? 0)) : null,
   perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
+  // A lazy restore (ADR 0078): the waits for a piece of RAM during the action.
+  lazyWaits: s0.lazy && s1.lazy ? s1.lazy.waits - s0.lazy.waits : null, lazyWaitS: s0.lazy && s1.lazy ? (s1.lazy.waitMs - s0.lazy.waitMs) / 1000 : null,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -968,6 +970,8 @@ async function firstAction() {
   const consoleText = await ev("document.getElementById('console')?.textContent ?? ''");
   first.kernelCores = consoleText.split('\n').filter((l) => /secondary processor|CPU\d+: shutdown|CPU\d+ killed|psci: CPU\d+/.test(l)).slice(-24);
   firstTimes();
+  // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace of first use).
+  result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
   log(`adb ready ${first.adbReady?.fromShownS} s after the phone showed; cores ${first.coresOnline?.online ?? '(none)'} online ${first.coresOnline?.fromShownS ?? '-'} s after it (${first.coresOnline?.fromTapS ?? '-'} s from the tap)`);
   save();
 }
