@@ -57,7 +57,7 @@ export const zipEntries = refusing((bytes) => {
       break;
     }
   }
-  if (eocd < 0) throw new ApkError('not an APK: it is not a ZIP archive');
+  if (eocd < 0) throw new ApkError('not an APK, or an APK cut short: there is no ZIP directory at its end');
   const count = v.getUint16(eocd + 10, true);
   let at = v.getUint32(eocd + 16, true);
   const out = new Map();

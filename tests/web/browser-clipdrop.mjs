@@ -473,8 +473,8 @@ run(async () => {
     const apk = readFileSync(apkPath);
     const bomb = makeZip([['AndroidManifest.xml', new Uint8Array(deflateRawSync(Buffer.alloc(64 << 20), { level: 9 })), 8, 1000]]);
     const bad = [
-      ['not-an-apk.apk', Buffer.from('just text\n'), /^not an APK: it is not a ZIP archive$/],
-      ['cut.apk', apk.subarray(0, apk.length >> 1), /^the APK is damaged or incomplete \(/],
+      ['not-an-apk.apk', Buffer.from('just text\n'), /^not an APK, or an APK cut short: there is no ZIP directory at its end$/],
+      ['cut.apk', apk.subarray(0, apk.length >> 1), /^(not an APK, or an APK cut short|the APK is damaged or incomplete \()/],
       ['bomb.apk', Buffer.from(bomb), /^the APK is damaged or incomplete \(AndroidManifest\.xml expands past the 1000 bytes it states\)$/],
     ];
     for (const [name, bytes, want] of bad) {

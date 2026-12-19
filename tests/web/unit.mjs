@@ -2422,7 +2422,7 @@ test('APK: what a crafted APK cannot make the parser do (ADR 0100, amendment of 
   // Every prefix of a real APK is refused with a sentence, never a RangeError.
   const zip = makeZip([['classes.dex', new TextEncoder().encode('dex\n035'), 0], ['AndroidManifest.xml', deflated, 8, axml.length]]);
   for (let n = 0; n < zip.length; n += 7) {
-    await refused(`the first ${n} bytes`, () => apkInfo(zip.subarray(0, n)), /^(not an APK: it is not a ZIP archive|the APK is damaged or incomplete \(.+\))$/);
+    await refused(`the first ${n} bytes`, () => apkInfo(zip.subarray(0, n)), /^(not an APK, or an APK cut short: there is no ZIP directory at its end|the APK is damaged or incomplete \(.+\))$/);
   }
   await refused('a ZIP without a manifest', () => apkInfo(makeZip([['hello.txt', new Uint8Array(3), 0]])), /^not an APK: there is no AndroidManifest\.xml inside$/);
   await refused('a text manifest', () => apkInfo(makeZip([['AndroidManifest.xml', new TextEncoder().encode('<manifest package="a.b"/>'), 0]])), /^the APK's manifest is not binary XML/);

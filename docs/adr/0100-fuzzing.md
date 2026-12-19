@@ -312,8 +312,8 @@ the page:
 - An element's attributes lie inside its chunk, at least 20 bytes each
   (every real AXML's size).
 - Every exported reader refuses only with `ApkError`, whose message is a
-  sentence the page shows after the file's name ("not an APK: it is not a
-  ZIP archive", "the APK is damaged or incomplete (…)", "the APK's
+  sentence the page shows after the file's name ("not an APK, or an APK cut short: there is no
+  ZIP directory at its end", "the APK is damaged or incomplete (…)", "the APK's
   AndroidManifest.xml is too large to read (…)"); an error from the bytes
   (a read out of bounds, a deflate stream that does not decode) becomes
   "the APK is damaged or incomplete" with its text. A manifest whose
@@ -338,7 +338,11 @@ chosen, too large for memory) was an unhandled rejection in the page with
 nothing said; now it is said. `tests/web/browser-clipdrop.mjs` drops three
 refused APKs (not a ZIP, cut in half, the 64 MiB expansion) on the real
 phone before the good one, and checks the sentence on the page and that
-the good APK still installs and opens.
+the good APK still installs and opens. Its first run (phone-tests run
+50489513190) showed that an APK cut in half loses the ZIP directory at
+its end and was refused as "not a ZIP archive", which misleads someone
+with a broken download; the sentence now says "not an APK, or an APK cut
+short".
 
 ### The `apk` target
 
