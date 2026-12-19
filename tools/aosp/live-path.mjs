@@ -811,7 +811,8 @@ const SETTINGS_SHOWN = `(() => { const s = ${SPLASH}; if (s) window.__vetroSplas
 function rendererNow() {
   const last = host?.samples.at(-1);
   if (!last) return null;
-  const k = Object.keys(last.vm).find((x) => x.startsWith('renderer/'));
+  // The page's renderer: the largest (Chrome keeps spare renderers of ~0.8 GiB).
+  const k = Object.keys(last.vm).filter((x) => x.startsWith('renderer/')).sort((a, b) => last.vm[b].data - last.vm[a].data)[0];
   return k ? { wall: last.wall, dataMiB: last.vm[k].data, kinds: last.kinds?.[k] ?? null } : null;
 }
 

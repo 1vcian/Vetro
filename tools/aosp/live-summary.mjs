@@ -2,7 +2,7 @@
 // A compact text summary of a tools/aosp/live-path.mjs run, for CI notices
 // (a notice is the only part of a run that can be read without signing in).
 //
-//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|brief|path|guest|guestlog]
+//   node tools/aosp/live-summary.mjs measurements-first.json [actions|profiles|brief|path|guest|guestlog|memory]
 //
 // actions: one line per action (press to first frame, to the screen changed,
 // to the awaited outcome, to settled; guest MIPS; guest seconds in wall
@@ -83,8 +83,82 @@ function jitLines(a) {
     `+${j.modules} modules, +${j.blocks} blocks, +${num((j.wasmBytes ?? 0) / 2 ** 20)} MiB wasm, ${j.reused} reused, ${j.invalidatedPages} pages invalidated, ${j.evictedModules} modules evicted`);
 }
 
+/**
+ * memory (ADR 0104, with live-path's --host-threads): the renderer's data
+ * size against the minutes, every 10 minutes: VmData, the JIT's wasm code
+ * (rwxp), the private writable mappings by size (the wasm memory is the one
+ * of GiB), the wasm memory's own size, the JIT engines' live and released
+ * modules (summed) and V8's JS heaps; the slope over the last 30 minutes;
+ * the --loop cycles' action times, first and second half; --gc-at-end.
+ */
+function memory() {
+  const hs = r.hostThreads ?? [];
+  const rows = hs.map((h) => {
+    // The page's renderer: the largest (Chrome keeps spare ones of ~0.8 GiB).
+    const k = Object.keys(h.vm ?? {}).filter((x) => x.startsWith('renderer/')).sort((a, b) => h.vm[b].data - h.vm[a].data)[0];
+    return k ? { min: h.wall / 60, data: h.vm[k].data, kinds: h.kinds?.[k] ?? null } : null;
+  }).filter(Boolean).filter((x) => !(r.crashes?.length && x.min * 60 > r.crashes[0].wall - 60));
+  if (!rows.length) return console.log('no renderer samples (--host-threads on Linux)');
+  // After a crash the page's renderer is gone: the rows stop a minute before it.
+  const near = (arr, min, key) => arr.reduce((b, x) => (Math.abs(key(x) - min) < Math.abs(key(b) - min) ? x : b), arr[0]);
+  const tl = r.timeline ?? [];
+  const heaps = r.heaps ?? [];
+  const sumJit = (t) => {
+    const s = {};
+    for (const e of t?.jitMemory ?? []) for (const [k, v] of Object.entries(e ?? {})) if (typeof v === 'number') s[k] = (s[k] ?? 0) + v;
+    return s;
+  };
+  const MiB = (b) => (b == null ? '-' : Math.round(b / 2 ** 20));
+  console.log('min | VmData | code | rw>=256M | rw16-256M | rw1-16M | rw<1M | wasm mem | JIT live (MiB counted, adopted whole) | released (pending) | JS heaps');
+  const last = rows.at(-1).min;
+  for (let m = 0; m <= last + 0.01; m += 10) {
+    const x = near(rows, Math.min(m, last), (y) => y.min);
+    const t = tl.length ? near(tl, x.min * 60, (y) => y.wall) : null;
+    const j = sumJit(t);
+    const h = heaps.length ? near(heaps, x.min * 60, (y) => y.wall) : null;
+    const js = h ? Math.round((h.page?.totalMiB ?? 0) + h.workers.reduce((a, w) => a + (w.totalMiB ?? 0), 0)) : '-';
+    const k = x.kinds ?? {};
+    console.log(`${x.min.toFixed(0)} | ${x.data} | ${k.code?.mib ?? '-'} | ${k['rw>=256M']?.mib ?? '-'} ${JSON.stringify(k.largest ?? [])} | ${k['rw16-256M']?.mib ?? '-'} | ${k['rw1-16M']?.mib ?? '-'} | ${k['rw<1M']?.mib ?? '-'} (${k['rw<1M']?.n ?? '-'}) | ${t ? Math.round(t.memory) : '-'} | ${j.live ?? '-'} (${MiB(j.liveBytes)}, ${MiB(j.adoptedFullBytes)}) | ${j.released ?? '-'} (${j.pending ?? '-'}, ${MiB(j.pendingBytes)} MiB) | ${js}`);
+  }
+  // The slope of VmData over the last 30 minutes (least squares, MiB/min).
+  const tail = rows.filter((x) => x.min >= last - 30);
+  if (tail.length > 2) {
+    const mx = tail.reduce((a, x) => a + x.min, 0) / tail.length;
+    const my = tail.reduce((a, x) => a + x.data, 0) / tail.length;
+    const slope = tail.reduce((a, x) => a + (x.min - mx) * (x.data - my), 0) / tail.reduce((a, x) => a + (x.min - mx) ** 2, 0);
+    console.log(`VmData: max ${Math.max(...rows.map((x) => x.data))} MiB, last ${rows.at(-1).data} MiB at ${last.toFixed(0)} min; slope over the last ${(last - tail[0].min).toFixed(0)} min: ${slope.toFixed(1)} MiB/min`);
+  }
+  const lim = Object.values(hs.at(-1)?.limits ?? {})[0];
+  if (lim) console.log(`limits: ${lim.join('; ')}`);
+  if (r.crashes?.length) console.log(`crashes: ${r.crashes.map((c) => `${c.method} at ${(c.wall / 60).toFixed(1)} min`).join(', ')}`);
+  const engines = tl.at(-1)?.jitMemory;
+  if (engines) console.log(`engines at the end: ${engines.map((e, i) => (e ? `#${i} live ${e.live} (${MiB(e.liveBytes)}/${MiB(e.budget)} MiB), released ${e.released}, collected ${e.collected}, held ${e.held}, received ${e.received} (collected ${e.receivedCollected})${e.modules !== undefined ? `, compiled ${e.modules}, adopted ${e.adopted}` : ''}` : `#${i} -`)).join('; ')}`);
+  if (r.gcAtEnd) {
+    const g = r.gcAtEnd;
+    console.log(`gc at end (${g.asked} heaps): VmData ${g.before?.dataMiB} -> ${g.after?.dataMiB} MiB, code ${g.before?.kinds?.code?.mib} -> ${g.after?.kinds?.code?.mib}, rw<1M ${g.before?.kinds?.['rw<1M']?.mib} -> ${g.after?.kinds?.['rw<1M']?.mib}, pending ${g.jitBefore?.sum?.pending} -> ${g.jitAfter?.sum?.pending}`);
+  }
+  const cy = r.cycles ?? [];
+  if (cy.length) {
+    const half = (sel) => {
+      const med = (a) => (a.length ? a.sort((x, y) => x - y)[a.length >> 1] : null);
+      const by = {};
+      for (const c of sel) for (const a of c.actions) {
+        const k = a.name.replace(/^loop \d+ /, '').replace(/^(warm|cold) /, '$1 ');
+        (by[k] ??= []).push(a.ms);
+      }
+      return Object.entries(by).map(([k, v]) => `${k} ${ms(med(v.filter((x) => x != null)))}`).join(', ');
+    };
+    const h = cy.length >> 1;
+    console.log(`cycles: ${cy.length}${cy.some((c) => c.error) ? ` (error: ${cy.find((c) => c.error).error})` : ''}; installs ${cy.filter((c) => c.install).map((c) => ms(c.install.ms)).join(' ')}`);
+    console.log(`  first half (median): ${half(cy.slice(0, h))}`);
+    console.log(`  second half (median): ${half(cy.slice(h))}`);
+  }
+}
+
 if (what === 'brief') {
   brief();
+} else if (what === 'memory') {
+  memory();
 } else if (what === 'path') {
   path();
 } else if (what === 'actions') {

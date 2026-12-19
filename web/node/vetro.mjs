@@ -1900,7 +1900,13 @@ export class Machine {
     const now = performance.now();
     if (!(p.jitAsked > now - everyMs)) {
       p.jitAsked = now;
-      for (const w of p.workers) w.ping().catch?.(() => {});
+      // One ping at a time per Worker: a parked core's Worker may not answer
+      // for long (its core waits in Rust, ADR 0104).
+      for (const w of p.workers) {
+        if (w.jitAsking) continue;
+        w.jitAsking = true;
+        w.ping().then(() => (w.jitAsking = false));
+      }
     }
     return p.workers.map((w) => w.jit());
   }
