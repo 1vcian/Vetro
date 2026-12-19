@@ -182,7 +182,7 @@ run(async () => {
     const volLog = (await sh('logcat -d | grep -iE "KEYCODE_VOLUME_UP|VolumeDialogImpl|vol\\.Events" | tail -n 20 || true')).trim();
     log(`volume stream3: ${v3Before}->${v3After} after ${presses} press(es), ${((Date.now() - tPress) / 1000).toFixed(0)} s\nvol logcat:\n${volLog || '(none)'}`);
     if (!(v3After > v3Before)) {
-      const audioDump = (await sh('dumpsys audio 2>&1 | grep -E "mUseFixedVolume|mIsSingleVolume|mVolumeController" | head -n 5; getprop ro.boot.hardware.sku')).trim();
+      const audioDump = (await sh('getprop ro.boot.hardware.sku; dumpsys audio 2>&1 | grep -iE "adjust|suppress|visible|VolumeController|FixedVolume|SingleVolume|STREAM_MUSIC|streamVolume|Current:|volume" | head -n 120')).trim();
       log(`dumpsys audio (diagnosis):\n${audioDump}`);
     }
     check(v3After > v3Before, `#vol-up raised the music volume (${v3Before}->${v3After} in ${presses} press(es))`);
