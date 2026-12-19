@@ -107,7 +107,7 @@ Runners: `firefox` and `chrome` on ubuntu-24.04 (x64, 4 threads, 16 GB);
 gave them: **Firefox 161.0**, **Chrome 158.0.8127.88** (headless,
 SwiftShader WebGL2), **Safari 27.2** on both macOS images. Runs 50465095737
 (1), 50465622238 (2), 50466158461 (3), 50466821402 (4), 50467431380 (5),
-50467433693 (6), 50468052609 (7), 50468719041 (8).
+50467433693 (6), 50468052609 (7), 50468719041 (8), and 50469419822 (9, the branch's final commit: all three jobs green, Safari's `sw` and `phone` failing as expected).
 
 | What | Chrome 158 | Firefox 161 | Safari 27.2 |
 |---|---|---|---|
