@@ -142,7 +142,7 @@ const host = HOST_THREADS ? hostThreads(proc.pid, { t0 }) : null;
 if (host) {
   result.hostThreads = host.samples;
   result.crashes = [];
-  cdp.events.push((method, params) => {
+  cdp.events.add((method, params) => {
     if (/crash/i.test(method)) {
       result.crashes.push({ wall: (Date.now() - t0) / 1000, method, params });
       log(`Chrome: ${method} ${JSON.stringify(params ?? {})}`);
