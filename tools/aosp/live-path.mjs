@@ -54,7 +54,7 @@
 // (tools/aosp/first-action.sh runs both in one job,
 // tools/aosp/first-action-summary.mjs compares them).
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { cpus, loadavg } from 'node:os';
 import { join } from 'node:path';
 import { findChrome, launch, openFramed, openPage, serveHost } from '../../tests/web/chrome.mjs';
@@ -144,6 +144,10 @@ const page = opened.frame ?? opened.page;
 const input = opened.host ?? page;
 const host = HOST_THREADS ? hostThreads(proc.pid, { t0 }) : null;
 if (host) {
+  // Chrome's own log (VETRO_CHROME_ARGS=--enable-logging=stderr): a renderer
+  // that crashes or hangs says why there.
+  const errLog = createWriteStream(join(OUT, `${VISIT}-chrome-stderr.txt`));
+  proc.stderr.on('data', (d) => errLog.write(`[${secs()} s] ${d}`));
   result.hostThreads = host.samples;
   result.crashes = [];
   cdp.events.add((method, params) => {

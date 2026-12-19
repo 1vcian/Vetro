@@ -74,7 +74,7 @@ function threadTicks(root) {
       const f = statFields(read(`/proc/${pid}/task/${t}/stat`));
       if (!f) continue;
       // utime and stime: fields 14 and 15 of stat, 12 and 13 after the name.
-      m.set(Number(t), { proc: type, pid, name: f.comm, ticks: Number(f.rest[11]) + Number(f.rest[12]) });
+      m.set(Number(t), { proc: type, pid, name: f.comm, state: f.rest[0], ticks: Number(f.rest[11]) + Number(f.rest[12]) });
     }
   }
   return m;
@@ -98,11 +98,25 @@ export function hostThreads(root, { everyMs = 5000, keep = 16, t0 = Date.now() }
     const threads = [];
     for (const [tid, t] of ticks) {
       const d = t.ticks - (last.ticks.get(tid)?.ticks ?? 0);
-      if (d > 0) threads.push({ proc: t.proc, pid: t.pid, name: t.name, tid, pct: Math.round((d * TICK_MS * 100) / ms) });
+      if (d > 0 || t.state === 'D') threads.push({ proc: t.proc, pid: t.pid, name: t.name, tid, state: t.state, pct: Math.round((d * TICK_MS * 100) / ms) });
     }
     threads.sort((a, b) => b.pct - a.pct);
     const busy = host.total > last.host.total ? +((host.busy - last.host.busy) / (host.total - last.host.total)).toFixed(3) : null;
-    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), threads: threads.slice(0, keep) });
+    // Memory: the host's available MiB and each Chrome process's resident
+    // MiB; threads in uninterruptible sleep (D: waiting for the disk or for
+    // memory) and every thread's state count.
+    const avail = Number(/MemAvailable:\s+(\d+)/.exec(read('/proc/meminfo') ?? '')?.[1] ?? 0) >> 10;
+    const swapFree = Number(/SwapFree:\s+(\d+)/.exec(read('/proc/meminfo') ?? '')?.[1] ?? 0) >> 10;
+    const rss = {};
+    for (const pid of new Set([...ticks.values()].map((t) => t.pid))) {
+      const kb = Number(/VmRSS:\s+(\d+)/.exec(read(`/proc/${pid}/status`) ?? '')?.[1] ?? 0);
+      const type = [...ticks.values()].find((t) => t.pid === pid).proc;
+      rss[`${type}/${pid}`] = kb >> 10;
+    }
+    const states = {};
+    for (const t of ticks.values()) states[t.state] = (states[t.state] ?? 0) + 1;
+    samples.push({ wall: +((at - t0) / 1000).toFixed(1), busy, chromePct: threads.reduce((a, t) => a + t.pct, 0), availMiB: avail, swapFreeMiB: swapFree, rss, states,
+      threads: threads.slice(0, keep) });
     last = { at, ticks, host };
   }, everyMs);
   timer.unref?.();
