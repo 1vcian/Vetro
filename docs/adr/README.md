@@ -122,3 +122,4 @@ interface in `docs/specs/`.
 | [0093](0093-isb-drops-stale-code.md) | An ISB drops the code another core rewrote | accepted | M4, 2026-12-18 |
 | [0094](0094-ci-checks-that-check.md) | CI checks that check: Chrome on the arm runner, tests that follow the default phone, tools that ask the guest for little | accepted | M5, 2026-12-18 |
 | [0096](0096-gpu-snapshot-test-reads-every-batch.md) | The GPU snapshot test hands over every readback batch | accepted | M4, 2026-12-18 |
+| [0098](0098-clipboard-and-file-drop.md) | The clipboard both ways, and any file dropped on the phone | accepted | M5, 2026-12-19 |

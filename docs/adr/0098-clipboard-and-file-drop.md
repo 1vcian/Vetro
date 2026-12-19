@@ -1,6 +1,6 @@
 # ADR 0098 — The clipboard both ways, and any file dropped on the phone
 
-- Status: proposed (M5, 2026-12-19). Code on branch
+- Status: accepted (M5, 2026-12-19). Code on branch
   `web/clipboard-and-file-drop`; the results are in "Verification" below.
 
 ## Context
@@ -35,9 +35,10 @@ What already exists and is reused:
 
 ### Android's clipboard from the page: a helper run once per action
 
-The image has no shell command that sets or reads the clipboard: Android 15's
-clipboard service implements no `cmd clipboard` (checked on the image, see
-"Verification"). The page brings a helper instead,
+The image has no shell command that sets or reads the clipboard: the
+clipboard service is listed by `cmd -l`, but `cmd clipboard help` answers
+"No shell command implementation." (on the published image, phone-tests
+runs 50424628475 and 50432730780). The page brings a helper instead,
 `web/node/clipboard-helper/VetroClip.java`, about 4 KiB of dex in
 `web/node/clipboard.mjs`. It talks to the clipboard service the way an app's
 `ClipboardManager` does, through its binder interface
@@ -167,7 +168,24 @@ for it.
 
 ## Verification
 
-See `docs/progress/M5.md` (2026-12-19) for the runs. Tests:
+Green on a hosted runner: `phone-tests` run 50432730780 (job `clipdrop`,
+phone-light, one core, 2026-12-19): every check below passed. Measured
+there:
+
+- the first paste, from the paste event to the guest's clipboard set:
+  35.6 s, of which 35.3 s is the helper's run (`app_process` starting
+  the runtime in the emulated phone while Settings' search had just
+  cold-started) and 0.23 s the dex push; reading the clipboard for Copy:
+  9.6 s. Slow, but the visitor sees a line under the screen meanwhile, and
+  the work runs only on the visitor's action.
+- dropped files: a 271-byte PNG in 15.5 s, a 50 KB text file in 7.0 s, a
+  13-byte file in 5.3 s (each: the name check, the push, the media scan).
+
+Earlier runs of the same test found test problems, not product ones: no
+text field found in a fixed 8 s (run 50424628475), and the Copy click
+landing below the headless window (run 50426432637).
+
+Tests:
 
 - `tests/web/unit.mjs`: `safeFileName` with hostile names (shell
   metacharacters, path traversal, control characters, long names), the
