@@ -446,6 +446,7 @@ annotated when `vetro_console_read` reads it.
 | `vetro_log_keyframe_for` | `(vm, step: u64) -> i32` | the keyframe the replay towards `step` starts from, -1 none |
 | `vetro_replay_start` | `(vm, step: u64) -> u32` | replay from the last keyframe not beyond `step` (0 = from the beginning). Codes: 0 done, 1 no log, 2 keyframe not present, 3 rejected (reason in the message). Capture and timeline restart (timeline with the log's inputs), the file manager client is closed |
 | `vetro_registers_text` | `(vm) -> usize` | the registers (`Machine::registers_text`) |
+| `vetro_irq_diag` | `(vm) -> usize` | diagnostics text in the result buffer (`Machine::irq_diag`, ADR 0106): the cores' shared state, each core's GIC CPU interface, each virtio device's InterruptStatus, its SPI's state and its queues' indices, the network stack's host connections. Reads only; optional for the page (`Machine.irqDiag` returns null without it); no ABI version change |
 | `vetro_read_virt` | `(vm, va: u64, dst, len, fault: *mut u64) -> u32` | virtual memory (current tables, RAM only); 1 done, 0 with the first unreadable address in `fault` |
 | `vetro_translate` | `(vm, va: u64) -> u64` | physical address, `u64::MAX` if not mapped |
 | `vetro_read_phys` | `(vm, pa: u64, dst, len) -> u32` | RAM at the physical address; 0 outside the RAM |

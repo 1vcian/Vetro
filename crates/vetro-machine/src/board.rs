@@ -1350,9 +1350,15 @@ impl Board {
     }
 
     fn mmio_touched(&mut self, pa: u64) {
+        let virtio_end = map::VIRTIO_BASE + map::VIRTIO_SLOTS * map::VIRTIO_SLOT_SIZE;
+        if (map::VIRTIO_BASE..virtio_end).contains(&pa) {
+            // ADR 0106: a line the access lowered falls in the GIC now, so a
+            // device that raises it again before the next `update_irqs` makes
+            // a rising edge (cores in turns or in parallel alike).
+            self.virt.virtio_accessed(((pa - map::VIRTIO_BASE) / map::VIRTIO_SLOT_SIZE) as u32);
+        }
         self.lines_changed();
         self.irq_dirty = true;
-        let virtio_end = map::VIRTIO_BASE + map::VIRTIO_SLOTS * map::VIRTIO_SLOT_SIZE;
         if (map::VIRTIO_BASE..virtio_end).contains(&pa) {
             self.virtio_dirty = true;
             if self.virt.current_cpu() != 0 {

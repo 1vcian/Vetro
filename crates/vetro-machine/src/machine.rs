@@ -1661,6 +1661,171 @@ mod tests {
     use super::*;
     use vetro_platform::virtio::{self as vio, BlockBackend, BlockError, MemBackend, VirtioBlk};
 
+    /// A virtio device that raises a configuration interrupt every time it
+    /// is serviced while `on` (ADR 0106): a device with more work right after
+    /// the guest acknowledged the last interrupt.
+    struct Raiser(std::sync::Arc<core::sync::atomic::AtomicBool>);
+
+    impl vio::VirtioDevice for Raiser {
+        fn device_id(&self) -> u32 {
+            vio::ID_BLOCK
+        }
+        fn features(&self) -> u64 {
+            0
+        }
+        fn queue_max_sizes(&self) -> &[u16] {
+            &[]
+        }
+        fn read_config(&self, _offset: u64, data: &mut [u8]) {
+            data.fill(0);
+        }
+        fn service(&mut self, ctx: &mut vio::ServiceCtx<'_>) -> Result<(), vio::QueueError> {
+            if self.0.load(core::sync::atomic::Ordering::SeqCst) {
+                ctx.config_changed();
+            }
+            Ok(())
+        }
+        fn save_state(&self, _w: &mut vetro_snapshot::Writer) {}
+        fn restore_state(&mut self, _r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// ADR 0106, at the machine's level, with one core (cores in turns): the
+    /// guest acknowledges a virtio interrupt with a store to INTERRUPT_ACK;
+    /// the machine services the device after that access, the device raises
+    /// the line again, and only then the lines reach the GIC. Before the fix
+    /// the edge-triggered SPI saw the line high, then high: no edge, never
+    /// pending again (the stall of the four-core phones, here with one core).
+    #[test]
+    fn virtio_interrupt_raised_right_after_the_guests_ack_is_not_lost() {
+        use vetro_platform::gic::*;
+        let mut m = Machine::with_devices(
+            &MachineConfig { ram_size: 16 << 20, ..MachineConfig::default() },
+            &Devices::none(),
+        );
+        let on = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let (slot, intid) = {
+            let mut b = m.board.borrow_mut();
+            let slot = b.virt.attach_virtio_next(Box::new(Raiser(on.clone()))).unwrap();
+            let intid = map::SPI_BASE + map::VIRTIO_SPI_BASE + slot;
+            let base = map::VIRTIO_BASE + u64::from(slot) * map::VIRTIO_SLOT_SIZE;
+            let bus = &mut b.virt.bus;
+            assert!(bus.write(base + vio::STATUS, 4, 1 | 2 | u64::from(vio::STATUS_DRIVER_OK)));
+            assert!(bus.write(map::GICR_BASE + GICR_WAKER, 4, 0));
+            bus.write(map::GICD_BASE + GICD_CTLR, 4, u64::from(GICD_CTLR_ENABLE_GRP1));
+            let (reg, bit) = (u64::from(intid / 32) * 4, intid % 32);
+            bus.write(map::GICD_BASE + GICD_IGROUPR + reg, 4, 0xFFFF_FFFF);
+            bus.write(map::GICD_BASE + GICD_ISENABLER + reg, 4, 1 << bit);
+            // Rising edge, as in the device tree.
+            bus.write(map::GICD_BASE + GICD_ICFGR + u64::from(intid / 16) * 4, 4, 2 << ((intid % 16) * 2));
+            let g = b.virt.gic_mut();
+            g.write_pmr(0xF0);
+            g.write_igrpen1(1);
+            // The device raises its line; the interrupt is taken (IAR).
+            on.store(true, core::sync::atomic::Ordering::SeqCst);
+            b.service_virtio();
+            b.update_irqs();
+            assert_eq!(
+                b.virt.gic().irq_state(intid),
+                Some((true, true, false)),
+                "the first interrupt is pending"
+            );
+            assert_eq!(b.virt.gic_mut().read_iar1(), u64::from(intid));
+            // The guest's handler: str w1, [x0] (the acknowledgement); b .
+            let code = [0xb900_0001u32, 0x1400_0000];
+            for (i, w) in code.iter().enumerate() {
+                assert!(b.ram.write(map::RAM_BASE + 4 * i as u64, &w.to_le_bytes()));
+            }
+            (slot, intid)
+        };
+        m.cpu.pc = map::RAM_BASE;
+        m.cpu.x[0] = map::VIRTIO_BASE + u64::from(slot) * map::VIRTIO_SLOT_SIZE + vio::INTERRUPT_ACK;
+        m.cpu.x[1] = u64::from(vio::INT_CONFIG);
+        m.run(1000);
+        let mut b = m.board.borrow_mut();
+        assert!(
+            b.virt.virtio(slot).unwrap().irq_level(),
+            "the device raised the line again after the acknowledgement"
+        );
+        assert_eq!(
+            b.virt.gic().irq_state(intid),
+            Some((true, true, true)),
+            "the second raise is an edge: pending while the first is active"
+        );
+        b.virt.gic_mut().write_eoir1(u64::from(intid));
+        assert!(b.virt.irq_line_of(0), "and is delivered after the EOI");
+    }
+
+    /// ADR 0106: a machine saved right after a device raised its line (the
+    /// raise not yet brought to the GIC) takes that interrupt once restored:
+    /// the fall at the guest's acknowledgement is in the GIC's saved state
+    /// and the raise in the device's, so no transient state is lost.
+    #[test]
+    fn virtio_raise_saved_before_the_lines_update_is_taken_after_restore() {
+        use vetro_platform::gic::*;
+        let cfg = MachineConfig { ram_size: 16 << 20, ..MachineConfig::default() };
+        let build = |on: &std::sync::Arc<core::sync::atomic::AtomicBool>| {
+            let m = Machine::with_devices(&cfg, &Devices::none());
+            let slot = m.board.borrow_mut().virt.attach_virtio_next(Box::new(Raiser(on.clone()))).unwrap();
+            (m, slot)
+        };
+        let on = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let (mut m, slot) = build(&on);
+        let intid = map::SPI_BASE + map::VIRTIO_SPI_BASE + slot;
+        let base = map::VIRTIO_BASE + u64::from(slot) * map::VIRTIO_SLOT_SIZE;
+        {
+            let mut b = m.board.borrow_mut();
+            let bus = &mut b.virt.bus;
+            assert!(bus.write(base + vio::STATUS, 4, 1 | 2 | u64::from(vio::STATUS_DRIVER_OK)));
+            assert!(bus.write(map::GICR_BASE + GICR_WAKER, 4, 0));
+            bus.write(map::GICD_BASE + GICD_CTLR, 4, u64::from(GICD_CTLR_ENABLE_GRP1));
+            let (reg, bit) = (u64::from(intid / 32) * 4, intid % 32);
+            bus.write(map::GICD_BASE + GICD_IGROUPR + reg, 4, 0xFFFF_FFFF);
+            bus.write(map::GICD_BASE + GICD_ISENABLER + reg, 4, 1 << bit);
+            bus.write(map::GICD_BASE + GICD_ICFGR + u64::from(intid / 16) * 4, 4, 2 << ((intid % 16) * 2));
+            let g = b.virt.gic_mut();
+            g.write_pmr(0xF0);
+            g.write_igrpen1(1);
+            on.store(true, core::sync::atomic::Ordering::SeqCst);
+            b.service_virtio();
+            b.update_irqs();
+            assert_eq!(b.virt.gic_mut().read_iar1(), u64::from(intid));
+            on.store(false, core::sync::atomic::Ordering::SeqCst);
+            // The guest acknowledges (str w1, [x0]; b .) and ends the interrupt.
+            for (i, w) in [0xb900_0001u32, 0x1400_0000].iter().enumerate() {
+                assert!(b.ram.write(map::RAM_BASE + 4 * i as u64, &w.to_le_bytes()));
+            }
+        }
+        m.cpu.pc = map::RAM_BASE;
+        m.cpu.x[0] = base + vio::INTERRUPT_ACK;
+        m.cpu.x[1] = u64::from(vio::INT_CONFIG);
+        m.run(1000);
+        {
+            let mut b = m.board.borrow_mut();
+            b.virt.gic_mut().write_eoir1(u64::from(intid));
+            assert_eq!(b.virt.gic().irq_state(intid), Some((true, false, false)));
+            // More work: the device raises its line, the lines not updated yet.
+            on.store(true, core::sync::atomic::Ordering::SeqCst);
+            b.service_virtio();
+            on.store(false, core::sync::atomic::Ordering::SeqCst);
+            assert!(b.virt.virtio(slot).unwrap().irq_level());
+            assert_eq!(b.virt.gic().irq_state(intid), Some((true, false, false)), "not in the GIC yet");
+        }
+        let saved = m.save();
+        let off = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let (mut r, _) = build(&off);
+        r.load_state(&saved).unwrap();
+        r.run(100);
+        let b = r.board.borrow_mut();
+        assert_eq!(
+            b.virt.gic().irq_state(intid),
+            Some((true, true, false)),
+            "the restored machine takes the interrupt"
+        );
+        assert!(b.virt.irq_line_of(0));
+    }
+
     /// ADR 0106: the diagnostics name every core, its GIC interface, and
     /// each virtio device with its SPI's state and queues; reading them
     /// changes nothing.

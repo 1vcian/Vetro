@@ -310,6 +310,19 @@ impl Gic {
         self.irq(0, intid as usize).map(|i| (i.enabled, i.is_pending(), i.active))
     }
 
+    /// An edge-triggered interrupt whose line is high and that is neither
+    /// pending nor active: its rising edge was lost (ADR 0106, the state a
+    /// machine saved before that fix could be in). Latches it pending, as
+    /// the edge would have; true if it did. Anything else is left alone.
+    pub fn relatch_lost_edge(&mut self, intid: u32) -> bool {
+        let Some(i) = self.irq_mut(0, intid as usize) else { return false };
+        if i.edge && i.level && !i.pending && !i.active {
+            i.pending = true;
+            return true;
+        }
+        false
+    }
+
     /// One interrupt as text, for diagnostics (ADR 0106): enabled, the
     /// pending latch, the line's level, active, group, priority and, for an
     /// SPI, the core GICD_IROUTER sends it to. Reads only.
