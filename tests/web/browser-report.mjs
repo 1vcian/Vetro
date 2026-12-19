@@ -67,7 +67,14 @@ async function click(cdp, page, id) {
   if (r.exceptionDetails) throw new Fail(`click #${id}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
 }
 
-const section = (text, name) => (new RegExp(`^\\[${name}\\]\\n([\\s\\S]*?)(?:\\n\\n|\\n?$)`, 'm').exec(text)?.[1] ?? null);
+/** A section's lines (`[name]` up to the blank line after it), or null. */
+const section = (text, name) => {
+  const at = text.indexOf(`\n[${name}]\n`);
+  if (at < 0) return null;
+  const body = text.slice(at + name.length + 4);
+  const end = body.indexOf('\n\n');
+  return (end < 0 ? body : body.slice(0, end)).trim();
+};
 
 run(async () => {
   const chrome = findChrome();
