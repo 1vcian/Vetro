@@ -1,4 +1,6 @@
 // M7 acceptance test. Build tests/apps/vetro-probe first. See its README.
+// The POST is read in clear with "Decrypt HTTPS" on (ADR 0092): nothing
+// in the guest but the app.
 import assert from 'node:assert/strict';
 import { createServer } from 'node:https';
 import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
@@ -74,6 +76,16 @@ run(async () => {
       return st?.boot?.mode === 'snapshot' && android?.adb?.state === 'ready' && st?.stats?.gateway?.machine?.online;
     }, 10 * 60_000);
     console.log('Android snapshot restored, adb ready, gateway online');
+    // HTTPS in clear from outside (ADR 0092): the Network panel's own
+    // checkbox, before the app opens its connection.
+    await page.eval("document.getElementById('tools').open = true");
+    await page.eval("document.querySelector('#tabs [data-tab=net]').click()");
+    await page.eval("document.getElementById('net-tls').click()");
+    await page.waitFor('Decrypt HTTPS on', async () => {
+      const info = await page.eval("document.getElementById('net-tls-info').textContent");
+      if (/not available/.test(info)) throw new Fail(info);
+      return (await page.eval('window.vetroAnalysis.state().tls'))?.on;
+    }, 3 * 60_000);
     const evaluate = async (label, expression) => {
       let timer;
       try {

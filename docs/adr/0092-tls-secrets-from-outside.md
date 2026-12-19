@@ -170,10 +170,15 @@ the JIT, real internet through the test's gateway):
   Worker's time): the guest at 41 MIPS instead of 100 and an adb round trip
   of 2.2 s instead of 0.56 s; the longest stretch with a search going on was
   23.6 s. The search now takes at most a quarter of the Worker (4 ms after
-  each 12 ms slice): by the same arithmetic the guest keeps about three
-  quarters of its speed during a search, and the worst search (11 s of
-  Worker time) lasts about 45 s of wall time. Not measured at 4 ms: in
-  `tls-7` every search ended in under a second. The panel says "the phone runs slower
+  each 12 ms slice). Measured with real internet on (`android-run/tls-8`,
+  run 50387323104, the final code): while a search ran the guest did 43.8
+  MIPS (49.7 in the samples without one, taken during app installs) and adb
+  answered in 1.36 s (at most 1.61 s); the longest stretch with a search
+  going on was 41 s, a WebView connection whose data was already decrypted
+  but whose handshake records were still closed (it kept being searched for
+  the handshake secret, 3 searches, 84 MiB: a waste the next unit should
+  remove by not searching for handshake secrets once the application data
+  of both directions is open). The panel says "the phone runs slower
   until it ends" next to the search's progress, and the checkbox's title
   says so.
 - **Apps first.** A connection of a process with a package (uid >= 10000,
@@ -302,12 +307,47 @@ TLS search, where a candidate counts only if a record's tag verifies.
   in Docker to the same bytes (`tools/analysis/tls-check.sh`, tshark's
   `follow,tls,yaml`, whose output names the peer of every chunk; the peer is
   matched to the client by its port).
-  The capture is taken only after every connection has closed at the
-  gateway: `s_server`'s HTTP/1.0 response has no length and ends with the
-  close, and without the close in the capture tshark decoded two responses
-  of three (a flaky failure, run 50354424206). With the fix the session ran
-  six times in one job without a failure (run 50377967102: the boot test
-  plus `VETRO_TLS_RUNS=5`).
+  The test also checks the capture itself: frames in time order, and for
+  each connection every byte its socket moved present once, with no hole,
+  and both FINs.
+
+### Wireshark stops some streams after 16 KiB (default preferences)
+
+The comparison with tshark failed in about one session in sixteen (runs
+50354424206, 50382124445, 50390246571, 50400936410): tshark gave the first
+16 384 bytes of one stream's response and nothing after, while our decoder
+had all 51 045. Waiting for the connections' close before taking the
+capture did not change it. What was observed, on the kept captures of runs
+50400936410 (stream 2) and 50390246571 (stream 1), against the streams of the
+same files that tshark followed to the end:
+
+- the capture is complete and in order: every server segment once,
+  contiguous sequence numbers, no retransmission or overlap, times never
+  going back, both FINs; it is what crossed virtio-net;
+- the two failing streams have one shape the others do not: the two
+  NewSessionTicket records and the start of the first 16 KiB data record
+  share one segment; that data record then ends exactly at the end of a
+  short segment sent after a pure ACK (80 and 95 bytes, with PSH); the next
+  data record starts at the start of the next segment. In every stream
+  that passed, either the tickets came in a segment of their own (the data
+  record then starts a segment), or the record that ends at a segment end
+  did not begin in a segment holding complete records before it;
+- tshark 4.2.2 (Ubuntu 24.04) on the failing capture: 16 384 bytes with
+  default preferences and with two-pass analysis (`-2`), all 51 045 with
+  `tcp.reassemble_out_of_order:TRUE`; its TLS debug log shows every record
+  of the stream authenticated, so the key log is right and the loss is in
+  the TCP reassembly feeding the follow; the same happened with tshark 4.4
+  (Debian trixie, the image of `tools/analysis/check.sh`), which made the
+  thirty-session runs red until the preference was set.
+
+So the frames are legitimate traffic (the segmentation is the network
+stack's, the same a real network can produce) and Wireshark 4.2/4.4 with
+default preferences mishandles this shape. Nothing in the capture is
+changed for it: `tools/analysis/tls-check.sh` sets
+`tcp.reassemble_out_of_order:TRUE` (with it, thirty sessions in one job were
+green: run 50408812478), and the user guide tells people who open the file
+themselves to set it. An upstream report to Wireshark with a minimal capture
+is open work, not done here.
 
 - `tests/web/android-tls.mjs` (nightly job `android-tls`, any
   `android-run/` push): image 160cb2d from the prebuilt snapshot in headless

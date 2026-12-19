@@ -211,12 +211,22 @@ jobs:
           node tests/web/android-tls.mjs 2>&1 | tee android-tls.log
         env:
           VETRO_ANDROID: "1"
+      # M7's acceptance test (tests/apps/vetro-probe/README.md): the probe's
+      # HTTPS POST in the Network panel and in the downloaded HAR, in clear.
+      - name: The HTTPS fixture in the inspector and the HAR
+        if: success() || failure()
+        run: |
+          set -o pipefail
+          node tests/web/android-https-fixture.mjs 2>&1 | tee android-https-fixture.log
+        env:
+          VETRO_ANDROID: "1"
       - if: always()
         run: |
           [ -f target/aosp/tls-measurements.json ] && echo "::notice title=Android TLS measurements::$(tr -d '\n' < target/aosp/tls-measurements.json | cut -c1-3000)" || true
           [ -s android-tls.log ] && grep -E '^(Conscrypt|WebView|Network panel|exports|search|socket tap|Decrypt|while searching|connections)' android-tls.log | head -n 14 | sed 's/^/::notice title=Android TLS::/' || true
       - if: failure() || cancelled()
         run: |
+          [ -s android-https-fixture.log ] && echo "::error title=android-https-fixture.log::$(grep -vE '^\s*$' android-https-fixture.log | tail -n 40 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
           [ -s android-tls.log ] && echo "::error title=android-tls.log::$(grep -vE '^\s*$' android-tls.log | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: always()
         uses: actions/upload-artifact@v6
