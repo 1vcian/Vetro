@@ -1623,6 +1623,17 @@ async function start() {
     config.snd = q.get('audio') === '1' || (q.get('audio') !== '0' && imageHasAudio(config.android.manifest));
   }
   pointerKind = config.pointer;
+  // What this start chose, for the diagnostic report (report.mjs, ADR 0095):
+  // a published image by its version, any other one only as `custom`.
+  vetroState.run = {
+    os: android ? 'android' : 'linux',
+    image: android ? ANDROID_VERSIONS.find((v) => v.manifest === config.android.manifest)?.version ?? 'custom' : null,
+    profile: android ? config.android.profile ?? null : null,
+    coresChosen: chosen, cores: cpus, coresOnline: online,
+    threadsBuild: config.wasmUrl.includes('_threads'),
+    jit: config.jit, gpu: config.gpu ?? (android ? 'swiftshader' : null),
+    lazy: config.lazy, readyMade: android ? config.android.prebuilt : null, online: !!config.gateway,
+  };
   if (config.snd) {
     audio?.close();
     audio = new AudioPlayer({

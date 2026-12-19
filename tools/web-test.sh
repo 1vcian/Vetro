@@ -91,6 +91,9 @@
 #      renderer crashed (the hidden save resumed, the page says so), a core
 #      Worker dead (stopped, the resume button), the machine Worker closed
 #      (silent);
+#  18c. the diagnostic report (tests/web/browser-report.mjs, ADR 0095): shown,
+#      copied and downloaded with no request, nothing from the guest in it,
+#      reachable when a core Worker died and in a browser without SIMD;
 #  18b. the saved data of retired Android images (snapshots, boot images,
 #      block cache) deleted from Chrome's OPFS, the rest kept
 #      (tests/web/browser-retired.mjs);
@@ -251,6 +254,9 @@ $limit 15 node tests/web/browser-smp.mjs
 
 echo "==> the page lifecycle: hidden, frozen, crashed, a core Worker and the machine Worker gone (ADR 0091)"
 $limit 15 node tests/web/browser-lifecycle.mjs
+
+echo "==> the diagnostic report: healthy, stopped, unsupported browser (ADR 0095)"
+$limit 10 node tests/web/browser-report.mjs
 
 echo "==> the saved data of retired Android images deleted from OPFS in Chrome"
 $limit 15 node tests/web/browser-retired.mjs

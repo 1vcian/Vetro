@@ -4,13 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vetro Analysis</title>
+  <!-- The commit this page was built from: tools/pages/build.sh writes it
+       here; `dev` when served from the repository. Shown in the diagnostic
+       report (ADR 0095). -->
+  <meta name="vetro-build" content="dev">
   <!-- Embedded phone (ADR 0052): only the screen from the first paint;
        main.mjs decides with launchPlan, this only avoids a flash of the app. -->
   <script>if (/[?&]embed=1(&|$)/.test(location.search) && !/[?&]advanced=1(&|$)/.test(location.search)) document.documentElement.classList.add('embed');</script>
   <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
-  <link rel="stylesheet" href="app.css?v=7">
+  <link rel="stylesheet" href="app.css?v=8">
   <!-- ADR 0042: cross-origin isolation where the host cannot send COOP/COEP
        (GitHub Pages), only when the threads build or more than one core is
        asked for (?threads=1, ?cpus=2|4|auto): the service worker adds the
@@ -36,6 +40,9 @@
       <progress id="progress-bar" max="1" hidden></progress>
       <!-- A stopped phone (ADR 0091): a reload resumes its last save. -->
       <button id="resume" type="button" hidden>Resume</button>
+      <!-- While the line is an error (ADR 0095): what to attach to a bug report
+           (in an embedded phone too: the dialog opens inside the frame). -->
+      <button id="report-error" type="button" hidden>Diagnostic report</button>
       <!-- Why this start is not the usual one (a cold boot, a missing device
            profile): stays while the line above changes (progressNote). -->
       <span id="progress-note" hidden></span>
@@ -448,6 +455,24 @@
     <a href="../docs/" target="_blank" rel="noopener">User guide</a>
     <a href="https://github.com/1vcian/Vetro" target="_blank" rel="noopener">Source</a>
     <a href="../#support" target="_blank" rel="noopener">Support Vetro</a>
+    <button id="report-open" type="button" class="link-button" hidden title="Show what this page can tell about the problem, to copy into a bug report">Diagnostic report</button>
   </footer>
+
+  <!-- The diagnostic report (ADR 0095, report.mjs): shown whole before it is
+       copied or downloaded; the page sends it nowhere. -->
+  <dialog id="report" aria-labelledby="report-title">
+    <h2 id="report-title">Diagnostic report</h2>
+    <p>This is everything in the report, as it would be sent. Vetro sends nothing: copy it or download it, read it, and paste it into
+      <a href="https://github.com/1vcian/Vetro/issues" target="_blank" rel="noopener">an issue on GitHub</a> if you want to.
+      Nothing from inside the phone is in it: no screen, apps, typed text or files.
+      <a href="../docs/diagnostic-report.html" target="_blank" rel="noopener">What it contains</a></p>
+    <textarea id="report-text" readonly spellcheck="false" aria-label="The report's text"></textarea>
+    <div class="report-actions">
+      <button id="report-copy" type="button">Copy</button>
+      <button id="report-download" type="button">Download</button>
+      <span id="report-said" role="status"></span>
+      <button id="report-close" type="button" class="quiet">Close</button>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -69,6 +69,9 @@ Connect, a small program on your computer
 - [Troubleshooting](troubleshooting.md): memory, browser support, slow
   starts, clearing data.
 - [FAQ](faq.md): short answers to common questions.
+- [Diagnostic report](diagnostic-report.md): what the page can tell about a
+  problem, shown to you before you copy it into a bug report; it sends
+  nothing.
 
 ## Status
 
