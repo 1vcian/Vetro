@@ -76,7 +76,27 @@ export class JitEngine {
    * `stray`: drops of modules this engine does not have (after a `reset`,
    * or a JIT of another thread dropped here, which must not happen: ADR 0042).
    */
-  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0, stray: 0, shared: 0, received: 0, adopted: 0 };
+  stats = { modules: 0, bytes: 0, resets: 0, compileMs: 0, refused: 0, dropped: 0, stray: 0, shared: 0, received: 0, adopted: 0, forgotten: 0 };
+
+  /**
+   * What V8 has collected of what this engine let go (ADR 0104): instances
+   * (compiled or adopted) and modules received from the other cores, counted
+   * by a FinalizationRegistry when the collector frees them. `dropped +
+   * resets' instances - collected` is code JS no longer reaches that V8 has
+   * not freed yet.
+   */
+  #gc = { instances: 0, instanceBytes: 0, received: 0 };
+  #registry = typeof FinalizationRegistry === 'function'
+    ? new FinalizationRegistry((h) => {
+      if (h.received) this.#gc.received++;
+      else {
+        this.#gc.instances++;
+        this.#gc.instanceBytes += h.bytes;
+      }
+    })
+    : null;
+  /** Instances released (dropped or discarded by a reset) and their bytes. */
+  #released = { n: 0, bytes: 0 };
 
   /** The other cores' engines (ADR 0068): MessagePorts. */
   #peers = [];
@@ -174,6 +194,7 @@ export class JitEngine {
       rt: this.#rt,
     });
     this.#instances.set(id, instance.exports);
+    this.#registry?.register(instance, { bytes: size });
     this.#since += size;
     this.#live.set(id, { bytes: size, places: [], module, gid: null });
     return id;
@@ -188,9 +209,11 @@ export class JitEngine {
   connect(port) {
     port.onmessage = (e) => {
       const d = e.data;
-      if (d.forget !== undefined) this.#received.delete(d.forget);
-      else {
+      if (d.forget !== undefined) {
+        if (this.#received.delete(d.forget)) this.stats.forgotten++;
+      } else {
         this.#received.set(d.gid, { module: d.module, bytes: d.bytes });
+        this.#registry?.register(d.module, { received: true });
         this.stats.received++;
       }
     };
@@ -280,6 +303,8 @@ export class JitEngine {
     if (l.gid !== null) for (const p of this.#peers) p.postMessage({ forget: l.gid });
     this.#since -= l.bytes;
     this.stats.dropped++;
+    this.#released.n++;
+    this.#released.bytes += l.bytes;
     const t = this.#table;
     if (t) for (const [count, base] of l.places) for (let i = 0; i < count; i++) t.set(base + i, null);
   }
@@ -294,7 +319,11 @@ export class JitEngine {
 
   /** Discards instances and table: the following modules use a new table. */
   reset() {
-    for (const l of this.#live.values()) if (l.gid !== null) for (const p of this.#peers) p.postMessage({ forget: l.gid });
+    for (const l of this.#live.values()) {
+      if (l.gid !== null) for (const p of this.#peers) p.postMessage({ forget: l.gid });
+      this.#released.n++;
+      this.#released.bytes += l.bytes;
+    }
     this.#instances.clear();
     this.#live.clear();
     this.#table = null;
@@ -324,6 +353,34 @@ export class JitEngine {
     t.set(i, this.#instances.get(id)[`b${index}`]);
     this.#entries.push(i);
     return i;
+  }
+
+  /**
+   * ADR 0104: what this engine holds now and what V8 has freed of what it
+   * let go. `live`/`liveBytes`: modules in use and the bytes they count
+   * against the budget; `held`: modules received from the other cores and
+   * still offered; `released`/`releasedBytes`: instances dropped or reset;
+   * `collected`/`collectedBytes`: of those (and of any instance), the ones
+   * V8's collector has freed; `pending`: released and not collected yet
+   * (their code is still mapped); `receivedCollected`: received modules
+   * freed. Counters, cheap: read every few seconds by the measuring tools.
+   */
+  memory() {
+    return {
+      budget: this.#budget,
+      live: this.#live.size,
+      liveBytes: this.#since,
+      held: this.#received.size,
+      released: this.#released.n,
+      releasedBytes: this.#released.bytes,
+      collected: this.#gc.instances,
+      collectedBytes: this.#gc.instanceBytes,
+      pending: this.#released.n - this.#gc.instances,
+      pendingBytes: this.#released.bytes - this.#gc.instanceBytes,
+      received: this.stats.received,
+      receivedCollected: this.#gc.received,
+      entries: this.#entries.length,
+    };
   }
 
   /** The `vetro_jit` imports to pass when instantiating vetro-wasm. */

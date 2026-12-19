@@ -1885,6 +1885,23 @@ export class Machine {
   }
 
   /**
+   * ADR 0104: each core Worker's JIT engine counters (`JitEngine.memory()`
+   * and its compile counters) as of its last pong, core 1 first; asks for
+   * fresh ones (a ping, not awaited) at most every `everyMs`. Empty when the
+   * cores run in turns.
+   */
+  coreJit(everyMs = 5000) {
+    const p = this.#par;
+    if (!p) return [];
+    const now = performance.now();
+    if (!(p.jitAsked > now - everyMs)) {
+      p.jitAsked = now;
+      for (const w of p.workers) w.ping().catch?.(() => {});
+    }
+    return p.workers.map((w) => w.jit());
+  }
+
+  /**
    * Stops cores 1..n and takes them back (the cores are in turns again,
    * deterministic): resolves with each Worker's report ({ stop, executed, jit }).
    */
@@ -1936,10 +1953,14 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
     if (started) onLost(error);
   };
   let last = 'none';
+  let lastJit = null;
   const t0 = performance.now();
   const onMsg = (m) => {
     last = `${m.type} at ${(performance.now() - t0).toFixed(0)} ms`;
-    if (m.type === 'pong') pongs.shift()?.();
+    if (m.type === 'pong') {
+      if (m.jit) lastJit = m.jit;
+      pongs.shift()?.();
+    }
     else if (m.type === 'ready') {
       started = true;
       ready();
@@ -1984,6 +2005,8 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
     ready: pReady,
     done: pDone,
     ping,
+    /** ADR 0104: the engine counters of the last pong (null before one). */
+    jit: () => lastJit,
     started: () => started,
     state: () => `started ${started}, finished ${finished}, last message ${last}, pings waiting ${pongs.length}, ${(performance.now() - t0).toFixed(0)} ms old`,
     // A Worker that never answered: terminated, with an empty report.

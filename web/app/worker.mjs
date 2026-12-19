@@ -2775,6 +2775,9 @@ async function loop() {
         kstats: kstatsOn ? Array.from(m.kstatsRaw() ?? [], Number) : undefined,
         perf: kstatsOn ? m.perf() : undefined,
         jitHost: jitHost?.stats ?? null,
+        // ADR 0104: what each engine holds and what V8 freed of what it let
+        // go: core 0's (this thread) and every core Worker's (last pong).
+        jitMemory: jitHost ? [jitHost.memory(), ...(m.parallel ? m.coreJit() : [])] : null,
         jitHint,
         // The network gateway (ADR 0048): state, lanes, connections, counters.
         gateway: gateway ? { ...gateway.status(), machine: m.relayState() } : null,

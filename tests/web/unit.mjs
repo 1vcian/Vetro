@@ -1365,6 +1365,43 @@ test('JIT engines of parallel cores share their modules (ADR 0068)', async () =>
   ch2.port2.close();
 });
 
+test('a JIT engine counts what it holds and what it let go (ADR 0104)', async () => {
+  // (module (func (export "b0") (param i32) (result i32) local.get 0 i32.const 1 i32.add))
+  const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 6, 1, 0x60, 1, 0x7f, 1, 0x7f, 3, 2, 1, 0,
+    7, 6, 1, 2, 0x62, 0x30, 0, 0, 10, 9, 1, 7, 0, 0x20, 0, 0x41, 1, 0x6a, 0x0b]);
+  const vetro = { memory: new WebAssembly.Memory({ initial: 1 }), vetro_jit_ld: () => 0n, vetro_jit_st: () => 0, vetro_jit_resolve: () => 0 };
+  const turn = () => new Promise((ok) => setTimeout(ok, 20));
+  const mk = () => {
+    const e = new JitEngine({ sharedTable: true });
+    e.attach(vetro);
+    return e;
+  };
+  const [a, b] = [mk(), mk()];
+  const ch = new MessageChannel();
+  a.connect(ch.port1);
+  b.connect(ch.port2);
+  const ids = [a.compile(bytes), a.compile(bytes), a.compile(bytes)];
+  a.share(ids[0], 1);
+  a.share(ids[1], 2);
+  await turn();
+  const m0 = a.memory();
+  eq([m0.live, m0.liveBytes, m0.released], [3, 3 * bytes.length, 0], 'three live modules');
+  eq([b.memory().held, b.memory().received], [2, 2], 'two offered to the other engine');
+  a.drop(ids[0]);
+  await turn();
+  const m1 = a.memory();
+  eq([m1.live, m1.liveBytes, m1.released, m1.releasedBytes], [2, 2 * bytes.length, 1, bytes.length], 'one dropped');
+  check(m1.pending + m1.collected === 1, `released = pending + collected: ${JSON.stringify(m1)}`);
+  eq([b.memory().held, b.stats.forgotten], [1, 1], 'the dropped module is withdrawn from the other engine');
+  a.reset();
+  await turn();
+  const m2 = a.memory();
+  eq([m2.live, m2.liveBytes, m2.released], [0, 0, 3], 'a reset releases the rest');
+  eq(b.memory().held, 0, 'and withdraws them');
+  a.disconnect();
+  b.disconnect();
+});
+
 test('the JIT code budget is split by the cores that run, not by the parked ones (ADR 0102)', () => {
   // The 4-core phone with two cores online (ADR 0074): core 0 and core 1
   // compile, cores 2 and 3 are parked. Split by every Worker, each running
