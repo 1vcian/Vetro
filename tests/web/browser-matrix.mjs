@@ -158,6 +158,52 @@ const PROBE = `(async () => {
     } catch (e) { r.workerAtomicsWait = err(e); }
     postMessage(r);
   };\`;
+  // The accelerated path's hand-over (web/app/gl.mjs, worker.mjs, display.mjs):
+  // WebGL2 on an OffscreenCanvas in a Worker, transferToImageBitmap, the
+  // ImageBitmap posted to the page and drawn on a 2D canvas (alpha: false),
+  // read back. With the executor's context attributes and with the defaults;
+  // and the page's 2D canvas itself as a drawImage source (a control).
+  const glSrc = \`onmessage = (e) => {
+    try {
+      const c = new OffscreenCanvas(64, 64);
+      const gl = c.getContext('webgl2', e.data.app ? { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' } : {});
+      gl.clearColor(0, 1, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const b = c.transferToImageBitmap();
+      postMessage({ b, w: b.width, h: b.height }, [b]);
+    } catch (x) { postMessage({ error: String(x.message ?? x) }); }
+  };\`;
+  const read = (src) => {
+    const t = document.createElement('canvas');
+    t.width = 64; t.height = 64;
+    const x = t.getContext('2d', { alpha: false });
+    x.drawImage(src, 0, 0);
+    return Array.from(x.getImageData(32, 32, 1, 1).data.slice(0, 3)).join(',');
+  };
+  for (const app of [true, false]) {
+    const gw = new Worker(URL.createObjectURL(new Blob([glSrc], { type: 'text/javascript' })));
+    const key = app ? 'glBitmapToPage' : 'glBitmapToPageDefaults';
+    r[key] = await new Promise((ok) => {
+      gw.onmessage = (e) => {
+        if (e.data.error) return ok(e.data.error);
+        try { ok(\`\${e.data.w}x\${e.data.h} drawn: \${read(e.data.b)}\`); } catch (x) { ok(\`\${e.data.w}x\${e.data.h} \${x.name}: \${x.message}\`); }
+      };
+      gw.onerror = (e) => ok(\`worker error: \${e.message}\`);
+      setTimeout(() => ok('no answer in 20 s'), 20_000);
+      gw.postMessage({ app });
+    });
+    gw.terminate();
+  }
+  for (const alpha of [false, true]) {
+    try {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const x = c.getContext('2d', { alpha });
+      x.fillStyle = '#00ff00';
+      x.fillRect(0, 0, 64, 64);
+      r[alpha ? 'canvas2dAsSource' : 'canvas2dOpaqueAsSource'] = read(c);
+    } catch (x) { r[alpha ? 'canvas2dAsSource' : 'canvas2dOpaqueAsSource'] = \`\${x.name}: \${x.message}\`; }
+  }
   const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
   const got = await new Promise((ok) => {
     w.onmessage = (e) => ok(e.data);
