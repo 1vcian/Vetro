@@ -3067,10 +3067,20 @@ test('a download step that is not the network never waits for ever, and says whe
   const fetchAll = async () => new Response(data.slice(), { status: 200 });
   const file = () => ({ truncate() {}, write: (b) => b.length, flush() {}, getSize: () => size });
   const limited = (p, what) => within(p, 10_000, `${what} (a step awaited for ever)`);
-  // The record of what is verified never written (a storage that does not answer).
+  // The record of what is verified never written (a storage that does not
+  // answer, seen in android-save, run 50470578880): the download completes
+  // all the same, the record left pending in its trace (ADR 0099, amendment).
   let trace = downloadTrace();
-  let err = await limited(downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: fetchAll, saveResume: () => new Promise(() => {}), stepMs: 200, trace }).catch((e) => e), 'saveResume');
-  eq([err?.message, err?.timeout, trace.step, trace.verified, trace.got >= PREBUILT_CHUNK], ["the browser's storage: no answer in 200 ms", true, 'saveResume', 1, true], 'a storage that does not answer: said, where');
+  const asked = [];
+  const r = await limited(downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: fetchAll, saveResume: (st, note) => { asked.push(st.verified); note('createSyncAccessHandle'); return new Promise(() => {}); }, trace }), 'a resume record that never answers');
+  eq([trace.step, trace.verified, asked, r.records.written, r.records.skipped, r.records.pending?.verified, r.records.pending?.step], ['done', 2, [1], 1, 0, 1, 'createSyncAccessHandle'], 'a record that never answers: the download completes, the record pending, where');
+  // Records that answer: each written once the previous one ended, the newest kept.
+  trace = downloadTrace();
+  const written = [];
+  await downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: fetchAll, saveResume: async (st) => { await new Promise((ok) => setTimeout(ok, 5)); written.push(st.verified); }, trace });
+  await new Promise((ok) => setTimeout(ok, 50));
+  eq([written, trace.recorded, trace.record], [[1, 2], 2, null], 'records written in order, the last one kept');
+  let err;
   // The digest never ends.
   trace = downloadTrace();
   err = await limited(downloadPrebuilt(info, 'http://x/a.snap', file(), { fetch: fetchAll, digest: () => new Promise(() => {}), stepMs: 200, trace }).catch((e) => e), 'digest');

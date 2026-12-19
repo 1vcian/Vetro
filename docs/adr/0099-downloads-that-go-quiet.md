@@ -145,6 +145,76 @@ a likely cause, not an observed one: that run left no log beyond the line.
 - Not covered: the site's own files (the module, the app's scripts) and the
   wasm, served by the site, not by the image's CDN.
 
+## Amendment (2026-12-19): where a download stops, and the resume record
+
+### Observed
+
+The incidents above did not end on the network: on 2606f6f, with the quiet
+limit in place, `rotation-pages` (run 50464259619) stopped at 364 of 708
+MiB without a single "trying again" line, and `android-save`'s "saved"
+case stopped the same way (run 50465981353). To see where, the download
+keeps a trace (`downloadTrace`: the step it awaits and since when, bytes
+received and verified, the time spent hashing, writing and recording), the
+Worker answers a `diag` message from its event loop, `window.vetroDiag()`
+adds the page's lifecycle, the storage estimate and the origin's Web Locks,
+and every Chrome test whose wait fails prints it (`tests/web/chrome.mjs`,
+`android-save.mjs`); the digest and the resume record got a 60 s limit
+(`STEP_MS`). Of 90 jobs on 452ef37 (`rotation`, `rotation-pages`,
+`android-save`, `phone-tests/hang-13..42`), 3 failed, all `android-save`'s
+"saved" case (runs 50470578880, 50470709332, 50470561664). Run
+50470578880: "the browser's storage: no answer in 60 s"; the Worker
+answered; its download at step `saveResume`, 24 chunks verified, 384 MiB
+received, the 16 MiB digests 1.8 ms in all, the synchronous writes 1.7 s
+in all (85 ms at most), the record 60.2 s, of which one call never
+answered; one lock held (`vetro-machine`), none waited for; 384 of 10624
+MiB of storage used. So the network, the hashing and the snapshot's own
+writes were fine: the small asynchronous storage call that writes the
+resume record (`<key>.part.json`: `getFileHandle`, then
+`createSyncAccessHandle`, a write, `close`, once per verified chunk) did
+not answer, after two dozen that had.
+
+### Decision
+
+12. **The resume record is beside the download, never in its path.** It
+    only lets a later visit resume; it is not needed by this one.
+    `downloadPrebuilt` starts it and goes on: one write under way at most,
+    the newest state kept for after it (`skipped` counts the ones
+    replaced), each storage call of a write named in the trace
+    (`record.step`, `recordSteps`: the longest time in each). A write that
+    never answers costs only an older resume point. The download's result
+    and the `prebuilt` `done` message carry `records` (written, last
+    recorded, skipped, the pending one and its call), and the status line
+    says "resume record slow: …" when one took over 5 s or was still
+    pending; `android-save` prints `records` for every case, so the call
+    that does not answer is named when it happens again.
+13. **The cache's own record still has a limit.** `finish` (the snapshot's
+    metadata, without which the cache does not see it) is awaited with
+    `STEP_MS`; it no longer waits for the removal of the resume record.
+
+Which of the record's calls hangs, and why, is not known yet: the phone
+tests on the commit after this one name it if it happens again (each case's
+`records`). No reproducer outside the phone exists.
+
+### The "server COOP/COEP" case of `android-save`
+
+Its page is served from `http://localhost:8081` against the bucket. Asked
+directly on 2026-12-19 with a cache-busting query (`cf-cache-status:
+MISS`, the bucket's own answer), R2 sends `Access-Control-Allow-Origin` for
+`http://127.0.0.1:8080`, `http://localhost:8080` and `https://1vcian.me`,
+and none for `http://localhost:8081` or `http://127.0.0.1:8081`: that
+origin is not in the bucket's CORS rules. Without the query, Cloudflare's
+cached copies answer (`cf-cache-status: HIT`, `vary: Origin`, ages of 10
+and 11 days): from the Mac the cached manifest had no
+`Access-Control-Allow-Origin` even for `localhost:8080`, while the one for
+`https://1vcian.me` had it. So the case passes only when the edge serving
+the runner holds a copy cached with a fitting header, and fails when it
+does not (3 of 30 jobs): the case is unsound against the bucket, not a
+load error. The page does not retry a CORS refusal (it is a configuration
+error, said as such). The case is optional in the test; using port 8080
+for it, or adding the origin to the bucket's rules (the owner's), would
+make it sound. Whether the edge can serve the live site a copy without its
+header is not known; every copy read for `https://1vcian.me` had it.
+
 ## Verification
 
 See `docs/progress/M10.md` (2026-12-19, ADR 0099).

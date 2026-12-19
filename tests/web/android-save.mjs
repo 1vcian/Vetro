@@ -98,6 +98,8 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
   const bootTimes = (boot) => ({ mode: boot.mode, ms: Math.round(boot.ms ?? 0), restoreMs: Math.round(boot.times?.restore ?? 0), readMs: Math.round(boot.times?.readSnapshot ?? 0), size: boot.size });
   try {
     const boot0 = await until('restored', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+    // ADR 0099: the download's resume records (written, the slowest, any left pending), every case.
+    r.records = await ev('window.vetroAndroid?.state().prebuilt?.records ?? null').catch((x) => x.message);
     // The first restore (the ready-made demo phone): its time.
     r.boot0 = bootTimes(boot0);
     if (full) {
