@@ -61,6 +61,7 @@ export const LOG_LINES = [
   /^Download interrupted/,
   // ADR 0099: a request asked again after it went quiet or broke (sizes and counts only).
   /^Download stalled: /,
+  /^resume record slow: /,
   /^download asked again: /,
   /^disk read asked again: /,
   /^disk reads (waiting for the network|resumed)\b/,

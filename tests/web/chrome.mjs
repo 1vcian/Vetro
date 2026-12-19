@@ -123,10 +123,20 @@ export class Page {
     }
   }
 
-  /** The status line and the progress line, for a failure (at most 10 s). */
+  /**
+   * The status line and the progress line, for a failure (at most 10 s);
+   * then, when the page has them (ADR 0099), its diagnostics (what its
+   * Worker is doing, the lifecycle, the storage, the origin's locks) and
+   * the browser's pages, frames and Workers.
+   */
   async #where() {
-    return this.eval("(() => { const s = document.getElementById('status')?.textContent ?? '(no status)'; const p = window.vetroState?.progress; return p && p !== s ? `${s}; progress: ${p}` : s; })()", { ms: 10_000 })
-      .catch((e) => `(no answer: ${e.message})`);
+    const line = await this.eval("(() => { const s = document.getElementById('status')?.textContent ?? '(no status)'; const p = window.vetroState?.progress; return p && p !== s ? `${s}; progress: ${p}` : s; })()", { ms: 10_000 })
+      .catch((e) => ({ none: `(no answer: ${e.message})` }));
+    if (line?.none) return line.none;
+    const diag = await this.eval('window.vetroDiag ? window.vetroDiag({ ms: 5000 }) : null', { ms: 15_000 }).catch((e) => `(no answer: ${e.message})`);
+    const targets = await within(this.cdp.send('Target.getTargets'), 5000, 'the targets')
+      .then((r) => r.targetInfos.map((t) => `${t.type} ${t.url.replace(/\?.*$/, '')}${t.attached ? '' : ' (not attached)'}`).join('; '), (e) => `(no answer: ${e.message})`);
+    return diag === null ? line : `${line})\n  diagnostics: ${JSON.stringify(diag)}\n  targets: ${targets}\n  (end`;
   }
 
   state() {

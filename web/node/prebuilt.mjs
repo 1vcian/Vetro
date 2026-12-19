@@ -51,6 +51,22 @@ export const JIT_HINT_ENTRY = 9;
 /** The largest JIT hint taken (8 MiB, ~930 thousand starts; a real one is ~0.4 MiB). */
 export const JIT_HINT_MAX = 8 << 20;
 
+/**
+ * The longest a download step that is not the network may take: the
+ * SHA-256 of a 16 MiB piece (about 50 ms), the record of what is verified
+ * (a few bytes to the browser's storage). Past it the download stops and
+ * says why instead of waiting for ever (ADR 0099).
+ */
+export const STEP_MS = 60_000;
+
+/** A download's trace (downloadPrebuilt's `trace`): read by the page's diagnostics. */
+export const downloadTrace = () => ({ step: 'start', since: performance.now(), requests: 0, got: 0, verified: 0, digestMs: 0, maxDigestMs: 0, writeMs: 0, maxWriteMs: 0,
+  // The resume records (ADR 0099, amendment "The resume record"): written
+  // beside the download, never awaited by it. `record`: the one under way
+  // ({ verified, step: its storage call, since }), or null; `recorded` the
+  // last written; `skipped` replaced by a newer one while one was under way.
+  saveResumeMs: 0, maxSaveResumeMs: 0, records: 0, recorded: 0, skipped: 0, record: null, recordSteps: {} });
+
 /** The longest a start waits for a small file on the server (an info file, a prefetch list, the image's manifest). */
 export const FETCH_TIMEOUT_MS = 20_000;
 /**
@@ -530,7 +546,9 @@ export async function findOlderPhone({ store, older, app = null, keysOf }) {
  * (FileSystemSyncAccessHandle interface), resuming after the chunks `resume`
  * says are already verified ({ sha256, verified }, or null). Each chunk is
  * checked against its SHA-256 before it is written; after each chunk
- * `saveResume({ sha256, verified })` records progress. Network errors, and
+ * `saveResume({ sha256, verified }, note)` records progress, beside the
+ * download and never awaited by it (`note(step)` names each storage call it
+ * makes, for the trace). Network errors, and
  * a connection that sends nothing for `stallMs` (ADR 0099: the headers or
  * the next bytes; the clock restarts with every piece that arrives), are
  * retried (with a Range from the last verified chunk) up to `retries` times
@@ -540,8 +558,64 @@ export async function findOlderPhone({ store, older, app = null, keysOf }) {
  * that gives up carries `retries` and `stalls`, and `stall` when the last
  * attempt was a stall. Returns { bytes, ms, resumedFrom, retries, stalls }.
  */
-export async function downloadPrebuilt(info, url, file, { resume = null, saveResume = async () => {}, onProgress = () => {}, onRetry = () => {}, fetch: f = (...a) => globalThis.fetch(...a), retries = 6, digest = sha256Hex, stallMs = STALL_MS } = {}) {
+export async function downloadPrebuilt(info, url, file, { resume = null, saveResume = async () => {}, onProgress = () => {}, onRetry = () => {}, fetch: f = (...a) => globalThis.fetch(...a), retries = 6, digest = sha256Hex, stallMs = STALL_MS, stepMs = STEP_MS, trace = downloadTrace() } = {}) {
+  // Where the download is (ADR 0099, "Where a download stops"): the step
+  // it awaits and since when, for the page's diagnostics; the steps that
+  // are not the network (the digest, the resume record) have a limit too.
+  const mark = (step) => {
+    trace.step = step;
+    trace.since = performance.now();
+  };
+  const timed = async (step, key, p) => {
+    mark(step);
+    const t = performance.now();
+    try {
+      return await withTimeout(stepMs, step === 'digest' ? 'checking a piece of the phone' : "the browser's storage", () => p);
+    } catch (e) {
+      // A step that never ended: said, not retried (it is not the network).
+      if (e?.timeout) e.fatal = true;
+      throw e;
+    } finally {
+      const ms = performance.now() - t;
+      trace[`${key}Ms`] += ms;
+      trace[`max${key[0].toUpperCase()}${key.slice(1)}Ms`] = Math.max(trace[`max${key[0].toUpperCase()}${key.slice(1)}Ms`], ms);
+    }
+  };
   const t0 = performance.now();
+  // The resume record: one write under way at most, the newest state kept
+  // for after it; each storage call of a write timed (`note(step)`).
+  let nextRecord = null;
+  const record = (state) => {
+    if (trace.record) {
+      if (nextRecord) trace.skipped++;
+      nextRecord = state;
+      return;
+    }
+    const t = performance.now();
+    trace.records++;
+    trace.record = { verified: state.verified, step: 'start', since: t };
+    const note = (step) => {
+      const now = performance.now();
+      if (trace.record) {
+        const prev = trace.record.step;
+        trace.recordSteps[prev] = Math.max(trace.recordSteps[prev] ?? 0, now - trace.record.since);
+        trace.record.step = step;
+        trace.record.since = now;
+      }
+    };
+    Promise.resolve().then(() => saveResume(state, note)).then(() => {
+      trace.recorded = state.verified;
+    }, () => {}).finally(() => {
+      note('done');
+      const ms = performance.now() - t;
+      trace.saveResumeMs += ms;
+      trace.maxSaveResumeMs = Math.max(trace.maxSaveResumeMs, ms);
+      trace.record = null;
+      const next = nextRecord;
+      nextRecord = null;
+      if (next) record(next);
+    });
+  };
   const n = info.chunks.length;
   let verified = resume && resume.sha256 === info.sha256 ? Math.min(resume.verified | 0, n) : 0;
   if (!resume || resume.sha256 !== info.sha256) file.truncate(0);
@@ -557,11 +631,14 @@ export async function downloadPrebuilt(info, url, file, { resume = null, saveRes
     let fill = 0;
     const guard = stallGuard(stallMs);
     try {
+      mark('fetch');
+      trace.requests++;
       const res = await guard.step(f(url, { headers: start ? { Range: `bytes=${start}-` } : {}, cache: 'no-store', signal: guard.signal }));
       if (start && res.status !== 206) throw Object.assign(new Error(`${url}: no Range support (status ${res.status})`), { fatal: true });
       if (!start && res.status !== 200 && res.status !== 206) throw Object.assign(new Error(`${url}: status ${res.status}`), { fatal: res.status < 500 });
       const reader = res.body.getReader();
       for (;;) {
+        mark('read');
         const { done, value } = await guard.step(reader.read()).catch((e) => {
           if (e.stall) reader.cancel().catch(() => {});
           throw e;
@@ -575,20 +652,29 @@ export async function downloadPrebuilt(info, url, file, { resume = null, saveRes
           fill += take;
           at += take;
           got += take;
+          trace.got = got;
           if (fill === want) {
             const chunk = buf.subarray(0, want);
-            const sum = await digest(chunk);
+            const sum = await timed('digest', 'digest', digest(chunk));
             if (sum !== info.chunks[verified]) {
               await reader.cancel().catch(() => {});
               throw Object.assign(new Error(`chunk ${verified}: sha256 ${sum}, expected ${info.chunks[verified]}`), { chunk: true });
             }
+            mark('write');
+            const tw = performance.now();
             if (file.write(chunk, { at: verified * PREBUILT_CHUNK }) !== want) throw Object.assign(new Error('short write'), { fatal: true });
             verified++;
             fill = 0;
             failures = 0;
             stalledRun = 0;
             file.flush();
-            await saveResume({ sha256: info.sha256, verified });
+            trace.writeMs += performance.now() - tw;
+            trace.maxWriteMs = Math.max(trace.maxWriteMs, performance.now() - tw);
+            trace.verified = verified;
+            // Not awaited (ADR 0099, amendment): a record that does not
+            // answer must not stop the download; the next visit then
+            // resumes from an older point.
+            record({ sha256: info.sha256, verified });
             if (verified === n) {
               if (at < value.length) throw Object.assign(new Error(`${url}: longer than ${info.size} bytes`), { fatal: true });
               await reader.cancel().catch(() => {});
@@ -615,11 +701,13 @@ export async function downloadPrebuilt(info, url, file, { resume = null, saveRes
       }
       totalRetries++;
       onRetry({ error: String(e.message ?? e), stall: !!e.stall, attempt: failures + 1, of: retries + 1, loaded: verified * PREBUILT_CHUNK, total: info.size, retries: totalRetries, stalls });
+      mark('pause');
       await new Promise((ok) => setTimeout(ok, Math.min(8000, 250 << failures)));
     } finally {
       guard.done();
     }
   }
   if (file.getSize() !== info.size) file.truncate(info.size);
-  return { bytes: got, ms: performance.now() - t0, resumedFrom, retries: totalRetries, stalls };
+  mark('done');
+  return { bytes: got, ms: performance.now() - t0, resumedFrom, retries: totalRetries, stalls, records: { written: trace.records, recorded: trace.recorded, skipped: trace.skipped, pending: trace.record ? { ...trace.record, ageMs: Math.round(performance.now() - trace.record.since) } : null, maxMs: Math.round(trace.maxSaveResumeMs), steps: { ...trace.recordSteps } } };
 }

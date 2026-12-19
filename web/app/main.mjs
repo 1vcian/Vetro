@@ -273,6 +273,45 @@ const STORAGE_FULL_TEXT = 'This page cannot hold more of the phone\'s storage, s
 
 /** The machine's state as the page knows it (lifecycle.mjs), once the machine lock is held. */
 let lifecycle = null;
+
+/** Diagnostics asked of the Worker, by id (ADR 0099). */
+const diagWaiting = new Map();
+let diagId = 0;
+
+/**
+ * Where the page and its Worker are (ADR 0099, "Where a download stops"),
+ * for a test whose phone does not arrive, or a visitor's developer tools:
+ * the Worker's own answer (its download's step and age, bytes received and
+ * verified, the time spent hashing, writing and recording; or that it did
+ * not answer within `ms`, its event loop held), the page's lifecycle and
+ * progress, the storage estimate, and the origin's Web Locks (held and
+ * waited for: other pages and frames of the site that run a phone).
+ */
+async function diagnostics({ ms = 5000 } = {}) {
+  const id = ++diagId;
+  const fromWorker = worker
+    ? await new Promise((ok) => {
+      const t = setTimeout(() => {
+        diagWaiting.delete(id);
+        ok(`no answer in ${ms / 1000} s: the Worker's event loop is held`);
+      }, ms);
+      diagWaiting.set(id, (d) => {
+        clearTimeout(t);
+        ok(d);
+      });
+      worker.postMessage({ type: 'diag', id });
+    })
+    : 'no Worker';
+  const estimate = await navigator.storage?.estimate?.().catch((e) => String(e)) ?? null;
+  const locks = await navigator.locks?.query?.().then((q) => ({ held: q.held.map((l) => `${l.name} (${l.mode})`), pending: q.pending.map((l) => `${l.name} (${l.mode})`) }), (e) => String(e)) ?? null;
+  return {
+    worker: fromWorker,
+    page: { visibility: document.visibilityState, embedded: window.top !== window, lifecycle: lifecycle?.state ?? null, progress: vetroState.progress ?? null, download: androidState.prebuilt ?? null },
+    storage: estimate && typeof estimate === 'object' ? { usageMiB: Math.round(estimate.usage / 2 ** 20), quotaMiB: Math.round(estimate.quota / 2 ** 20) } : estimate,
+    locks,
+  };
+}
+window.vetroDiag = diagnostics;
 /** How the previous page on this site ended ('discarded', 'ended', or null), read at the start. */
 let previousPage = null;
 /** This visitor's last save in this browser (ISO: restored, or made in this visit), or null. */
@@ -1966,6 +2005,10 @@ async function start() {
         break;
       case 'frame3d':
         onFrame3d(msg);
+        break;
+      case 'diag':
+        diagWaiting.get(msg.id)?.(msg.diag);
+        diagWaiting.delete(msg.id);
         break;
       case 'snapshot-key':
         vetroState.snapshotKey = { key: msg.key, parts: msg.parts ?? vetroState.snapshotKey?.parts, legacy: msg.legacy ?? null };

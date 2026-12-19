@@ -98,6 +98,8 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
   const bootTimes = (boot) => ({ mode: boot.mode, ms: Math.round(boot.ms ?? 0), restoreMs: Math.round(boot.times?.restore ?? 0), readMs: Math.round(boot.times?.readSnapshot ?? 0), size: boot.size });
   try {
     const boot0 = await until('restored', 10 * 60_000, () => ev('window.vetroState?.boot ?? null'));
+    // ADR 0099: the download's resume records (written, the slowest, any left pending), every case.
+    r.records = await ev('window.vetroAndroid?.state().prebuilt?.records ?? null').catch((x) => x.message);
     // The first restore (the ready-made demo phone): its time.
     r.boot0 = bootTimes(boot0);
     if (full) {
@@ -245,6 +247,8 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
     r.logs = logs;
     r.targets = await within(cdp.send('Target.getTargets'), 10_000, 'targets').then((t) => t.targetInfos.map((i) => `${i.type} ${i.url.slice(0, 100)}`), (x) => x.message);
     r.statusLine = await within(page.eval(`document.getElementById('status')?.textContent ?? ''`), 10_000, 'status').catch((x) => x.message);
+    // ADR 0099: where the page's Worker is (its download's step and age, bytes in and verified, the storage, the locks).
+    r.diag = await within(page.eval('window.vetroDiag ? window.vetroDiag({ ms: 5000 }) : null'), 15_000, 'diagnostics').catch((x) => x.message);
   } finally {
     cdp.events.delete(onEvent);
     await within(cdp.send('Target.closeTarget', { targetId }), 20_000, 'closing').catch(() => {});

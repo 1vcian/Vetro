@@ -192,14 +192,20 @@ export class SnapshotStore {
     this.#mem = mem;
   }
 
-  async #write(name, bytes) {
+  /** `note(step)`: each storage call named before it is made (ADR 0099, the resume record's trace). */
+  async #write(name, bytes, note = () => {}) {
     if (this.#mem) return void this.#mem.set(name, bytes.slice());
-    const h = await opfsFile(this.#dir, name);
+    note('getFileHandle');
+    const fh = await this.#dir.getFileHandle(name, { create: true });
+    note('createSyncAccessHandle');
+    const h = await fh.createSyncAccessHandle();
     try {
+      note('write');
       h.truncate(0);
       h.write(bytes, { at: 0 });
       h.flush();
     } finally {
+      note('close');
       h.close();
     }
   }
@@ -534,13 +540,16 @@ export class SnapshotStore {
     return {
       file,
       resume,
-      saveResume: (state) => this.#write(partName, new TextEncoder().encode(JSON.stringify(state))),
+      saveResume: (state, note) => this.#write(partName, new TextEncoder().encode(JSON.stringify(state)), note),
       finish: async (meta) => {
         file.flush();
         const size = file.getSize();
         file.close();
         await this.#write(`${key}.json`, new TextEncoder().encode(JSON.stringify({ ...meta, size })));
-        await this.#remove(partName);
+        // Not awaited (ADR 0099, amendment): the snapshot is complete once
+        // its metadata is written; a resume record left behind is harmless
+        // (its sha256 and count describe this same file).
+        this.#remove(partName).catch(() => {});
         return size;
       },
       close: () => file.close(),

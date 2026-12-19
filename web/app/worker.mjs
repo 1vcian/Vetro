@@ -137,7 +137,7 @@ import { BackgroundSave } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
 import { LazyPhone, lazyIndexUrl, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
-import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout } from '../node/prebuilt.mjs';
+import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout, downloadTrace, STEP_MS } from '../node/prebuilt.mjs';
 
 /**
  * The system JIT's defaults: entries with the interpreter before a block is
@@ -390,6 +390,20 @@ const yieldToEvents = () => new Promise((ok) => {
   yieldChannel.port2.postMessage(0);
 });
 const status = (text) => post({ type: 'status', text });
+
+/** The ready-made phone's download trace (downloadPrebuilt's), or null. */
+let dlTrace = null;
+
+/** What the Worker is doing, for the page's diagnostics (ADR 0099). */
+function workerDiag() {
+  const now = performance.now();
+  return {
+    running, mode: typeof mode === 'string' ? mode : null, machine: !!m,
+    download: dlTrace ? { ...dlTrace, ageMs: Math.round(now - dlTrace.since), since: undefined } : null,
+    feeder: feeder ? { ...feeder.stats } : null,
+    lazy: lazyPhone ? { done: lazyPhone.done } : null,
+  };
+}
 
 /** The bytes of a chosen file or of a URL. */
 async function bytesOf(src, what) {
@@ -1378,10 +1392,11 @@ async function fetchPrebuilt(times, found) {
   // ADR 0099: the retries so far, and how many were a connection gone quiet.
   let tries = { retries: 0, stalls: 0 };
   const stallMs = cfg.stallMs ?? STALL_MS;
+  dlTrace = downloadTrace();
   try {
     const r = await downloadPrebuilt(info, prebuiltSnapUrl(base, snapKey), target.file, {
       resume: target.resume,
-      saveResume: (s) => target.saveResume({ ...s, image: android.manifest.version }),
+      saveResume: (s, note) => target.saveResume({ ...s, image: android.manifest.version }, note),
       onProgress: (p) => {
         const now = performance.now();
         if (now - last < 250) return;
@@ -1390,6 +1405,7 @@ async function fetchPrebuilt(times, found) {
       },
       // ADR 0099: STALL_MS, or `?stallms=` (a test knob).
       stallMs,
+      trace: dlTrace,
       // The page says it is trying again, and why, until bytes move again.
       onRetry: (x) => {
         tries = { retries: x.retries, stalls: x.stalls };
@@ -1398,10 +1414,13 @@ async function fetchPrebuilt(times, found) {
       },
     });
     const meta = { ...info.meta, image: android.manifest.version, from: base };
-    meta.size = await target.finish(meta);
+    // ADR 0099: the cache's own record of the phone, with a limit (a
+    // storage that does not answer stops the start with a sentence).
+    meta.size = await withTimeout(STEP_MS, "the browser's storage", () => target.finish(meta));
+    if (r.records.pending || r.records.maxMs > 5000) status(`resume record slow: ${JSON.stringify(r.records)}`);
     times.prebuilt = performance.now() - t0;
     phoneDownload = { bytes: r.bytes, ms: r.ms };
-    post({ type: 'prebuilt', state: 'done', size: info.size, bytes: r.bytes, ms: times.prebuilt, resumedFrom: r.resumedFrom, retries: r.retries, stalls: r.stalls });
+    post({ type: 'prebuilt', state: 'done', size: info.size, bytes: r.bytes, ms: times.prebuilt, resumedFrom: r.resumedFrom, retries: r.retries, stalls: r.stalls, records: r.records });
     return meta;
   } catch (e) {
     target.close();
@@ -3050,6 +3069,10 @@ onmessage = (e) => {
   }
   // ADR 0091: the page's liveness check, answered from the event loop.
   if (msg.type === 'ping') return post({ type: 'pong' });
+  // ADR 0099: where the Worker is, for a page (or a test) whose phone does
+  // not arrive: answered from the event loop, so no answer at all says the
+  // loop itself is held.
+  if (msg.type === 'diag') return post({ type: 'diag', id: msg.id, diag: workerDiag() });
   // ADR 0097: answered even before the machine runs (with a refusal then).
   if (msg.type === 'phone-export' || msg.type === 'phone-import' || msg.type === 'phone-import-answer') {
     phoneFile(msg).catch((e) => post({ type: 'phone-file', op: 'refused', what: msg.type === 'phone-export' ? 'export' : 'import', code: e?.code ?? null, text: refusalText(e) }));
