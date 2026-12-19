@@ -376,6 +376,15 @@ pub unsafe extern "C" fn vetro_replay_start(vm: *mut Vm, step: u64) -> u32 {
     }
 }
 
+/// The interrupts, virtio queues and host connections as text
+/// (`Machine::irq_diag`, ADR 0106) in the result buffer. Reads only.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_irq_diag(vm: *mut Vm) -> usize {
+    let vm = unsafe { vm_ref(vm) };
+    let t = vm.m.irq_diag();
+    vm.set_result(t.into_bytes())
+}
+
 /// The registers at the point reached (`Machine::registers_text`) in the result
 /// buffer.
 #[unsafe(no_mangle)]

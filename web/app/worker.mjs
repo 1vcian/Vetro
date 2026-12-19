@@ -122,6 +122,7 @@ import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
+import { adbDiagState, deepDiag, noteAdb } from './adb-diag.mjs';
 import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_CLIP, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
 import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
 import { CLIP_DEX_PATH, CLIP_MAX_BYTES, CLIP_SERVE, ClipServer, clipDex } from '../node/clipboard.mjs';
@@ -402,8 +403,13 @@ function workerDiag() {
     download: dlTrace ? { ...dlTrace, ageMs: Math.round(now - dlTrace.since), since: undefined } : null,
     feeder: feeder ? { ...feeder.stats } : null,
     lazy: lazyPhone ? { done: lazyPhone.done } : null,
+    // ADR 0106: the page's adb client and the request in progress.
+    adb: android ? adbDiagState(android, now) : null,
   };
 }
+
+/** The console's output while deep diagnostics read it (ADR 0106), else null. */
+let diagConsole = null;
 
 /** The bytes of a chosen file or of a URL. */
 async function bytesOf(src, what) {
@@ -1656,6 +1662,7 @@ function androidTick() {
       t[name] = Math.round(performance.now() - s0);
     };
     post({ type: 'adb-status', state: 'connecting' });
+    noteAdb(a, 'connecting');
     adb.connect().then(async (banner) => {
       t.connect = Math.round(performance.now() - t0);
       // ADR 0084: first, alone, as many guest cores online as this page runs
@@ -1727,6 +1734,7 @@ function androidTick() {
       if (rest && !late && cfg.clockWhen === 'idle') deferredRest = { send: sendRest, deadline: loopStartedAt + CLOCK_DEFER_MS };
       else if (rest || late) sendRest();
       a.adbReady = true;
+      noteAdb(a, 'ready');
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;
       const devices = await adb.devices();
@@ -1737,6 +1745,7 @@ function androidTick() {
       a.adbReady = false;
       a.adbRetryNs = m.guestNs + ADB_RETRY_NS;
       post({ type: 'adb-status', state: 'waiting', error: String(e.message ?? e) });
+      noteAdb(a, 'failed', String(e.message ?? e));
     });
   }
   a.adb?.pump();
@@ -1748,6 +1757,7 @@ function androidTick() {
     a.rotationWatch = null;
     a.adbRetryNs = m.guestNs + ADB_RETRY_NS;
     post({ type: 'adb-status', state: 'waiting', error: `connection closed (${why})` });
+    noteAdb(a, 'lost', why);
   }
   // The home screen: the focused window becomes the launcher, and the scanout
   // shows it (FallbackHome can stay for tens of seconds of guest time first).
@@ -1870,6 +1880,7 @@ function turnWithFrame(why) {
 function runAdbOp(msg) {
   const a = android;
   a.busy = true;
+  a.current = { op: msg.op, cmd: msg.cmd ? String(msg.cmd).slice(0, 120) : undefined, at: performance.now() };
   // ADR 0098: a paste's text and a dropped file are not logged, only their size.
   inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package, ...(msg.text === undefined ? {} : { length: msg.text.length }), ...(msg.file ? { size: msg.file.size } : {}) }]);
   const reply = (r) => post({ type: 'adb-reply', id: msg.id, ...r });
@@ -1907,7 +1918,10 @@ function runAdbOp(msg) {
       p = Promise.reject(new Error(`unknown adb operation ${msg.op}`));
   }
   p.then((result) => reply({ ok: true, result, ms: performance.now() - t0 }), (e) => reply({ ok: false, error: String(e.message ?? e), ms: performance.now() - t0 }))
-    .finally(() => (a.busy = false));
+    .finally(() => {
+      a.busy = false;
+      a.current = null;
+    });
 }
 
 /**
@@ -2243,6 +2257,7 @@ function flush() {
   const out = m.consoleRead();
   if (out.length) {
     active = true;
+    if (diagConsole !== null && diagConsole.length < 256 * 1024) diagConsole += latin1.decode(out);
     if (android) androidConsole(out);
     keepTail(out);
     post({ type: 'console', bytes: out }, [out.buffer]);
@@ -3088,7 +3103,17 @@ onmessage = (e) => {
   // ADR 0099: where the Worker is, for a page (or a test) whose phone does
   // not arrive: answered from the event loop, so no answer at all says the
   // loop itself is held.
-  if (msg.type === 'diag') return post({ type: 'diag', id: msg.id, diag: workerDiag() });
+  if (msg.type === 'diag' && !msg.deep) return post({ type: 'diag', id: msg.id, diag: workerDiag() });
+  // ADR 0106: with `deep`, also the machine's interrupts and queues and the
+  // guest's own view (a new adb stream, else the console), seconds later.
+  if (msg.type === 'diag') {
+    const con = { write: (t) => m?.consoleWrite(t), take: () => { const t = diagConsole ?? ''; diagConsole = ''; return t; } };
+    diagConsole = '';
+    deepDiag({ m, a: android, console: m ? con : null, probeMs: msg.probeMs ?? 30_000 })
+      .then((deep) => post({ type: 'diag', id: msg.id, diag: { ...workerDiag(), deep } }), (e) => post({ type: 'diag', id: msg.id, diag: { ...workerDiag(), deep: String(e?.stack ?? e) } }))
+      .finally(() => (diagConsole = null));
+    return;
+  }
   // ADR 0097: answered even before the machine runs (with a refusal then).
   if (msg.type === 'phone-export' || msg.type === 'phone-import' || msg.type === 'phone-import-answer') {
     phoneFile(msg).catch((e) => post({ type: 'phone-file', op: 'refused', what: msg.type === 'phone-export' ? 'export' : 'import', code: e?.code ?? null, text: refusalText(e) }));

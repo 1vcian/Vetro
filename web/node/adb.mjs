@@ -40,6 +40,11 @@ const PROGRESS_BATCH = 1 << 20;
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+/** Wall ms for the diagnostics' timestamps (ADR 0106). */
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+const NAMES = { [A_SYNC]: 'SYNC', [A_CNXN]: 'CNXN', [A_OPEN]: 'OPEN', [A_OKAY]: 'OKAY', [A_CLSE]: 'CLSE', [A_WRTE]: 'WRTE', [A_AUTH]: 'AUTH' };
+/** A message in a few words, for the diagnostics. */
+const brief = (command, arg0, arg1, len) => `${NAMES[command] ?? command.toString(16)} ${arg0} ${arg1} ${len}B`;
 
 /**
  * A shell protocol v2 packet: 1-byte id (0 stdin, 1 stdout, 2 stderr, 3
@@ -211,6 +216,8 @@ export class AdbStream {
   #readers = [];
   closed = false;
   remote = 0;
+  /** What moved on this stream, for the diagnostics (ADR 0106): bytes and the last message each way (wall ms). */
+  trace = { openedAt: nowMs(), bytesIn: 0, bytesOut: 0, lastIn: null, lastInAt: null, lastOut: null, lastOutAt: null };
 
   constructor(client, local, service) {
     this.#client = client;
@@ -248,11 +255,28 @@ export class AdbStream {
   #flush() {
     if (this.#waitingOkay || !this.remote || !this.#queue.length || this.closed) return;
     this.#waitingOkay = true;
-    this.#client.sendMessage(A_WRTE, this.local, this.remote, this.#queue.shift());
+    const piece = this.#queue.shift();
+    this.trace.bytesOut += piece.length;
+    this.#client.sendMessage(A_WRTE, this.local, this.remote, piece);
+  }
+
+  /** The stream as the diagnostics show it (ADR 0106). */
+  debugState(now = nowMs()) {
+    const t = this.trace;
+    const ago = (at) => (at === null ? null : Math.round(now - at));
+    return {
+      local: this.local, remote: this.remote, service: this.service.slice(0, 120), closed: this.closed,
+      waitingOkay: this.#waitingOkay, queued: this.#queue.length, buffered: this.#chunks.reduce((n, c) => n + c.length, 0),
+      readers: this.#readers.length, drainWaiters: this.#drainWaiters.length, handler: !!this.#onData,
+      ageMs: ago(t.openedAt), bytesIn: t.bytesIn, bytesOut: t.bytesOut, lastIn: t.lastIn, lastInAgoMs: ago(t.lastInAt), lastOut: t.lastOut, lastOutAgoMs: ago(t.lastOutAt),
+    };
   }
 
   /** @internal */
   handle(msg) {
+    this.trace.lastIn = brief(msg.command, msg.arg0, msg.arg1, msg.data.length);
+    this.trace.lastInAt = nowMs();
+    if (msg.command === A_WRTE) this.trace.bytesIn += msg.data.length;
     switch (msg.command) {
       case A_OKAY:
         if (!this.remote) {
@@ -370,6 +394,11 @@ export class AdbClient {
   maxData = 4096;
   /** Bytes exchanged (for the status bar). */
   stats = { sent: 0, received: 0 };
+  /**
+   * The last message each way and when (wall ms), for the diagnostics
+   * (ADR 0106): queued by the client, taken by the transport, arrived.
+   */
+  trace = { createdAt: nowMs(), lastQueued: null, lastQueuedAt: null, lastSentAt: null, lastRecv: null, lastRecvAt: null, lastBytesAt: null, messagesIn: 0, messagesOut: 0, lostAt: null };
 
   /**
    * `transport`: see the header. `key`: AdbKey for AUTH (without it, a
@@ -385,6 +414,40 @@ export class AdbClient {
     const m = encodeMessage(command, arg0, arg1, data);
     this.#out.push(m);
     this.stats.sent += m.length;
+    this.trace.lastQueued = brief(command, arg0, arg1, data?.length ?? 0);
+    this.trace.lastQueuedAt = nowMs();
+    this.trace.messagesOut++;
+    const s = this.streams.get(arg0);
+    if (s && command !== A_OPEN) {
+      s.trace.lastOut = this.trace.lastQueued;
+      s.trace.lastOutAt = this.trace.lastQueuedAt;
+    }
+  }
+
+  /**
+   * The client as the diagnostics show it (ADR 0106): the connection, the
+   * bytes queued for the transport and not yet taken, the bytes received
+   * and not yet a whole message, the last message each way and how long
+   * ago, every open stream (debugState), and the transport's own state.
+   */
+  debugState() {
+    const now = nowMs();
+    const t = this.trace;
+    const ago = (at) => (at === null ? null : Math.round(now - at));
+    let transport = null;
+    try {
+      transport = this.#t.state?.() ?? null;
+    } catch (e) {
+      transport = String(e?.message ?? e);
+    }
+    return {
+      connected: !!this.banner, lost: this.lost ?? null, lostAgoMs: ago(t.lostAt), ageMs: ago(t.createdAt), maxData: this.maxData,
+      outQueued: this.#out.reduce((n, m) => n + m.length, 0), outMessages: this.#out.length, inPartial: this.#in.length,
+      sent: this.stats.sent, received: this.stats.received, messagesOut: t.messagesOut, messagesIn: t.messagesIn,
+      lastQueued: t.lastQueued, lastQueuedAgoMs: ago(t.lastQueuedAt), lastSentAgoMs: ago(t.lastSentAt),
+      lastRecv: t.lastRecv, lastRecvAgoMs: ago(t.lastRecvAt), lastBytesAgoMs: ago(t.lastBytesAt),
+      transport, streams: [...this.streams.values()].map((s) => s.debugState(now)),
+    };
   }
 
   /** Sends the queued bytes and reads the incoming ones; returns whether it did anything. */
@@ -393,7 +456,10 @@ export class AdbClient {
     while (this.#out.length) {
       const m = this.#out[0];
       const n = this.#t.send(m);
-      if (n) moved = true;
+      if (n) {
+        moved = true;
+        this.trace.lastSentAt = nowMs();
+      }
       if (n < m.length) {
         this.#out[0] = m.subarray(n);
         break;
@@ -403,6 +469,7 @@ export class AdbClient {
     const got = this.lost ? new Uint8Array() : this.#t.recv();
     if (got.length) {
       moved = true;
+      this.trace.lastBytesAt = nowMs();
       this.stats.received += got.length;
       this.#in = concat(this.#in, got);
       let decoded;
@@ -428,6 +495,7 @@ export class AdbClient {
   #lose(why) {
     if (this.lost) return;
     this.lost = why;
+    this.trace.lostAt = nowMs();
     this.#connected?.ko(new Error(`adb: connection closed (${this.lost})`));
     for (const s of [...this.streams.values()]) {
       s.onRefused(new Error(`adb: connection closed (${this.lost})`));
@@ -436,6 +504,9 @@ export class AdbClient {
   }
 
   #handle(msg) {
+    this.trace.lastRecv = brief(msg.command, msg.arg0, msg.arg1, msg.data.length);
+    this.trace.lastRecvAt = nowMs();
+    this.trace.messagesIn++;
     switch (msg.command) {
       case A_CNXN: {
         this.maxData = Math.min(msg.arg1 || 4096, MAX_DATA);

@@ -846,6 +846,64 @@ impl Machine {
         Some(r)
     }
 
+    /// Where the interrupts and the virtio queues are, as text (ADR 0106):
+    /// for a page whose adb went silent, what the devices and the cores see.
+    /// The cores' shared state (on, IRQ line, kicks, WFI wake time, timer
+    /// deadline, horizon), each core's GIC CPU interface, and per virtio
+    /// device its status, InterruptStatus, the GIC state of its SPI and its
+    /// queues' indices (the device's and the guest's rings); then the
+    /// network stack's host connections (TCP sequence state). Reads only:
+    /// no effect on the machine, any time, cores in parallel or not.
+    pub fn irq_diag(&self) -> String {
+        use vetro_platform::virtio::mmio::VirtioMmio;
+        let b = self.board.borrow();
+        let mut s = format!(
+            "steps={} cntpct={} cores in parallel: {}\n{}",
+            self.steps,
+            b.cntpct,
+            self.is_parallel() as u8,
+            b.cores.debug_text()
+        );
+        let gic = b.virt.gic();
+        for c in 0..gic.cpus() {
+            s += &format!("\ngic {}", gic.debug_cpu(c));
+        }
+        let named = [
+            ("gpu", self.slots.gpu),
+            ("keyboard", self.slots.keyboard),
+            ("pointer", self.slots.pointer),
+            ("net", self.slots.net),
+            ("vsock", self.slots.vsock),
+            ("snd", self.slots.snd),
+        ];
+        let ram = crate::board::RamRef(&b.ram);
+        for k in 0..vetro_platform::map::VIRTIO_SLOTS as u32 {
+            let Some(t) = b.virt.virtio(k).filter(|t: &&VirtioMmio| t.device().is_some()) else { continue };
+            let name = named.iter().find(|(_, s)| *s == Some(k)).map_or("disk/other", |(n, _)| n);
+            let intid = vetro_platform::map::SPI_BASE + vetro_platform::map::VIRTIO_SPI_BASE + k;
+            s += &format!(
+                "\nvirtio slot {k} ({name}): status={:#x} interrupt_status={:#x} error={:?}; {}",
+                t.status(),
+                t.interrupt_status(),
+                t.last_error(),
+                gic.debug_irq(0, intid).unwrap_or_default()
+            );
+            for q in 0.. {
+                let Some(vq) = t.queue(q) else { break };
+                s += &format!("\n  queue {q}: {}", vq.debug(&ram));
+            }
+        }
+        drop(b);
+        if let Some(conns) = self.net_view(|n| {
+            n.host_conns()
+                .filter_map(|id| n.host_conn_debug(id).map(|d| format!("\nhost conn {id:?}: {d}")))
+                .collect::<String>()
+        }) {
+            s += &conns;
+        }
+        s
+    }
+
     /// The network stack, read-only (log, connections, sinkhole bytes), with
     /// no effect on the machine: it can be called at any time without
     /// changing the execution.
@@ -1602,6 +1660,24 @@ impl Machine {
 mod tests {
     use super::*;
     use vetro_platform::virtio::{self as vio, BlockBackend, BlockError, MemBackend, VirtioBlk};
+
+    /// ADR 0106: the diagnostics name every core, its GIC interface, and
+    /// each virtio device with its SPI's state and queues; reading them
+    /// changes nothing.
+    #[test]
+    fn irq_diag_names_cores_devices_and_queues() {
+        let cfg = MachineConfig { ram_size: 16 << 20, cpus: 2, ..MachineConfig::default() };
+        let m = Machine::with_devices(&cfg, &Devices::default());
+        let steps = m.steps;
+        let t = m.irq_diag();
+        assert!(t.contains("\ncore 0: on=1") && t.contains("\ncore 1: on=0"), "{t}");
+        assert!(t.contains("\ngic core 0:") && t.contains("\ngic core 1:"), "{t}");
+        let net = t.lines().find(|l| l.contains("(net)")).expect("the network device");
+        let spi = map::SPI_BASE + map::VIRTIO_SPI_BASE + m.slots.net.unwrap();
+        assert!(net.contains(&format!("intid {spi}: enabled=0 pending=0")), "{net}");
+        assert!(t.contains("  queue 0: not ready") && t.contains("  queue 1: not ready"), "{t}");
+        assert_eq!(m.steps, steps);
+    }
 
     /// WFI with bytes arriving on the UART but without its interrupt: no
     /// wakeup, and with no timer deadlines the machine is idle (before, it

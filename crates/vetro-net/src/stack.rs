@@ -447,6 +447,22 @@ impl<U: Upstream> Stack<U> {
         }
     }
 
+    /// A host connection's TCP state as text, for diagnostics (ADR 0106);
+    /// `None` if unknown or without its TCP connection any more.
+    pub fn host_conn_debug(&self, id: ConnId) -> Option<String> {
+        let h = self.host.conns.get(&id)?;
+        let tcp = self.tcp.get(&id).map_or_else(|| "no tcp".to_string(), TcpConn::debug_text);
+        Some(format!(
+            "{tcp}; host: to_guest={}B from_guest={}B shutdown={} abort={} guest_fin={} closed={:?}",
+            h.to_guest.len(),
+            h.from_guest.len(),
+            h.shutdown as u8,
+            h.abort as u8,
+            h.guest_fin as u8,
+            h.closed
+        ))
+    }
+
     /// State of a host connection; `None` if unknown or already
     /// released.
     pub fn host_conn(&self, id: ConnId) -> Option<HostConnInfo> {
