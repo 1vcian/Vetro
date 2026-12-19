@@ -142,8 +142,7 @@ run(async () => {
 
     // 3. The origin's storage wiped: a new visitor.
     await cdp.send('Target.closeTarget', { targetId: s.targetId });
-    const refusedTypes = await wipeOrigin(cdp, origin);
-    if (refusedTypes.length) console.log(`wipe: Chrome refused ${refusedTypes.join('; ')}`);
+    console.log(`wipe: ${await wipeOrigin(cdp, origin, `${srv.url}/app/blank-for-wipe`)}`);
     s = await open(cdp, url);
     at = await s.page.until('# ');
     const cold = await s.page.waitFor('the start after the wipe', async () => (await s.page.state())?.boot, 60_000);

@@ -17,25 +17,51 @@ export const MiB = (n) => Math.round(n / 2 ** 20);
 export const WIPE = 'cookies,file_systems,indexeddb,local_storage,cache_storage,service_workers';
 
 /**
- * Wipes `origin`'s storage (WIPE); if Chrome refuses the list, type by
- * type: only the private files (OPFS, where the saved phone is) must go.
- * Returns the types Chrome refused.
+ * Wipes `origin`'s storage as clearing the site's data does: first
+ * Storage.clearDataForOrigin (WIPE); Chrome on the hosted runners answered
+ * "Internal error" to it, for every type (run 50425497832), so then from a
+ * blank page of the origin (`blankUrl`, a tab of its own, the phone's tab
+ * closed first): every OPFS entry removed, the service workers
+ * unregistered, the caches, IndexedDB databases and local storage
+ * cleared. Either way the origin's private files must be empty after it.
+ * Returns how it was done.
  */
-export async function wipeOrigin(cdp, origin) {
+export async function wipeOrigin(cdp, origin, blankUrl) {
+  let how = 'Storage.clearDataForOrigin';
   try {
     await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: WIPE });
-    return [];
-  } catch {}
-  const refused = [];
-  for (const type of WIPE.split(',')) {
-    try {
-      await cdp.send('Storage.clearDataForOrigin', { origin, storageTypes: type });
-    } catch (e) {
-      refused.push(`${type}: ${e.message}`);
-    }
+  } catch (e) {
+    how = `from the page (Storage.clearDataForOrigin: ${e.message})`;
   }
-  check(!refused.some((r) => r.startsWith('file_systems')), `the origin's private files not wiped: ${refused.join('; ')}`);
-  return refused;
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  await cdp.send('Page.enable', {}, sessionId);
+  await cdp.send('Page.navigate', { url: blankUrl }, sessionId);
+  await new Promise((ok) => setTimeout(ok, 1500));
+  const r = await cdp.send('Runtime.evaluate', {
+    awaitPromise: true, returnByValue: true, expression: `(async () => {
+      const root = await navigator.storage.getDirectory();
+      const names = [];
+      for await (const n of root.keys()) names.push(n);
+      // A file the closed tab's Worker still held is tried again.
+      for (const n of names) {
+        for (let i = 0; ; i++) {
+          try { await root.removeEntry(n, { recursive: true }); break; } catch (e) { if (i >= 50) throw e; await new Promise((ok) => setTimeout(ok, 200)); }
+        }
+      }
+      for (const r of await navigator.serviceWorker?.getRegistrations?.() ?? []) await r.unregister();
+      for (const k of await caches.keys()) await caches.delete(k);
+      for (const d of await indexedDB.databases?.() ?? []) indexedDB.deleteDatabase(d.name);
+      localStorage.clear();
+      const left = [];
+      for await (const n of root.keys()) left.push(n);
+      return { removed: names, left };
+    })()`,
+  }, sessionId);
+  await cdp.send('Target.closeTarget', { targetId }).catch(() => {});
+  const v = r.result?.value;
+  check(v && v.left.length === 0, `the origin's private files not wiped: ${JSON.stringify(r.exceptionDetails ?? v)}`);
+  return `${how}; OPFS entries removed: ${v.removed.join(', ') || 'none'}`;
 }
 
 /** The resident memory of every process of Chrome's group, in bytes (ps). */

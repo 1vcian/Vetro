@@ -145,8 +145,7 @@ run(async () => {
 
     // 3. The origin's storage wiped: the ready-made phone again, no marker.
     await cdp.send('Target.closeTarget', { targetId: s.targetId });
-    const refusedTypes = await wipeOrigin(cdp, new URL(appUrl).origin);
-    if (refusedTypes.length) console.log(`wipe: Chrome refused ${refusedTypes.join('; ')}`);
+    console.log(`wipe: ${await wipeOrigin(cdp, new URL(appUrl).origin, `${appUrl}/app/blank-for-wipe`)}`);
     s = await open(cdp, url);
     const boot1 = await phoneUp(s.page, 'after the wipe');
     check(boot1.prebuilt, `after the wipe the phone is not the ready-made one: ${JSON.stringify(boot1)}`);
