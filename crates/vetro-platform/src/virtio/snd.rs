@@ -34,6 +34,10 @@ const VQ_RX: usize = 3;
 pub const R_JACK_INFO: u32 = 0x0001;
 pub const R_JACK_REMAP: u32 = 0x0002;
 pub const R_PCM_INFO: u32 = 0x0100;
+/// The largest item size a query may ask for: the guest states it (Linux
+/// asks for the size of the structure, 32 or 24 bytes), and the answer was
+/// allocated at that size, up to 4 GiB (found by fuzzing, ADR 0100).
+pub const MAX_INFO_SIZE: usize = 4096;
 pub const R_PCM_SET_PARAMS: u32 = 0x0101;
 pub const R_PCM_PREPARE: u32 = 0x0102;
 pub const R_PCM_RELEASE: u32 = 0x0103;
@@ -443,7 +447,7 @@ impl VirtioSnd {
                 let start_id = u32::from_le_bytes([req[4], req[5], req[6], req[7]]);
                 let count = u32::from_le_bytes([req[8], req[9], req[10], req[11]]);
                 let size = u32::from_le_bytes([req[12], req[13], req[14], req[15]]) as usize;
-                if start_id != 0 || count != 1 || size < 32 {
+                if start_id != 0 || count != 1 || !(32..=MAX_INFO_SIZE).contains(&size) {
                     return Ok(S_BAD_MSG.to_le_bytes().to_vec());
                 }
                 let mut out = vec![0u8; 4 + size];
@@ -465,7 +469,7 @@ impl VirtioSnd {
                 let start_id = u32::from_le_bytes([req[4], req[5], req[6], req[7]]);
                 let count = u32::from_le_bytes([req[8], req[9], req[10], req[11]]);
                 let size = u32::from_le_bytes([req[12], req[13], req[14], req[15]]) as usize;
-                if start_id != 0 || count != 1 || size < 24 {
+                if start_id != 0 || count != 1 || !(24..=MAX_INFO_SIZE).contains(&size) {
                     return Ok(S_BAD_MSG.to_le_bytes().to_vec());
                 }
                 let mut out = vec![0u8; 4 + size];
@@ -788,6 +792,23 @@ mod tests {
         assert_eq!(u32::from_le_bytes(ch[0..4].try_into().unwrap()), S_OK);
         assert_eq!(ch[4 + 5], 2);
         assert_eq!((ch[4 + 6], ch[4 + 7]), (CHMAP_FL, CHMAP_FR));
+    }
+
+    /// A query asking for items of almost 4 GiB is refused, not answered
+    /// with an allocation of that size (found by fuzzing, ADR 0100).
+    #[test]
+    fn a_query_for_huge_items_is_refused() {
+        let mut d = setup();
+        for code in [R_PCM_INFO, R_CHMAP_INFO] {
+            for size in [MAX_INFO_SIZE as u32 + 1, 0xffff_fff0] {
+                let mut q = [0u8; 16];
+                q[0..4].copy_from_slice(&code.to_le_bytes());
+                q[8..12].copy_from_slice(&1u32.to_le_bytes());
+                q[12..16].copy_from_slice(&size.to_le_bytes());
+                let resp = control(&mut d, &q, 64);
+                assert_eq!(u32::from_le_bytes(resp[0..4].try_into().unwrap()), S_BAD_MSG, "{code:#x} {size}");
+            }
+        }
     }
 
     #[test]

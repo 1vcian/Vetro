@@ -313,7 +313,11 @@ impl Renderer3d for Gfxstream {
             ResKind::ColorBuffer => {
                 let tex = formats::tex_of_virgl(args.format);
                 self.gl.cb_create(res, args.width, args.height, tex, true);
-                u64::from(args.width) * u64::from(args.height) * u64::from(tex.bpp)
+                // The guest's sizes (2^32 x 2^32 x 4 overflowed: fuzzing,
+                // ADR 0100); the device refuses what is over its memory.
+                u64::from(args.width)
+                    .saturating_mul(u64::from(args.height))
+                    .saturating_mul(u64::from(tex.bpp))
             }
         };
         self.resources.insert(res, Res { kind, args: *args, ctx: 0 });

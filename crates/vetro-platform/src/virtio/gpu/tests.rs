@@ -391,3 +391,15 @@ fn a_command_longer_than_the_limit_is_refused_unread() {
     // Commands of an ordinary length are read as before.
     assert_eq!(err(&mut d, &cmd(CMD_RESOURCE_UNREF, &[9, 0])), RESP_ERR_INVALID_RESOURCE_ID);
 }
+
+/// RESOURCE_CREATE_2D with the largest width and height: out of memory,
+/// not an overflow of width x 4 x height (found by fuzzing, ADR 0100).
+#[test]
+fn a_2d_resource_of_the_largest_size_is_out_of_memory() {
+    let mut d = driver();
+    assert_eq!(
+        err(&mut d, &cmd(CMD_RESOURCE_CREATE_2D, &[1, 1, u32::MAX, u32::MAX])),
+        RESP_ERR_OUT_OF_MEMORY
+    );
+    create(&mut d, 1, PixelFormat::B8G8R8A8, 32, 32);
+}

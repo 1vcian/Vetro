@@ -1105,3 +1105,22 @@ fn restore_replays_attachments_and_pointers_with_their_bindings() {
     let bad = binding_violations(&recorder_ops(&key));
     assert!(bad.is_empty(), "the keyframe: {bad:#?}");
 }
+
+/// A colour buffer of the largest width and height: its size saturates (the
+/// device then refuses it as over its memory) instead of overflowing
+/// width x height x 4 (found by fuzzing, ADR 0100).
+#[test]
+fn the_largest_colour_buffer_has_a_saturated_size() {
+    let (mut gu, _log) = guest();
+    let huge = Create3d {
+        target: 2,
+        format: formats::VIRGL_FORMAT_R8G8B8A8_UNORM,
+        bind: formats::VIRGL_BIND_RENDER_TARGET,
+        width: u32::MAX,
+        height: u32::MAX,
+        depth: 1,
+        array_size: 1,
+        ..Create3d::default()
+    };
+    assert_eq!(gu.gfx.resource_create(7, &huge).unwrap(), u64::MAX);
+}
