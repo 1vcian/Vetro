@@ -61,6 +61,12 @@ async function openReport(page, button) {
     return d.open && d.checkVisibility() && t.startsWith('Vetro diagnostic report') ? t : null; })()`), 15_000);
 }
 
+/** Clicks `id` as a visitor does (a user gesture: the clipboard and downloads ask for one). */
+async function click(cdp, page, id) {
+  const r = await cdp.send('Runtime.evaluate', { expression: `document.getElementById(${JSON.stringify(id)}).click()`, userGesture: true }, page.s);
+  if (r.exceptionDetails) throw new Fail(`click #${id}: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+}
+
 const section = (text, name) => (new RegExp(`^\\[${name}\\]\\n([\\s\\S]*?)(?:\\n\\n|\\n?$)`, 'm').exec(text)?.[1] ?? null);
 
 run(async () => {
@@ -102,12 +108,12 @@ run(async () => {
     await sleep(1000);
     const before = requests.length;
     const text = await openReport(s.page, 'report-open');
-    await s.page.eval("document.getElementById('report-copy').click()");
+    await click(cdp, s.page, 'report-copy');
     const said = await s.page.waitFor('Copy', () => s.page.eval("document.getElementById('report-said').textContent || null"), 10_000);
     check(said === 'Copied.', `Copy said: ${said}`);
     const clip = await s.page.eval('navigator.clipboard.readText()');
     check(clip === text, `the clipboard holds ${clip.length} characters, the report ${text.length}`);
-    await s.page.eval("document.getElementById('report-download').click()");
+    await click(cdp, s.page, 'report-download');
     const file = await s.page.waitFor('the downloaded report', () => {
       const f = readdirSync(downloads).find((n) => /^vetro-report-.*\.txt$/.test(n));
       return f ? f : null;
