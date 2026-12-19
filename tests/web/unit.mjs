@@ -57,7 +57,7 @@ import {
 import { encodeSqlArgs, pathBytes, pathString, sqlValue } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { chainArsc, cyclicArsc, exampleArsc, makeAxml, overlappingPoolAxml, zeroSizeAttributesAxml } from './apk-build.mjs';
@@ -1818,40 +1818,98 @@ test('embedded phone: requests from the embedding page (web/app/embed.mjs, ADR 0
   }
 });
 
-test('one machine per site: the second tab is told, not broken (web/app/launch.mjs, ADR 0052)', async () => {
-  // Node's AbortSignal.timeout does not keep the process alive: this does.
-  const keep = setInterval(() => {}, 1000);
-  // A fake of navigator.locks: one holder per name, ifAvailable, and waiting
-  // requests that a signal can abort (as Chrome does).
+test('one machine per site: the second page waits for the first, and says so (web/app/launch.mjs, ADR 0052, ADR 0091 amendment)', async () => {
+  // A fake of navigator.locks: one holder per name, waiting requests served
+  // in order, and `gone()`: the holder's page torn down (its lock released
+  // by the browser, as Chrome does when a document goes away).
   const held = new Map();
   const locks = {
-    async request(name, opts, cb) {
-      if (held.has(name)) {
-        if (opts.ifAvailable) return cb(null);
-        await new Promise((ok, fail) => {
-          held.get(name).waiters.push(ok);
-          opts.signal?.addEventListener('abort', () => fail(opts.signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' })));
-        });
+    request(name, ...args) {
+      const cb = args.at(-1);
+      return new Promise((ok) => {
+        const grant = () => {
+          held.set(name, { waiters: held.get(name)?.waiters ?? [] });
+          Promise.resolve(cb({ name })).then(() => locks.gone(name));
+          ok();
+        };
+        if (held.has(name)) held.get(name).waiters.push(grant);
+        else grant();
+      });
+    },
+    gone(name) {
+      const h = held.get(name);
+      held.delete(name);
+      const next = h?.waiters.shift();
+      if (next) {
+        held.set(name, { waiters: h.waiters });
+        next();
       }
-      held.set(name, { waiters: [] });
-      try { return await cb({ name }); } finally { const h = held.get(name); held.delete(name); h.waiters.shift()?.(); }
     },
   };
-  eq(await holdMachineLock(locks, 50), true, 'the first page gets the machine');
+  // A fake BroadcastChannel: a message reaches the other channels of the name.
+  const channels = new Set();
+  let posts = 0;
+  const channel = (name) => {
+    const c = { name, onmessage: null, postMessage(data) { posts++; for (const o of channels) if (o !== c && o.name === name) o.onmessage?.({ data }); }, close() { channels.delete(c); } };
+    channels.add(c);
+    return c;
+  };
+  const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+  const page = (waitMs) => {
+    const r = { got: false, said: 0 };
+    r.done = holdMachineLock(locks, waitMs, () => r.said++, channel).then((v) => { r.got = v; return v; });
+    return r;
+  };
+  const first = page(50);
+  eq(await first.done, true, 'the first page gets the machine');
+  await sleep(80);
+  eq(first.said, 0, 'and says nothing about waiting');
   check(held.has(MACHINE_LOCK), 'and keeps holding it');
-  eq(await holdMachineLock(locks, 50), false, 'a second page is refused once the wait is over');
-  eq(await holdMachineLock(locks, 0), false, 'without waiting too');
-  // A page going away (a reload): its lock comes free during the wait.
-  const freeLocks = { request: locks.request };
-  held.clear();
-  let release;
-  freeLocks.request(MACHINE_LOCK, {}, () => new Promise((ok) => { release = ok; }));
-  await new Promise((ok) => setTimeout(ok, 0));
-  setTimeout(() => release(), 30);
-  eq(await holdMachineLock(freeLocks, 2000), true, 'the page that reloads gets the machine when the old one leaves');
+  // The case of CI run 50504342709: the page before is still going away
+  // when the wait is over. The new page says why it waits, keeps waiting,
+  // and starts by itself when the lock comes free.
+  const second = page(50);
+  await sleep(120);
+  eq([second.got, second.said], [false, 1], 'after the wait: not started, told once');
+  eq(held.get(MACHINE_LOCK).waiters.length, 1, 'still asking for the lock');
+  locks.gone(MACHINE_LOCK);
+  eq(await second.done, true, 'the holder let go after the wait: the page starts by itself');
+  await sleep(80);
+  eq(second.said, 1, 'told once only');
+  // A holder that lets go within the wait: started, nothing said.
+  const third = page(200);
+  await sleep(20);
+  locks.gone(MACHINE_LOCK);
+  eq(await third.done, true, 'the page that reloads gets the machine when the old one leaves');
+  await sleep(250);
+  eq(third.said, 0, 'nothing said when the wait was short');
+  // A second page next to one that stays open: told, never started, and
+  // its requests on the channel change nothing.
+  const fourth = page(0);
+  await sleep(50);
+  eq([fourth.got, fourth.said], [false, 1], 'another page that stays: waiting, told');
+  check(posts > 0, 'the waiting page asks on the machine channel');
+  await sleep(MACHINE_NUDGE_MS + 200);
+  eq(fourth.got, false, 'an open holder keeps the machine');
+  locks.gone(MACHINE_LOCK);
+  eq(await fourth.done, true, 'and the waiting page starts once it is closed');
+  // A holder in the back/forward cache (the visitor went to another page:
+  // Chrome keeps it, with its lock, until something evicts it; a message on
+  // a BroadcastChannel it listens on does). The new page asks at once and
+  // starts within the wait, without a word.
+  const holders = [...channels].filter((c) => c.onmessage);
+  check(holders.length >= 1, 'the holder listens on the machine channel');
+  for (const c of holders) c.onmessage = () => locks.gone(MACHINE_LOCK);
+  const fifth = page(1000);
+  eq(await Promise.race([fifth.done, sleep(500).then(() => 'still waiting')]), true, 'a holder in the back/forward cache is asked to go, and goes');
+  eq(fifth.said, 0, 'nothing said');
+  locks.gone(MACHINE_LOCK);
   eq(await holdMachineLock(undefined), true, 'no Web Locks: go ahead');
-  eq(await holdMachineLock({ request: () => Promise.reject(new Error('SecurityError')) }), true, 'Web Locks refused: go ahead');
-  clearInterval(keep);
+  eq(await holdMachineLock({ request: () => Promise.reject(new Error('SecurityError')) }, 50, null, channel), true, 'Web Locks refused: go ahead');
+  eq(await holdMachineLock({ request: () => { throw new Error('SecurityError'); } }, 50, null, channel), true, 'Web Locks throwing: go ahead');
+  // The words: known to the diagnostic report (report.mjs's LOG_LINES).
+  check(logLine(`3.0 ${MACHINE_WAIT_TEXT}`) !== null && logLine(`3.0 ${MACHINE_WAIT_STATUS}`) !== null, 'the waiting lines are on LOG_LINES');
+  check(!/reload this page/i.test(MACHINE_WAIT_TEXT) && /starts by itself/.test(MACHINE_WAIT_TEXT), `the waiting text: ${MACHINE_WAIT_TEXT}`);
 });
 
 test('app snapshots: looked up first, the image\'s snapshot after (web/node/prebuilt.mjs, ADR 0052)', async () => {

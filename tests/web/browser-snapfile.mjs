@@ -34,11 +34,29 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
 import { PHONE_CHUNK } from '../../web/node/phonefile.mjs';
+import { MACHINE_LOCK_WAIT_MS } from '../../web/app/launch.mjs';
 import { answerImport, checkFile, chooseFile, MiB, openTab, sampler, savedPhoneHashes, wipeOrigin } from './snapfile-lib.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-const open = openTab;
+/**
+ * A new tab on `url`, once its page holds the machine lock. Each step closes
+ * the tab before and opens the next at once: the closed page may hold the
+ * lock for a while (more than the page's first wait, MACHINE_LOCK_WAIT_MS, in
+ * CI run 50504342709, which made the page give up for good before ADR 0091's
+ * amendment of 2026-12-19). The page now waits as long as it takes; this
+ * gives that wait its own budget, apart from the boot's, and says how long
+ * it was.
+ */
+async function open(cdp, url) {
+  const t = await openTab(cdp, url);
+  const lock = await t.page.waitFor('the machine lock', async () => {
+    const l = await t.page.eval('window.vetroState?.machineLock ?? null').catch(() => null);
+    return l && !l.waiting && l.waitedMs !== null ? l : null;
+  }, 300_000);
+  if (lock.waitedMs > MACHINE_LOCK_WAIT_MS) console.log(`(the page waited ${lock.waitedMs} ms for the machine lock: the closed tab before it let go late)`);
+  return t;
+}
 
 /** The value of `expr` in the page once truthy; evaluation errors (a reload) count as not yet. */
 async function poll(page, what, expr, ms) {

@@ -82,31 +82,87 @@ export function launchPlan(search) {
 /** The Web Lock held by the page whose machine uses the site's saved data (OPFS). */
 export const MACHINE_LOCK = 'vetro-machine';
 
-/** How long a page waits for the machine lock before saying another page holds it. */
+/** How long a page waits for the machine lock before saying that another page holds it. */
 export const MACHINE_LOCK_WAIT_MS = 4000;
 
 /**
- * Takes the site's machine lock for as long as the page lives: true if this
- * page got it, false if another tab or frame of the same site still holds it
- * after `waitMs`. Two machines on the same saved phone open the same files
- * and the second one breaks (OPFS access handles are exclusive), so the
- * second page says so instead (ADR 0052: an embedded phone and the site in
- * two tabs). The wait covers a page that is going away while this one
- * starts (a reload, a tab just closed, an embedding page switching frames):
- * its lock is released a moment later. Without the Web Locks API (old
- * browsers) the page goes ahead.
+ * What the page says while it waits for the machine lock past
+ * MACHINE_LOCK_WAIT_MS: true whether the other page stays open or is only
+ * going away, and the page starts by itself either way (web/app/report.mjs
+ * knows both lines).
  */
-export function holdMachineLock(locks = globalThis.navigator?.locks, waitMs = MACHINE_LOCK_WAIT_MS) {
+export const MACHINE_WAIT_TEXT = 'Vetro is open in another tab or window of this site, or still closing there. This page starts by itself once that one is closed.';
+export const MACHINE_WAIT_STATUS = 'waiting for another tab of this site to let go of Vetro';
+
+/** How often a waiting page asks, on the machine channel, for the lock to be let go. */
+export const MACHINE_NUDGE_MS = 2000;
+
+/** The holder's channel, kept so that its listener lives as long as the page. */
+let machineChannel = null;
+
+const broadcastChannel = (name) => (typeof BroadcastChannel === 'function' ? new BroadcastChannel(name) : null);
+
+/**
+ * Takes the site's machine lock for as long as the page lives; resolves
+ * true once this page holds it, however long that takes. Two machines on
+ * the same saved phone open the same files and the second one breaks (OPFS
+ * access handles are exclusive), so a page starts its machine only once it
+ * holds the lock (ADR 0052: an embedded phone and the site in two tabs).
+ *
+ * The holder may be a page that is going away, another tab that stays
+ * open, or a page the visitor left for another one, which Chrome keeps in
+ * its back/forward cache with its lock held for as long as it stays there
+ * (ADR 0091, amendment of 2026-12-19: measured, more than 300 s). This page
+ * cannot tell them apart, so it waits for the lock without a limit, and
+ * while it waits it posts on a BroadcastChannel of the same name every
+ * MACHINE_NUDGE_MS; the holder listens on it, and a page in the
+ * back/forward cache that receives a message is evicted (the lock comes
+ * free within a few hundred milliseconds), while an open page ignores it.
+ * After `waitMs` without the lock, `onWaiting()` is called once (the page
+ * says why it has not started); the promise resolves when the other page
+ * lets go. Without the Web Locks API (old browsers), or when the browser
+ * refuses the request, the page goes ahead at once. `channel(name)`: a
+ * BroadcastChannel or null (tests give a fake).
+ */
+export function holdMachineLock(locks = globalThis.navigator?.locks, waitMs = MACHINE_LOCK_WAIT_MS, onWaiting = null, channel = broadcastChannel) {
   if (!locks?.request) return Promise.resolve(true);
   return new Promise((done) => {
-    const opts = waitMs > 0 && typeof AbortSignal?.timeout === 'function'
-      ? { signal: AbortSignal.timeout(waitMs) }
-      : { ifAvailable: true };
-    Promise.resolve(locks.request(MACHINE_LOCK, opts, (lock) => {
-      done(Boolean(lock));
+    let got = false;
+    let ask = null;
+    try {
+      ask = channel?.(MACHINE_LOCK) ?? null;
+    } catch {}
+    const nudge = () => {
+      try {
+        ask?.postMessage({ type: 'vetro:machine-wanted' });
+      } catch {}
+    };
+    const stop = () => {
+      got = true;
+      clearTimeout(timer);
+      clearInterval(nudger);
+      try {
+        ask?.close();
+      } catch {}
+    };
+    const timer = onWaiting ? setTimeout(() => { if (!got) onWaiting(); }, Math.max(0, waitMs)) : null;
+    const nudger = ask ? setInterval(nudge, MACHINE_NUDGE_MS) : null;
+    Promise.resolve().then(() => locks.request(MACHINE_LOCK, () => {
+      stop();
+      // The holder listens: a message evicts it from the back/forward cache.
+      try {
+        machineChannel = channel?.(MACHINE_LOCK) ?? null;
+        if (machineChannel) machineChannel.onmessage = () => {};
+      } catch {}
+      done(true);
       // Held until the page goes away.
-      return lock ? new Promise(() => {}) : undefined;
-    })).catch((e) => done(e?.name !== 'AbortError' && e?.name !== 'TimeoutError'));
+      return new Promise(() => {});
+    })).catch(() => {
+      stop();
+      done(true);
+    });
+    // Asked at once too: a holder in the back/forward cache lets go before the page has to say anything.
+    nudge();
   });
 }
 

@@ -18,6 +18,13 @@
 //      no "ended without closing" note (the stop was seen).
 //   6. worker: the machine's Worker closes itself without an error: within
 //      SILENT_MS the page is `silent` and says the phone has not answered.
+//   7. one machine per site (ADR 0052; ADR 0091 amendment of 2026-12-19):
+//      the tab closed and opened again at once starts; a second tab waits,
+//      says so and runs no machine, then starts by itself when the first is
+//      closed; an embedded phone whose lock another page holds for longer
+//      than the wait says so on its note and starts when it is let go; a
+//      page left for another one (kept in the back/forward cache with the
+//      lock) is evicted when a new tab asks, and the new tab starts.
 //
 // Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
@@ -32,6 +39,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { closeChrome, findChrome, launch, Page } from './chrome.mjs';
 import { HIDDEN_SAVE_MS, SILENT_MS } from '../../web/app/lifecycle.mjs';
+import { MACHINE_LOCK_WAIT_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT } from '../../web/app/launch.mjs';
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
@@ -166,6 +174,71 @@ run(async () => {
     const silentNote = await s.page.eval("document.getElementById('progress-note').textContent");
     check(/has not answered/.test(silentNote), `the silent note: ${JSON.stringify(silentNote)}`);
     console.log(`the machine Worker closed: silent, the page says: ${silentNote}`);
+
+    // 7. One machine per site (ADR 0052), and a page whose predecessor is
+    // slow to let go (ADR 0091, amendment of 2026-12-19).
+    // 7a. The tab closed and a new one opened at once (what step 5 of
+    // browser-snapfile.mjs does): it starts, however long the old page took.
+    await cdp.send('Target.closeTarget', { targetId: s.targetId });
+    s = await open(cdp, url);
+    await s.page.until('# ');
+    await restoredOwn(s.page, 'the start right after the tab was closed');
+    const reopened = await s.page.eval('window.vetroState.machineLock');
+    console.log(`the tab closed and opened again at once: started after ${reopened.waitedMs} ms for the machine lock${reopened.waitedMs > MACHINE_LOCK_WAIT_MS ? ' (longer than the first wait: it would have been refused before the amendment)' : ''}`);
+    // 7b. A second tab next to it: it waits and says so, with no machine of
+    // its own (its Worker would open the same files); when the first tab is
+    // closed, it starts by itself and the words go.
+    const second = await open(cdp, url);
+    await sleep(MACHINE_LOCK_WAIT_MS + 3000);
+    const waiting = await second.page.eval("({ lock: window.vetroState.machineLock, boot: window.vetroState.boot, progress: document.getElementById('progress-text').textContent, status: document.getElementById('status')?.textContent })");
+    check(waiting.lock?.waiting === true && waiting.progress === MACHINE_WAIT_TEXT && waiting.status === MACHINE_WAIT_STATUS, `the second tab: ${JSON.stringify(waiting)}`);
+    check(!waiting.boot && ![...second.workers.values()].some((u) => /\/app\/worker\.mjs/.test(u)), 'the second tab started a machine next to the first');
+    await cdp.send('Target.closeTarget', { targetId: s.targetId });
+    s = second;
+    await s.page.until('# ');
+    await restoredOwn(s.page, 'the second tab once the first was closed');
+    const after2 = await s.page.eval("({ lock: window.vetroState.machineLock, progress: document.getElementById('progress-text').textContent })");
+    check(after2.lock.waiting === false && after2.lock.waitedMs > MACHINE_LOCK_WAIT_MS && after2.progress !== MACHINE_WAIT_TEXT, `the second tab after the first closed: ${JSON.stringify(after2)}`);
+    console.log(`a second tab: waited (${JSON.stringify(waiting.progress)}), no machine; the first closed: started by itself after ${after2.lock.waitedMs} ms, the words gone`);
+    // 7c. The visitor leaves the page for another one of the site, in the
+    // same tab, then opens Vetro in a new tab: Chrome keeps the page left in
+    // its back/forward cache with the lock held (more than 300 s measured,
+    // phone-tests runs 50513616869 and 50515595842); the new page asks on
+    // the machine channel, the cached page is evicted, and it starts.
+    await s.page.eval("localStorage.removeItem('test-pagehide'); addEventListener('pagehide', (e) => localStorage.setItem('test-pagehide', String(e.persisted))); 1");
+    await cdp.send('Page.navigate', { url: `${srv.url}/lock-elsewhere` }, s.page.s);
+    await sleep(1000);
+    const left = s;
+    s = await open(cdp, url);
+    await s.page.until('# ');
+    await restoredOwn(s.page, 'the new tab after the page was left for another one');
+    const afterLeft = await s.page.eval("({ lock: window.vetroState.machineLock, cached: localStorage.getItem('test-pagehide') })");
+    check(afterLeft.cached === 'true', `the page left was not kept in the back/forward cache (pagehide persisted: ${afterLeft.cached}): this step no longer tests what it should`);
+    check(afterLeft.lock.waitedMs < MACHINE_LOCK_WAIT_MS, `the new tab waited ${afterLeft.lock.waitedMs} ms for a page in the back/forward cache`);
+    console.log(`the page left for another one (kept in the back/forward cache: ${afterLeft.cached}): a new tab started after ${afterLeft.lock.waitedMs} ms for the lock`);
+    await cdp.send('Target.closeTarget', { targetId: left.targetId });
+    // 7d. A holder that lets go well after the wait (a page going away
+    // slowly), with an embedded phone: the frame says so on its note and
+    // starts by itself when the lock comes free.
+    await cdp.send('Target.closeTarget', { targetId: s.targetId });
+    const holder = await open(cdp, `${srv.url}/lock-holder`);
+    await holder.page.waitFor('the holder page', async () => (await holder.page.eval("document.readyState === 'complete'").catch(() => false)) || null, 30_000);
+    await holder.page.eval("new Promise((ok) => navigator.locks.request('vetro-machine', () => { ok(1); return new Promise((r) => { window.letGo = r; }); }))");
+    const host = await open(cdp, `${srv.url}/lock-host`);
+    await host.page.waitFor('the host page', async () => (await host.page.eval("document.readyState === 'complete'").catch(() => false)) || null, 30_000);
+    const frameUrl = `${srv.url}/app/?${new URLSearchParams({ os: 'linux', cpus: '1', persist: '0', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1', embed: '1' })}`;
+    await host.page.eval(`(() => { const f = document.createElement('iframe'); f.id = 'f'; f.style.cssText = 'width:400px;height:700px'; f.src = ${JSON.stringify(frameUrl)}; document.body.append(f); return 1; })()`);
+    const fw = (e) => host.page.eval(`document.getElementById('f').contentWindow.eval(${JSON.stringify(e)})`);
+    const frameWait = await host.page.waitFor('the frame waiting', async () => fw("window.vetroState?.machineLock?.waiting ? { progress: document.getElementById('progress-text').textContent, note: !document.getElementById('embed-note').hidden, embed: document.documentElement.classList.contains('embed') } : null").catch(() => null), MACHINE_LOCK_WAIT_MS + 30_000);
+    check(frameWait.progress === MACHINE_WAIT_TEXT && frameWait.note && frameWait.embed, `the embedded phone waiting: ${JSON.stringify(frameWait)}`);
+    await sleep(5000);
+    check(!(await fw('window.vetroState.boot')), 'the embedded phone started while the lock was held');
+    const letGoAt = Date.now();
+    await holder.page.eval('window.letGo(); 1');
+    const frameBoot = await host.page.waitFor('the embedded phone started', async () => fw('window.vetroState.boot').catch(() => null), 120_000);
+    const frameAfter = await fw("({ lock: window.vetroState.machineLock, progress: document.getElementById('progress-text').textContent })");
+    check(frameAfter.lock.waiting === false && frameAfter.progress !== MACHINE_WAIT_TEXT, `the embedded phone after the holder let go: ${JSON.stringify(frameAfter)}`);
+    console.log(`an embedded phone whose lock was held ${Math.round(frameAfter.lock.waitedMs / 1000)} s: its note said so, it started by itself (${frameBoot.mode}) ${Date.now() - letGoAt} ms after the holder let go`);
   } finally {
     await closeChrome(proc, cdp, profile);
     await srv.close();
