@@ -245,6 +245,8 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
     r.logs = logs;
     r.targets = await within(cdp.send('Target.getTargets'), 10_000, 'targets').then((t) => t.targetInfos.map((i) => `${i.type} ${i.url.slice(0, 100)}`), (x) => x.message);
     r.statusLine = await within(page.eval(`document.getElementById('status')?.textContent ?? ''`), 10_000, 'status').catch((x) => x.message);
+    // ADR 0099: where the page's Worker is (its download's step and age, bytes in and verified, the storage, the locks).
+    r.diag = await within(page.eval('window.vetroDiag ? window.vetroDiag({ ms: 5000 }) : null'), 15_000, 'diagnostics').catch((x) => x.message);
   } finally {
     cdp.events.delete(onEvent);
     await within(cdp.send('Target.closeTarget', { targetId }), 20_000, 'closing').catch(() => {});
