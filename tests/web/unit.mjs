@@ -59,7 +59,7 @@ import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../..
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
-import { nextSpeed, SPEED_MAX, SPEED_MIN_STEPS } from '../../web/app/speed.mjs';
+import { nextSpeed, speedBackoff, SPEED_BACKOFF_MAX, SPEED_MAX, SPEED_MIN_STEPS } from '../../web/app/speed.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
 import { chainArsc, cyclicArsc, exampleArsc, makeAxml, overlappingPoolAxml, zeroSizeAttributesAxml } from './apk-build.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
@@ -1406,6 +1406,8 @@ test('the guest CPU speed: the same rule in turns and with the cores in parallel
   // A window with little work says nothing: an idle guest keeps its speed.
   eq(win({ ran: SPEED_MIN_STEPS - 1, speed: 8, lower: 1 }), { speed: 8, lower: 1 }, 'idle: nothing changes');
   eq(win({ ran: 300e6, runMs: 100 }), { speed: 1, lower: 0 }, 'too little time in run: nothing changes');
+  // Refused changes (a core that did not pause in time): back off.
+  eq([0, 1, 2, 3, 4, 5, 6, 9].map(speedBackoff), [0, 1, 2, 4, 8, 16, 16, SPEED_BACKOFF_MAX], 'windows skipped after refusals in a row');
 });
 
 test('file manager: viewers', () => {
