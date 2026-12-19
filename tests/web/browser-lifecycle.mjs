@@ -22,7 +22,9 @@
 //      the tab closed and opened again at once starts; a second tab waits,
 //      says so and runs no machine, then starts by itself when the first is
 //      closed; an embedded phone whose lock another page holds for longer
-//      than the wait says so on its note and starts when it is let go.
+//      than the wait says so on its note and starts when it is let go; a
+//      page left for another one (kept in the back/forward cache with the
+//      lock) is evicted when a new tab asks, and the new tab starts.
 //
 // Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
 // Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
@@ -198,7 +200,24 @@ run(async () => {
     const after2 = await s.page.eval("({ lock: window.vetroState.machineLock, progress: document.getElementById('progress-text').textContent })");
     check(after2.lock.waiting === false && after2.lock.waitedMs > MACHINE_LOCK_WAIT_MS && after2.progress !== MACHINE_WAIT_TEXT, `the second tab after the first closed: ${JSON.stringify(after2)}`);
     console.log(`a second tab: waited (${JSON.stringify(waiting.progress)}), no machine; the first closed: started by itself after ${after2.lock.waitedMs} ms, the words gone`);
-    // 7c. A holder that lets go well after the wait (a page going away
+    // 7c. The visitor leaves the page for another one of the site, in the
+    // same tab, then opens Vetro in a new tab: Chrome keeps the page left in
+    // its back/forward cache with the lock held (more than 300 s measured,
+    // phone-tests runs 50513616869 and 50515595842); the new page asks on
+    // the machine channel, the cached page is evicted, and it starts.
+    await s.page.eval("localStorage.removeItem('test-pagehide'); addEventListener('pagehide', (e) => localStorage.setItem('test-pagehide', String(e.persisted))); 1");
+    await cdp.send('Page.navigate', { url: `${srv.url}/lock-elsewhere` }, s.page.s);
+    await sleep(1000);
+    const left = s;
+    s = await open(cdp, url);
+    await s.page.until('# ');
+    await restoredOwn(s.page, 'the new tab after the page was left for another one');
+    const afterLeft = await s.page.eval("({ lock: window.vetroState.machineLock, cached: localStorage.getItem('test-pagehide') })");
+    check(afterLeft.cached === 'true', `the page left was not kept in the back/forward cache (pagehide persisted: ${afterLeft.cached}): this step no longer tests what it should`);
+    check(afterLeft.lock.waitedMs < MACHINE_LOCK_WAIT_MS, `the new tab waited ${afterLeft.lock.waitedMs} ms for a page in the back/forward cache`);
+    console.log(`the page left for another one (kept in the back/forward cache: ${afterLeft.cached}): a new tab started after ${afterLeft.lock.waitedMs} ms for the lock`);
+    await cdp.send('Target.closeTarget', { targetId: left.targetId });
+    // 7d. A holder that lets go well after the wait (a page going away
     // slowly), with an embedded phone: the frame says so on its note and
     // starts by itself when the lock comes free.
     await cdp.send('Target.closeTarget', { targetId: s.targetId });
