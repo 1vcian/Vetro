@@ -1,6 +1,6 @@
 # ADR 0103 — The guest CPU speed with the cores in parallel: a brief pause of the cores, the same rule
 
-- Status: proposed (M4, 2026-12-19, branch `smp/speed-in-parallel`).
+- Status: accepted (M4, 2026-12-19, branch `smp/speed-in-parallel`).
   Follows ADR 0051 (the guest CPU speed), 0042 (the clock of several
   cores and its amendments), 0074 (the 4-core phone with cores parked) and
   0102 (section 2: the speed fixed at 1 in parallel). Interfaces:
@@ -206,4 +206,70 @@ speed); an older page never asks in parallel. The ABI version stays 29.
 
 ## Results
 
-To be filled in with the runs.
+Hosted runners (4 threads), `nightly.yml`'s `live-path` job with
+`--host-threads --cpu-bench 300000`, 2026-12-19. Three pushes: before
+(`android-run/parspeed-1`, dev at c432c61, CI run 50501797621), after
+(`parspeed-2`, the change with a one-second give-up, run 50502999856),
+after on the final code (`parspeed-3`, d8f08b8, run 50505579760). Bench:
+wall seconds of the guest loop, one thread twice | two threads at once
+twice. Path: the five actions' settled times summed (drawer, Settings,
+Home, the app opened, Home again; `live-summary.mjs brief`) and the
+install. `VmData`: the renderer's maximum.
+
+| Variant | Push | Bench one thread | Bench two threads | Five actions | Install | `VmData` |
+|---|---|---|---|---|---|---|
+| one core, automatic | 1 | 35, 35; 64, 62 | 72, 71; 131, 132 | 27.9; 38.5 s | 10.1; 14.8 s | 4.96 GiB |
+| one core, `&speed=1` | 1 | 98, 95 | 191, 193 | 27.5 s | 9.3 s | 4.97 GiB |
+| two cores, speed 1 (before) | 1 | 73, 92; 75, 92 | 97, 106; 97, 99 | 35.2; 40.1 s | 13.6; 15.0 s | 6.51; 6.15 GiB |
+| two cores, `&speed=4` | 1 | 40, 37; 43, 43 | 39, 40; 42, 44 | drawer not settled | 11.3; 14.5 s | 5.96; 6.07 GiB |
+| one core, automatic | 2 | 61, 61; 64, 60 | 137, 118; 141, 138 | 38.3; 39.9 s | 12.8; 14.1 s | 4.83; 5.02 GiB |
+| **two cores, automatic** | 2 | **36, 43; 31, 32** | **39, 39; 33, 33** | 27.5; 31.6 s | 10.1; 11.2 s | 6.52; 6.48 GiB |
+| two cores, `&speed=1` | 2 | 82, 92 | 98, 105 | 28.5 s | 11.6 s | 6.19 GiB |
+| two cores, `&speed=4` | 2 | 68, 76 | 77, 74 | 34.6 s | 18.6 s | 6.02 GiB |
+| one core, automatic | 3 | 41, 45; 65, 58 | 93, 96; 133, 128 | 35.6; 37.2 s | 11.5; 11.9 s | 4.97; 4.98 GiB |
+| **two cores, automatic** | 3 | **38, 40; 46, 45** | **42, 42; 47, 51** | 28.1; 31.5 s | 11.5; 11.1 s | 6.29; 6.32 GiB |
+| two cores, `&speed=1` | 3 | 93, 92 | 97, 99 | 26.2 s | 9.5 s | 6.55 GiB |
+| two cores, `&speed=4` | 3 | 37, 38 | 39, 43 | 22.2 s | 10.5 s | 5.97 GiB |
+
+Against the targets:
+
+1. **One thread on two cores, no slower than one core automatic**: median
+   34 s against 61 s (push 2) and 42.5 s against 51.5 s (push 3); before,
+   two cores at speed 1 took 82.5 s against 48.5 s. **Two threads**: 36 s
+   against 137 s and 45 s against 113 s (0.26 and 0.40 times). Met in both
+   pushes.
+2. **The path on two cores not slower than at speed 1**: 27.5 and 31.6 s
+   against 28.5 s (push 2), 28.1 and 31.5 s against 26.2 s (push 3): the
+   same within the runners' spread (the speed-1 runs themselves went from
+   26.2 to 40.1 s across pushes). The path's actions did not get faster:
+   they are mostly JIT compilation and waiting for the guest's own timers,
+   not the clock's limit (ADR 0051 found the same on one core).
+3. **Memory**: `VmData` at most 6.52 GiB with the automatic speed (6.15–6.55
+   at speed 1 in the same pushes), under the 7.4 GiB bound; no renderer
+   crash in the 4 two-core automatic runs (nor in the 10 other two-core
+   runs of these pushes). Modules compiled by core 0's engine: 22 000–26 000
+   against 20 900–24 300 at speed 1.
+
+The speed seen in the stats: 4 (sometimes 2) during the bench with two
+cores, 1 to 4 over the path. Changes made in parallel (push 3): 27 and 9
+in the two runs, **none refused**; one core made 19 and 15 in turns. The
+second push-3 run settled at 2 (46 s for one thread) where `&speed=4` on
+another runner of the same push took 37 s: the rule is conservative there
+(the steps it measures per millisecond in `run` covered speed 2), not wrong
+(guest time then keeps up with real time).
+
+## What is not verified
+
+- Hosts with 6 or more threads (the ones `autoCpus` gives two or four
+  cores): the runners have 4; the bench there used `&cpus=2`. Four running
+  cores were not run with the automatic speed.
+- Chrome on Windows and macOS, and real laptops with a GPU.
+- The pause's duration was not measured in the page (no refused change was
+  seen, so it stayed under 50 ms every time).
+- The phone tests named in the brief (`phone-tests/parspeed-1`, run
+  50503186106) passed: `audio` and `audio-phone` with four cores (the
+  machine's sound pacing in parallel, now with the speed changing),
+  `taps`, `android-responsiveness`, `navkeys-tablet` and `android-save` on
+  one core (auto on 4 threads, or `cpus=1`): they show the path in turns did
+  not change, not the parallel one. `android-save`'s optional "server
+  COOP/COEP" case timed out, as on dev's own run 50501091335.
