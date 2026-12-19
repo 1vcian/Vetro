@@ -1,0 +1,157 @@
+#!/usr/bin/env node
+// The diagnostic report (ADR 0095) in headless Chrome, with the Linux demo
+// and two cores (a core Worker of its own), in the pages job.
+//
+//   1. healthy (offline: no gateway traffic): the shell answers; a line typed into the guest. The footer's
+//      "Diagnostic report" shows the report: the JIT counters, the lifecycle
+//      (`running`), the build (`dev`), the cores are in it; the typed line,
+//      the console and the address's query string are not. Copy puts the
+//      shown text on the clipboard, Download saves the same text, and no
+//      request leaves the page while the report is made, copied and saved.
+//   2. stopped: core 1's Worker throws (as in browser-lifecycle.mjs): the
+//      progress line is an error and has its own "Diagnostic report"
+//      button; the report says `stopped`, with the error.
+//   3. unsupported: a browser without WebAssembly SIMD (WebAssembly.validate
+//      answers false before the page's scripts): the notice, no machine,
+//      and the report reachable from the progress line, with the problem's id.
+//
+// Needs the threads build (tools/wasm-threads.sh) and target/guest-kernel.
+// Chrome: VETRO_CHROME, otherwise the usual paths (SKIP without it; with
+// VETRO_REQUIRE_BROWSER=1 an error).
+//
+//   node tests/web/browser-report.mjs
+
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { appMounts, serve } from '../../tools/web-serve.mjs';
+import { check, Fail, root, run } from './lib.mjs';
+import { closeChrome, findChrome, launch, openPage, Page } from './chrome.mjs';
+
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+/** A new tab on `url`; its Workers (nested ones too) followed: `workers` sessionId -> url. */
+async function open(cdp, url) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const page = new Page(cdp, sessionId);
+  await cdp.send('Page.enable', {}, sessionId);
+  const workers = new Map();
+  const sessions = new Set([sessionId]);
+  cdp.events.add((method, params, session) => {
+    if (method === 'Target.attachedToTarget' && sessions.has(session) && params.targetInfo.type === 'worker') {
+      sessions.add(params.sessionId);
+      workers.set(params.sessionId, params.targetInfo.url);
+      cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, params.sessionId).catch(() => {});
+    }
+    if (method === 'Target.detachedFromTarget') workers.delete(params.sessionId);
+  });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  await cdp.send('Page.navigate', { url }, sessionId);
+  return { page, targetId, workers };
+}
+
+/** Clicks `button` (an id) and waits for the dialog's report; returns its text. */
+async function openReport(page, button) {
+  const shown = await page.eval(`document.getElementById(${JSON.stringify(button)})?.checkVisibility() ?? false`);
+  check(shown, `#${button} is not visible`);
+  await page.eval(`document.getElementById(${JSON.stringify(button)}).click()`);
+  return page.waitFor('the report shown', () => page.eval(`(() => { const d = document.getElementById('report');
+    const t = document.getElementById('report-text').value;
+    return d.open && d.checkVisibility() && t.startsWith('Vetro diagnostic report') ? t : null; })()`), 15_000);
+}
+
+const section = (text, name) => (new RegExp(`^\\[${name}\\]\\n([\\s\\S]*?)(?:\\n\\n|\\n?$)`, 'm').exec(text)?.[1] ?? null);
+
+run(async () => {
+  const chrome = findChrome();
+  if (!chrome) {
+    if (process.env.VETRO_REQUIRE_BROWSER === '1') throw new Fail('Chrome not found (VETRO_CHROME)');
+    console.log('SKIP: Chrome not found (VETRO_CHROME)');
+    return;
+  }
+  check(existsSync(join(root, 'target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm')), 'the threads build is missing: tools/wasm-threads.sh');
+  check(existsSync(join(root, 'target/guest-kernel/Image')), 'the guest kernel is missing: target/guest-kernel');
+  const srv = await serve({ mounts: appMounts() });
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-chrome-report-'));
+  const downloads = mkdtempSync(join(tmpdir(), 'vetro-report-downloads-'));
+  const { proc, cdp } = await launch(chrome, profile);
+  // `marker`: a parameter of the address, which must not reach the report.
+  const q = new URLSearchParams({ os: 'linux', cpus: '2', persist: '0', cmdline: 'console=ttyAMA0 vetro.noautotest', autostart: '1', net: 'offline', marker: 'ADDRESS-SECRET-31' });
+  try {
+    // 1. Healthy.
+    const s = await open(cdp, `${srv.url}/app/?${q}`);
+    let at = await s.page.until('# ');
+    await s.page.type('echo GUEST-TYPED-$((6*7))');
+    at = await s.page.until('GUEST-TYPED-42', at);
+    await s.page.waitFor('the machine running, its JIT counted', async () => {
+      const st = await s.page.state();
+      return st?.lifecycle?.state === 'running' && st.stats?.jit && st.stats.parallelCores === 2 ? true : null;
+    }, 60_000);
+    // The clipboard and the downloads, as a visitor's browser allows them.
+    await cdp.send('Browser.grantPermissions', { origin: srv.url, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+    await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }, s.page.s);
+    await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, eventsEnabled: true });
+    // Every request the page makes from here until the report is saved.
+    const requests = [];
+    cdp.events.add((method, params, session) => {
+      if (method === 'Network.requestWillBeSent' && (session === s.page.s || s.workers.has(session))) requests.push(params.request.url);
+    });
+    await cdp.send('Network.enable', {}, s.page.s);
+    for (const w of s.workers.keys()) await cdp.send('Network.enable', {}, w).catch(() => {});
+    await sleep(1000);
+    const before = requests.length;
+    const text = await openReport(s.page, 'report-open');
+    await s.page.eval("document.getElementById('report-copy').click()");
+    const said = await s.page.waitFor('Copy', () => s.page.eval("document.getElementById('report-said').textContent || null"), 10_000);
+    check(said === 'Copied.', `Copy said: ${said}`);
+    const clip = await s.page.eval('navigator.clipboard.readText()');
+    check(clip === text, `the clipboard holds ${clip.length} characters, the report ${text.length}`);
+    await s.page.eval("document.getElementById('report-download').click()");
+    const file = await s.page.waitFor('the downloaded report', () => {
+      const f = readdirSync(downloads).find((n) => /^vetro-report-.*\.txt$/.test(n));
+      return f ? f : null;
+    }, 20_000);
+    await sleep(500);
+    check(readFileSync(join(downloads, file), 'utf8') === text, `${file} differs from the report shown`);
+    const sent = requests.slice(before).filter((u) => !/^(blob|data):/.test(u));
+    check(sent.length === 0, `requests while the report was made, copied and saved: ${JSON.stringify(sent)}`);
+    // What is in it, and what is not.
+    for (const want of ['build: dev', 'appLoaded: true', 'os: linux', 'cores: 2', 'threadsBuild: true', 'jit: true', 'crossOriginIsolated: true',
+      'sharedArrayBuffer: true', 'state: running', 'parallelCores: 2', 'userAgent: ', 'threads: ']) {
+      check(text.includes(want), `the healthy report lacks "${want}":\n${text}`);
+    }
+    const jit = section(text, 'jit');
+    check(jit && /^calls: \d+$/m.test(jit) && /^blocks: \d+$/m.test(jit), `the JIT counters:\n${jit}`);
+    for (const never of ['GUEST-TYPED', 'ADDRESS-SECRET', 'echo ']) check(!text.includes(never), `the report holds "${never}":\n${text}`);
+    check(!/[?&][A-Za-z_]+=/.test(text), `a query string in the report:\n${text}`);
+    console.log(`healthy: the report (${text.length} characters, ${text.split('\n').length} lines) shown, copied and downloaded with no request; JIT counters, lifecycle, build in it; the typed line and the address's query not`);
+    await s.page.eval("document.getElementById('report-close').click()");
+
+    // 2. Core 1's Worker dies: stopped, and the report from the progress line.
+    const core = await s.page.waitFor('the core Worker attached', async () => [...s.workers].find(([, u]) => u.includes('core-worker'))?.[0] ?? null, 30_000);
+    await cdp.send('Runtime.evaluate', { expression: "setTimeout(() => { throw new Error('test: the core Worker dies'); }, 0); 1" }, core);
+    await s.page.waitFor('the machine stopped', async () => ((await s.page.state())?.lifecycle?.state === 'stopped' ? true : null), 60_000);
+    await s.page.waitFor('the progress line an error', () => s.page.eval("document.getElementById('progress-line').dataset.kind === 'error' || null"), 10_000);
+    const stopped = await openReport(s.page, 'report-error');
+    const errors = section(stopped, 'errors');
+    check(stopped.includes('state: stopped') && stopped.includes('kind: error') && errors && errors !== '(none)', `the stopped report:\n${stopped}`);
+    check(!stopped.includes('GUEST-TYPED') && !stopped.includes('ADDRESS-SECRET'), `the stopped report holds guest or address data:\n${stopped}`);
+    console.log(`stopped: the progress line's button shows the report, state stopped, errors: ${JSON.stringify(errors.split('\n'))}`);
+    await cdp.send('Target.closeTarget', { targetId: s.targetId }).catch(() => {});
+
+    // 3. A browser without WebAssembly SIMD: the notice, and the report.
+    const u = await openPage(cdp, `${srv.url}/app/?os=linux`, { before: 'WebAssembly.validate = () => false;' });
+    const blocked = await u.page.waitFor('the unsupported notice', () => u.page.eval(`(() => { const s = window.vetroState;
+      return s?.support?.some((i) => i.fatal) && document.getElementById('unsupported').checkVisibility()
+        && document.getElementById('progress-line').dataset.kind === 'error' ? { support: s.support, run: s.run ?? null } : null; })()`), 30_000);
+    check(blocked.run === null, `an unsupported browser started a machine: ${JSON.stringify(blocked.run)}`);
+    check(await u.page.eval("document.getElementById('report-open').checkVisibility()"), 'unsupported: the footer\'s button is not visible');
+    const unsup = await openReport(u.page, 'report-error');
+    check(unsup.includes('support: id=simd, fatal=true') && unsup.includes('text: Vetro cannot run in this browser') && !unsup.includes('[run]'), `the unsupported report:\n${unsup}`);
+    console.log(`unsupported (no WebAssembly SIMD): the notice, no machine, the report with ${JSON.stringify(blocked.support.map((i) => i.id))}`);
+  } finally {
+    await closeChrome(proc, cdp, profile);
+    await srv.close();
+  }
+});

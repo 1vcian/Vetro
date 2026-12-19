@@ -2212,3 +2212,52 @@ html.keys-rule.embed[data-keys='page'] #nav { display: flex !important; }
 /* The embedded strip with the page's keys: the link at its right end, short. */
 html.keys-rule.embed[data-keys='page'] #embed-badge { position: absolute; }
 html.keys-rule.embed[data-keys='page'] .embed-badge-long { display: none; }
+
+/* The diagnostic report (ADR 0095): a link-like button in the footer, one on
+   the progress line while it is an error, and the dialog that shows the
+   report before it is copied or downloaded. */
+.app-foot .link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.app-foot .link-button:hover { color: var(--accent); }
+#report-error { pointer-events: auto; padding: 4px 12px; }
+html.embed #report-error { display: none !important; }
+#report {
+  width: min(860px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  box-sizing: border-box;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+}
+#report[open] { display: flex; flex-direction: column; gap: 10px; }
+#report::backdrop { background: rgb(0 0 0 / 0.6); }
+#report h2 { margin: 0; font-size: 17px; }
+#report p { margin: 0; color: var(--dim); }
+#report a { color: var(--accent); }
+#report-text {
+  min-height: 14rem;
+  height: 55vh;
+  resize: vertical;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+}
+.report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.report-actions button { padding: 5px 14px; }
+#report-said { color: var(--dim); }
+#report-close { margin-left: auto; }

@@ -318,12 +318,22 @@ jobs:
           node tests/web/browser-lifecycle.mjs 2>&1 | tee lifecycle-test.log
         env:
           VETRO_REQUIRE_BROWSER: "1"
+      # The diagnostic report (ADR 0095): shown, copied and downloaded with no
+      # request; healthy, a core Worker dead, a browser without SIMD.
+      - name: Diagnostic report in the browser
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          node tests/web/browser-report.mjs 2>&1 | tee report-test.log
+        env:
+          VETRO_REQUIRE_BROWSER: "1"
       - if: always()
         run: |
           [ -s lifecycle-test.log ] && echo "::notice title=Page lifecycle::$(grep -vE '^\s*$' lifecycle-test.log | tail -n 12 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
+          [ -s report-test.log ] && echo "::notice title=Diagnostic report::$(grep -vE '^\s*$' report-test.log | tail -n 8 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
       - if: failure()
         run: |
-          for f in pages-build.log pages-test.log lifecycle-test.log; do
+          for f in pages-build.log pages-test.log lifecycle-test.log report-test.log; do
             [ -s "$f" ] || continue
             echo "::error title=$f::$(grep -vE '^\s*$' "$f" | tail -n 60 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
           done

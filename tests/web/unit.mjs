@@ -12,7 +12,8 @@
 // icon of an APK, the app catalog's parsing, minimum image version, SHA-256
 // check, download and install states (web/node/catalog.mjs, ADR 0033), the
 // zero-choice launch plan and the browser check (web/app/launch.mjs, M10),
-// the address of Connect's local display (relay/py/vetro_connect/viewer).
+// the address of Connect's local display (relay/py/vetro_connect/viewer),
+// the diagnostic report's allow-list and reducer (web/app/report.mjs, ADR 0095).
 //
 //   node tests/web/unit.mjs
 
@@ -60,6 +61,7 @@ import { navGlyphs, navKeysDrawn } from './navkeys.mjs';
 import { BatchRing, batchesOf, copyBatch, decodeCapture, encodeCapture, gunzipMaybe, gzip, isCapture } from '../../web/app/gl-capture.mjs';
 import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/viewer/display-url.js';
 import { connectLocalUrl, LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
+import { allowed, buildReport, gather, leafPaths, LOG_LINES, logLine, REPORT_FIELDS, scrub } from '../../web/app/report.mjs';
 import { JitEngine } from '../../web/node/jit-engine.mjs';
 import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
@@ -4386,6 +4388,98 @@ test('virtio-snd audio playback and volume keys (ABI 28: web/app/audio.mjs, keym
   ring.push(new Float32Array(20)); // 10 frames > trimFrames (6)
   eq(ring.len, 6, 'ring trims excess frames to cap latency');
   check(ring.droppedFrames === 4, `dropped excess frames (${ring.droppedFrames})`);
+});
+
+test('diagnostic report: the allow-list, nothing from the guest, free text reduced (web/app/report.mjs, ADR 0095)', () => {
+  // Guest data and the visitor's own, planted everywhere the page keeps state.
+  const SECRET = ['GUEST-TYPED-7f3a', 'com.secret.banking', 'Secret Banking', 'CLIPBOARD-9c1e', '/data/data/com.secret.banking/files/x.db',
+    'tracker.example.net', '192.168.7.42', 'fe80::1ff:fe23:4567:890a', 'q=hunter2', 'my-photo.apk', 'adb-stdout-55aa'];
+  const state = {
+    run: { os: 'android', image: 'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d', profile: 'tablet-light', coresChosen: 2, cores: 4, coresOnline: 2, threadsBuild: true, jit: true, gpu: 'webgl', lazy: false, readyMade: true, online: true },
+    progress: 'Ready', progressNote: null,
+    statusLog: [
+      '1.2 loading vetro-wasm',
+      '2.0 downloading the home-screen snapshot (724 MiB)',
+      '3.1 Android image: https://pub.example.r2.dev/aosp/v1/manifest.json?token=q=hunter2#frag',
+      '4.0 network: online through 192.168.7.42:8443',
+      '5.5 restored from the snapshot of 19/12/2026, 10:00:00 (724.0 MiB, restore 900 ms, ready in 3.20 s)',
+      '6.0 my-photo.apk: sending to the Worker (120 KiB)',
+      '7.0 com.secret.banking installed (3.1 s) and opened',
+      '8.0 Installing Secret Banking…',
+      '9.0 error: failed reading /data/data/com.secret.banking/files/x.db from fe80::1ff:fe23:4567:890a',
+      '9.5 adb-stdout-55aa',
+    ],
+    stats: {
+      guestSecs: 123.45, mips: 88.8, parallelCores: 2, timeCores: 2, coresOnline: { online: 2, via: 'files' },
+      jit: { calls: 10, blocks: 20, modules: 3, name: 'com.secret.banking' },
+      gateway: { hosts: ['tracker.example.net'], connections: 3 },
+      disks: [{ http: { url: 'https://x/disk?q=hunter2' } }],
+      lazy: { waits: 1, waitMs: 20, trace: [1, 2, 3] },
+    },
+    boot: { mode: 'snapshot', ms: 3200, prebuilt: true, size: 724 * 2 ** 20, times: { restore: 900, fetch: 1200 }, apps: ['com.secret.banking'], app: 'com.secret.banking', front: 'com.secret.banking/.Main' },
+    gpu: { mode: 'webgl', why: null, stats: { batches: 5, frames: 4 }, errors: { contextLost: false, kinds: [{ error: 'INVALID_OPERATION', frame: 3 }] }, log: ['GUEST-TYPED-7f3a'] },
+    lifecycle: { state: 'running', reason: null, hidden: false, previous: 'ended', log: [{ t: 1000, from: 'starting', to: 'running', why: null }] },
+    storage: { persisted: true }, saveRefused: null, storageWarning: null,
+    snapshots: [{ why: 'app installed', background: true, size: 724 * 2 ** 20, saveMs: 200, writeMs: 9000, at: 60000, apps: ['com.secret.banking'] }],
+    support: [{ id: 'opfs', fatal: false, text: 'This browser has no private storage' }],
+    memory: 3 * 2 ** 30, firstFrame: 2100,
+    clipboard: 'CLIPBOARD-9c1e', typed: 'GUEST-TYPED-7f3a', homeFocus: 'com.secret.banking/.Main', embedRequest: { app: 'Secret Banking' },
+    stopped: null,
+  };
+  const android = {
+    prebuilt: { state: 'done', size: 724 * 2 ** 20, ms: 41000, retries: 1 },
+    installs: [{ name: 'my-photo.apk', info: { package: 'com.secret.banking' } }],
+    adb: { devices: [{ serial: 'adb-stdout-55aa' }] },
+    profile: { id: 'tablet-light', setup: ['settings put secure x GUEST-TYPED-7f3a'] },
+  };
+  const env = {
+    build: 'abc123def456', origin: 'https://1vcian.me', path: '/Vetro/app/', mode: 'simple', embedded: false, uptimeMs: 65000,
+    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) Chrome/143.0.0.0', brands: ['Chromium 143', 'Google Chrome 143'], platform: 'Linux', mobile: false,
+    threads: 8, memoryGB: 8, gpu: 'ANGLE (Apple, M2 Pro)', crossOriginIsolated: true, sharedArrayBuffer: true, opfs: true, webgl2: true, webgpu: true, serviceWorker: true,
+  };
+  const input = { state, android, env, storage: { usage: 900 * 2 ** 20, quota: 100 * 2 ** 30 }, errors: ['unhandled: cannot open http://192.168.7.42/x?q=hunter2'], now: new Date('2026-12-19T10:00:00Z') };
+
+  // Every field the builder gathers is on the list: a new field must be added there.
+  const outside = leafPaths(gather(input)).filter((p) => !allowed(p));
+  eq(outside, [], 'fields gathered outside REPORT_FIELDS');
+  check(REPORT_FIELDS.every((f) => /^[a-zA-Z0-9.[\]*]+$/.test(f)), 'REPORT_FIELDS: plain paths');
+  check(!allowed('jit.name.x') && !allowed('gateway.hosts[]') && !allowed('boot.apps[]') && allowed('jit.calls'), 'allowed(): `*` is one name, unlisted paths are out');
+
+  const { fields, text } = buildReport(input);
+  for (const sec of SECRET) check(!text.includes(sec), `the report holds ${sec}:\n${text}`);
+  check(!/[?#](?!…)/.test(text.replace(/\?…/g, '')), `a query string or fragment in the report:\n${text}`);
+  // What should be there is.
+  for (const want of ['build: abc123def456', 'origin: https://1vcian.me', 'version: android-15.0.0_r36-BP1A.250505.005.D1-160cb2d', 'profile: tablet-light',
+    'coresChosen: 2', 'threads: 8', 'memoryGB: 8', 'crossOriginIsolated: true', 'mode: webgl', 'errors: INVALID_OPERATION', 'state: running', 'previous: ended',
+    'usageMiB: 900', 'times.restore: 900', 'jit: ', 'calls: 10', 'blocks: 20', 'state: done', 'retries: 1', 'why=app installed', 'loading vetro-wasm',
+    'Android image: https://pub.example.r2.dev/aosp/v1/manifest.json', 'network: online through [ip]:8443', '[guest path]', 'unhandled: cannot open http://[ip]/x']) {
+    check(text.includes(want), `the report lacks "${want}":\n${text}`);
+  }
+  eq(fields.jit, { calls: 10, blocks: 20, modules: 3 }, 'JIT counters: numbers only');
+  eq(fields.log.withheld, 4, 'log lines not on LOG_LINES are withheld');
+  eq(fields.log.lines.length, 6, 'known log lines kept');
+  check(!('gateway' in fields.machine) && !fields.boot.apps && !fields.saves[0].apps, 'no gateway, no app lists');
+
+  // The free-text reducer.
+  eq(scrub('see https://a.example/p/q.json?x=1#y and ?cpus=4'), 'see https://a.example/p/q.json and ?…', 'scrub: queries and fragments');
+  eq(scrub('from 10.0.2.15 and 2001:db8:0:0:0:0:2:1 and ::1'), 'from [ip] and [ip] and [ip]', 'scrub: IP addresses');
+  eq(scrub('at 12:30:45, 1.5 s, worker.mjs:12'), 'at 12:30:45, 1.5 s, worker.mjs:12', 'scrub: times and file positions stay');
+  eq(scrub('org.fdroid.fdroid crashed in /sdcard/Download/a.apk'), '[package] crashed in [guest path]', 'scrub: packages and guest paths');
+  eq(scrub('file:///Users/lucy/x.json /home/bob/y C:\\Users\\Ann\\z'), 'file:///Users/lucy/x.json [home]/y [home]\\z', 'scrub: home folders (a file URL keeps its path)');
+  check(scrub('x'.repeat(1000)).length === 300, 'scrub: at most 300 characters');
+  check(logLine('3.0 Installing Secret Banking…') === null && logLine('3.0 boot: zygote (40 s of guest time)') === '3.0 boot: zygote (40 s of guest time)', 'logLine: templates only');
+  check(LOG_LINES.every((re) => re instanceof RegExp && re.source.startsWith('^')), 'LOG_LINES: anchored');
+
+  // The app never loaded (main.mjs failed, or an unsupported browser before it): still a report.
+  const bare = buildReport({ state: null, env: { build: 'dev', origin: 'http://127.0.0.1:8080', path: '/app/', userAgent: 'UA' }, errors: ['TypeError: x is not a function (main.mjs:12)'], now: new Date(0) });
+  check(bare.text.includes('appLoaded: false') && bare.text.includes('origin: http://127.0.0.1:8080') && bare.text.includes('TypeError: x is not a function (main.mjs:12)'), `the bare report:\n${bare.text}`);
+  eq(leafPaths(bare.fields).filter((p) => !allowed(p)), [], 'the bare report: allowed paths only');
+  // An IP address as the page's host is not shown.
+  check(buildReport({ env: { origin: 'http://192.168.1.5:8080' }, now: new Date(0) }).fields.page.origin === 'http://[ip]:8080', 'page origin: an IP host is replaced');
+  // An unsupported browser: the problem ids, not their text.
+  const unsup = buildReport({ state: { support: [{ id: 'simd', fatal: true, text: 'no SIMD' }], progress: 'Vetro cannot run in this browser: see the notice below.' }, env: { progressKind: 'error' }, now: new Date(0) });
+  eq(unsup.fields.support, [{ id: 'simd', fatal: true }], 'unsupported: the problem ids');
+  check(unsup.text.includes('kind: error') && unsup.text.includes('text: Vetro cannot run in this browser'), `unsupported:\n${unsup.text}`);
 });
 
 run(async () => {

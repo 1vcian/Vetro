@@ -185,8 +185,11 @@ The error from the installer is shown under the drop box. The usual ones:
 
 ## Reporting a problem
 
-Open an issue on [GitHub](https://github.com/1vcian/Vetro/issues) with the
-browser and its version, your computer's memory, the device profile, the
-text of the progress line (and of the notice, if there is one), and the
-last lines of the console. For a drawing problem, add a graphics capture
-(see [Something is drawn wrong](#something-is-drawn-wrong)).
+Click **Diagnostic report** at the bottom of the page (or next to the error
+at the top), read it, copy it, and paste it into an issue on
+[GitHub](https://github.com/1vcian/Vetro/issues) with a few words on what
+you did and what happened. The report holds the browser, the device profile,
+the progress line, the page's state and errors, and nothing from inside the
+phone ([Diagnostic report](diagnostic-report.md)). For a drawing problem,
+add a graphics capture (see
+[Something is drawn wrong](#something-is-drawn-wrong)).

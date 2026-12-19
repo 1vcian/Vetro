@@ -10,7 +10,8 @@
 // together from its pieces has the declared sha256; the prebuilt Android
 // snapshot the site announces, if any, is the one for its vetro-wasm; the
 // user guide (docs/user as HTML in docs/) is there and linked; the prefetch
-// lists the app ships are served next to it (ADR 0090); the Downloads
+// lists the app ships are served next to it (ADR 0090); the app page carries
+// the commit the site was built from (ADR 0095); the Downloads
 // page (ADR 0073) renders every file of its data.json (Vetro Connect, the
 // phone image, the ready-made phones, the sources) with links to the release
 // the data names, and is linked from the landing page and the guide (the
@@ -26,6 +27,7 @@
 // and reach R2's refusal ("Failed to fetch"), and the test says so.
 
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -139,6 +141,17 @@ run(async () => {
   for (const href of ['../', '../app/', '../#support', 'https://github.com/1vcian/Vetro']) check(index.includes(`href="${href}"`), `docs/index.html does not link ${href}`);
   check(index.includes('href="downloads.html"'), 'docs/index.html does not link the Downloads page');
   console.log(`user guide: ${pagesMd.length} pages in docs/, linked from the landing page`);
+
+  // The commit the site was built from, in the app page (the diagnostic report, ADR 0095).
+  const build = /<meta name="vetro-build" content="([^"]*)">/.exec(readFileSync(join(site, 'app/index.html'), 'utf8'))?.[1];
+  let head = null;
+  try {
+    head = execFileSync('git', ['-C', root, 'rev-parse', '--short=12', 'HEAD'], { encoding: 'utf8' }).trim();
+  } catch {
+    // not a git checkout: the stamp's form is checked alone
+  }
+  check(/^[0-9a-f]{12}(-dirty)?$/.test(build ?? '') && (!head || build.startsWith(head)), `app/index.html: build stamp ${build}, HEAD ${head}`);
+  console.log(`app page build stamp: ${build}`);
 
   // The prebuilt Android snapshot (ADR 0031): if the site announces one, it
   // is the one for the site's own vetro-wasm (same key) and R2 has it with
