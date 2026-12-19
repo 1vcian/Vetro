@@ -77,7 +77,9 @@ Embedding becomes a feature of the app, driven by the URL.
 - **One machine per site.** Two pages of the same site running Vetro (the
   embedded phone and the site in two tabs) would open the same saved files,
   which OPFS allows only once: the second page holds back with a message
-  (Web Lock `vetro-machine`, `holdMachineLock`).
+  (Web Lock `vetro-machine`, `holdMachineLock`). Since ADR 0091's
+  amendment of 2026-12-19 it waits until the lock is free and then starts
+  by itself.
 - Only catalog apps open by themselves. An app not in the catalog has to
   be added to it first (the catalog's licence and source rules apply).
 

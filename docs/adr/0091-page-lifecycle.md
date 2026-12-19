@@ -4,7 +4,8 @@
   phase proved in CI, see "What proves each phase"). Amends
   ADR 0046 (deferred saves: who may ask for one) and ADR 0088 (a refused
   save: unchanged, also for the saves added here). No change to the
-  snapshot format (version 4) or to vetro-wasm.
+  snapshot format (version 4) or to vetro-wasm. Amended on 2026-12-19:
+  a page waits for the machine lock as long as it takes (below).
 
 ## Context
 
@@ -269,3 +270,111 @@ Left for later:
   that the phone answers afterwards, not what a real frozen Worker does to
   the guest's clock.
 
+
+## Amendment of 2026-12-19: a page waits for the machine lock as long as it takes
+
+**What was seen.** Main's CI run 50504342709 (`bc21c89`, `pages` job,
+first attempt, job 155857277799) failed in `tests/web/browser-snapfile.mjs`
+right after step 4b: the test closed the tab (`Target.closeTarget`) and
+opened a new one on the same page at once (step 5). The new page did not
+get the machine lock (`vetro-machine`, ADR 0052) within the 4 s it waited
+(`MACHINE_LOCK_WAIT_MS`), said "Vetro is already running in another tab or
+window of this site. Close it, then reload this page." and stopped for
+good. There was no other tab: 120 s later the page's diagnostics showed no
+lock held and none pending, and the page still said so. The same commit
+passed the job on `dev` (run 50496200546), and the test had passed some
+tens of times before. What held the lock past 4 s is the closed tab while
+Chrome tore it down; why it took that long there (a busy browser after a
+103 MiB export, 2.7 GiB of RSS) was not observed: in the measurements below
+a closed tab let go within 0.22 s every time.
+
+**Measured** (hosted runners, `tests/web/lock-release.mjs`: a probe tab of
+the same origin queues for the lock before the page is left, then opens
+every OPFS file of the origin with an exclusive sync access handle; times
+from the moment the page was left; phone-tests runs 50515595842, the Linux
+demo with one core, 10 rounds of each, and the `phone-light` phone restored
+from its ready-made snapshot, 4 rounds of each):
+
+| Way of leaving | Linux demo: lock free after | Phone: lock free after |
+|---|---|---|
+| reload (`Page.reload`) | 8 to 11 ms (median 10) | 11 to 23 ms (median 20) |
+| tab closed (`Target.closeTarget`) | 94 to 102 ms (median 98) | 212 to 219 ms (median 217) |
+| navigation to another site (about:blank) | never by itself: more than 20 s in 10/10, more than 300 s in run 50513616869 | the same, 4/4 |
+| navigation to another page of the site | never by itself, 10/10 | the same, 4/4 |
+
+In both navigations the page was kept in Chrome's back/forward cache
+(`pagehide` with `persisted: true`, 28/28) and kept the lock there. A
+message on a BroadcastChannel the cached page listens on evicted it: the
+lock came free 3 to 220 ms after the message, in all 28 rounds. The files:
+in none of the 56 rounds was any OPFS file still open elsewhere when the
+lock came (the old page's Workers had closed their access handles by then);
+the last check found every file free 10 to 70 ms after the lock, the time
+of the walk itself.
+
+So a visitor who left the page for another one (a link, the address bar)
+and opened Vetro again in a new tab was told to close a tab that does not
+exist, for as long as Chrome kept the old page cached (minutes), and a
+visitor who reloaded had a 4 s margin that a busy browser can exceed.
+
+**Decision.**
+
+1. **The page waits for the lock without a limit** (`holdMachineLock`,
+   `web/app/launch.mjs`). After `MACHINE_LOCK_WAIT_MS` (4 s, unchanged)
+   without it, the page says so, with a moving bar and no error:
+   "Vetro is open in another tab or window of this site, or still closing
+   there. This page starts by itself once that one is closed." (status line:
+   "waiting for another tab of this site to let go of Vetro"; both on
+   `web/app/report.mjs`'s list of known lines). When the lock comes, the
+   page starts as usual and the next progress line replaces the words.
+   Nothing opens the saved files before the lock is the page's own: the
+   machine's Worker is created after it, as before.
+2. **The waiting page asks the holder to go.** While it waits it posts on a
+   BroadcastChannel named like the lock, at once and every
+   `MACHINE_NUDGE_MS` (2 s); the page that holds the lock listens on it and
+   does nothing with the message. A page in the back/forward cache that
+   receives a message is evicted by Chrome (measured above), which releases
+   its lock; an open tab is unaffected.
+3. **A second real tab** still does not start a machine next to the first:
+   it waits with the words above, and starts by itself when the first is
+   closed. That is safe for the saved data: the lock is released when the
+   first page has been torn down, and its Workers' access handles were
+   already closed then in every measured round (56/56); the second page's
+   Worker is created only after the lock is its own.
+4. **Embedded phones** (ADR 0052) run the same code: the words go to the
+   frame's note (the bar keeps the note up), and the frame starts when the
+   lock comes free. A frame on another site has its locks and channels
+   partitioned by that site, as before.
+
+**Measured with the decision** (phone-tests run 50517412917,
+`VETRO_LOCK_MODE=app`: the next page is the app itself, the same tab
+reloaded or a new tab opened right after the page was left; how long it
+waited for the lock, `vetroState.machineLock.waitedMs`; every round
+started, none showed the words):
+
+| Way of leaving | Linux demo (10 rounds) | Phone (4 rounds) |
+|---|---|---|
+| reload | 2 to 8 ms (median 4) | 1 to 4 ms (median 1) |
+| tab closed | 2 to 31 ms (median 16) | 1 ms |
+| navigation to another site (back/forward cache, 10/10 and 4/4) | 25 to 162 ms (median 154) | 4 to 120 ms (median 110) |
+| navigation to another page of the site (back/forward cache) | 13 to 33 ms (median 27) | 1 to 15 ms (median 4) |
+
+The same run passed the phone tests that load the page more than once:
+`rotation-pages`, `android-save`, `android-snapfile`, `android-dip-embed`.
+
+**Tests.** `tests/web/unit.mjs`: a fake lock manager whose holder lets go
+after the first wait (the page says it waits once, keeps asking, starts by
+itself; fails with the old `holdMachineLock`, which returned false after
+the wait); a holder that stays (told, not started; started once closed); a
+holder that is evicted when its channel gets a message (started within
+the wait, nothing said; fails without the channel). `tests/web/browser-
+lifecycle.mjs` step 7: a tab closed and opened again at once starts; a
+second tab waits with the words and no machine Worker, then starts by
+itself when the first is closed; a page left for another page of the site
+(checked to be in the back/forward cache) is evicted when a new tab asks,
+and the new tab starts within the first wait; an embedded phone whose lock
+a second page holds for more than the wait shows the words on its note and
+starts when the lock is let go. `tests/web/browser-snapfile.mjs` no longer
+depends on how fast a closed tab lets go: each new tab now waits for the
+lock as long as it takes (the page no longer gives up), with a budget of
+its own (300 s) apart from the boot's, and the log says when a wait was
+longer than 4 s.
