@@ -1,0 +1,135 @@
+name: browser-run
+
+# The app in Firefox and Safari, with Chrome as the baseline (ADR 0101): one
+# row of the capability table per browser, measured on GitHub's hosted
+# runners by tests/web/browser-matrix.mjs (the page's support check, the
+# platform features the app uses, the Linux demo on one and two cores, the
+# ready-made Android phone to its home screen). On demand only, never on an
+# ordinary push:
+#   - push a branch named browser-run/<anything> (ci.yml ignores those
+#     names): every browser on that commit; browser-run/<anything>--a,b runs
+#     only the browsers named a and b (firefox, safari, chrome);
+#   - run the workflow by hand with the browsers' names.
+# The results: each job's annotations (the summary) and its artifact
+# browser-matrix-<browser> (the row as JSON, screenshots, the page's own
+# diagnostic report per phase).
+on:
+  push:
+    branches: ["browser-run/**"]
+  workflow_dispatch:
+    inputs:
+      browsers:
+        description: "Browsers to run, space-separated (empty: all)"
+        type: string
+        default: ""
+      phases:
+        description: "Phases (caps,sw,linux,smp,phone; empty: all)"
+        type: string
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+  VETRO_REQUIRE_BROWSER: "1"
+
+jobs:
+  # Both wasm builds and the guest kernel, once, for every browser's job
+  # (the macOS runner builds nothing).
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache/restore@v5
+        with:
+          path: target/guest-kernel
+          key: guest-kernel-${{ hashFiles('guest/kernel/config/**', 'guest/kernel/initramfs/**', 'guest/kernel/kselftest/**', 'tools/guest-kernel/**', 'tools/guest-bins/**') }}
+          fail-on-cache-miss: true
+      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
+      - run: tools/wasm-threads.sh
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      # The phone phase needs a ready-made phone for this vetro-wasm on the
+      # default image and profile; without one the page would cold boot.
+      - name: Ready-made phone for the default profile
+        run: node tools/aosp/prebuilt-key.mjs --require
+      - uses: actions/upload-artifact@v6
+        with:
+          name: browser-run-build
+          retention-days: 3
+          path: |
+            target/wasm32-unknown-unknown/release/vetro_wasm.wasm
+            target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm
+            target/guest-kernel/Image
+            target/guest-kernel/initramfs.cpio.gz
+
+  browser:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: firefox
+            os: ubuntu-24.04
+          - name: chrome
+            os: ubuntu-24.04
+          # One Safari job per push: macOS runners are slower to start and scarcer.
+          - name: safari
+            os: macos-15
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    steps:
+      - id: want
+        env:
+          WANT: ${{ inputs.browsers }}
+          REF: ${{ github.ref_name }}
+        run: |
+          case "$REF" in *--*) [ -n "$WANT" ] || WANT=$(printf '%s' "${REF##*--}" | tr ',' ' ') ;; esac
+          if [ -z "$WANT" ] || printf ' %s ' "$WANT" | grep -q " ${{ matrix.name }} "; then echo "run=true" >> "$GITHUB_OUTPUT"; else echo "run=false" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.want.outputs.run == 'true'
+        uses: actions/checkout@v5
+      - if: steps.want.outputs.run == 'true'
+        uses: actions/download-artifact@v6
+        with:
+          name: browser-run-build
+          path: target
+      - if: steps.want.outputs.run == 'true'
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - if: steps.want.outputs.run == 'true' && matrix.name == 'safari'
+        name: safaridriver
+        run: |
+          sudo safaridriver --enable
+          sw_vers
+          defaults read /Applications/Safari.app/Contents/Info CFBundleShortVersionString
+          sysctl -n hw.ncpu hw.memsize machdep.cpu.brand_string
+      - if: steps.want.outputs.run == 'true' && matrix.name != 'safari'
+        name: Browser and host
+        run: |
+          firefox --version || true
+          google-chrome --version || true
+          nproc; free -g
+      - if: steps.want.outputs.run == 'true'
+        name: ${{ matrix.name }}
+        env:
+          PHASES: ${{ inputs.phases }}
+        run: |
+          set -o pipefail
+          mkdir -p target/browser-matrix
+          node tests/web/browser-matrix.mjs --browser ${{ matrix.name }} ${PHASES:+--phases "$PHASES"} --out target/browser-matrix 2>&1 | tee target/browser-matrix/${{ matrix.name }}.log
+      - if: always() && steps.want.outputs.run == 'true'
+        run: |
+          f=target/browser-matrix/${{ matrix.name }}.log
+          [ -s "$f" ] || exit 0
+          echo "::notice title=${{ matrix.name }}::$(grep -vE '^\s*$' "$f" | grep -vE '^\[[0-9]+ s\] (probe|support):' | tail -n 40 | cut -c1-400 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')"
+          grep -E '^\[[0-9]+ s\] (probe|support):' "$f" | cut -c1-4000 | sed 's/%/%25/g; s/^/::notice title=${{ matrix.name }} caps::/' || true
+      - if: always() && steps.want.outputs.run == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: browser-matrix-${{ matrix.name }}
+          path: target/browser-matrix/
+          if-no-files-found: ignore
