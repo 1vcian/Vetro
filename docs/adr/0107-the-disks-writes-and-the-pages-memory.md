@@ -361,3 +361,52 @@ The correction matters for option 3: the room R stays about 1.6 GiB of new
 clusters with or without option 2, so by the stop rule the move of the
 clusters out of the module's memory still pays; it is the only one of the
 three that moves the ceiling.
+
+### A save after every step (run 50568526728, `android-run/overlay-6`)
+
+`--fill install:chromium,save,dd:256,save,...` (the page's Save state
+after the install and after each 256 MiB), one core:
+
+| | copy | share |
+|---|---|---|
+| the five saves | all in the foreground | all deferred |
+| the phone paused per save (machine's thread) | 26.3, 30.8, 31.4, 33.2, 36.0 s | 0.70, 0.84, 0.78, 0.82, 0.95 s |
+| the save in the saver Worker | - | 16-21 s |
+| snapshot sizes (MiB) | 1633, 2116, 2190, 2347, 2603 | 1546, 2119, 2193, 2347, 2604 |
+| module's high-water (MiB) | 4055 | 4064 |
+| clusters at the stop (MiB) | 1649 | 1637 |
+| the reload after the stop | 4.7 s, the last save (1454 MiB of clusters) | 4.8 s, the same |
+
+Once a phone holds about 0.7 GiB of written clusters (one large app), the
+copy cannot start a deferred save any more, and every save after it stops
+the phone for half a minute; sharing keeps every one deferred, under a
+second on the machine's thread. The ceiling is the same.
+
+### Reloads in a row (run 50568526728)
+
+Three reloads of the ready-made phone, the renderer's VmData (MiB, the
+largest per phase), with and without the machine's Worker ended at
+`pagehide` (`&unloadstop=1`, an experiment on the temporary branch only):
+
+| cores | without: ready | without: VmData | with: ready | with: VmData |
+|---|---|---|---|---|
+| 1 | 3.9-4.0 s | 3950-3966 | 3.3-3.5 s | 3949-3994 |
+| 2 | 4.7 s | 4112-4133 | 2.9-3.1 s | 4166-6556 |
+| 4 | 3.2-3.3 s | 4136-6459 | 3.7-3.9 s | 4087-4134 |
+
+Ordinary reloads stay well under the 8 GiB limit with or without it; the
+peaks of 6.4-6.6 GiB (a reload while the page before it is still in the
+renderer) come with and without. In the ceiling case (run 50564572460,
+`unload-2c`, two cores) the Worker ended at `pagehide` did not prevent the
+hang: the second reload stalled at 8191 MiB as without it. Ending the
+Worker at `pagehide` is therefore not proposed: no measured gain. Checked
+against ADR 0091 all the same: the machine lock is held by the page, not
+the Worker (nothing changes there); a save started when the page went
+hidden is cut by the page's own end a moment later in any case (the
+kill-safe swap of ADR 0097 keeps the previous phone); a page kept in the
+back/forward cache (`persisted`) was left alone.
+
+The two-core hang after repeated reloads of a phone at the ceiling stays
+open: two pages of nearly 4 GiB each in one renderer pass Chrome's 8 GiB
+data limit, and nothing the new page does frees the old one sooner. The
+user guide says what to do (`docs/user/troubleshooting.md`, Memory).
