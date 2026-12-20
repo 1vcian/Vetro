@@ -54,7 +54,7 @@ import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
   prefsToXml, sizeString,
 } from '../../web/app/files.mjs';
-import { encodeSqlArgs, pathBytes, pathString, sharePairs, sqlValue } from '../../web/node/vetro.mjs';
+import { encodeSqlArgs, pathBytes, pathString, sharePairs, sqlValue, trapFrames } from '../../web/node/vetro.mjs';
 import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
@@ -3709,6 +3709,14 @@ test('live-path never hangs: a deadline that names what it waited for, a limit p
   eq(hung.length, 0, 'stopped');
   const src = readFileSync(join(root, 'tools/aosp/live-path.mjs'), 'utf8');
   check(src.includes("const ev = (e, ms = EVAL_MS) => dog.limit(page.eval(e), ms") && !/await page\.waitFor\(/.test(src), 'live-path: every eval limited, every wait named');
+});
+
+test("a trap's Rust frames, the panic machinery left out (web/node/vetro.mjs, ADR 0107)", () => {
+  const stack = ['RuntimeError: unreachable', '    at vetro_wasm.wasm.__rust_abort (wasm://w:wasm-function[1]:0x1)', '    at vetro_wasm.wasm.rust_panic (wasm://w:wasm-function[2]:0x2)',
+    '    at vetro_wasm.wasm.core_panicking_panic_fmt (wasm://w:wasm-function[3]:0x3)', '    at vetro_wasm.wasm.Ram_with_consumers (wasm://w:wasm-function[4]:0x4)',
+    '    at vetro_wasm.wasm.Board_with_cpus (wasm://w:wasm-function[5]:0x5)', '    at Machine.run (http://x/node/vetro.mjs:1:1)'].join('\n');
+  eq(trapFrames(stack), 'vetro_wasm.wasm.Ram_with_consumers < vetro_wasm.wasm.Board_with_cpus', 'the frames under the panic, in order');
+  eq(trapFrames('Error: core 1 failed\n    at x (y.mjs:1:1)'), 'Error: core 1 failed', 'no wasm frame: the first line');
 });
 
 test('first-action summary: when the restored phone stopped being busy, Worker shares (tools/aosp/first-action-summary.mjs, ADR 0084)', () => {

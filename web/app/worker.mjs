@@ -116,7 +116,7 @@
 // WebGL2 at save time, uploaded to a fresh context at restore); their key
 // differs from the SwiftShader path's (devices and boot parameters).
 
-import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, setLazyWaitHook, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
+import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, setLazyWaitHook, TIMELINE_EFFECT, TIMELINE_INPUT, trapFrames } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording } from '../node/recording.mjs';
@@ -1256,7 +1256,7 @@ async function start(c) {
     if (e instanceof WebAssembly.RuntimeError) {
       // Where it trapped (the Rust frames under the panic), for the
       // diagnostic report and the status line (ADR 0107).
-      status(`trap: ${String(e.stack ?? '').split('\n').filter((l) => /wasm-function/.test(l) && !/panic|abort|backtrace|begin_unwind/.test(l)).slice(0, 6).map((l) => l.trim().replace(/^at /, '').replace(/ \(wasm:.*$/, '')).join(' < ')}`);
+      status(`trap: ${trapFrames(e.stack)}`);
       post({ type: 'stopped', reason: `the machine failed (${e.message}); reload the page to resume from the last saved phone`, steps: Number(m?.steps ?? 0) });
       return;
     }

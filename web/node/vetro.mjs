@@ -118,6 +118,20 @@ const WHY = ['Cross', 'Fault', 'Mmio', 'Unpriv', 'NoFill', 'Unaligned', 'Cold', 
  * tools/wasm-threads.sh: 32 MiB).
  */
 export const THREADS_INITIAL_PAGES = 512;
+/** The last core Worker's failure (its stack), for the machine's error (ADR 0107). */
+let lastCoreFailure = null;
+
+/**
+ * A trap's Rust frames from a stack, panic machinery left out, the first
+ * few joined (ADR 0107); the first line when it has none.
+ */
+export function trapFrames(stack, n = 6) {
+  const lines = String(stack ?? '').split('\n');
+  const frames = lines.filter((l) => /wasm-function/.test(l) && !/panic|abort|backtrace|begin_unwind/.test(l))
+    .slice(0, n).map((l) => l.trim().replace(/^at /, '').replace(/ \(wasm:.*$/, ''));
+  return frames.length ? frames.join(' < ') : lines[0];
+}
+
 /**
  * A copy of `bytes` if they live in a SharedArrayBuffer (the threads build's
  * memory): browsers refuse shared views in TextDecoder, ImageData, Blob and
@@ -1592,7 +1606,7 @@ export class Machine {
       // A core whose Worker died (ADR 0042): the machine cannot go on.
       const lost = x.vetro_parallel_lost?.(this.#vm) >>> 0;
       if (lost) {
-        this.#lost ??= new Error(`core ${lost} stopped: its Worker failed`);
+        this.#lost ??= new Error(`core ${lost} stopped: its Worker failed${lastCoreFailure ? ` (${trapFrames(lastCoreFailure)})` : ''}`);
         throw this.#lost;
       }
     }
@@ -1996,6 +2010,7 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
   const failed = (error) => {
     if (finished) return;
     finished = true;
+    lastCoreFailure = String(error);
     console.error(`core Worker: ${error}`);
     fail(new Error(error));
     done({ stop: 'Error', error, executed: 0 });
