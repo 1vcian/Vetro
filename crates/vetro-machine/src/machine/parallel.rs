@@ -1574,6 +1574,27 @@ mod tests {
     /// once, so the value read is the clock including this core's steps.
     /// Red without `Env::lazy` and `LAZY_FLUSH`: the clock moves on every
     /// NOP.
+    /// ADR 0109: with the cores in parallel, core 0's state moves into
+    /// `par` and `Machine::cpu` is left empty; the introspection (the memory
+    /// scanner's freezer between two slices, the TLS search) must read core
+    /// 0's registers from where they are, or it finds no kernel. Red before:
+    /// the guest view showed TTBR1 and VBAR as zero while in parallel.
+    #[test]
+    fn the_guest_view_reads_core_0_while_in_parallel() {
+        let cfg = crate::MachineConfig { ram_size: 1 << 20, cpus: 2, ..crate::MachineConfig::default() };
+        let mut m = Machine::with_devices(&cfg, &crate::Devices::none());
+        m.cpu.sys.ttbr1_el1 = 0x4123_4000;
+        m.cpu.sys.vbar_el1 = 0xffff_8000_8001_0800;
+        let others = m.start_parallel().expect("parallel");
+        assert_eq!(m.cpu.sys.ttbr1_el1, 0, "core 0's state has moved out of `cpu`");
+        for regs in [m.with_guest(|g| g.cpu_regs()), m.with_guest_unlocked(|g| g.cpu_regs())] {
+            assert_eq!(regs.ttbr1, 0x4123_4000);
+            assert_eq!(regs.vbar, 0xffff_8000_8001_0800);
+        }
+        m.stop_parallel(others);
+        assert_eq!(m.with_guest(|g| g.cpu_regs()).ttbr1, 0x4123_4000, "and back after");
+    }
+
     #[test]
     fn interpreter_steps_reach_the_clock_lazily() {
         let cfg = crate::MachineConfig { ram_size: 1 << 20, cpus: 2, ..crate::MachineConfig::default() };

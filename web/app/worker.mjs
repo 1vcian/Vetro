@@ -119,7 +119,7 @@
 import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, setLazyWaitHook, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
-import { Recording } from '../node/recording.mjs';
+import { Recording, recordRefusedText } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
 import { adbDiagState, deepDiag, noteAdb } from './adb-diag.mjs';
@@ -2477,16 +2477,30 @@ async function startReplay(step, stopAt) {
   if (target !== null && m.steps >= target) pause();
 }
 
+/** Pause (ADR 0109): only the file manager's requests stay in the inbox, in order. */
+function keepWhilePaused(inbox) {
+  const kept = inbox.filter((msg) => msg.type === 'files');
+  inbox.length = 0;
+  inbox.push(...kept);
+}
+
 /** A recording or replay command. */
 async function rr(cmd) {
   // Recording and replay need the cores in turns (deterministic); they run
   // in parallel again once both are over.
   await pauseCores();
+  let refusal = null;
   try {
     switch (cmd.op) {
       case 'record-start':
         if (mode !== 'live') throw new Error('finish the replay first');
-        m.recordStart(cmd.keyframeEvery);
+        try {
+          m.recordStart(cmd.keyframeEvery);
+        } catch (e) {
+          // ADR 0109: refused before anything was taken; the phone runs on.
+          if (e.code === 'Memory') throw Object.assign(new Error(recordRefusedText(!!android)), { detail: e.message, refused: true });
+          throw e;
+        }
         status(`recording (keyframe every ${cmd.keyframeEvery / 1e6} M instructions)`);
         break;
       case 'record-stop': {
@@ -2528,11 +2542,23 @@ async function rr(cmd) {
         break;
     }
   } catch (e) {
-    status(`${cmd.op}: ${e.message ?? e}`);
-    post({ type: 'rr-error', op: cmd.op, message: String(e.message ?? e) });
+    // A trap inside vetro-wasm (ADR 0088, 0109): the machine is not trusted
+    // (the board's lock may be held), so the cores are not resumed; the run
+    // loop ends and the page shows the phone stopped, with the way out.
+    if (e instanceof WebAssembly.RuntimeError) throw e;
+    if (e.refused) {
+      refusal = `${e.message} (${e.detail})`;
+      status(refusal);
+      post({ type: 'rr-error', op: cmd.op, message: e.message, detail: e.detail, refused: true });
+    } else {
+      status(`${cmd.op}: ${e.message ?? e}`);
+      post({ type: 'rr-error', op: cmd.op, message: String(e.message ?? e) });
+    }
   }
   postRr();
   if (mode === 'live' && m.rrStatus().state !== 'Recording') await resumeCores();
+  // The refusal stays the last word (the cores' own line comes after it).
+  if (refusal) status(refusal);
 }
 
 /** ADR 0088, amendment: the module's limit (wasm32), the warning's threshold, how often it is checked. */
@@ -2648,7 +2674,11 @@ async function loop() {
       await resumeCores();
     }
     if (mode === 'paused') {
-      if (vmPauseAt) inbox.length = 0;
+      // Paused by the visitor: taps and keys are dropped (the phone must not
+      // get them later), but the file manager's requests wait for Play: they
+      // are answered by the guest's own service, which is frozen meanwhile,
+      // and a dropped one would never be answered (ADR 0109).
+      if (vmPauseAt) keepWhilePaused(inbox);
       else while (inbox.length) apply(inbox.shift());
       if (!control.length && !memQueue.length) await new Promise((ok) => (wake = ok));
       wake = null;

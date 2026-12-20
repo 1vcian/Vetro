@@ -14,6 +14,14 @@ moment.
 The **Recording** tab, under **Tools** below the phone screen, does all of
 this.
 
+> **Not on the Android phone yet.** Recording works today with the Linux
+> demo (the page with `?os=linux`). On the Android phone, **Record** says
+> that recording is not available on this phone yet and nothing else
+> changes: the phone goes on running. Its first keyframe, a complete copy of
+> a phone with 2 GiB of memory, does not fit in what a browser page can
+> hold, and recording the phone needs keyframes built another way, which is
+> planned.
+
 ![The Recording tab](images/tab-replay.jpg)
 
 ## Recording
@@ -28,9 +36,9 @@ in **keyframe every … M instructions** before you start). Keyframes are what
 make jumping around fast: a jump starts from the nearest keyframe instead of
 from the beginning. They are kept in your browser's private storage.
 
-Keyframes are full copies of the machine, so they are big: with the phone,
-a single one can take hundreds of MB. For long sessions, record fewer of
-them (a larger interval); jumps will just take a little longer.
+Keyframes are full copies of the machine, so they are big. For long
+sessions, record fewer of them (a larger interval); jumps will just take a
+little longer.
 
 The list **Recorded inputs** shows what was recorded, with the instruction
 number of each input.
