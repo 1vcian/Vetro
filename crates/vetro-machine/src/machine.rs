@@ -621,7 +621,15 @@ impl Machine {
     /// between one quantum and the next.
     pub fn with_guest<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
         let b = self.board.borrow();
-        f(&GuestView { cpu: &self.cpu, ram: &b.ram, steps: self.steps })
+        f(&GuestView { cpu: self.core0(), ram: &b.ram, steps: self.steps })
+    }
+
+    /// Core 0's state as it is now: with the cores in parallel it lives in
+    /// `par` (ADR 0042) and `cpu` is left empty, so the introspection (the
+    /// memory scanner's freezer, the TLS search) would read zero registers
+    /// and find no kernel (ADR 0109).
+    fn core0(&self) -> &Cpu {
+        self.par.as_ref().map_or(&self.cpu, |p| &p.cpu)
     }
 
     /// Like [`Machine::with_guest`], without taking the devices' lock: the
@@ -630,7 +638,7 @@ impl Machine {
     /// TLS memory search: a candidate counts only if it opens a record), so
     /// the other cores' device accesses are not held for its duration.
     pub fn with_guest_unlocked<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
-        f(&GuestView { cpu: &self.cpu, ram: self.board.ram(), steps: self.steps })
+        f(&GuestView { cpu: self.core0(), ram: self.board.ram(), steps: self.steps })
     }
 
     /// Measurement counters ([`Perf`]).

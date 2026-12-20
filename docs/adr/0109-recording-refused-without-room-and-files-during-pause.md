@@ -83,6 +83,20 @@ the live watch within 0.1-1.2 s) worked on the phone as the guide says.
    them at once would turn an ordinary click during a pause into an error,
    while adb requests already wait the same way.
 
+5. **The memory scanner's freezer reads core 0 where it is.** Found while
+   writing the phone test (2026-12-20, live site): a frozen value was never
+   written with the cores in parallel; the freeze was dropped within half a
+   second (the freeze count went 1, 0), while with `?cputurns=1` the same
+   freeze held (the process wrote 5555 out). With the cores in parallel
+   core 0's state moves into `Machine::par` and `Machine::cpu` is left
+   empty (ADR 0042); the freezer runs between two slices without pausing
+   the cores (the scans, reads and writes pause them, so they worked), its
+   kernel walk read zero registers, found no process, and the entry was
+   dropped as if the process had exited. `Machine::with_guest` and
+   `with_guest_unlocked` now read core 0 from `par` while in parallel. The
+   same view serves the TLS search of ADR 0092, which runs between slices
+   with the cores in parallel too.
+
 ## Tests
 
 - `cargo test -p vetro-wasm recording_without_room`: a limit one byte
@@ -96,8 +110,16 @@ the live watch within 0.1-1.2 s) worked on the phone as the guide says.
 - `tests/web/browser-analysis.mjs` (section 12), step 8: Pause, a file
   opened in the file manager meanwhile, Play: the file opens with its text.
   It fails without 4 (the request is never answered).
-- `tests/web/android-analysis.mjs` (`phone-tests` entry `analysis`): the
-  phone in Chrome, Record pressed with a real click: the sentence in the
-  panel and the status line, the button still says Record, nothing is
-  recording, the instruction count moves and an adb shell answers, before
-  and after.
+- `cargo test -p vetro-machine the_guest_view_reads_core_0`: in parallel
+  the guest view has core 0's registers (red before: zero).
+- `tests/web/android-analysis.mjs` (`phone-tests` entry `analysis`), the
+  phone in Chrome through the page's controls: Record pressed: the sentence
+  in the panel and the status line, the button still says Record, nothing
+  is recording, the instruction count moves and an adb shell answers,
+  before and after; Pause: the count stands, an adb request and a file
+  request made meanwhile are answered after Play; the file manager: a
+  SQLite row inserted and a cell edited, a preference saved, read back by
+  the guest, a new file in the tree; the memory scanner on a shell process
+  holding a known Int32: New scan, Exact refine, Set (the process writes
+  the new value out), Freeze (it holds against the process's increment),
+  Hex.

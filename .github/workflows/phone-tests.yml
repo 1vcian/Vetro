@@ -207,14 +207,17 @@ jobs:
             serve: true
             limit: 60
             run: VETRO_OUTAGE=quiet:300 VETRO_OUTAGE_EXPECT=$(case "$GITHUB_REF_NAME" in *-report*) echo report ;; *) echo waits ;; esac) node tests/web/android-disk-outage.mjs
-          # The analysis tools on the phone (ADR 0109): Record refused with
-          # its sentence while the phone runs on (its first keyframe does not
-          # fit in the page's memory).
+          # The analysis tools on the phone (ADR 0109), through the page's
+          # controls: Record refused with its sentence while the phone runs
+          # on; Pause and Play (an adb request and a file request made during
+          # the pause answered after Play); the file manager (a SQLite row and
+          # a preference edited, read back by the guest; the watch); the
+          # memory scanner (a known Int32 found, refined, set, frozen, hex).
           - name: analysis
             profile: tablet-light
             serve: true
-            limit: 40
-            run: VETRO_ANALYSIS=record node tests/web/android-analysis.mjs --out target/phone-tests/analysis
+            limit: 50
+            run: node tests/web/android-analysis.mjs --out target/phone-tests/analysis
           # The M7 HTTPS fixture: tests/apps/vetro-probe's POST through the gateway.
           - name: android-https-fixture
             profile: ""
