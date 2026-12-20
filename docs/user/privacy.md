@@ -27,6 +27,7 @@ Opening Vetro downloads, like any web page does:
   through a small relay of the project (`apk.1vcian.me`, because F-Droid's
   server does not let web pages read its files), and is checked against
   F-Droid's SHA-256 before it is installed.
+- the demo video, only if you press play on the picture at the top of the home page: the player then loads from YouTube (`youtube-nocookie.com`), which receives what every web request carries. Nothing is requested from YouTube before that.
 
 These are downloads **to** your browser. The requests carry what every web
 request carries (your IP address, your browser's name) to the site's host,

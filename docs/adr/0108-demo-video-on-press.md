@@ -84,8 +84,9 @@ enabled on this Mac).
   servers (`googlevideo.com`, `ytimg.com`, `ggpht.com`, `gstatic.com`,
   `googleapis.com`, `www.google.com` in the run above), which receive what
   every web request carries (the address, the browser's name, the referring
-  origin). The privacy page (`docs/user/privacy.md`) needs a line; its
-  wording is the owner's.
+  origin). The privacy page (`docs/user/privacy.md`) says so in a line
+  under "What your browser downloads", in the owner's wording (approved on
+  2026-12-20).
 - Comments that said the landing page loads nothing from another site now
   say "unless the visitor presses play" (`tools/pages/build.sh`, the page's
   own header comment, `tests/web/pages.mjs`).
