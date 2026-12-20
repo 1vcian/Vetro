@@ -253,6 +253,26 @@ The coordinator's decision on the proposals: 1, then 2, then measure again;
   the reloads before it had not released their memory in that renderer
   (5.2 GiB after the failed reload, 8.1 GiB after the one that worked).
 
+Result (run 50560367739, `android-run/overlay-4`, 2026-12-20, the same four
+ceiling jobs as run 50550436521): **the first reload after the stop gave
+the phone back in 4 of 4** (before: 6 failed of 10). Two of them (both with
+two cores) found the RAM taken at first and had it after 3 and 4 tries,
+2.3 and 3.0 s ("the phone's memory was had after 4 tries, 3.0 s"); ready in
+7.8 and 8.2 s. The one-core and drop jobs reloaded three times each, every
+time ready in 4.4-6.6 s. The run-loop trap of run 50548734871 did not come
+back (4 of 4 stops were `StorageFull`).
+
+Not fixed by this: **with two cores, the reload after that one hangs.** In
+both two-core jobs the second (`ceil-dd-2c`) or third (`ceil-dd-2c-b`)
+reload left the page without an answer, the renderer's VmData at 8140-8191
+MiB: each reload of the two-core page keeps the previous page's memory in
+the renderer for a while (VmData 5.3 GiB after the first reload with a
+3.1 GiB module), and the next one reaches Chrome's 8 GiB data limit. With
+one core three reloads in a row stayed at 5.1-6.1 GiB. A page with the same
+renderer cannot ask Chrome to free the previous page's memory; ending the
+machine's Worker (and with it the core Workers) when the page goes for good
+(`pagehide`, not persisted) is being measured (`android-run/overlay-5`).
+
 Test: `tests/web/ram-region.mjs` (in `tools/web-test.sh`): the module's
 memory grown from JS to leave 1 GiB, a 2 GiB machine asked for, in the
 ordinary and the threads build, one core and two: refused with code
