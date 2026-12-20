@@ -419,5 +419,5 @@ went wrong: Error: core 1 stopped: its Worker failed": a trap in core 1's
 Worker (an allocation other than a cluster, as in the one-core trap of run
 50548734871). Where is not known: the machine's error now carries the core
 Worker's Rust frames (`trapFrames`, web/node/vetro.mjs), so the next one
-says it. 2 traps in 17 runs to the ceiling so far; the reload after them
+says it. 2 traps in 20 runs to the ceiling so far (the other 18 the worded `StorageFull`); the reload after them
 gave the phone back.
