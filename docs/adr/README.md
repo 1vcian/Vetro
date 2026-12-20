@@ -133,3 +133,4 @@ interface in `docs/specs/`.
 | [0104](0104-renderer-memory-over-an-hour.md) | The renderer's memory over an hour: parked cores are posted no JIT modules | accepted | M4, 2026-12-19 |
 | [0105](0105-lazy-restore-as-the-default.md) | Lazy restore as the default: the order of first use with the site, and the numbers that decide (not flipped) | accepted | M10, 2026-12-19 |
 | [0106](0106-adb-silent-with-four-cores.md) | An adb that goes silent with four guest cores: a virtio interrupt edge lost in the GIC model | proposed | M4, 2026-12-19 |
+| [0108](0108-demo-video-on-press.md) | The demo video on the landing page: loaded from YouTube only on a press | accepted | M10, 2026-12-20 |
