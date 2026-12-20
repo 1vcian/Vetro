@@ -178,7 +178,7 @@ run(async () => {
     await click('#mem-pause');
     await page.waitFor('machine paused', async () => (await state()).vmPaused === true, 30_000);
     const steps0 = (await state()).rr.steps;
-    await page.eval("window.vetroTestOpen = window.vetroFiles.panel.openFile('/tmp/t/nota.txt').then(() => 'opened', (e) => `failed: ${e.message}`)");
+    await page.eval("window.vetroTestOpen = window.vetroFiles.panel.openFile('/tmp/t/nota.txt').then(() => 'opened', (e) => `failed: ${e.message}`); 0");
     await new Promise((ok) => setTimeout(ok, 2000));
     check((await page.eval('window.vetroFiles.state().current?.path ?? null')) !== '/tmp/t/nota.txt', 'the file opened while the machine was paused');
     await click('#mem-pause');
