@@ -1,6 +1,7 @@
 # ADR 0107 — The disk's writes and the page's memory: what they cost, where the ceiling is
 
-- Status: proposed (M6, 2026-12-19, branch `disk/overlay-outside-memory`).
+- Status: parts 1 and 2 decided and built; option 3 open (M6, 2026-12-19/20,
+  branch `disk/overlay-outside-memory`).
   Roadmap item 0c, second half ("disk overlay outside page RAM"). Follows ADR
   0017 (the copy-on-write layer and its overlay file), 0046 (deferred saves),
   0088 and its amendment (a save or a write the heap cannot hold), 0098 (file
@@ -410,3 +411,13 @@ The two-core hang after repeated reloads of a phone at the ceiling stays
 open: two pages of nearly 4 GiB each in one renderer pass Chrome's 8 GiB
 data limit, and nothing the new page does frees the old one sooner. The
 user guide says what to do (`docs/user/troubleshooting.md`, Memory).
+
+### At the ceiling with two cores: a core Worker failed (run 50564572460)
+
+In `unload-2c` the stop at the ceiling was not `StorageFull` but "Something
+went wrong: Error: core 1 stopped: its Worker failed": a trap in core 1's
+Worker (an allocation other than a cluster, as in the one-core trap of run
+50548734871). Where is not known: the machine's error now carries the core
+Worker's Rust frames (`trapFrames`, web/node/vetro.mjs), so the next one
+says it. 2 traps in 17 runs to the ceiling so far; the reload after them
+gave the phone back.
