@@ -328,3 +328,36 @@ goes to the foreground.
   module's high-water after the install, whether the saves after it are
   deferred or in the foreground, the room (new clusters at the stop), each
   save's time and the phone's pause (`saveMs` on the machine's thread).
+
+## Part 2 measured (run 50564572460, `android-run/overlay-5`, 2026-12-20)
+
+`--fill install:chromium,dd:256*16,reload`, one core, the copy (`share0`)
+against sharing (`share1`, `share1-b`) in one push:
+
+| | copy | share | share (b) |
+|---|---|---|---|
+| module after Chromium and its "app installed" save (MiB) | 3954 | 3120 | 3134 |
+| the save: start on the machine's thread / all its time there (ms) | 436 / 927 | 155 / 556 | 218 / 788 |
+| the save in the saver Worker (s) | 15.9 | 18.6 | 18.3 |
+| deferred or in the foreground | deferred | deferred | deferred |
+| clusters at the stop (MiB) | 1629 | 1634 | 1642 |
+| module at the stop (MiB) | 4089 | 4082 | 4090 |
+| the reload after the stop | 4.8 s | 4.7 s | 4.7 s |
+
+Sharing takes 0.82 GiB off the high-water mark a large install leaves
+and a third to a half of the save's start off the machine's thread. **It
+does not raise the ceiling**, against what step 1 projected: the copy is
+given back when the save ends, and the clusters written after it fill that
+room; the stop comes at the same 1.63-1.64 GiB of clusters, with the live
+heap at about 2.02 GiB either way. What sharing changes at the ceiling is a
+save that starts close to it: copying, a deferred save no longer fits once
+the clusters pass about 0.7 GiB (the earlier runs' "deferred save refused
+... save in the foreground", the phone paused for the whole save); sharing
+keeps it deferred. In this plan the only save came before the `dd` steps
+(the copy was deferred in this run, refused in two of three before), so
+that case is measured next with a save after each step.
+
+The correction matters for option 3: the room R stays about 1.6 GiB of new
+clusters with or without option 2, so by the stop rule the move of the
+clusters out of the module's memory still pays; it is the only one of the
+three that moves the ceiling.
