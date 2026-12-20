@@ -421,3 +421,10 @@ Worker (an allocation other than a cluster, as in the one-core trap of run
 Worker's Rust frames (`trapFrames`, web/node/vetro.mjs), so the next one
 says it. 2 traps in 20 runs to the ceiling so far (the other 18 the worded `StorageFull`); the reload after them
 gave the phone back.
+
+### The flip (a separate commit)
+
+The page's deferred saves share the clusters by default; `?bgshare=0` keeps
+the copy. vetro-wasm's own default (`vetro_snapshot_bg_share` off) is
+unchanged, so the Node tools, Vetro Connect and the tests that do not ask
+for it save as before.
