@@ -1141,7 +1141,11 @@ export class AnalysisPanels {
         this.replay.onEnded(msg);
         return true;
       case 'rr-error':
-        this.replay.verdict = { ok: false, text: `${msg.op}: ${msg.message}` };
+        // A recording refused for lack of memory (ADR 0109): the sentence
+        // alone, the module's reason on hover.
+        this.replay.verdict = { ok: false, text: msg.refused ? msg.message : `${msg.op}: ${msg.message}` };
+        $('rr-status').title = msg.detail ?? '';
+        if (msg.refused) this.state.recordRefused = msg;
         return true;
       default:
         return false;

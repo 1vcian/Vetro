@@ -131,3 +131,4 @@ interface in `docs/specs/`.
 | [0102](0102-two-cores-on-small-hosts.md) | Two cores on a 4-thread host: the renderer's 8 GiB data limit, and the guest speed fixed at 1 in parallel | accepted | M4, 2026-12-19 |
 | [0103](0103-guest-speed-with-the-cores-in-parallel.md) | The guest CPU speed with the cores in parallel: a brief pause of the cores, the same rule | accepted | M4, 2026-12-19 |
 | [0104](0104-renderer-memory-over-an-hour.md) | The renderer's memory over an hour: parked cores are posted no JIT modules | accepted | M4, 2026-12-19 |
+| [0109](0109-recording-refused-without-room-and-files-during-pause.md) | A recording whose first keyframe cannot fit is refused; the file manager's requests wait out a pause | accepted | M10, 2026-12-20 |

@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, engineBudget, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 29;
+export const ABI_VERSION = 30;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
@@ -1316,9 +1316,16 @@ export class Machine {
 
   // ---- Record & replay (ABI 8, ADR 0019 e 0023) ------------------------------
 
-  /** Records from here, with a keyframe every `keyframeEvery` instructions (the first one immediately). */
+  /**
+   * Records from here, with a keyframe every `keyframeEvery` instructions (the
+   * first one immediately). Throws an error with code `Memory` (nothing
+   * started, the machine untouched) when the heap cannot hold that first
+   * keyframe (ABI 30, ADR 0109).
+   */
   recordStart(keyframeEvery = 200_000_000) {
-    this.#x.vetro_record_start(this.#vm, BigInt(keyframeEvery));
+    if (this.#x.vetro_record_start(this.#vm, BigInt(keyframeEvery)) !== 0) {
+      throw Object.assign(new Error(this.#message()), { code: 'Memory' });
+    }
   }
 
   /** Ends the recording (the log stays in the machine); false if it wasn't recording. */

@@ -122,15 +122,61 @@ impl Vm {
     }
 }
 
+/// Codes of [`vetro_record_start`] (ABI 30, ADR 0109).
+pub mod record_start {
+    pub const OK: u32 = 0;
+    /// The first keyframe could not be held in the heap: nothing started,
+    /// the machine untouched (reason in the message).
+    pub const REFUSED: u32 = 1;
+}
+
+/// The most heap a keyframe of the machine as it is now may take (ADR
+/// 0109): a keyframe is a whole snapshot held in one buffer
+/// (`Machine::save`), so at worst the RAM as it is (incompressible pages),
+/// the disks' written clusters and what a streamed save needs besides (the
+/// GPU's contents, the compression's scratch).
+pub(crate) fn keyframe_need(vm: &mut Vm) -> (usize, crate::SaveRoom) {
+    let room = crate::save_need(vm);
+    let ram = usize::try_from(vm.m.board.borrow().ram.size()).unwrap_or(usize::MAX);
+    let need = ram.saturating_add(room.cow.saturating_mul(4096)).saturating_add(room.need);
+    (need, room)
+}
+
 /// Starts recording from here: every input from now on goes into the log, with
 /// a keyframe every `keyframe_every` instructions (0 = none; in the browser
 /// at least the initial one is needed to redo the session, so the page
 /// always asks for them). A replay in progress ends.
+///
+/// The first keyframe is taken at once, in the module's heap; a heap that
+/// cannot hold it would trap inside the save with the board's lock held
+/// (ADR 0088), so it is asked for first, fallibly, and given back
+/// (bounded by `vetro_snapshot_save_limit` for tests): without room the
+/// recording is refused ([`record_start::REFUSED`], the reason in the
+/// message) and nothing changes (ADR 0109).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn vetro_record_start(vm: *mut Vm, keyframe_every: u64) {
+pub unsafe extern "C" fn vetro_record_start(vm: *mut Vm, keyframe_every: u64) -> u32 {
     let vm = unsafe { vm_ref(vm) };
+    if keyframe_every > 0 {
+        let (need, room) = keyframe_need(vm);
+        let fits = need <= vm.save_limit && {
+            let mut probe: Vec<u8> = Vec::new();
+            probe.try_reserve_exact(need).is_ok()
+        };
+        if !fits {
+            vm.message = format!(
+                "no memory for the recording's first keyframe (up to {} MiB: {} MiB of RAM, {} written disk clusters, {} MiB of GPU contents; heap {} MiB)",
+                need >> 20,
+                vm.m.board.borrow().ram.size() >> 20,
+                room.cow,
+                room.gpu >> 20,
+                crate::heap_bytes() >> 20
+            );
+            return record_start::REFUSED;
+        }
+    }
     vm.replay_active = false;
     vm.m.start_recording(RecordOptions { keyframe_every });
+    record_start::OK
 }
 
 /// Ends the recording; the log stays in the machine (replacing
@@ -485,6 +531,46 @@ mod tests {
         }
     }
 
+    /// ABI 30 (ADR 0109): a recording whose first keyframe the heap cannot
+    /// hold is refused before anything is taken (the Android phone in the
+    /// page: 2 GiB of RAM in a module already at 2.4 GiB of its 4 GiB
+    /// trapped inside the keyframe with the board's lock held): the reason
+    /// in the message, no recording, the lock free, the machine runs; the
+    /// same machine records once the room is there.
+    #[test]
+    fn recording_without_room_for_its_keyframe_is_refused() {
+        let a = new(64 << 20);
+        unsafe {
+            vetro_run(a, 1000);
+            let (need, _) = keyframe_need(&mut *a);
+            assert!(need >= 64 << 20, "the keyframe's bound counts the RAM ({need})");
+            crate::vetro_snapshot_save_limit(a, (need - 1) as u64);
+            assert_eq!(vetro_record_start(a, 500), record_start::REFUSED);
+            let msg =
+                core::str::from_utf8(crate::bytes(crate::vetro_message_ptr(a), crate::vetro_message_len(a)))
+                    .unwrap()
+                    .to_string();
+            assert!(
+                msg.contains("no memory for the recording's first keyframe") && msg.contains("64 MiB of RAM"),
+                "{msg}"
+            );
+            assert_eq!(status(a).0, rr::IDLE, "nothing recorded");
+            assert!(!(*a).m.is_recording());
+            // The board's lock is free and the machine runs.
+            drop((*a).m.board.borrow());
+            let before = (*a).m.steps;
+            run_to(a, before + 1000);
+            // Without the limit the same machine records, keyframe included.
+            crate::vetro_snapshot_save_limit(a, 0);
+            assert_eq!(vetro_record_start(a, 500), record_start::OK);
+            assert_eq!(status(a).0, rr::RECORDING);
+            run_to(a, (*a).m.steps + 1000);
+            assert_eq!(vetro_record_stop(a), 1);
+            assert!(status(a).1[2] >= 1, "keyframes in the log");
+            vetro_machine_free(a);
+        }
+    }
+
     /// A machine without a kernel (the reset PC is not in RAM: repeated,
     /// deterministic exceptions) recorded with console and keyboard
     /// inputs and a keyframe every 500 instructions; the log goes through a
@@ -497,7 +583,7 @@ mod tests {
         let a = new(64 << 20);
         unsafe {
             vetro_run(a, 1000);
-            vetro_record_start(a, 500);
+            assert_eq!(vetro_record_start(a, 500), record_start::OK);
             assert_eq!(status(a).0, rr::RECORDING);
             run_to(a, 1700);
             vetro_console_write(a, b"ab\r".as_ptr(), 3);

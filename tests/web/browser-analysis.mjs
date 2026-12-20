@@ -19,7 +19,9 @@
 //   6. "go here" on the command in the timeline: the machine stops at
 //      that instruction with registers and memory (dump at VBAR_EL1);
 //      "Continue" finishes the replay, identical again;
-//   7. "Load log" with the downloaded file, then "Replay": identical.
+//   7. "Load log" with the downloaded file, then "Replay": identical;
+//   8. Pause, a file opened in the file manager meanwhile, Play: the file
+//      opens (ADR 0109).
 //
 // Without Chrome it says SKIP (it is not a passed test), or fails with
 // VETRO_REQUIRE_BROWSER=1.
@@ -167,6 +169,25 @@ run(async () => {
     await page.waitFor('log loaded', async () => (await page.eval("document.getElementById('status').textContent")).startsWith('log loaded'), 60_000);
     await replay('replay of the loaded log');
     console.log('log loaded from the downloaded file: identical replay');
+
+    // 8. A file opened in the file manager while the machine is paused is
+    //    opened after Play (ADR 0109: the request waits; it used to be
+    //    dropped with the paused machine's inputs and never answered).
+    await page.waitFor('file manager connected again', async () => (await page.eval('window.vetroFiles.state().state')) === 'Ready', 60_000);
+    await click('#tabs [data-tab="mem"]');
+    await click('#mem-pause');
+    await page.waitFor('machine paused', async () => (await state()).vmPaused === true, 30_000);
+    const steps0 = (await state()).rr.steps;
+    await page.eval("window.vetroTestOpen = window.vetroFiles.panel.openFile('/tmp/t/nota.txt').then(() => 'opened', (e) => `failed: ${e.message}`)");
+    await new Promise((ok) => setTimeout(ok, 2000));
+    check((await page.eval('window.vetroFiles.state().current?.path ?? null')) !== '/tmp/t/nota.txt', 'the file opened while the machine was paused');
+    await click('#mem-pause');
+    await page.waitFor('machine resumed', async () => (await state()).vmPaused === false, 30_000);
+    const opened = await page.waitFor('the file opened after Play', () => page.eval('Promise.race([window.vetroTestOpen, new Promise((ok) => setTimeout(() => ok(null), 1000))])'), 30_000);
+    check(opened === 'opened', `the file request made during the pause: ${opened}`);
+    const text = await page.eval("document.querySelector('#files-content textarea')?.value ?? ''");
+    check(text === 'ciao\n', `the file's text after Play: ${JSON.stringify(text)}`);
+    console.log(`pause at instruction ${steps0}: a file opened meanwhile was read after Play`);
     console.log('inspector, timeline and record & replay in the browser: ok');
   } finally {
     await srv.close();

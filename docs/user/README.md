@@ -5,7 +5,8 @@ boots Vetro's own build of the Android Open Source Project (AOSP 15, with
 microG instead of Google services) on an emulated ARM64 processor, and runs
 real apps on it. You can also look at what
 those apps do from the outside: their network traffic, the files they
-write, and a recording you can replay instruction by instruction.
+write, and (with the Linux demo for now, not yet with the phone) a
+recording you can replay instruction by instruction.
 
 By default the whole machine runs on your own computer, in your browser,
 and what it saves stays in your browser's private storage: nothing needs to
@@ -86,7 +87,8 @@ itself: speed, stability and the apps it runs. The phone system, the F-Droid
 and Featured app catalogs, installed app management, drag and drop
 installation, embedded phones, the out-of-band memory scanner with full VM
 pause/play, the network inspector, HTTPS in clear for TLS 1.3, the file
-manager, record and replay, copy and paste, file drop, export and import of
+manager, record and replay (with the Linux demo; not yet with the Android
+phone, see [Record and replay](record-and-replay.md)), copy and paste, file drop, export and import of
 the saved phone and the diagnostic report all work in the browser today.
 HTTPS in clear for TLS 1.2 and other TLS libraries, and reporting every
 access to sensitive data, are still in progress; those pieces are marked as

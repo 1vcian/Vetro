@@ -39,7 +39,7 @@ linear memory (two 1 GiB machines) they come out negative.
 
 ## Exports
 
-Version: `vetro_abi_version() -> u32`, currently **29** (`ABI_VERSION`, `crates/vetro-wasm/src/lib.rs`). It changes with every
+Version: `vetro_abi_version() -> u32`, currently **30** (`ABI_VERSION`, `crates/vetro-wasm/src/lib.rs`). It changes with every
 incompatible change to the signatures or codes below; the JS loader
 (`web/node/vetro.mjs`) checks it.
 
@@ -433,7 +433,7 @@ annotated when `vetro_console_read` reads it.
 
 | Export | Signature | Meaning |
 |---|---|---|
-| `vetro_record_start` | `(vm, keyframe_every: u64)` | records from here, a keyframe every so many instructions (the first immediately; 0 = none) |
+| `vetro_record_start` | `(vm, keyframe_every: u64) -> u32` | records from here, a keyframe every so many instructions (the first immediately; 0 = none). 0 started; 1 refused (ABI 30, ADR 0109): the heap cannot hold the first keyframe, nothing changed, reason in the message |
 | `vetro_record_stop` | `(vm) -> u32` | stops; the log stays in the machine. 1 done, 0 was not recording |
 | `vetro_rr_status` | `(vm, out: *mut u64, cap) -> u32` | 0 idle, 1 recording, 2 replaying, 3 replay finished identical, 4 replay diverged (reason in the message). In `out`: events recorded or next event, log events, keyframes, start and end instruction, 1 if there is a log |
 | `vetro_log_encode` | `(vm) -> usize` | the log file with the keyframes present |
