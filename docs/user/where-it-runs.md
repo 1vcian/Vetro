@@ -10,7 +10,7 @@ it.
 | Who computes | The visitor's own processor, inside the tab: Vetro's ARM64 emulator compiled to WebAssembly, with a JIT | Your computer: QEMU, started by [Vetro Connect](internet.md#run-android-on-this-computer) | The visitor's own processor, exactly as in the tab |
 | What you need | Desktop Chrome or Edge, 8 GB of memory | Vetro Connect 0.1.1, QEMU 8.1 or later, about 1.7 GB to download once | A site that adds one `<iframe>`; visitors need desktop Chrome or Edge |
 | Cores | The same four-core phone for everyone: 4 run with 8 threads or more, 2 with 6 or 7, where the page is isolated; 1 otherwise ([Speed and cores](speed-and-cores.md#one-core-or-more)) | Half the computer's cores, at least 2, at most 4 | As in the tab, in Chrome or Edge 137 and later (the frame isolates itself); 1 in older browsers |
-| Speed | Slower than a real phone (measured in [Speed and cores](speed-and-cores.md#measured)) | ARM64 computers run the guest's code on the processor itself (KVM, HVF or WHPX); x64 computers emulate it with QEMU's TCG, slower. Not measured yet in the project | As in the tab |
+| Speed | Slower than a real phone (measured in [Speed and cores](speed-and-cores.md#measured)) | ARM64 computers run the guest's code on the processor itself (KVM on Linux, HVF on macOS; Windows on ARM64: software emulation, its WHPX not verified); x64 computers emulate it with QEMU's TCG, slower ([measured](#on-your-computer-with-vetro-connect)) | As in the tab |
 | Choose it to | Try the phone or an app with nothing installed | Run the phone with the hardware virtualization of an ARM64 machine (a Mac with Apple silicon, an ARM64 Linux computer, a Raspberry Pi 4) | Show an app to the visitors of your site ([Put a live phone on your site](embedding.md)) |
 
 ## In the browser tab
@@ -28,7 +28,8 @@ private storage ([Snapshots and saved data](snapshots-and-data.md)).
 
 The browser is also where the analysis tools work in full: the memory
 scanner and VM pause, the network inspector, the timeline, the file
-manager and record and replay
+manager and record and replay (record and replay with the Linux demo only,
+for now: on the Android phone recording cannot start yet)
 ([Looking inside](README.md#looking-inside)).
 
 ## On your computer, with Vetro Connect
@@ -54,8 +55,15 @@ image (about 1.7 GB, once) and runs it in QEMU on your computer:
 - QEMU 8.1 or later is needed (the phone's multitouch screen); Connect
   says so before downloading anything if QEMU is older.
 
-How fast this is has not been measured through Vetro Connect yet. Two
-reference points: on a Raspberry Pi 4 (2 GB, KVM, 2 cores) the
+Measured through Vetro Connect
+([progress log](https://github.com/1vcian/Vetro/blob/main/docs/progress/M7.md)):
+on an M2 Pro Mac with HVF (QEMU 11.1.3, 2026-12-06) the home screen came
+44.5 s after a first start (34 s of it the download) and 6.2 s after a later
+one, Settings opened in 0.7 to 0.8 s, and Minesweeper installed in 2.3 s and
+opened in 0.9 s; with TCG on the project's x64 build machine (QEMU 10.0.0,
+2026-12-07, image fc198d7) the home screen took 554.6 s on a first start
+and 339.9 s on a later one, and Minesweeper installed in 12.1 to 14.7 s and opened
+in 7.4 to 7.8 s. Two more reference points: on a Raspberry Pi 4 (2 GB, KVM, 2 cores) the
 phone works, slowly, because the Pi has no GPU Android can use and its disk
 is a microSD card; and plain QEMU with TCG and one core on the project's x64
 build machine took 1016 s to bring up the launcher of this image
