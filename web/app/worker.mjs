@@ -604,6 +604,36 @@ function makeGlExecutor(c) {
   }
 }
 
+/** ADR 0107: how long a new machine waits for its RAM, and how often it asks. */
+const RAM_WAIT_MS = 20_000;
+const RAM_RETRY_MS = 1000;
+
+/**
+ * The machine, its RAM asked for fallibly (ADR 0107). Right after a reload
+ * the page before this one may still hold its memory in the same renderer:
+ * the RAM is asked for again every RAM_RETRY_MS for RAM_WAIT_MS, then the
+ * page is told in words (`code: 'MachineMemory'`), never a trap.
+ */
+async function newMachine(c) {
+  const t0 = performance.now();
+  for (let n = 1; ; n++) {
+    try {
+      const made = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
+      if (n > 1) status(`the phone's memory was had after ${n} tries, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+      return made;
+    } catch (e) {
+      if (e.code !== 'Memory') throw e;
+      const waited = performance.now() - t0;
+      if (waited >= RAM_WAIT_MS) {
+        status(`no memory for the phone after ${n} tries in ${(waited / 1000).toFixed(1)} s: ${e.message}`);
+        throw Object.assign(new Error(e.message), { code: 'MachineMemory' });
+      }
+      if (n === 1) status(`waiting for the browser to give back the memory of the page before this one (${e.message})`);
+      await new Promise((ok) => setTimeout(ok, RAM_RETRY_MS));
+    }
+  }
+}
+
 /** New machine with the disks (and their overlays). */
 async function build(c, sources) {
   bgSave?.cancel('new machine');
@@ -616,7 +646,7 @@ async function build(c, sources) {
   // cache that downloads again what OPFS has, e.g. after restoring a phone
   // saved with another core count).
   feeder?.close();
-  m = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
+  m = await newMachine(c);
   if (glExec) m.glEnable();
   // ADR 0099, amendment: a guest read the network cannot serve waits (the
   // guest's time stopped) instead of an I/O error; `?diskwait=0` (a test
@@ -3094,7 +3124,11 @@ onmessage = (e) => {
   const msg = e.data;
   if (msg.type === 'start') {
     if (running) return;
-    start(msg.config).catch((err) => post({ type: 'error', text: err.stack ?? String(err) }));
+    start(msg.config).catch((err) => {
+      // No memory for the phone's RAM after waiting for it (ADR 0107): words, not a trap.
+      if (err.code === 'MachineMemory') post({ type: 'stopped', reason: 'MachineMemory', machineMemory: true, steps: 0 });
+      else post({ type: 'error', text: err.stack ?? String(err) });
+    });
     return;
   }
   // ADR 0091: the page's liveness check, answered from the event loop.

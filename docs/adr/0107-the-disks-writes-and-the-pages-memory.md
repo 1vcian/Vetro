@@ -224,3 +224,37 @@ driving the module to it gives anything other than the worded stop of ADR
 reopen after a reload, that is fixed in this unit first, with a test, whatever
 G and R say. If the move does not pay, the unit ends there: the ceiling
 handled, the real limit written for users in `docs/user/`, the numbers here.
+
+## Decision, part 1 (2026-12-20): the RAM asked for fallibly, the page waits for it
+
+The coordinator's decision on the proposals: 1, then 2, then measure again;
+3 only after that.
+
+- `vetro_machine::reserve_ram(size, limit)` (new, `pub` in vetro-machine;
+  used by vetro-wasm): whether the RAM can be had now. A RAM above
+  `isize::MAX` (wasm32, Android's 2-3 GiB) is grown with `memory.grow` and
+  put in the list of free RAM regions, marked as still zero, so that the
+  machine built next takes that very region (without clearing 2 GiB again);
+  a smaller one is a fallible probe of the allocator. Every
+  `vetro_machine_new*` asks first and returns null when it cannot;
+  `vetro_machine_new_failure()` says why (1: memory, 2: cores). No ABI
+  change: an addition JS calls only where it exists. `Machine`
+  (web/node/vetro.mjs) throws an Error with code `Memory`.
+- The Worker (`newMachine`, web/app/worker.mjs) asks again every second for
+  20 s, with a status line ("waiting for the browser to give back the memory
+  of the page before this one"); after that the page says: "The browser has
+  not given back the memory of the page before this one yet, so the phone
+  could not start. Reload the page once more, or close this tab and open
+  Vetro in a new one: your saved phone is kept." Never "RuntimeError:
+  unreachable".
+- The page that stopped answering on a third reload (run 50550436521,
+  `ceil-dd-2c`): the renderer's VmData had reached 8149 MiB, Chrome's 8 GiB
+  data limit (ADR 0102), and stayed there; no crash event. The same cause:
+  the reloads before it had not released their memory in that renderer
+  (5.2 GiB after the failed reload, 8.1 GiB after the one that worked).
+
+Test: `tests/web/ram-region.mjs` (in `tools/web-test.sh`): the module's
+memory grown from JS to leave 1 GiB, a 2 GiB machine asked for, in the
+ordinary and the threads build, one core and two: refused with code
+`Memory`, then a small machine runs. Without the change it is a trap.
+`cargo test -p vetro-machine reserve_ram`.

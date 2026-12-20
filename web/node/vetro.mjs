@@ -468,7 +468,14 @@ export class Machine {
     this.#vm = cpus > 1
       ? x.vetro_machine_new_smp(ramSize, nowSecs, seed, devices, width, height, cpus)
       : x.vetro_machine_new_with(ramSize, nowSecs, seed, devices, width, height);
-    if (!this.#vm) throw new Error(`vetro_machine_new_smp: ${cpus} cores not supported`);
+    if (!this.#vm) {
+      // ADR 0107: the RAM could not be had (the module's memory cannot grow
+      // that far now): an Error with code 'Memory', not a trap.
+      if (x.vetro_machine_new_failure?.() === 1) {
+        throw Object.assign(new Error(`no memory for the machine's ${Number(ramSize) / 2 ** 20 || 'default'} MiB of RAM`), { code: 'Memory' });
+      }
+      throw new Error(`vetro_machine_new_smp: ${cpus} cores not supported`);
+    }
     this.#buf = x.vetro_alloc(this.#cap) >>> 0;
   }
 

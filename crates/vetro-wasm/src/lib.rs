@@ -793,7 +793,11 @@ pub unsafe extern "C" fn vetro_free(ptr: *mut u8, len: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn vetro_machine_new(ram_size: u64, now_secs: u64, seed: u64) -> *mut Vm {
     install_panic_hook();
-    Box::into_raw(Box::new(Vm::new(&config(ram_size, now_secs, seed))))
+    let cfg = config(ram_size, now_secs, seed);
+    if !ram_available(&cfg) {
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Vm::new(&cfg)))
 }
 
 #[unsafe(no_mangle)]
@@ -1206,6 +1210,39 @@ pub fn devices_from(bits: u32, width: u32, height: u32) -> Devices {
     }
 }
 
+/// Why the last `vetro_machine_new*` returned null ([`vetro_machine_new_failure`]).
+static NEW_FAILURE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Codes of [`vetro_machine_new_failure`] (ADR 0107).
+pub mod new_failure {
+    /// The last machine was created (or none was asked for).
+    pub const NONE: u32 = 0;
+    /// The machine's RAM could not be had: the module's memory cannot grow
+    /// that far now.
+    pub const MEMORY: u32 = 1;
+    /// The number of cores is out of range.
+    pub const CPUS: u32 = 2;
+}
+
+/// The RAM of `cfg` asked for fallibly before the machine is built (ADR
+/// 0107): false (and [`new_failure::MEMORY`]) if it cannot be had now.
+fn ram_available(cfg: &MachineConfig) -> bool {
+    let ok = vetro_machine::reserve_ram(cfg.ram_size, None);
+    NEW_FAILURE.store(
+        if ok { new_failure::NONE } else { new_failure::MEMORY },
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    ok
+}
+
+/// Why the last `vetro_machine_new*` returned null: a code of
+/// [`new_failure`] (ADR 0107). An addition without an ABI change: JS calls it
+/// only where it exists.
+#[unsafe(no_mangle)]
+pub extern "C" fn vetro_machine_new_failure() -> u32 {
+    NEW_FAILURE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn config(ram_size: u64, now_secs: u64, seed: u64) -> MachineConfig {
     let d = MachineConfig::default();
     MachineConfig {
@@ -1230,6 +1267,9 @@ pub extern "C" fn vetro_machine_new_with(
 ) -> *mut Vm {
     install_panic_hook();
     let cfg = config(ram_size, now_secs, seed);
+    if !ram_available(&cfg) {
+        return core::ptr::null_mut();
+    }
     Box::into_raw(Box::new(Vm::with_devices(&cfg, &devices_from(devices, width, height))))
 }
 
@@ -1249,9 +1289,13 @@ pub extern "C" fn vetro_machine_new_smp(
     install_panic_hook();
     let cpus = cpus.max(1);
     if cpus > vetro_machine::smp::MAX_CPUS {
+        NEW_FAILURE.store(new_failure::CPUS, core::sync::atomic::Ordering::Relaxed);
         return core::ptr::null_mut();
     }
     let cfg = MachineConfig { cpus, ..config(ram_size, now_secs, seed) };
+    if !ram_available(&cfg) {
+        return core::ptr::null_mut();
+    }
     Box::into_raw(Box::new(Vm::with_devices(&cfg, &devices_from(devices, width, height))))
 }
 

@@ -927,7 +927,7 @@ test('OPFS block cache: a damaged or truncated cache never gives a block it does
   // A machine built again (a phone saved with another core count, a damaged
   // snapshot) opens the disk again: the last one's files are released first.
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(/m\?\.free\(\);\n(?:\s*\/\/.*\n)*\s*feeder\?\.close\(\);\n\s*m = new Machine\(/.test(w), 'build() releases the last DiskFeeder\'s caches before opening them again');
+  check(/m\?\.free\(\);\n(?:\s*\/\/.*\n)*\s*feeder\?\.close\(\);\n\s*m = (?:new Machine\(|await newMachine\()/.test(w), 'build() releases the last DiskFeeder\'s caches before opening them again');
   check(w.includes('cache = await OpfsCache.open(source.key, d.blockSize, Math.ceil(size / d.blockSize), size);'), 'the worker gives the disk\'s size (the short last block)');
 });
 

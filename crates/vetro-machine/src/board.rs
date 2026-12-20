@@ -66,12 +66,13 @@ impl Store {
     #[cfg(target_arch = "wasm32")]
     fn region(len: usize) -> Self {
         let mut free = FREE_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(i) = free.iter().position(|&(_, l)| l >= len) {
-            let (base, _) = free.swap_remove(i);
+        if let Some(i) = free.iter().position(|&(_, l, _)| l >= len) {
+            let (base, _, zeroed) = free.swap_remove(i);
             let ptr = core::ptr::with_exposed_provenance_mut::<u8>(base);
-            // In pieces: no write longer than isize::MAX.
+            // In pieces: no write longer than isize::MAX. A region grown by
+            // `reserve_ram` and never used is zero already.
             let mut at = 0;
-            while at < len {
+            while !zeroed && at < len {
                 let n = (len - at).min(1 << 30);
                 // SAFETY: the region is ours and at least `len` bytes long.
                 unsafe { core::ptr::write_bytes(ptr.wrapping_add(at), 0, n) };
@@ -249,17 +250,60 @@ impl Store {
 impl Drop for Store {
     fn drop(&mut self) {
         if self.vec.is_none() {
-            FREE_REGIONS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push((self.ptr.expose_provenance(), self.len));
+            FREE_REGIONS.lock().unwrap_or_else(|e| e.into_inner()).push((
+                self.ptr.expose_provenance(),
+                self.len,
+                false,
+            ));
         }
     }
 }
 
-/// RAM regions of destroyed machines, to reuse (wasm32).
+/// RAM regions to reuse (wasm32): base, length, and whether it is still
+/// zero (grown by [`reserve_ram`] and never used) or must be cleared (left by
+/// a destroyed machine).
 #[cfg(target_arch = "wasm32")]
-static FREE_REGIONS: std::sync::Mutex<Vec<(usize, usize)>> = std::sync::Mutex::new(Vec::new());
+static FREE_REGIONS: std::sync::Mutex<Vec<(usize, usize, bool)>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether a RAM of `size` bytes can be had now, asked for fallibly (ADR
+/// 0107): on wasm32 a RAM above `isize::MAX` is a region grown with
+/// `memory.grow` and kept for the next machine (so the grow that succeeded
+/// here is the one it uses); a smaller one is a probe of the allocator,
+/// given back at once. False when the module's memory cannot grow that far,
+/// for instance while the page before this one in the same renderer still
+/// holds its memory: the machine is then not created, instead of a trap
+/// inside [`Machine::new`](crate::Machine::new). `limit` caps the bytes the
+/// probe may take (tests: a memory that cannot grow, staged).
+pub fn reserve_ram(size: u64, limit: Option<u64>) -> bool {
+    if limit.is_some_and(|l| size > l) {
+        return false;
+    }
+    let Ok(len) = usize::try_from(size) else { return false };
+    if len <= isize::MAX as usize {
+        let mut probe: Vec<u8> = Vec::new();
+        return probe.try_reserve_exact(len).is_ok();
+    }
+    reserve_region(len)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reserve_region(len: usize) -> bool {
+    let mut free = FREE_REGIONS.lock().unwrap_or_else(|e| e.into_inner());
+    if free.iter().any(|&(_, l, _)| l >= len) {
+        return true;
+    }
+    let old = core::arch::wasm32::memory_grow(0, len.div_ceil(65536));
+    if old == usize::MAX {
+        return false;
+    }
+    free.push((old * 65536, len, true));
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn reserve_region(_len: usize) -> bool {
+    false
+}
 
 /// What an absent page holds in debug builds (lazy restore, ADR 0078).
 const POISON: u8 = 0xeb;
@@ -2012,6 +2056,15 @@ mod tests {
     /// ADR 0093: a write to a watched page raises the code flag of every
     /// consumer that has published one (also one published with pages
     /// already pending), and none after it was withdrawn.
+    /// ADR 0107: a RAM that cannot be had is said, not a panic later.
+    #[test]
+    fn reserve_ram_says_whether_the_ram_can_be_had() {
+        assert!(reserve_ram(1 << 20, None));
+        assert!(!reserve_ram(1 << 20, Some(1 << 19)), "over the limit");
+        assert!(reserve_ram(1 << 20, Some(1 << 20)));
+        assert!(!reserve_ram(u64::MAX, None), "more than the host can address");
+    }
+
     #[test]
     fn a_written_code_page_raises_the_published_code_flags() {
         let ram = Ram::with_consumers(1 << 20, 2);
