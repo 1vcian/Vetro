@@ -2347,11 +2347,12 @@ function postRr(extra = {}) {
  * the state goes to the page when it changes (at most every 700 ms).
  */
 const TLS_PUMP_MS = 4;
-const tls = { on: false, posted: '', at: 0, searchMs: 0, pumps: 0 };
+const tls = { on: false, posted: '', at: 0, searchMs: 0, pumps: 0, heldCores: false, holds: 0 };
+/** One step of the search; true while a search goes on. */
 function tlsTick(force = false) {
   if (!tls.on) {
     if (force) post({ type: 'tls', state: { on: false, connections: [] } });
-    return;
+    return false;
   }
   const t0 = performance.now();
   let busy;
@@ -2360,14 +2361,34 @@ function tlsTick(force = false) {
   // A search goes on even while the guest waits for input.
   if (busy) setTimeout(() => wake?.(), 20);
   const now = performance.now();
-  if (!force && now - tls.at < 700) return;
+  if (!force && now - tls.at < 700) return busy;
   tls.at = now;
   const state = m.tlsState();
   const key = JSON.stringify(state);
-  if (!force && key === tls.posted) return;
+  if (!force && key === tls.posted) return busy;
   tls.posted = key;
-  post({ type: 'tls', state: { ...state, searchMs: Math.round(tls.searchMs) } });
+  post({ type: 'tls', state: { ...state, searchMs: Math.round(tls.searchMs), coreHolds: tls.holds } });
   postAnalysis(true);
+  return busy;
+}
+
+/**
+ * ADR 0109: the search relies on the guest standing still between two
+ * slices (ADR 0092: the library zeroes a connection's secrets when it is
+ * done with them). With the cores in parallel, cores 1..n kept running
+ * through the search and the secrets were often gone before it reached
+ * them ("secrets not found"). While a search goes on the cores run in turns
+ * again, as on a single-core host; they go back to parallel when it ends.
+ */
+async function tlsHoldCores(searching) {
+  if (searching && m.parallel && mode === 'live') {
+    await pauseCores();
+    tls.heldCores = true;
+    tls.holds++;
+  } else if (!searching && tls.heldCores) {
+    tls.heldCores = false;
+    wantCores = true;
+  }
 }
 
 /** Inspector list and timeline, if they changed (at most every 700 ms, or at once with `force`). */
@@ -2914,7 +2935,7 @@ async function loop() {
       wall0 = now;
     }
     postAnalysis();
-    if (tls.on) tlsTick();
+    if (tls.on) await tlsHoldCores(tlsTick());
     if (stop === 'Idle' && mode === 'live') {
       status('the guest is waiting for input');
       // A deferred snapshot is saved once the inputs pause (SAVE_QUIET_MS); a
@@ -2981,6 +3002,11 @@ async function inspect(msg) {
       tls.on = !!msg.on && !r.error;
       tls.posted = '';
       tlsTick(true);
+      // Off during a search: the cores go back to parallel (ADR 0109).
+      if (!tls.on && tls.heldCores) {
+        tls.heldCores = false;
+        wantCores = true;
+      }
       return { result: r };
     }
     case 'tls-keylog': {

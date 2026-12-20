@@ -97,6 +97,24 @@ the live watch within 0.1-1.2 s) worked on the phone as the guide says.
    same view serves the TLS search of ADR 0092, which runs between slices
    with the cores in parallel too.
 
+6. **HTTPS in clear with the cores in parallel.** Measured on the Mac
+   (2026-12-20, `tests/web/android-tls.mjs` against CI builds, 4 cores in
+   parallel as the page chooses them there): on main a608f54 nothing was
+   decrypted, no TLS connection was even seen (0 searches, no connections:
+   the socket tap's events are tied to processes through the same empty
+   registers as 5). With 5 alone one run decrypted both apps byte for byte
+   and the next did not ("secrets not found: 61 MiB of memory searched in 3
+   searches; 4/11 records decrypted"): ADR 0092's search relies on the
+   guest standing still between two slices while it looks for a
+   connection's secrets, which the library zeroes when it is done with
+   them, and cores 1..n kept running through it. While a search goes on the
+   Worker now holds the cores in turns (as on a single-core host) and puts
+   them back in parallel when it ends; the TLS state says how many times
+   (`coreHolds`). The phone runs on one core for the length of a search
+   (under half a second for the apps measured, up to about 10 s for a
+   search that ends in "secrets not found"), only while "Decrypt HTTPS" is
+   on.
+
 ## Tests
 
 - `cargo test -p vetro-wasm recording_without_room`: a limit one byte
