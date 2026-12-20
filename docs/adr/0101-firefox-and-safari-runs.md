@@ -236,7 +236,9 @@ not work they can try Vetro Connect"), after F7:
   `mobile` for Firefox on a phone or tablet (its UA says Android, or the
   touch rule for iPads).
 - **Every other non-Chromium desktop browser** (Safari among them) keeps the
-  warning, which still stops nothing, with this sentence: "This browser is not one Vetro is tested with (desktop Chrome, Edge and Firefox). If it does not start or is very slow here, you can try Vetro Connect on your computer."
+  warning, which still stops nothing, with this sentence (the wording of
+  2026-12-20: CI's browser tests run in Chrome, Firefox in these on-demand
+  runs, Edge in neither): "Vetro is made for desktop Chrome and Edge, and also runs in Firefox. If it does not start or is very slow in this browser, you can try Vetro Connect on your computer."
 - Tests: `tests/web/unit.mjs` (Firefox desktop on Linux and Mac: no issue;
   Safari: the warning with the sentence, not fatal; Firefox on an Android
   phone and tablet and on an iPhone: `mobile`), `tests/web/browser-live.mjs`

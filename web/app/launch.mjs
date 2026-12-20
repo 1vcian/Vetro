@@ -258,7 +258,7 @@ export function browserIssues(b, os = 'android') {
   // is warned, never stopped.
   if (b.mobile) warn('mobile', 'Phones and tablets are not supported: Vetro needs a desktop computer.');
   else if (!b.firefox && (!b.brands || !b.brands.some((x) => CHROMIUM_BRANDS.includes(x)))) {
-    warn('browser', 'This browser is not one Vetro is tested with (desktop Chrome, Edge and Firefox). If it does not start or is very slow here, you can try Vetro Connect on your computer.');
+    warn('browser', 'Vetro is made for desktop Chrome and Edge, and also runs in Firefox. If it does not start or is very slow in this browser, you can try Vetro Connect on your computer.');
   }
   if (!b.opfs) warn('opfs', "This browser has no private storage (OPFS): nothing is saved, and every visit starts over.");
   const need = MEMORY_GB[os] ?? MEMORY_GB.android;

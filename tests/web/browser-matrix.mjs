@@ -349,7 +349,7 @@ run(async () => {
       // that names the tested browsers and Vetro Connect.
       const notice = support.issues.find((i) => i.id === 'browser');
       if (!!notice !== (BROWSER === 'safari')) throw new Fail(`the browser notice in ${BROWSER}: ${JSON.stringify(support)}`);
-      if (notice && (notice.fatal || !support.text.some((t) => t.startsWith('This browser is not one Vetro is tested with')))) throw new Fail(`the browser notice's text: ${JSON.stringify(support)}`);
+      if (notice && (notice.fatal || !support.text.some((t) => t.startsWith('Vetro is made for desktop Chrome and Edge, and also runs in Firefox.')))) throw new Fail(`the browser notice's text: ${JSON.stringify(support)}`);
       return { support, probe };
     });
 

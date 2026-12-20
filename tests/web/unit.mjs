@@ -2326,7 +2326,7 @@ test('browser check: notice instead of a silent failure (web/app/launch.mjs)', (
   eq(ids({ ...chrome, worker: false, bigint: false }), ['worker!', 'bigint!'], 'no Workers, no BigInt64Array');
   eq(ids({ ...chrome, brands: null }), ['browser'], 'Safari or another non-Chromium desktop browser (no userAgentData): a warning');
   eq(ids({ ...chrome, brands: null, firefox: true }), [], 'desktop Firefox: tested, no warning (ADR 0101, amendment of 2026-12-20)');
-  eq(browserIssues({ ...chrome, brands: null })[0].text, 'This browser is not one Vetro is tested with (desktop Chrome, Edge and Firefox). If it does not start or is very slow here, you can try Vetro Connect on your computer.', 'the warning names the tested browsers and Vetro Connect, and stops nothing');
+  eq(browserIssues({ ...chrome, brands: null })[0].text, 'Vetro is made for desktop Chrome and Edge, and also runs in Firefox. If it does not start or is very slow in this browser, you can try Vetro Connect on your computer.', 'the warning names the browsers Vetro is made for, Firefox, and Vetro Connect');
   check(!browserIssues({ ...chrome, brands: null })[0].fatal, 'the browser notice is a warning');
   eq(ids({ ...chrome, mobile: true }), ['mobile'], 'a phone: a warning');
   eq(ids({ ...chrome, opfs: false }), ['opfs'], 'no OPFS: nothing is saved');
@@ -2350,7 +2350,7 @@ test('browser check: notice instead of a silent failure (web/app/launch.mjs)', (
   const SAFARI_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
   eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 5 })), ['mobile'], 'iPad desktop-class Safari: mobile warning');
   eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 0 })), ['browser'], 'Mac Safari: browser warning');
-  check(browserIssues(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 0 }))[0].text.startsWith('This browser is not one Vetro is tested with'), 'Mac Safari: the new sentence');
+  check(browserIssues(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 0 }))[0].text.startsWith('Vetro is made for desktop Chrome and Edge, and also runs in Firefox.'), 'Mac Safari: the new sentence');
   eq(ids(probe({ userAgent: 'Mozilla/5.0 (Android 15; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0', maxTouchPoints: 5 })), ['mobile'], 'Firefox on an Android phone: mobile warning');
   eq(ids(probe({ userAgent: 'Mozilla/5.0 (Android 15; Tablet; rv:140.0) Gecko/140.0 Firefox/140.0', maxTouchPoints: 5 })), ['mobile'], 'Firefox on an Android tablet: mobile warning');
   eq(ids(probe({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15', maxTouchPoints: 5 })), ['mobile'], 'Firefox on an iPhone: mobile warning');
