@@ -136,7 +136,13 @@ export class Page {
     const diag = await this.eval('window.vetroDiag ? window.vetroDiag({ ms: 5000 }) : null', { ms: 15_000 }).catch((e) => `(no answer: ${e.message})`);
     const targets = await within(this.cdp.send('Target.getTargets'), 5000, 'the targets')
       .then((r) => r.targetInfos.map((t) => `${t.type} ${t.url.replace(/\?.*$/, '')}${t.attached ? '' : ' (not attached)'}`).join('; '), (e) => `(no answer: ${e.message})`);
-    return diag === null ? line : `${line})\n  diagnostics: ${JSON.stringify(diag)}\n  targets: ${targets}\n  (end`;
+    // ADR 0106: on an Android page, the machine's interrupts and virtio
+    // queues, the network stack's connections and the guest's own view.
+    const deep = diag !== null && (await this.eval('!!window.vetroAndroid', { ms: 5000 }).catch(() => false))
+      ? await this.eval('window.vetroDiag({ deep: true, probeMs: 15000 }).then((d) => d.worker?.deep ?? null)', { ms: 60_000 }).catch((e) => `(no answer: ${e.message})`)
+      : null;
+    const deepText = deep === null ? '' : `\n  deep diagnostics: ${JSON.stringify(deep).slice(0, 60_000)}`;
+    return diag === null ? line : `${line})\n  diagnostics: ${JSON.stringify(diag)}${deepText}\n  targets: ${targets}\n  (end`;
   }
 
   state() {
