@@ -3,7 +3,8 @@
 - Status: accepted (M5, 2026-12-19, branch `ci/firefox-safari`). Tests and
   CI only: no change to the page, to vetro-wasm or to any interface in
   `docs/specs/`. Roadmap item 9 (`docs/research/post-launch-roadmap.md`),
-  first step.
+  first step. Amended 2026-12-20 (branch `site/hero-demo-video`): the
+  page's `browser` notice, by the owner's decision (see the end).
 
 ## Context
 
@@ -111,7 +112,7 @@ SwiftShader WebGL2), **Safari 27.2** on both macOS images. Runs 50465095737
 
 | What | Chrome 158 | Firefox 161 | Safari 27.2 |
 |---|---|---|---|
-| The page's support check | no issue, no notice | `browser` (warning): the notice "may not run Vetro well" | same as Firefox |
+| The page's support check | no issue, no notice | no issue, no notice (since the amendment of 2026-12-20; before it, the `browser` warning) | `browser` (warning): the notice "may not run Vetro well", with the sentence of the amendment |
 | Cross-origin isolated with server COOP/COEP | yes | yes | yes |
 | Isolated through coi-serviceworker, no headers (GitHub Pages) | yes, ~0.5 s | yes, ~0.6 s | **no**: controlled, COEP `credentialless` not honoured (runs 1-7) |
 | Isolation in a frame (Document-Isolation-Policy, ADR 0076) | yes (137+) | not attempted by the page: one core (not measured here) | same as Firefox |
@@ -186,11 +187,12 @@ not comparable to them.
 - **F6, Firefox and Safari: the export takes the download path** (no
   `showSaveFilePicker`), as ADR 0097 planned; the Blob of an OPFS file it
   relies on works in both. The download itself is not exercised.
-- **F7, the notice.** Both browsers get the `browser` warning ("may not
-  start or may be very slow"). For Firefox 161 the runs contradict it: every
-  phase passed, at Chrome's speed on the same runner type. For Safari the
-  phone was not seen drawn (F2). The sentence is unchanged; a wording is
-  proposed to the owner in the hand-back.
+- **F7, the notice.** When these runs were made both browsers got the
+  `browser` warning ("may not start or may be very slow"). For Firefox 161
+  the runs contradict it: every phase passed, at Chrome's speed on the same
+  runner type. For Safari the phone was not seen drawn (F2). Since the
+  amendment of 2026-12-20 desktop Firefox gets no notice and Safari a new
+  sentence (below).
 - **Nothing else differs.** Every wasm feature the builds and the JIT use,
   SharedArrayBuffer, OPFS sync handles, WebGL2 in a Worker, the clipboard
   and file APIs are present in both; Firefox's console showed no error or
@@ -198,8 +200,8 @@ not comparable to them.
 
 ## Consequences
 
-- The page's sentence about browsers and the notice stay as they are (the
-  orchestrator takes the proposed wording to the owner).
+- The page's sentence about browsers stays as it is; the notice changed
+  with the amendment of 2026-12-20 (below).
 - Firefox and Safari are tested on demand, not on every push: ci.yml's jobs
   are unchanged, and so is every Chrome test (`chrome.mjs` gained nothing
   but a caller).
@@ -221,3 +223,26 @@ not comparable to them.
 4. Edge on a Windows runner, and Firefox on macOS, with the same script.
 5. Once the rows are stable over a few pushes: the Firefox job in ci.yml
    (2 minutes on a Linux runner), Safari kept on demand.
+
+## Amendment, 2026-12-20: the notice
+
+By the owner's decision ("fine, but do not force it: write that if it does
+not work they can try Vetro Connect"), after F7:
+
+- **Desktop Firefox gets no `browser` notice.** `probeBrowser` reports
+  `firefox` (a Gecko UA: `Gecko/<n> Firefox/<n>`; Firefox on iOS is WebKit,
+  "FxiOS", and is mobile anyway); `browserIssues` leaves it out of the
+  `browser` warning. Its other warnings are unchanged: no OPFS, memory, and
+  `mobile` for Firefox on a phone or tablet (its UA says Android, or the
+  touch rule for iPads).
+- **Every other non-Chromium desktop browser** (Safari among them) keeps the
+  warning, which still stops nothing, with this sentence: "This browser is not one Vetro is tested with (desktop Chrome, Edge and Firefox). If it does not start or is very slow here, you can try Vetro Connect on your computer."
+- Tests: `tests/web/unit.mjs` (Firefox desktop on Linux and Mac: no issue;
+  Safari: the warning with the sentence, not fatal; Firefox on an Android
+  phone and tablet and on an iPhone: `mobile`), `tests/web/browser-live.mjs`
+  (the browser table: Firefox desktop no notice, Mac Safari the sentence, a
+  Firefox Android row), and the `caps` phase of `browser-matrix.mjs` now
+  fails if Chrome or Firefox get the `browser` notice or Safari does not.
+- Not changed: the statements of which browsers Vetro is made for (the
+  landing page's "Desktop Chrome or Edge, 8 GB of memory", the README and
+  `docs/user/`); that is the owner's wording.
