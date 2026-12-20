@@ -185,6 +185,9 @@ run(async () => {
       return (await page.eval('window.vetroAnalysis.state().tls'))?.on;
     }, 3 * 60_000);
     console.log('Decrypt HTTPS on');
+    // In parallel or in turns (ADR 0109: the search reads core 0's registers,
+    // which move out of the machine while the cores run in parallel).
+    const coresLine = async () => page.eval("(window.vetroState.statusLog ?? []).filter((l) => /cores online/.test(l)).at(-1) ?? '(no cores line)'");
     // What a visitor sees while searches run: the guest's speed and the
     // adb round trip, sampled every 2 s, with and without a search going on.
     const samples = [];
@@ -285,6 +288,7 @@ run(async () => {
     const pcapName = await page.waitFor('pcapng + keys download', () => readdirSync(downloads).find((f) => f.endsWith('.keys.pcapng')));
     const pcap = readFileSync(join(downloads, pcapName));
     assert.ok(pcap.includes(Buffer.from('KSLT')) && pcap.includes(Buffer.from(keylog)), 'the pcapng holds the key log in a Decryption Secrets Block');
+    console.log(`cores: ${await coresLine()}; searches held the cores in turns ${await page.eval('window.vetroAnalysis.state().tls?.coreHolds ?? 0')} times`);
     console.log(`exports: key log ${keylog.split('\n').filter(Boolean).length} lines, pcapng ${pcap.length} bytes with the key log`);
     const out = join(root, 'target/aosp');
     mkdirSync(out, { recursive: true });
