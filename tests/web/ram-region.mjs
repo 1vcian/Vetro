@@ -52,7 +52,7 @@ async function child(build, cpus) {
   const m = new Machine(x, { ramSize: 64n << 20n, devices: 0, cpus: 1 });
   check(m.loadRaw(R, new Uint8Array(new Uint32Array(LOOP).buffer), BigInt(R)), 'program outside RAM');
   const stop = m.run(1 << 16);
-  console.log(JSON.stringify({ build, cpus, big, stop, memoryMiB: x.memory.buffer.byteLength >> 20 }));
+  console.log(JSON.stringify({ build, cpus, big, stop, memoryMiB: Math.floor(x.memory.buffer.byteLength / 2 ** 20) }));
 }
 
 if (process.argv[2] === '--child') {
