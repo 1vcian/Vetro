@@ -15,8 +15,9 @@
 Phones and tablets cannot run Vetro yet: it needs a desktop browser.
 
 If the browser cannot run Vetro (it lacks WebAssembly SIMD, for example), or
-may not run it well (another browser, a phone, too little memory), the page
-says so in a box above the screen instead of failing silently.
+may not run it well (a desktop browser other than Chrome, Edge or Firefox,
+a phone, too little memory), the page says so in a box above the screen instead of
+failing silently.
 
 ## Open the site
 

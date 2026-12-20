@@ -61,7 +61,11 @@ See [Network inspector and timeline](network-and-timeline.md#what-the-phones-net
 ## Can apps tell they are running in Vetro?
 
 The analysis happens in the emulator, outside the phone, so nothing is
-injected into the apps. The system itself does not pretend to be a
+injected into the apps: the memory scanner, the network inspector, HTTPS in
+clear and the recorder read the machine from outside. The file manager is
+the exception: it works through `vetro-files`, a small Vetro service that
+is part of the system image (it is not added to any app;
+[how it works](file-manager.md#how-it-works-in-one-paragraph)). The system itself does not pretend to be a
 particular commercial phone, though: its model name is "Vetro", and an app
 that looks for signs of an emulator can find some.
 
@@ -115,9 +119,11 @@ memory.
 
 ## Can I run two phones at once?
 
-Not in the same browser profile: they would share the same saved data. Each
-[device profile](device-profiles.md) keeps its own saved phone, so you can
-switch between them.
+Not in the same browser profile: they would share the same saved data. A
+second tab of the site waits, and says "Vetro is open in another tab or
+window of this site, or still closing there"; it starts by itself once the
+first one is closed. Each [device profile](device-profiles.md) keeps its own
+saved phone, so you can switch between them.
 
 ## How do I start again from a clean phone?
 

@@ -221,7 +221,14 @@ certificate is removed in the next image build. Details and how to check it:
 ## Detection is not a security property
 
 The analysis reads the guest from outside and injects nothing into it
-([`docs/specs/introspection.md`](specs/introspection.md) line 106). This hides
+([`docs/specs/introspection.md`](specs/introspection.md) line 106), with
+one exception: the file manager works through `vetro-files`, a service of
+the system image that runs as root in a permissive SELinux domain of its
+own, started only on a debuggable build such as the published `userdebug`
+image, and answers the page over virtio-vsock
+([`file-manager.md`](user/file-manager.md),
+[`vetro-files.rc`](../guest/aosp/device/vetro/vetro_arm64/vetro-files/vetro-files.rc)).
+Nothing is added to the apps either way. This hides
 nothing about the platform: an app can still tell that it runs on an
 emulated device (CPU features, timing, devices). No anti-detection is claimed.
 

@@ -4,9 +4,10 @@ Vetro is a complete arm64 phone system that runs inside a browser tab. It
 boots Vetro's own build of the Android Open Source Project (AOSP 15, with
 microG instead of Google services) on an emulated ARM64 processor, and runs
 real apps on it. You can also look at what
-those apps do from the outside: their network traffic, the files they
-write, and (with the Linux demo for now, not yet with the phone) a
-recording you can replay instruction by instruction.
+those apps do: their memory and their network traffic, from outside the
+phone; the files they write, through a small Vetro service in the system
+image; and, with the Linux demo, a recording you can replay instruction by
+instruction.
 
 By default the whole machine runs on your own computer, in your browser,
 and what it saves stays in your browser's private storage: nothing needs to
@@ -51,9 +52,11 @@ Connect, a small program on your computer
 - [HTTPS in clear](https.md): the apps' HTTPS decrypted from outside, with
   nothing installed in the phone, and a capture Wireshark decrypts.
 - [File manager](file-manager.md): browse, view and edit the files in the
-  guest while it runs (including `/data/data`, SQLite and SharedPreferences).
+  guest while it runs (including `/data/data`, SQLite and SharedPreferences),
+  through a small Vetro service in the system image, not from outside.
 - [Record and replay](record-and-replay.md): record a session, replay it
-  exactly, and jump back to any instruction.
+  exactly, and jump back to any instruction (with the Linux demo; not yet
+  with the Android phone).
 
 ## Your data and your machine
 
@@ -87,9 +90,11 @@ itself: speed, stability and the apps it runs. The phone system, the F-Droid
 and Featured app catalogs, installed app management, drag and drop
 installation, embedded phones, the out-of-band memory scanner with full VM
 pause/play, the network inspector, HTTPS in clear for TLS 1.3, the file
-manager, record and replay (with the Linux demo; not yet with the Android
-phone, see [Record and replay](record-and-replay.md)), copy and paste, file drop, export and import of
-the saved phone and the diagnostic report all work in the browser today.
+manager, record and replay, copy and paste, file drop, export and import of
+the saved phone and the diagnostic report all work in the browser today
+(record and replay with the Linux demo; on the Android phone recording
+cannot start yet, because its first keyframe does not fit in the page's
+memory, and the page says so).
 HTTPS in clear for TLS 1.2 and other TLS libraries, and reporting every
 access to sensitive data, are still in progress; those pieces are marked as
 such in these pages. The project plan and its progress are in

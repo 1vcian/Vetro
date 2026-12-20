@@ -9,20 +9,20 @@ shows a detailed status line. Start from those.
 
 | Browser | Status |
 |---|---|
-| Google Chrome, desktop | supported |
-| Microsoft Edge, desktop | supported |
+| Google Chrome, desktop | supported (CI's browser tests run in Chrome) |
+| Microsoft Edge, desktop | supported (Chrome's engine; not run by CI's tests) |
 | Other Chromium-based browsers (Brave, Opera, Vivaldi) | usually work; not tested |
-| Firefox, desktop | starts and runs in a current version (tried briefly by hand on Firefox 162 on a Mac, 2026-12-10); not covered by the automated tests, and the page shows a notice (with Vetro Connect: not tested) |
-| Safari, desktop | starts and runs in a current version (tried briefly by hand on Safari 26.5, 2026-12-10); not covered by the automated tests, and the page shows a notice (with Vetro Connect: not tested) |
+| Firefox, desktop | runs: Firefox 161 passed every phase of an on-demand run on GitHub's Linux runners, the ready-made phone included, at Chrome's speed on the same runner type (2026-12-19, [ADR 0101](https://github.com/1vcian/Vetro/blob/main/docs/adr/0101-firefox-and-safari-runs.md)); measured on demand, not on every change; the page shows no notice. An embedded phone runs one core there (by design: the frame isolates itself only in Chromium 137 and later; not measured) (with Vetro Connect: not tested) |
+| Safari, desktop | Safari 27.2 restored the phone and reached the launcher in the same runs, but on GitHub's virtual Macs its screen stayed black (on a real Mac, Safari 26.5 drew the phone on 2026-12-10; Safari 27 on a real Mac not yet tried); on the site it runs one core, because it does not honour the isolation the service worker asks for; the page shows a notice (with Vetro Connect: not tested) |
 | Any browser on iPhone or iPad | not supported in the tab (with Vetro Connect: not tested) |
 | Browsers on Android phones and tablets | not supported in the tab (with Vetro Connect: not tested) |
 
 Use a recent version: running the emulator in the browser tab needs WebAssembly
 with SIMD and tail calls, Web Workers and the Origin Private File System, all
-present in current desktop Chrome and Edge, which are the browsers every
-release is tested on. Current desktop Firefox and Safari have them too, and
-the phone started and ran there in a brief manual try; they are not tested
-regularly, so expect rough edges. With [Vetro Connect](internet.md#run-android-on-this-computer)
+present in current desktop Chrome and Edge, the browsers Vetro is made
+for; CI's browser tests run in Chrome. Current desktop Firefox and Safari
+have them too (each one checked in the runs above); those two are measured
+on demand, not on every change, so expect rough edges. With [Vetro Connect](internet.md#run-android-on-this-computer)
 running Android locally on a computer (QEMU), the browser only displays the
 screen, so other browsers may work for that, but Firefox, Safari and mobile
 browsers have not been tested with it. The page offers Connect's local
@@ -31,9 +31,12 @@ Safari, that block the site's requests to this computer. A browser on
 another device (a phone, a tablet) reaches Connect only through a tunnel to
 the computer that runs it ([A computer without a screen](internet.md#a-computer-without-a-screen)). When something is missing in the browser tab
 the page shows a notice above the screen: **This browser cannot run Vetro** (the
-phone is not started) or **This browser may not run Vetro well** (another
-browser, a phone or tablet, or less memory than the phone needs: the phone
-starts anyway).
+phone is not started) or **This browser may not run Vetro well** (a desktop
+browser other than Chrome, Edge or Firefox, such as Safari, where the notice
+says: "Vetro is made for desktop Chrome and Edge, and also runs in Firefox.
+If it does not start or is very slow in this browser, you can try Vetro
+Connect on your computer."; a phone or tablet; or less memory than the
+phone needs: the phone starts anyway).
 
 Private (incognito) windows are not recommended: browsers give them much
 less storage, which may not fit the saved phone, and they forget everything
@@ -49,8 +52,11 @@ profile), and the tab needs close to 3 GiB in total while it runs.
   the practical minimum; 16 GB is comfortable.
 - The browser keeps a single tab below 4 GiB of WebAssembly memory, so the
   phone's RAM cannot go above 3 GiB.
-- Run only one Vetro tab at a time: two phones need twice the memory, and
-  they would share (and fight over) the same saved data.
+- Run only one Vetro tab at a time: two phones would need twice the memory
+  and share the same saved data, so a second tab of the site does not start
+  a phone. It says **"Vetro is open in another tab or window of this site,
+  or still closing there. This page starts by itself once that one is
+  closed."** and starts by itself when the first tab is closed.
 
 ## Storage
 
@@ -84,6 +90,11 @@ The saved phone takes about 1 GB, and the disk pieces grow as you use it.
   [Which ready-made phones exist](speed-and-cores.md#which-ready-made-phones-exist)).
   The number of cores never matters. Leaving it to finish is fine: the next
   start is fast.
+- **"Waiting for the network"** under the progress line means the phone
+  needs a part of its disk that has not arrived and the connection is gone:
+  the phone is paused (its clock stopped, so the system sees no error) and
+  goes on by itself when the connection is back; reloading the page resumes
+  it from its last save.
 - A cold boot shows each phase under **Tools**. Long pauses in
   "system_server" and before the home screen are normal on an emulated
   processor.

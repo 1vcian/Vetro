@@ -25,7 +25,8 @@ made in advance.
   screen is there (15.0 and 15.4 s after Start on an M2 Pro Mac with a
   fast connection, [Measured](#measured)): the phone continues immediately from the moment the
   snapshot was taken. (Pass `?lazy=1` to try experimental on-demand RAM
-  streaming.)
+  streaming: the phone shows sooner on a slow line, but its first actions
+  do not come sooner; [measured](#a-first-visit-on-a-slower-line).)
 - **Later visits** download nothing large. The phone resumes from the copy
   saved in your browser (7.0 and 7.5 s after Start on the same Mac), as you
   left it at the last save
@@ -110,6 +111,12 @@ graphics and the browser need about two more. That is why `auto` runs 4
 cores from 8 threads and 2 from 6, and one core on a computer with 4
 threads: there two cores were slower than one at every step
 ([measured](#measured), [ADR 0042](https://github.com/1vcian/Vetro/blob/main/docs/adr/0042-multi-core-guest.md)).
+Since 2026-12-19 the guest's speed also rises with the cores in parallel
+([The guest's speed](#the-guests-speed)); on those 4-thread hosts two
+cores then ran one guest thread in 34 and 42.5 s against 61 and 51.5 s on
+one core, and the user's path took the same time as before (medians,
+[ADR 0103](https://github.com/1vcian/Vetro/blob/main/docs/adr/0103-guest-speed-with-the-cores-in-parallel.md)).
+`auto` still runs one core there.
 
 The phone saved in your browser is the same whatever the number of cores:
 start it with another `cpus=` (or on a page that is not isolated) and it
@@ -176,6 +183,24 @@ Two small files help it start sooner:
 - **The hint of your saved phone**: when the page saves the phone, it
   keeps the list of hot code next to it, and seeds the JIT with it at the
   next restore. `?jithot=0` turns it off.
+
+## The guest's speed
+
+The phone's clock is the number of instructions its processor has run. At
+speed 1 a core runs a nominal 100 MHz of the phone's own time; when your
+computer can run more, the page raises the speed (2, 4, 8…) so the phone's
+time keeps up, and lowers it when your computer falls behind. It decides
+once a second ([ADR 0051](https://github.com/1vcian/Vetro/blob/main/docs/adr/0051-guest-cpu-speed.md)).
+Since 2026-12-19 it does so with the cores in parallel too: before, every
+page with more than one core ran at speed 1
+([ADR 0103](https://github.com/1vcian/Vetro/blob/main/docs/adr/0103-guest-speed-with-the-cores-in-parallel.md)).
+A change pauses the cores briefly (at most 10.8 ms measured for one
+change). `?speed=<n>` fixes it ([Address options](url-parameters.md)).
+
+While the phone is busy, its clock can run behind real time, down to about
+0.43 of it: timers and timeouts inside the phone stay exact in the phone's
+own time, but anything paced by time, such as an animation, takes longer to
+watch.
 
 ## Tips
 
@@ -280,6 +305,52 @@ after a force-stop in 1.58 s and Settings' content in 1.91 s (medians of
 Settings was force-stopped first, here it was not, and the criteria differ
 (a thumbnail match there, the screen settled here), so the comparison is
 approximate. The emulator was not measured again on 2026-12-10.
+
+### Measured on 2026-12-19
+
+**The guest processor, cores in parallel.** The M2 Pro Mac above, four cores
+online, a guest shell loop of 300 000 iterations (`live-path.mjs
+--cpu-bench 300000`): one guest thread took 92.0 and 91.4 s at speed 1 (the
+live site before the change) against 29.8 and 30.0 s with the automatic
+speed, which rose to 4; two threads at once 93.6 and 96.6 s against 34.5
+and 31.8 s. Settings and Minesweeper opened in the same time with both
+builds (7.4 and 8.6 s, 3.3 and 3.5 s): those actions are mostly the JIT
+compiling and the phone's own timers
+([ADR 0103](https://github.com/1vcian/Vetro/blob/main/docs/adr/0103-guest-speed-with-the-cores-in-parallel.md)).
+
+**An hour of use.** GitHub's 4-thread Linux runners, 80 minutes of ordinary
+use per run (the drawer, Settings, apps opened, installed and uninstalled,
+idle minutes). With two of the four cores online, what `auto` gives a
+computer with 6 or 7 threads, Chrome's page process reached its 8 GiB data
+limit on Linux and crashed after 20 to 41 minutes in 5 of 6 runs: the code
+the running cores compiled was also sent to the parked cores, which never
+read it. They are now sent nothing: no crash in 10 runs, the page's memory
+flat over the last 30 minutes, at most 5948 to 6504 MiB; with one core and
+with four, at most 5670 and 6269 MiB. Chrome on Windows and macOS, which do
+not have that limit, was not measured
+([ADR 0104](https://github.com/1vcian/Vetro/blob/main/docs/adr/0104-renderer-memory-over-an-hour.md)).
+
+#### A first visit on a slower line
+
+GitHub's runners (4 threads, WebGL2 drawn in software, so slower than a
+desktop computer), one line shaped for the page and all its Workers, three
+first visits per case, medians, seconds from the page opening
+([ADR 0105](https://github.com/1vcian/Vetro/blob/main/docs/adr/0105-lazy-restore-as-the-default.md),
+runs 50531158510 and 50537472643):
+
+| Line, page | Phone on screen | adb ready | First action settled |
+|---|---|---|---|
+| 50 Mbit/s, demo phone (Minesweeper 3 s after the phone shows) | 126.8 | 134.7 | 169.0 |
+| 50 Mbit/s, tablet (app drawer 2 s after the phone shows) | 131.5 | 150.9 | 134.1 |
+| 20 Mbit/s, demo phone | 312.4 | 319.7 | 386.2 |
+
+With `?lazy=1` the phone shows after the first 87 to 102 MiB: 22 s at 50
+Mbit/s, 52 s at 20. But the restored phone touches 55 to 65% of its memory
+within its first 2 to 5 seconds, so the first app came no sooner (170
+against 169 s at 50 Mbit/s, 374 against 386 s at 20), an app tapped right
+after the phone showed did not open within 60 to 90 s at 50 Mbit/s, and on
+a fast line the tablet's drawer took 16 to 61 s against 2 to 7 s. That is
+why the whole download stays the default.
 
 ### Slow test machines (no GPU)
 

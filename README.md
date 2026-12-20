@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/banner.jpeg" alt="Vetro: a complete arm64 phone system in a browser tab, with analysis that sees everything apps do from the outside." width="860">
+<img src="docs/assets/banner.jpeg" alt="Vetro: a complete arm64 phone system in a browser tab, with analysis tools that watch apps from outside the phone." width="860">
 
 ### Real apps in a browser tab, watched from the outside, where they can't tell.
 
@@ -38,20 +38,50 @@ real phone, and the numbers below say by how much.
 
 The second part of the project is analysis: watching what apps do from
 outside the phone, in the emulator, where nothing is injected into them.
-Working in the browser today: an **out-of-band process memory scanner and
-live RAM patcher** with full VM **Pause / Play** (GameGuardian / Cheat Engine
-style, invisible to apps), a **network inspector** (HTTP/DNS/TLS, HAR and
-pcapng export), **HTTPS in clear** read from outside with nothing installed
-in the phone (TLS 1.3), an **input → effects timeline**, a live **guest file manager**
-(`/data/data`, SQLite and SharedPreferences editing), and **record and
-replay** down to a single instruction. TLS 1.2 and reporting every access to
-sensitive data are in progress. The current
+Working in the browser today, from outside the guest: a **process memory
+scanner and live RAM patcher** with full VM **Pause / Play** (GameGuardian /
+Cheat Engine style), a **network inspector** (HTTP/DNS/TLS, HAR and pcapng
+export), **HTTPS in clear** with nothing installed in the phone (TLS 1.3
+only), an **input → effects timeline**, and **record and replay** down to a
+single instruction (with the small Linux demo guest; on the Android phone
+recording cannot start yet). The live **guest file manager** (`/data/data`, SQLite
+and SharedPreferences editing) is the one tool that works from inside: a
+small Vetro service that is part of the system image does its reads and
+writes; nothing is added to the apps. How each tool works, and what it does
+not cover: [How the analysis works](#how-the-analysis-works). TLS 1.2 and
+reporting every access to sensitive data are in progress. The current
 priority is the phone itself: speed, stability and the apps it runs.
 
 <img src="docs/assets/icons/rocket.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Try it:** [1vcian.me/Vetro](https://1vcian.me/Vetro/), then **Vetro Analysis**, starts the phone in
 your browser (Chrome or Edge on a desktop) from a ready-made snapshot. A
 small Linux guest with a BusyBox shell is there too, as a
 [quick demo](https://1vcian.me/Vetro/app/?os=linux).
+
+**Limits, before you try it:**
+
+- **A desktop computer.** On phones and tablets the page shows a notice
+  that Vetro needs a desktop computer.
+- **The browser.** Vetro is made for desktop Chrome and Edge; CI's browser
+  tests run in Chrome. In on-demand runs on GitHub's runners (2026-12-19,
+  [ADR 0101](docs/adr/0101-firefox-and-safari-runs.md)) Firefox 161 passed
+  every phase at Chrome's speed on the same runner type, and the page shows
+  desktop Firefox no notice; Safari 27.2 restored the phone, but on the
+  runners' virtual Macs its screen stayed black, and on the site it runs one
+  core (the service worker's isolation does not work in Safari); the page
+  shows Safari and other non-Chromium desktop browsers a notice: "Vetro is made for desktop Chrome and Edge, and also runs in Firefox. If it does not start or is very slow in this browser, you can try Vetro Connect on your computer."
+- **8 GB of memory** on the computer; the tab needs close to 3 GiB
+  ([Troubleshooting](docs/user/troubleshooting.md#memory)).
+- **A first download of about 0.7 GB** (the ready-made phone: 708 MiB for
+  the default tablet), then up to about 0.2 GB of disk in the background on
+  a fast line. At 50 Mbit/s the phone appears about two minutes after the
+  page opens (127 to 131 s on GitHub's runners,
+  [ADR 0105](docs/adr/0105-lazy-restore-as-the-default.md)); later visits
+  resume in 7.0 to 7.5 s on an M2 Pro Mac.
+- **Slower than a real phone.** On an M2 Pro Mac, Minesweeper opened after a
+  force-stop in 1.95 to 2.24 s, against 1.58 s in Android's SDK emulator
+  with hardware virtualization; Settings, tapped in the app drawer on a first
+  visit, settled in 7.5 and 8.8 s; a cold start of a system app takes 5 to
+  10 s ([Speed and cores](#speed-and-cores)).
 
 > Vetro is an independent project. It is not affiliated with or endorsed by
 > Google. Android is a trademark of Google LLC. The Android robot is
@@ -160,6 +190,71 @@ back whatever the number of cores. The JIT translates the phone's hot code
 into WebAssembly modules, and a small hint file published with each
 ready-made phone tells it what to compile first.
 
+**The guest CPU with the cores in parallel.** The guest's clock is its
+instruction count; at speed 1 a core runs at a nominal 100 MHz of guest
+time, and the page raises the speed when the host can run more
+([ADR 0051](docs/adr/0051-guest-cpu-speed.md)). Until 2026-12-19 it could
+not with the cores in parallel, so every multi-core page held each core at
+speed 1; now a change of speed pauses the cores briefly (at most 10.8 ms
+measured for one change) and re-bases the shared clock
+([ADR 0103](docs/adr/0103-guest-speed-with-the-cores-in-parallel.md)). On
+the M2 Pro Mac with four cores online (2026-12-19, a guest shell loop of
+300 000 iterations, `live-path.mjs --cpu-bench 300000`), one guest thread
+took 92.0 and 91.4 s at speed 1 against 29.8 and 30.0 s with the automatic
+speed (4); two threads at once 93.6 and 96.6 s against 34.5 and 31.8 s. The
+user path's actions did not change (Settings 7.4 and 8.6 s, Minesweeper 3.3
+and 3.5 s in the two builds): they are mostly JIT compilation and the
+guest's own timers. While the guest is busy its clock can now run behind
+real time (between about 0.43 and 1 of it), so work paced by time, such as
+animations, takes longer in wall time; guest timers stay exact in guest
+time.
+
+**An hour of use.** On GitHub's 4-thread Linux runners, 80-minute sessions
+of ordinary use (`live-path.mjs --loop`, 2026-12-19,
+[ADR 0104](docs/adr/0104-renderer-memory-over-an-hour.md)): with two of the
+four cores online (what `auto` gives a computer with 6 or 7 threads) the
+renderer reached Chrome's 8 GiB data limit on Linux and crashed after
+20 to 41 minutes in 5 of 6 runs, because every JIT module the running cores
+compiled was also posted to the parked cores' Workers, which never read
+their messages. Parked cores are now posted nothing: 0 crashes in 10 runs,
+the renderer's `VmData` flat over the last 30 minutes (-1.7 to +4.5 MiB a
+minute in 9 of the 10) with a maximum of 5948 to 6504 MiB; one core and
+four cores online peaked at 5670 and 6269 MiB. Chrome on Windows and macOS,
+which have no such limit, was not measured.
+
+**Four cores and adb.** About one four-core session in fifteen lost the
+phone's network, and with it the page's adb connection (4 of 60 runs of
+12 minutes on 4-thread runners, 2026-12-19): the network card's
+edge-triggered interrupt was lost when the guest's acknowledgement and the
+device's next raise fell between two samples of the line. The fall now
+reaches the interrupt controller at the guest's access, as in QEMU
+([ADR 0106](docs/adr/0106-adb-silent-with-four-cores.md)).
+
+**A first visit on a slower line.** Measured on GitHub's runners (4
+threads, WebGL2 drawn in software) through one shaped line, three visits per
+case, medians, 2026-12-19
+([ADR 0105](docs/adr/0105-lazy-restore-as-the-default.md), runs
+50531158510 and 50537472643); seconds from the page opening:
+
+| Line, page | Phone on screen | adb ready | First action settled |
+|---|---|---|---|
+| 50 Mbit/s, demo phone (Minesweeper 3 s after the phone shows) | 126.8 | 134.7 | 169.0 |
+| 50 Mbit/s, tablet (app drawer 2 s after the phone shows) | 131.5 | 150.9 | 134.1 |
+| 20 Mbit/s, demo phone | 312.4 | 319.7 | 386.2 |
+
+The proposed target of the phone on screen within 30 s at 50 Mbit/s
+([PLAN](docs/PLAN.md#in-the-browser), B1) is not met. **Lazy restore**
+(`?lazy=1`, [ADR 0078](docs/adr/0078-lazy-snapshot-restore.md)) shows the
+phone after the snapshot's head (87 to 102 MiB): 22 s at 50 Mbit/s, 52 s at
+20. But the restored Android touches 55 to 65% of its stored RAM within 2 to
+5 guest seconds, so the first app came no sooner (170 against 169 s at 50
+Mbit/s, 374 against 386 s at 20), an app tapped right after the phone showed
+had no outcome within 60 to 90 s at 50 Mbit/s, and on an unshaped line the
+tablet's drawer took 16 to 61 s against 2 to 7 s. The whole download stays
+the default; lazy restore stays opt-in. What would reopen it is in the ADR:
+faults served before the background download, ready-made phones with less
+RAM to bring, lazy restore only where it pays.
+
 <details>
 <summary>Slow test machines: the project's build VM and GitHub's runners, without a GPU</summary>
 
@@ -245,33 +340,98 @@ included, and also gives the phone in the browser real internet. Nothing
 of ours sits in between. → [Internet for the phone](docs/user/internet.md),
 [Downloads](https://1vcian.me/Vetro/downloads/)
 
-<img src="docs/assets/icons/scan-search.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Look inside — and patch live RAM invisibly.** Working on the phone in the
-browser today:
-- **Out-of-band Memory Scanner & VM Pause/Play** (GameGuardian / Cheat Engine
-  style): freeze all cores at any instruction, pick any running process from a
-  searchable combobox (user-installed apps pinned and highlighted in green),
-  walk Linux 6.6 `maple_tree` VMAs and ARM64 page tables via kernel
-  `kallsyms` + `BTF`, scan and refine (`Exact`, `Changed`, `Unchanged`,
-  `Increased`, `Decreased`) across `u8`/`i16`/`i32`/`i64`/`f32`/`f64`/`utf8`/`hex`,
-  modify or freeze values live in guest RAM, and inspect live hex dumps — all
-  invisible to the app. → [Memory scanner](docs/user/memory-scanner.md)
-- **Network inspector & timeline**: HTTP, DNS, TLS connections with HAR and
-  pcapng export, tied to every touch, file write, and log line. → [Network and timeline](docs/user/network-and-timeline.md)
-- **HTTPS in clear**: tick Decrypt HTTPS and the apps' TLS 1.3 traffic is
-  decrypted from outside, with no certificate authority or agent in the
-  phone: the session secrets are found in the app's memory and kept only if
-  they open a real record. Checked byte for byte for Conscrypt and the
-  WebView on the current image; exports a key log and a pcapng that
-  Wireshark decrypts. → [HTTPS in clear](docs/user/https.md)
-- **Live Guest File Manager**: browse and edit `/data/data` (with installed
-  apps pinned and highlighted), SQLite databases, and SharedPreferences live.
-  → [File manager](docs/user/file-manager.md)
-- **Record and replay**: deterministic replay down to a single instruction.
-  → [Record and replay](docs/user/record-and-replay.md)
+<img src="docs/assets/icons/scan-search.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**Look inside, and patch live RAM.** Working on the phone in the
+browser today: the memory scanner with VM Pause/Play, the network inspector
+and timeline, HTTPS in clear (TLS 1.3) and the file manager; record and
+replay works with the small Linux demo guest, not yet with the Android
+phone. How each one works and what it does not cover is the next section.
 
 In progress: TLS 1.2 and other TLS libraries (Cronet, Flutter: untested),
 Binder decoding of every access to sensitive data; later, ART method hooks
 (M9).
+
+### How the analysis works
+
+Every tool below except the file manager works from outside the guest: it
+reads the emulated machine (its RAM, its CPU registers, its virtual devices)
+and puts nothing into the phone. That hides nothing about the platform: an
+app can still tell that it runs on an emulated device
+([threat model](docs/threat-model.md#detection-is-not-a-security-property)).
+
+- **VM Pause/Play and the memory scanner**
+  ([guide](docs/user/memory-scanner.md),
+  [spec](docs/specs/introspection.md), [ADR 0027](docs/adr/0027-introspection-from-outside.md)).
+  Pause stops every core between two instructions; the guest's clock is its
+  instruction count, so guest time stops too. The scanner reads the kernel
+  the way a debugger with symbols would: the symbol table (`kallsyms`) and
+  type layout (`BTF`) come from the image's `boot.img`, the KASLR offset
+  from `VBAR_EL1`; from there it walks `init_task`'s process list, each
+  process's maple tree of memory areas (Linux 6.6) and its stage-1 page
+  tables in guest physical RAM. Reads have no side effect in the guest. A
+  value you set or freeze is written into guest RAM, so the app sees it as
+  it would any change of its memory. The introspection is tested on the
+  Linux guest (`tests/boot/tests/introspect.rs`); on the Android phone the
+  scanner and Pause are used by hand and have no automated test yet.
+- **Network inspector and timeline**
+  ([guide](docs/user/network-and-timeline.md), [ADR 0016](docs/adr/0016-network-analysis-pcap-har.md),
+  [ADR 0023](docs/adr/0023-inspector-timeline-and-replay-in-the-browser.md)). The phone's only
+  network card is a virtio-net device wired to Vetro's own TCP/IP stack,
+  compiled into the page; every frame is captured there and decoded (DNS,
+  HTTP, TLS handshakes), and exported as HAR or pcapng. The timeline puts
+  each effect after the last input within a 3 s window of guest time: a
+  simple rule, not a proof of cause.
+- **HTTPS in clear** ([guide](docs/user/https.md),
+  [ADR 0092](docs/adr/0092-tls-secrets-from-outside.md)). The emulator
+  traces the apps' socket system calls on return and keeps the encrypted
+  records exactly as the app sent and received them. When a record cannot
+  be opened, it searches the process's writable memory for 32- or 48-byte
+  windows that look random and tries each as a TLS 1.3 traffic or handshake
+  secret; a candidate is kept only if the AEAD tag of a captured record
+  verifies, so a wrong guess cannot produce plaintext. Proved byte for byte
+  with no CA in the guest for Conscrypt and the WebView's own BoringSSL on
+  image 160cb2d (`tests/web/android-tls.mjs`, CI run 50360001885), and on
+  the Linux guest against Wireshark's own decryption. **Not covered:** TLS
+  1.2 and older, QUIC and HTTP/3, HelloRetryRequest and KeyUpdate,
+  connections open before you tick the box, a connection whose app wiped its
+  TLS state before the search reached it; Cronet, Chromium browsers and
+  Flutter are untested. A search can take up to about a minute, and the
+  phone runs slower meanwhile.
+- **File manager** ([guide](docs/user/file-manager.md),
+  [ADR 0020](docs/adr/0020-file-manager.md),
+  [spec](docs/specs/files.md)). Not from outside: `vetro-files`, a small
+  service of Vetro's that is part of the system image (an init service,
+  root, in a permissive SELinux domain of its own, started only on a
+  debuggable build such as this `userdebug` image), reads and writes
+  through the guest's own kernel and talks to the page over virtio-vsock.
+  Writing the disk image from outside while the guest runs would corrupt
+  its file system; this way it stays consistent, and a saved file keeps its
+  owner, permissions and SELinux label. Nothing is added to the apps. Every
+  edit is a recorded input. Checked by hand on the Android phone on
+  2026-12-20 (a SQLite row inserted and a cell edited, read back by the
+  guest's `sqlite3` and by Settings; a SharedPreferences file saved with its
+  owner and label kept; the live watch within 0.1 to 1.2 s); a file opened
+  while the phone is paused gets no answer yet. The same service switches the parked cores on
+  ([ADR 0084](docs/adr/0084-first-action-after-a-restore.md)); the page's
+  other conveniences (installs, the clipboard, rotation) go through the
+  phone's adb, as a developer's would.
+- **Record and replay** ([guide](docs/user/record-and-replay.md),
+  [ADR 0019](docs/adr/0019-record-and-replay.md),
+  [ADR 0023](docs/adr/0023-inspector-timeline-and-replay-in-the-browser.md)). The machine is
+  deterministic: guest time is the instruction count, and every input
+  (taps, keys, adb, network data, file manager edits) goes through one
+  recorded point, so a starting snapshot plus the inputs at their
+  instruction numbers gives the identical run. While recording, the cores
+  run in turns, not in parallel. Identical replay and the jump to an
+  instruction are proved by tests on the small Linux guest, in Node and in
+  Chrome (`tests/web/replay.mjs`, `tests/web/browser-analysis.mjs`, on
+  every full CI run); GPU readbacks are not in the log
+  ([fidelity](docs/fidelity.md)). **On the Android phone recording cannot
+  start yet:** a recording begins with a keyframe, a snapshot built inside
+  the module's 4 GiB memory, and with the phone using about 2.7 GiB of it a
+  keyframe of 0.7 GB or more does not fit (found on 2026-12-20; the page
+  refuses Record there with a sentence that says so). Keyframes built
+  outside the module's memory, as the deferred save already does, are the
+  way to it.
 
 <img src="docs/assets/icons/book-open.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, where the phone
@@ -328,8 +488,12 @@ user's own computer, or on a server they choose.
   Range with an OPFS cache, virtio-net into a WASM TCP/IP stack (a sinkhole,
   or real internet through Vetro Connect, a small gateway on your own
   computer, ADR 0050), adb over a virtio channel.
-- **Analysis:** guest-address hooks inserted by the JIT (invisible to apps);
-  decoders for syscalls, Binder, TLS (BoringSSL/Conscrypt) and ART.
+- **Analysis:** guest-address hooks and system-call tracing in the
+  emulator (nothing in the guest); the kernel read from outside with its
+  own symbols and types ([introspection](docs/specs/introspection.md));
+  decoders for syscalls, Binder transactions (AIDL method names), the
+  network (DNS, HTTP, TLS) and TLS 1.3 records opened with secrets found in
+  memory (ADR 0092). ART method hooks are M9, not started.
 - **Gateway (optional):** real internet for the phone in place of the
   sinkhole, over one WebSocket. Either **Vetro Connect**, a small Python
   program on your computer (`relay/py`, standard library only; packaged for
@@ -343,10 +507,18 @@ user's own computer, or on a server they choose.
   chosen with `?gateway=URL`.
   Without either, everything still works, offline.
 
-The browsers every release is tested on are desktop Chrome and Edge
-(SharedArrayBuffer with COOP/COEP, WebGL2). In a brief manual try on
-2026-12-10 the phone also started and ran in current desktop Firefox and
-Safari; they are not tested regularly yet.
+Vetro is made for desktop Chrome and Edge (SharedArrayBuffer with
+COOP/COEP, WebGL2); CI's browser tests run in Chrome, and Edge, on the same
+engine, is not run by them. Firefox and Safari are measured on demand on
+GitHub's runners (`browser-run.yml`,
+[ADR 0101](docs/adr/0101-firefox-and-safari-runs.md), 2026-12-19): Firefox
+161 passed every phase, the ready-made phone included, at Chrome's speed on
+the same runner type; Safari 27.2 restored the phone and reached the
+launcher, but its screen stayed black on the runners' virtual Macs (a 2D
+canvas backed by the GPU there cannot draw the frame; on a real Mac, Safari
+26.5 drew the phone on 2026-12-10), and on the site it runs one core,
+because it does not honour the `credentialless` isolation the service worker
+asks for.
 
 ## Goals for 1.0
 
@@ -384,7 +556,7 @@ done only when that command passes in CI.
 | M4 | JIT to WebAssembly | M1/M2 tests pass with JIT; interpreter/JIT parity | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M5 | Android boots | home screen in Chrome; `adb install` of an APK works | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M6 | Snapshots, F-Droid & install | home in < 15 s from snapshot; 4,100+ F-Droid catalog + Installed management; drag-and-drop APK | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
-| M6.5 | Out-of-band Memory Scanner & VM Pause | pause/resume VM at any instruction; kernel `kallsyms`/`BTF` + `maple_tree` process scan, refine, live RAM edit, value freeze & hex viewer; `/data/data` live file manager | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
+| M6.5 | Out-of-band Memory Scanner & VM Pause | pause/resume VM at any instruction; kernel `kallsyms`/`BTF` + `maple_tree` process scan, refine, live RAM edit, value freeze & hex viewer; `/data/data` live file manager (through the `vetro-files` service in the image) | <img src="docs/assets/icons/circle-check.svg" width="18" height="18" alt="" align="absmiddle"> done |
 | M7 | Network analysis and timeline | HTTPS in clear text, linked to user actions; HAR export | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
 | M8 | Binder and privacy | every sensitive access reported; decoy data tracked to the network | <img src="docs/assets/icons/construction.svg" width="18" height="18" alt="" align="absmiddle"> in progress |
 | M9 | Code tracing and scripting | ART method hooks, dynamic dex capture, Frida-like API | — |
@@ -396,7 +568,9 @@ APK dropped on the page installs and opens; a second start from the
 snapshot saved in the browser was ready in 7.0 to 7.5 seconds on an M2 Pro
 Mac (2026-12-10; 30.1 s on the build VM without a GPU, 2026-12-09). The guest's cores can
 run in parallel, one Web Worker each, sharing their JIT code (ADR 0042,
-0068, 0069). The phone is online when Vetro Connect runs on the same
+0068, 0069), with the guest's speed adjusted while they run (ADR 0103),
+and an 80-minute session with two of four cores online no longer exhausts
+the renderer's memory (ADR 0104). The phone is online when Vetro Connect runs on the same
 computer, and Vetro Connect can also run the phone natively with the
 computer's hardware accelerator (ADR 0050). Any site can embed a phone
 with one app already open (ADR 0052). It is usable and slower than a phone: an
@@ -404,7 +578,8 @@ app took 2.2 to 5.9 s to open on an M2 Pro Mac (2026-12-10).
 
 In progress: network analysis on Android (M7: HTTPS in clear works for
 TLS 1.3, ADR 0092; the 10-app exit is not run), Binder and privacy (M8),
-record and replay with the 30 reference apps (M10).
+record and replay with the 30 reference apps (M10; identical replay works
+on the Linux guest; on the Android phone recording cannot start yet).
 
 Underneath, the foundations are checked against QEMU. Vetro runs
 unmodified Linux arm64 programs in user mode, with the complete ARMv8.0
