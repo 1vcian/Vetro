@@ -258,3 +258,53 @@ memory grown from JS to leave 1 GiB, a 2 GiB machine asked for, in the
 ordinary and the threads build, one core and two: refused with code
 `Memory`, then a small machine runs. Without the change it is a trap.
 `cargo test -p vetro-machine reserve_ram`.
+
+## Design, part 2 (2026-12-20, before the code): the deferred save shares the clusters
+
+Today `vetro_snapshot_bg_begin` reserves `clusters × 4160 + 16 MiB + GPU`
+and the deferred writer copies every written cluster into its raw head
+(ADR 0046); the copy lives until the pump has handed the head to the saver.
+With 0.7 GiB of clusters that is 0.84 GiB more at once, kept as the module's
+high-water mark, and past about 0.7 GiB it no longer fits and every save
+goes to the foreground.
+
+- **What is shared.** The copy-on-write layer's clusters become
+  reference-counted (`Arc<[u8]>` in `CowBackend`, vetro-platform). A
+  deferred writer that shares (`Writer::deferred_sharing`, vetro-snapshot)
+  takes, for each cluster, a second reference instead of its bytes
+  (`compress_shared`): the same `Blocks` mark at the same raw offset, the
+  bytes left out of its buffer and given later. Its output is a `Raw`
+  (owned bytes and shared pieces in order) instead of a `Vec<u8>`; the raw
+  stream it gives, piece by piece, is byte for byte the stream the copying
+  writer holds. Every other writer (foreground, counting, streaming) treats
+  `compress_shared` as `compress`.
+- **For how long.** From the save's start until the pump has given that
+  cluster: each shared piece is dropped as soon as it has been copied into
+  the 4 MiB piece handed to the saver Worker, so the save holds at most what
+  it has not given yet, and nothing once the head is through (the head
+  goes first, before the RAM, as today).
+- **A guest write to a shared cluster during the save.** The layer's write
+  path takes `Arc::make_mut`: a cluster with a second reference is copied
+  first (4 KiB), the save keeps the bytes of its instant, the guest writes
+  the copy. The same rule as the RAM's write trap. A write's room check
+  (ADR 0088 amendment, `room_for`) counts these copies as new clusters, so
+  a write that cannot get them is still the clean `StorageFull` stop, never
+  a trap inside the device.
+- **What `bg_begin` asks for.** With sharing: the marks and references
+  (about 64 bytes a cluster), 16 MiB and the GPU's contents twice, instead
+  of 4160 bytes a cluster.
+- **Unchanged.** The assembler, the plan, the file (no snapshot format
+  change: the bytes are those of the instant the save started); the order
+  of ADR 0046 and the kill-safe swap of ADR 0097 (the snapshot replaces the
+  previous one only when complete); a restore or another save voids the one
+  in progress (its references are dropped with it); export and import (ADR
+  0097) read the finished file; the foreground save (ADR 0088 step 2)
+  already streams the clusters.
+- **The knob.** `?bgshare=1` turns sharing on (`vetro_snapshot_bg_share`,
+  an addition without an ABI change); the default stays the copy until the
+  flip, which is a separate last commit.
+- **Measured before and after, in one push** (`--fill` with
+  `install:chromium,dd:256*16,reload`, `bgshare=0` against `bgshare=1`): the
+  module's high-water after the install, whether the saves after it are
+  deferred or in the foreground, the room (new clusters at the stop), each
+  save's time and the phone's pause (`saveMs` on the machine's thread).
