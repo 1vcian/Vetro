@@ -1,6 +1,6 @@
 # ADR 0106 — An adb that goes silent with four guest cores: a virtio interrupt edge lost in the GIC model
 
-- Status: proposed (M4, 2026-12-19, branch `smp/adb-four-cores`). Follows
+- Status: accepted (M4, 2026-12-20, branch `smp/adb-four-cores`). Follows
   ADR 0099 (`window.vetroDiag`), 0098 (its amendment on a lost adb
   connection), 0042 (the cores in parallel), 0015 (snapshots) and 0103 (the
   guest speed with the cores in parallel, which this ADR clears).
@@ -170,4 +170,55 @@ automatic rule run the same machine path when the rule changes nothing
 turns the rule off; in `four-auto-d` the speed stayed 1 with no change made
 from 23 s to the end). ADR 0103 is not the cause.
 
-With the fix: (to be completed)
+With the fix (the same path, both trees, 2026-12-19 and 2026-12-20): **0
+stalls in 60 four-core runs** (runs 50545984786 and 50545987259, 0/20;
+50556984360, 50556988765, 50556991288, 50556993159, 0/40), against 4 in 60
+before it. If the rate before (1 in 15) were unchanged, 60 clean runs would
+happen by chance with probability 0.933^60, about 1.6%.
+
+The multi-core phone tests with the fix (`audio`, `audio-phone`, `taps`,
+`android-responsiveness`, `android-save`, `navkeys-tablet`, and the disk
+outage tests `outage-offline-60`, `outage-quiet-60`): green, run
+50556996064. The branch's whole CI (`[ci full]`, run 50557015965 on
+dae6dc0e) and the machine's tests: see the progress log.
+
+## Not verified, and open
+
+- **A separate finding, not the lost edge: `android-online (python)`
+  failed in 2 of 4 nightly runs with the fix** (`android-run/adbstall-11`
+  job 155998550066, `android-run/dev-11b` job 156014210232; passed in
+  `dev-11` and `dev-11c`) and in 0 of 2 without it (`nofix-1`, `nofix-2`,
+  2026-12-20); `android-online (node)` and `android-tls` passed in the six
+  runs after `adbstall-11`. In both failures adb (the same virtio-net
+  device and SPI) went on answering, so the receive path was not stalled.
+  The relay's totals in both show the server's first flight (3208 bytes to
+  the guest), then exactly 64 more bytes from the guest 15.8 s and 16.3 s
+  later, then the connection closed, the browser showing
+  `net::ERR_SOCKET_NOT_CONNECTED` and trying again minutes later; the two
+  failures were also the slowest of the fourteen runs to reach the first
+  exchange (102.7 and 105.2 s after the intent, against 63.6 to 95.3 s),
+  and in the passing runs the same step took 8.4 to 16.6 s (16.6 s in
+  `nofix-2`, without the fix). The reading is the guest's TLS handshake
+  finishing about 16 s after the server's flight (64 bytes is the size of
+  a TLS 1.3 client's ChangeCipherSpec and Finished) after the far end gave
+  up, the open item of the guest's slow handshake on hosted runners. Not
+  verified: the jobs keep no capture, so neither the content of the 64
+  bytes nor who closed the connection (the server, the relay) and when is
+  known. What would settle it: the guest's time in the handshake on a
+  runner (certificate verification at about 400 MIPS, interpreter and JIT),
+  a capture of the connection (the inspector's pcapng) kept by the job, and
+  whether the test should accept the browser's retry.
+- `android-https-fixture` in `android-tls` failed once with the fix
+  (job 155998550110): the POST was not sent in 120 s while the page was
+  compressing a 2186 MiB background save after the app's install; the
+  gateway saw one DNS question and no connection, and adb answered after
+  the failure. How long the save held the guest is not in the job's output;
+  it passed in the other five runs.
+- The failed waits of the Android Chrome tests now print the deep
+  diagnostics (`tests/web/chrome.mjs`, at most 60 s more on a failure,
+  nothing on a pass), so the next such failure carries the device's and
+  vetro-net's state.
+- A phone saved stuck by older code recovering at restore is shown by a
+  test, not by a saved phone from the field.
+- Replay of recordings made before the fix: covered by CI's replay tests
+  only (no recording known to contain a lost edge).

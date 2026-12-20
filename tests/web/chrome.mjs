@@ -139,7 +139,7 @@ export class Page {
     // ADR 0106: on an Android page, the machine's interrupts and virtio
     // queues, the network stack's connections and the guest's own view.
     const deep = diag !== null && (await this.eval('!!window.vetroAndroid', { ms: 5000 }).catch(() => false))
-      ? await this.eval('window.vetroDiag({ deep: true, probeMs: 20000 }).then((d) => d.worker?.deep ?? null)', { ms: 90_000 }).catch((e) => `(no answer: ${e.message})`)
+      ? await this.eval('window.vetroDiag({ deep: true, probeMs: 15000 }).then((d) => d.worker?.deep ?? null)', { ms: 60_000 }).catch((e) => `(no answer: ${e.message})`)
       : null;
     const deepText = deep === null ? '' : `\n  deep diagnostics: ${JSON.stringify(deep).slice(0, 60_000)}`;
     return diag === null ? line : `${line})\n  diagnostics: ${JSON.stringify(diag)}${deepText}\n  targets: ${targets}\n  (end`;
