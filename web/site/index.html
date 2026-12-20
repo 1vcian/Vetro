@@ -19,10 +19,14 @@
   <link rel="icon" type="image/png" sizes="192x192" href="app/icons/icon-192.png">
   <link rel="apple-touch-icon" href="app/icons/icon-180.png">
   <!-- The landing page of the site (tools/pages/build.sh copies it to the
-       site's root). Self-contained: no script, no font and no image from
+       site's root). Self-contained: no font, no image and no script from
        another site, in keeping with what the page says about privacy. The
-       one element with class "button" is the Launch link
-       (tests/web/pages.mjs). -->
+       one exception is the demo video, and only on a press (ADR 0108): the
+       play button over the hero's picture is a link to the video on
+       YouTube, which the small script at the end turns into a YouTube player
+       in place of the picture; nothing is requested from YouTube before the
+       press. The one element with class "button" is the Launch link
+       (tests/web/pages.mjs, tests/web/landing-video.mjs). -->
   <style>
     :root {
       --bg: #070d20;
@@ -222,8 +226,8 @@
     .window-bar i:nth-child(1) { background: var(--cyan); }
     .window-bar i:nth-child(2) { background: var(--magenta); }
     .window-bar i:nth-child(3) { background: #c3c6ff; }
-    .window-bar span {
-      flex: 1; margin-left: 8px; height: 24px; border-radius: 7px;
+    .window-bar > span {
+      flex: 1; width: 0; min-width: 0; margin-left: 8px; height: 24px; border-radius: 7px;
       background: #060f28; border: 1px solid var(--line-soft);
       color: var(--sky); font: 500 .73rem/22px ui-monospace, Menlo, monospace;
       padding: 0 10px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -244,6 +248,49 @@
       border: 1px solid rgba(127, 227, 255, .18);
     }
     .window-caption { margin: 14px 0 0; text-align: center; color: var(--dim); font-size: .82rem; }
+
+    /* The demo video (ADR 0108): a play button over the picture; on a press
+       the player takes the picture's box (the picture stays in the layout,
+       hidden, so nothing moves) and YouTube letterboxes the 16:9 video in it. */
+    .stage { position: relative; }
+    .play {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      display: flex; flex-direction: column; align-items: center; gap: 8px;
+      color: var(--fg); font-weight: 750; font-size: .86rem; line-height: 1.2;
+      text-shadow: 0 1px 8px rgba(5, 13, 36, .9);
+      border-radius: 14px; padding: 6px 10px;
+    }
+    .play:hover { color: var(--fg); }
+    .play .disc {
+      display: grid; place-items: center;
+      width: clamp(54px, 7vw, 74px); height: clamp(54px, 7vw, 74px); border-radius: 50%;
+      background: var(--grad); color: var(--ink);
+      border: 1.5px solid rgba(5, 13, 36, .65);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .42), 3px 3px 0 rgba(5, 13, 36, .85), 0 14px 32px -12px rgba(58, 134, 255, .8);
+      transition: transform .16s var(--ease), box-shadow .2s var(--ease);
+    }
+    .play .disc svg { width: 42%; height: 42%; margin-left: 8%; }
+    .play:hover .disc {
+      transform: translate(-1.5px, -1.5px);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, .52), 5px 5px 0 rgba(5, 13, 36, .9), 0 18px 38px -12px rgba(77, 233, 245, .8);
+    }
+    .play:active .disc { transform: translate(1.5px, 1.5px); box-shadow: 1px 1px 0 rgba(5, 13, 36, .9); }
+    .play .tag { background: rgba(5, 13, 36, .72); border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; }
+    .stage iframe {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      border: 1px solid rgba(127, 227, 255, .14); border-radius: 8px; background: #000;
+    }
+    .playing .shot { visibility: hidden; }
+    .playing .play, .playing .mini-phone { display: none; }
+    .video-close {
+      display: inline-flex; align-items: center; gap: 6px; flex: none;
+      height: 24px; padding: 0 10px; border-radius: 7px; cursor: pointer;
+      font-family: inherit; font-size: .75rem; font-weight: 600; line-height: 1;
+      color: var(--fg); background: rgba(18, 33, 73, .72); border: 1px solid var(--line);
+    }
+    .video-close[hidden] { display: none; }
+    .video-close:hover { border-color: rgba(77, 233, 245, .5); background: rgba(24, 44, 94, .85); }
+    .vh { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
     /* ---------- sections ---------- */
     section { padding: 84px 0; scroll-margin-top: calc(var(--hdr) + 12px); }
@@ -419,7 +466,7 @@
     .crypto-item img { width: 92px; height: 92px; border-radius: 9px; background: #fff; padding: 4px; flex: none; }
     .crypto-item div { min-width: 0; }
     .crypto-item .c-name { font-weight: 750; margin: 0 0 5px; }
-    /* No script on this page: a click selects the whole address, to copy it. */
+    /* No script needed: a click selects the whole address, to copy it. */
     .crypto-item code { display: block; font: .74rem/1.45 ui-monospace, Menlo, monospace; color: var(--muted); word-break: break-all; user-select: all; -webkit-user-select: all; cursor: text; }
     .crypto-note { margin: 14px 0 0; text-align: center; color: var(--dim); font-size: .81rem; }
 
@@ -463,7 +510,7 @@
     }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
-      .card, .doclink, .btn, .button, .window { transition: none; transform: none; }
+      .card, .doclink, .btn, .button, .window, .play .disc { transition: none; transform: none; }
     }
   </style>
 </head>
@@ -515,16 +562,19 @@
         <div>
           <div class="showcase">
             <div class="window">
-              <div class="window-bar"><i></i><i></i><i></i><span>1vcian.me/Vetro/app</span></div>
+              <div class="window-bar"><i></i><i></i><i></i><span>1vcian.me/Vetro/app</span><button class="video-close" type="button" hidden><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>Close<span class="vh"> the video</span></button></div>
               <div class="window-body">
-                <img class="shot" src="phone-home.jpg" width="841" height="524" alt="The phone's home screen, running in Vetro in a browser tab">
+                <div class="stage">
+                  <img class="shot" src="phone-home.jpg" width="841" height="524" alt="The phone's home screen, running in Vetro in a browser tab">
+                  <a class="play" href="https://www.youtube.com/watch?v=N92bBW48z6g" rel="noopener"><span class="disc"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2.8v18.4a1 1 0 0 0 1.5.86l15-9.2a1 1 0 0 0 0-1.72l-15-9.2A1 1 0 0 0 5 2.8z" fill="currentColor"/></svg></span><span class="tag">Play the demo<span class="vh"> video, from YouTube</span></span></a>
+                </div>
               </div>
             </div>
             <div class="mini-phone" aria-hidden="true">
               <img src="img/wallpaper-phone.jpg" alt="" width="100" height="178">
             </div>
           </div>
-          <p class="window-caption">The real thing: the phone at its home screen, in Chrome on a Mac.</p>
+          <p class="window-caption">The real thing: the phone at its home screen, in Chrome on a Mac. Play loads the 2.5-minute demo from YouTube.</p>
         </div>
       </div>
     </div>
@@ -734,5 +784,60 @@ Refused       0</pre>
     </div>
   </footer>
 
+  <script>
+    // The demo video (ADR 0108). Without this script the play button is a
+    // plain link to the video on YouTube. With it, a press puts YouTube's
+    // privacy-enhanced player in place of the picture; Close or Escape
+    // removes the frame, which stops the video. Nothing goes to YouTube
+    // before the press: no thumbnail, no preconnect, no script.
+    (() => {
+      const VIDEO = 'https://www.youtube-nocookie.com/embed/N92bBW48z6g?autoplay=1&rel=0&playsinline=1';
+      const show = document.querySelector('.showcase');
+      const play = show?.querySelector('.play');
+      const stage = show?.querySelector('.stage');
+      const close = show?.querySelector('.video-close');
+      if (!play || !stage || !close) return;
+      play.setAttribute('role', 'button');
+      const open = () => {
+        if (stage.querySelector('iframe')) return;
+        const f = document.createElement('iframe');
+        f.title = 'Vetro demo video (YouTube)';
+        f.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+        f.allowFullscreen = true;
+        // YouTube refuses to play an embed whose request carries no origin
+        // ("video player configuration error").
+        f.referrerPolicy = 'strict-origin-when-cross-origin';
+        f.src = VIDEO;
+        stage.append(f);
+        show.classList.add('playing');
+        close.hidden = false;
+        close.focus();
+      };
+      const shut = () => {
+        const f = stage.querySelector('iframe');
+        if (!f) return;
+        f.remove();
+        show.classList.remove('playing');
+        close.hidden = true;
+        play.focus();
+      };
+      play.addEventListener('click', (e) => {
+        // A new tab or window (modifier keys, middle click) still gets the link.
+        if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        open();
+      });
+      play.addEventListener('keydown', (e) => {
+        if (e.key === ' ') {
+          e.preventDefault();
+          open();
+        }
+      });
+      close.addEventListener('click', shut);
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') shut();
+      });
+    })();
+  </script>
 </body>
 </html>
