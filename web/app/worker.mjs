@@ -2438,6 +2438,7 @@ async function rr(cmd) {
   // Recording and replay need the cores in turns (deterministic); they run
   // in parallel again once both are over.
   await pauseCores();
+  let refusal = null;
   try {
     switch (cmd.op) {
       case 'record-start':
@@ -2495,7 +2496,8 @@ async function rr(cmd) {
     // loop ends and the page shows the phone stopped, with the way out.
     if (e instanceof WebAssembly.RuntimeError) throw e;
     if (e.refused) {
-      status(`${e.message} (${e.detail})`);
+      refusal = `${e.message} (${e.detail})`;
+      status(refusal);
       post({ type: 'rr-error', op: cmd.op, message: e.message, detail: e.detail, refused: true });
     } else {
       status(`${cmd.op}: ${e.message ?? e}`);
@@ -2504,6 +2506,8 @@ async function rr(cmd) {
   }
   postRr();
   if (mode === 'live' && m.rrStatus().state !== 'Recording') await resumeCores();
+  // The refusal stays the last word (the cores' own line comes after it).
+  if (refusal) status(refusal);
 }
 
 /** ADR 0088, amendment: the module's limit (wasm32), the warning's threshold, how often it is checked. */

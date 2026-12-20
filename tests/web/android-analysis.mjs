@@ -117,8 +117,11 @@ run(async () => {
       check(/no memory for the recording's first keyframe/.test(refused.detail), `the module's reason (${refused.detail})`);
       const panel = await until('the sentence in the panel', `document.getElementById('rr-status').textContent.includes(${JSON.stringify(sentence)}) ? document.getElementById('rr-status').textContent : null`, 30_000);
       check(!/unreachable/.test(panel), `the panel (${panel})`);
-      const statusLine = await ev("document.getElementById('status').textContent");
-      check(statusLine.startsWith(sentence), `the status line (${statusLine})`);
+      // The status line said it, after the cores' own line when they run in
+      // parallel (a later event, such as the prefetch's end, may replace it;
+      // the panel keeps it).
+      const said = await until('the sentence in the status line', `(() => { const l = window.vetroState.statusLog ?? []; const i = l.findLastIndex((x) => x.includes(${JSON.stringify(sentence)})); return i >= 0 && !l.slice(i + 1).some((x) => /cores online/.test(x)) ? l.slice(i) : null; })()`, 30_000);
+      log(`status lines from the refusal on: ${said.join(' | ').slice(0, 400)}`);
       check((await ev("document.getElementById('rr-record').textContent")) === 'Record', 'the button still says Record');
       check((await ev('window.vetroAnalysis.state().rr.status.state')) === 'Idle', 'nothing is recording');
       check((await ev('window.vetroState.stopped')) === null, 'the phone did not stop');
@@ -260,7 +263,8 @@ run(async () => {
       await page.waitFor('the counter process', async () => (await counter()) === BASE, 60_000);
       const pid = Number((await sh(`pgrep -f 'typeset -i n=${BASE}'`)).trim().split('\n')[0]);
       check(pid > 0, `the counter's pid (${pid})`);
-      log(`counter process ${pid} holds ${BASE}`);
+      const cores = await ev("(window.vetroState.statusLog ?? []).filter((l) => /cores online/.test(l)).at(-1) ?? '(no cores line)'");
+      log(`counter process ${pid} holds ${BASE}; cores: ${cores}`);
       await click('#tabs [data-tab="mem"]');
       await until('the process list', "window.vetroAnalysis.mem().processes.length > 0", 300_000);
       await click('#mem-proc-refresh');
