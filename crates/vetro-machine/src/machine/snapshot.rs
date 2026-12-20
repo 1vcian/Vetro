@@ -197,22 +197,35 @@ impl Machine {
     /// after). Another deferred save in progress is replaced (and becomes
     /// void).
     pub fn save_deferred(&mut self, reserve: usize) -> Result<DeferredSave, &'static str> {
+        self.save_deferred_with(reserve, false)
+    }
+
+    /// [`Machine::save_deferred`] whose writer shares what devices give it
+    /// as shared (the disks' written clusters, ADR 0107) instead of copying
+    /// it: the save holds a reference until it has given those bytes, and a
+    /// write to them meanwhile copies them first. The same file.
+    pub fn save_deferred_sharing(&mut self, reserve: usize) -> Result<DeferredSave, &'static str> {
+        self.save_deferred_with(reserve, true)
+    }
+
+    fn save_deferred_with(&mut self, reserve: usize, share: bool) -> Result<DeferredSave, &'static str> {
         if self.is_parallel() {
             return Err("the cores run in parallel: stop them before starting a deferred save");
         }
-        let mut w = Writer::deferred(reserve.max(1 << 20));
+        let n = reserve.max(1 << 20);
+        let mut w = if share { Writer::deferred_sharing(n) } else { Writer::deferred(n) };
         self.save_head(&mut w);
         let ram = self.board.ram_arc().clone();
         let len = ram.size();
         w.external_section(b"RAM ", len);
-        let (plan, head) = w.into_plan(self.config_hash(), len);
+        let (plan, head) = w.into_plan_raw(self.config_hash(), len);
         let epoch = ram.trap_arm();
         // From now on no direct writes: pages still to copy are not given to
         // the software TLB for writing, and those it holds are forgotten.
         if let Some(j) = self.jit.as_mut() {
             j.flush_writes();
         }
-        Ok(DeferredSave { ram, plan, head_len: head.len(), head, sent: 0, page: 0, epoch, done: false })
+        Ok(DeferredSave { ram, plan, head, page: 0, epoch, done: false })
     }
 
     /// The file header: magic, version, configuration, length and content
@@ -524,10 +537,8 @@ impl Machine {
 pub struct DeferredSave {
     ram: std::sync::Arc<crate::board::Ram>,
     plan: vetro_snapshot::deferred::Plan,
-    head: Vec<u8>,
-    head_len: usize,
-    /// Bytes of `head` already given.
-    sent: usize,
+    /// The part before the RAM (its bytes, and what a sharing save shares).
+    head: vetro_snapshot::deferred::Raw,
     /// Next RAM page to give.
     page: usize,
     epoch: u64,
@@ -542,10 +553,10 @@ impl DeferredSave {
 
     /// Bytes of the raw stream given so far.
     pub fn given(&self) -> u64 {
-        if self.sent < self.head_len {
-            self.sent as u64
+        if self.head.given() < self.head.len() {
+            self.head.given()
         } else {
-            self.head_len as u64 + (self.page as u64 * vetro_snapshot::BLOCK as u64).min(self.ram.size())
+            self.head.len() + (self.page as u64 * vetro_snapshot::BLOCK as u64).min(self.ram.size())
         }
     }
 
@@ -565,16 +576,12 @@ impl DeferredSave {
             return Ok(true);
         }
         let start = out.len();
-        if self.sent < self.head.len() {
-            let n = (self.head.len() - self.sent).min(max);
-            out.extend_from_slice(&self.head[self.sent..self.sent + n]);
-            self.sent += n;
-            if self.sent == self.head.len() {
-                self.head = Vec::new();
-            }
+        let head_done = |h: &vetro_snapshot::deferred::Raw| h.given() >= h.len();
+        if !head_done(&self.head) {
+            self.head.give(max, out);
         }
         let room = max.saturating_sub(out.len() - start);
-        if self.sent >= self.head.len() && (room > 0 || out.len() == start) {
+        if head_done(&self.head) && (room > 0 || out.len() == start) {
             let pages = self.ram.pages();
             let to = (self.page + (room / PAGE).max(1)).min(pages);
             self.ram
@@ -1195,6 +1202,56 @@ pub(super) mod tests {
             let file = assemble(plan, &raw, 65_536).unwrap();
             assert!(file == expect, "{piece}: deferred file differs from the save of its instant");
             assert!(m.save() == twin.save(), "{piece}: the machine ran as without the save");
+        }
+    }
+
+    /// ADR 0107: a deferred save that shares the disk's written clusters
+    /// gives the file of its instant while the disk is written behind it
+    /// (a shared cluster rewritten, a new one, a partial one), exactly as
+    /// the copying save does; the disk keeps the new bytes.
+    #[test]
+    fn a_sharing_deferred_save_keeps_the_clusters_of_its_instant() {
+        use vetro_platform::virtio::{BlockBackend, CowBackend, MemBackend};
+        use vetro_snapshot::deferred::assemble;
+        type Cow = CowBackend<MemBackend>;
+        for share in [false, true] {
+            let (mut m, slot) = super::super::tests::blk_machine_backend(
+                Box::new(CowBackend::new(MemBackend::new(64 << 10))),
+                1,
+            );
+            let disk = |m: &Machine, f: &mut dyn FnMut(&mut Cow)| {
+                let mut b = m.board.borrow_mut();
+                let blk = b.virt.virtio_mut(slot).and_then(|t| t.device_as_mut::<VirtioBlk>()).unwrap();
+                f(blk.backend_as_mut::<Cow>().unwrap());
+            };
+            disk(&m, &mut |d| {
+                for c in [1u64, 3, 5] {
+                    d.write_sectors(c * 8, &[c as u8; 4096]).unwrap();
+                }
+            });
+            let expect = m.save();
+            let mut s = if share { m.save_deferred_sharing(0) } else { m.save_deferred(0) }.unwrap();
+            let plan = s.plan().clone();
+            disk(&m, &mut |d| {
+                d.write_sectors(3 * 8, &[0xee; 4096]).unwrap();
+                d.write_sectors(10 * 8, &[0x10; 4096]).unwrap();
+                d.write_sectors(5 * 8 + 1, &[0x55; 512]).unwrap();
+            });
+            let mut raw = Vec::new();
+            while !s.pump(5000, &mut raw).unwrap() {}
+            let file = assemble(plan, &raw, 65_536).unwrap();
+            assert!(file == expect, "share {share}: the file of the save's instant");
+            disk(&m, &mut |d| {
+                assert_eq!(
+                    d.cluster(3).unwrap(),
+                    &[0xee; 4096][..],
+                    "share {share}: the disk has the new bytes"
+                );
+                assert_eq!(&d.cluster(5).unwrap()[..512], &[5; 512][..]);
+                assert_eq!(&d.cluster(5).unwrap()[512..1024], &[0x55; 512][..]);
+                assert_eq!(d.dirty_clusters(), 4);
+            });
+            assert!(m.save() != expect, "share {share}: the machine moved on");
         }
     }
 

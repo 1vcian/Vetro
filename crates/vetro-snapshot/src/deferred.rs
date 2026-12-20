@@ -37,6 +37,104 @@ impl Mark {
     }
 }
 
+/// The raw stream a deferred writer holds (ADR 0107): its own bytes, and
+/// between them the pieces a sharing writer referenced instead of copying.
+/// Given in order ([`Raw::give`]); a shared piece is dropped once given, so
+/// its owner stops copying it on write.
+pub struct Raw {
+    bytes: Vec<u8>,
+    segs: Vec<Seg>,
+    /// The next piece to give, and how much of it has been given.
+    seg: usize,
+    off: usize,
+    len: u64,
+    given: u64,
+}
+
+enum Seg {
+    /// `bytes[start..end]`.
+    Owned(usize, usize),
+    /// A shared piece; `None` once given.
+    Shared(Option<crate::Shared>),
+}
+
+impl Raw {
+    /// `shared`: each piece with the position in `bytes` it goes before, in order.
+    pub fn new(bytes: Vec<u8>, shared: Vec<(usize, crate::Shared)>) -> Self {
+        let mut segs = Vec::with_capacity(2 * shared.len() + 1);
+        let mut len = bytes.len() as u64;
+        let mut at = 0;
+        for (pos, piece) in shared {
+            assert!(pos >= at && pos <= bytes.len(), "shared pieces out of order");
+            if pos > at {
+                segs.push(Seg::Owned(at, pos));
+            }
+            len += piece.len() as u64;
+            segs.push(Seg::Shared(Some(piece)));
+            at = pos;
+        }
+        if bytes.len() > at {
+            segs.push(Seg::Owned(at, bytes.len()));
+        }
+        Raw { bytes, segs, seg: 0, off: 0, len, given: 0 }
+    }
+
+    /// Bytes of the whole raw stream.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Bytes given so far.
+    pub fn given(&self) -> u64 {
+        self.given
+    }
+
+    /// Appends to `out` up to `max` bytes not given yet, in order; returns how
+    /// many. A shared piece is dropped once given whole, the own bytes once
+    /// everything is given.
+    pub fn give(&mut self, max: usize, out: &mut Vec<u8>) -> usize {
+        let mut n = 0;
+        while n < max && self.seg < self.segs.len() {
+            let piece: &[u8] = match &self.segs[self.seg] {
+                Seg::Owned(a, b) => &self.bytes[*a..*b],
+                Seg::Shared(p) => p.as_deref().expect("a shared piece given twice"),
+            };
+            let k = (piece.len() - self.off).min(max - n);
+            out.extend_from_slice(&piece[self.off..self.off + k]);
+            self.off += k;
+            n += k;
+            if self.off == piece.len() {
+                if let Seg::Shared(p) = &mut self.segs[self.seg] {
+                    *p = None;
+                }
+                self.seg += 1;
+                self.off = 0;
+            }
+        }
+        self.given += n as u64;
+        if self.seg == self.segs.len() {
+            self.bytes = Vec::new();
+            self.segs = Vec::new();
+        }
+        n
+    }
+
+    /// The whole raw stream in one buffer (nothing given yet).
+    pub fn into_bytes(mut self) -> Vec<u8> {
+        assert_eq!(self.given, 0, "part of the raw stream was given already");
+        if self.segs.iter().all(|s| matches!(s, Seg::Owned(..))) {
+            return core::mem::take(&mut self.bytes);
+        }
+        let mut out = Vec::with_capacity(self.len as usize);
+        self.give(usize::MAX, &mut out);
+        out
+    }
+}
+
 /// What the assembler needs besides the raw stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -542,6 +640,62 @@ mod tests {
         d.external_section(b"EXT ", ext.len() as u64);
         let (plan, head) = d.into_plan(0x1234, ext.len() as u64);
         (normal, plan, [head, ext.to_vec()].concat())
+    }
+
+    /// ADR 0107: a sharing deferred writer gives, piece by piece, the raw
+    /// stream the copying one holds, with the same plan, so the same file;
+    /// each shared piece is let go once given; a normal writer compresses
+    /// shared data as it compresses copied data.
+    #[test]
+    fn a_sharing_writer_gives_the_copying_ones_stream() {
+        let a: crate::Shared = data(20, 3).into();
+        let b: crate::Shared = data(9, 4).into();
+        let z: crate::Shared = vec![0u8; 3 * BLOCK].into();
+        let e: crate::Shared = Vec::<u8>::new().into();
+        let write = |w: &mut Writer, shared: bool| {
+            let put = |w: &mut Writer, d: &crate::Shared| {
+                if shared { crate::compress_shared(w, d) } else { compress(w, d) }
+            };
+            w.section(b"ONE ", |w| {
+                w.u64(7);
+                w.section(b"IN  ", |w| {
+                    put(w, &a);
+                    w.str("between");
+                    put(w, &e);
+                    put(w, &z);
+                    put(w, &a);
+                });
+                w.section(b"NONE", |_| {});
+                put(w, &b);
+            });
+            w.section(b"TWO ", |w| w.u32(9));
+        };
+        let ext = data(5, 9);
+        let mut c = Writer::deferred(0);
+        write(&mut c, false);
+        c.external_section(b"EXT ", ext.len() as u64);
+        let (plan_c, raw_c) = c.into_plan(0x1234, ext.len() as u64);
+        let mut n = Writer::new();
+        write(&mut n, true);
+        n.section(b"EXT ", |w| compress(w, &ext));
+        let normal = encode_file(0x1234, n.as_bytes());
+        for piece in [1, 5, 4096, 70_000, usize::MAX] {
+            let mut s = Writer::deferred_sharing(0);
+            write(&mut s, true);
+            s.external_section(b"EXT ", ext.len() as u64);
+            let (plan_s, mut raw_s) = s.into_plan_raw(0x1234, ext.len() as u64);
+            assert_eq!(plan_s, plan_c, "the same plan");
+            assert_eq!(raw_s.len(), raw_c.len() as u64);
+            assert!(std::sync::Arc::strong_count(&a) > 1, "referenced while not given");
+            let mut got = Vec::new();
+            while raw_s.give(piece, &mut got) > 0 {}
+            assert!(got == raw_c, "pieces of {piece}: the same raw stream");
+            assert_eq!(raw_s.given(), raw_c.len() as u64);
+            assert_eq!(std::sync::Arc::strong_count(&a), 1, "let go once given");
+            assert_eq!(std::sync::Arc::strong_count(&b), 1);
+            got.extend_from_slice(&ext);
+            assert!(assemble(plan_s, &got, 4097).unwrap() == normal, "the same file");
+        }
     }
 
     #[test]

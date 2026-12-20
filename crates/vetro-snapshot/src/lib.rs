@@ -143,12 +143,33 @@ pub struct Writer {
     /// A counting or streaming writer ([`Writer::count`], [`Writer::stream`],
     /// ADR 0088 step 2): the same bytes as a buffered writer, never held whole.
     pass: Option<Pass>,
+    /// A deferred writer that shares ([`Writer::deferred_sharing`], ADR
+    /// 0107): the data given to [`compress_shared`], referenced, not copied.
+    held: Option<Held>,
+}
+
+/// Bytes shared with their owner instead of copied ([`compress_shared`]).
+pub type Shared = std::sync::Arc<[u8]>;
+
+/// What a sharing deferred writer left out of its buffer.
+#[derive(Clone, Default)]
+struct Held {
+    /// Their total length.
+    bytes: u64,
+    /// Each one with the position in the buffer it goes before, in order.
+    shared: Vec<(usize, Shared)>,
 }
 
 impl Clone for Writer {
     fn clone(&self) -> Self {
         assert!(self.pass.is_none(), "a counting or streaming writer is not cloned");
-        Writer { buf: self.buf.clone(), level: self.level, marks: self.marks.clone(), pass: None }
+        Writer {
+            buf: self.buf.clone(),
+            level: self.level,
+            marks: self.marks.clone(),
+            pass: None,
+            held: self.held.clone(),
+        }
     }
 }
 
@@ -184,7 +205,7 @@ impl Writer {
     }
 
     pub fn with_capacity(n: usize) -> Self {
-        Writer { buf: Vec::with_capacity(n), level: Level::Fast, marks: None, pass: None }
+        Writer { buf: Vec::with_capacity(n), level: Level::Fast, marks: None, pass: None, held: None }
     }
 
     /// The bytes `f` writes, counted, not kept (ADR 0088 step 2): their
@@ -196,6 +217,7 @@ impl Writer {
             level,
             marks: None,
             pass: Some(Pass { done: 0, lens: Vec::new(), next: 0, sink: None }),
+            held: None,
         };
         f(&mut w);
         let p = w.pass.take().expect("counting writer");
@@ -222,6 +244,7 @@ impl Writer {
             level,
             marks: None,
             pass: Some(Pass { done: 0, lens, next: 0, sink: Some(sink) }),
+            held: None,
         };
         f(&mut w);
         w.flush_stream();
@@ -260,7 +283,27 @@ impl Writer {
     /// [`deferred::Assembler`] (on another thread) turns the bytes into the
     /// file a normal writer at [`Level::Fast`] would have written.
     pub fn deferred(n: usize) -> Self {
-        Writer { buf: Vec::with_capacity(n), level: Level::Fast, marks: Some(Vec::new()), pass: None }
+        Writer {
+            buf: Vec::with_capacity(n),
+            level: Level::Fast,
+            marks: Some(Vec::new()),
+            pass: None,
+            held: None,
+        }
+    }
+
+    /// A deferred writer that shares (ADR 0107): like [`Writer::deferred`],
+    /// but the data given to [`compress_shared`] is referenced instead of
+    /// copied; [`Writer::into_plan_raw`] gives the raw stream as a
+    /// [`deferred::Raw`].
+    pub fn deferred_sharing(n: usize) -> Self {
+        Writer { held: Some(Held::default()), ..Self::deferred(n) }
+    }
+
+    /// The position in the raw stream (a deferred writer: its buffer and
+    /// what it shares).
+    fn raw_pos(&self) -> u64 {
+        self.buf.len() as u64 + self.held.as_ref().map_or(0, |h| h.bytes)
     }
 
     /// True for a [`Writer::deferred`].
@@ -274,7 +317,7 @@ impl Writer {
     /// RAM, page by page).
     pub fn external_section(&mut self, tag: &[u8; 4], len: u64) {
         self.raw(tag);
-        let at = self.buf.len() as u64;
+        let at = self.raw_pos();
         self.u64(0);
         let marks = self.marks.as_mut().expect("external_section on a deferred writer");
         marks.push(deferred::Mark::Section { at, end: at + 8 + len });
@@ -285,8 +328,17 @@ impl Writer {
     /// after them ([`Writer::external_section`]) and the configuration hash
     /// of the file header.
     pub fn into_plan(self, config_hash: u64, extra: u64) -> (deferred::Plan, Vec<u8>) {
+        let (plan, raw) = self.into_plan_raw(config_hash, extra);
+        (plan, raw.into_bytes())
+    }
+
+    /// [`Writer::into_plan`] with the raw stream as a [`deferred::Raw`]: what
+    /// a sharing writer shares is not copied.
+    pub fn into_plan_raw(self, config_hash: u64, extra: u64) -> (deferred::Plan, deferred::Raw) {
+        let raw_len = self.raw_pos() + extra;
         let marks = self.marks.expect("into_plan on a deferred writer");
-        (deferred::Plan { config_hash, marks, raw_len: self.buf.len() as u64 + extra }, self.buf)
+        let shared = self.held.map_or_else(Vec::new, |h| h.shared);
+        (deferred::Plan { config_hash, marks, raw_len }, deferred::Raw::new(self.buf, shared))
     }
 
     /// How [`compress`] compresses in this writer (default [`Level::Fast`]).
@@ -299,7 +351,9 @@ impl Writer {
     }
 
     pub fn len(&self) -> usize {
-        self.buf.len() + self.pass.as_ref().map_or(0, |p| p.done as usize)
+        self.buf.len()
+            + self.pass.as_ref().map_or(0, |p| p.done as usize)
+            + self.held.as_ref().map_or(0, |h| h.bytes as usize)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -406,17 +460,21 @@ impl Writer {
             return;
         }
         self.raw(tag);
+        // `at` in the buffer (to write the length), `raw` in the raw stream
+        // (the same unless a sharing writer has left data out before it).
         let at = self.buf.len();
+        let raw = self.raw_pos();
         self.u64(0);
         let mark = self.marks.as_mut().map(|m| {
-            m.push(deferred::Mark::Section { at: at as u64, end: 0 });
+            m.push(deferred::Mark::Section { at: raw, end: 0 });
             m.len() - 1
         });
         f(self);
-        let len = (self.buf.len() - at - 8) as u64;
+        let end = self.raw_pos();
+        let len = end - raw - 8;
         self.buf[at..at + 8].copy_from_slice(&len.to_le_bytes());
         if let (Some(i), Some(m)) = (mark, self.marks.as_mut()) {
-            m[i] = deferred::Mark::Section { at: at as u64, end: self.buf.len() as u64 };
+            m[i] = deferred::Mark::Section { at: raw, end };
         }
     }
     /// A state that implements [`Snapshot`].
@@ -703,8 +761,9 @@ pub fn decode_container<'a>(magic: &[u8; 8], version: u32, bytes: &'a [u8]) -> R
 /// Writes `data` in blocks of [`BLOCK`] bytes ([`blocks`]): zero blocks take
 /// nothing, the others are compressed at the writer's [`Level`].
 pub fn compress(w: &mut Writer, data: &[u8]) {
+    let at = w.raw_pos();
     if let Some(m) = w.marks.as_mut() {
-        m.push(deferred::Mark::Blocks { at: w.buf.len() as u64, len: data.len() as u64 });
+        m.push(deferred::Mark::Blocks { at, len: data.len() as u64 });
         w.buf.extend_from_slice(data);
         return;
     }
@@ -712,6 +771,22 @@ pub fn compress(w: &mut Writer, data: &[u8]) {
     blocks::encode(data.len(), level, &|i| &data[i * BLOCK..(i * BLOCK + BLOCK).min(data.len())], &mut |c| {
         w.raw(c)
     });
+}
+
+/// [`compress`] of `data`, which a sharing deferred writer
+/// ([`Writer::deferred_sharing`], ADR 0107) references instead of copying:
+/// the owner must not change those bytes while the writer's raw stream holds
+/// them (it copies them first, `Arc::make_mut`). Every other writer
+/// compresses them as [`compress`] does.
+pub fn compress_shared(w: &mut Writer, data: &Shared) {
+    let at = w.raw_pos();
+    if let (Some(m), Some(h)) = (w.marks.as_mut(), w.held.as_mut()) {
+        m.push(deferred::Mark::Blocks { at, len: data.len() as u64 });
+        h.shared.push((w.buf.len(), data.clone()));
+        h.bytes += data.len() as u64;
+        return;
+    }
+    compress(w, data);
 }
 
 /// Reads data written with [`compress`] into `out`, which must have the same

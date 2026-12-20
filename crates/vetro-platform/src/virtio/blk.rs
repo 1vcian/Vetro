@@ -203,7 +203,9 @@ impl BlockBackend for MemBackend {
 /// and after a restore it is emptied (whoever persists compares all clusters).
 pub struct CowBackend<B: BlockBackend> {
     base: B,
-    clusters: BTreeMap<u64, Box<[u8]>>,
+    /// Reference-counted (ADR 0107): a deferred save shares them instead of
+    /// copying; a write to one it still holds copies it first.
+    clusters: BTreeMap<u64, vetro_snapshot::Shared>,
     dirty: BTreeSet<u64>,
     /// Most clusters it may hold (tests and measurements); `usize::MAX` by default.
     limit: usize,
@@ -232,13 +234,16 @@ impl<B: BlockBackend> CowBackend<B> {
         self.limit = clusters;
     }
 
-    /// The clusters of `[pos, pos + len)` not written yet.
+    /// The clusters of `[pos, pos + len)` a write needs new memory for: not
+    /// written yet, or shared with a save in progress (copied first, ADR 0107).
     fn missing(&self, pos: u64, len: usize) -> usize {
         if len == 0 {
             return 0;
         }
         let (first, last) = (pos / Self::CLUSTER, (pos + len as u64 - 1) / Self::CLUSTER);
-        (first..=last).filter(|c| !self.clusters.contains_key(c)).count()
+        (first..=last)
+            .filter(|c| self.clusters.get(c).is_none_or(|d| std::sync::Arc::strong_count(d) > 1))
+            .count()
     }
 
     /// Room for `n` more clusters: the limit, then the heap, asked for
@@ -257,15 +262,15 @@ impl<B: BlockBackend> CowBackend<B> {
         }
     }
 
-    /// A zeroed cluster buffer of `len` bytes, fallibly.
-    fn fresh(&mut self, len: usize) -> Result<Box<[u8]>, BlockError> {
+    /// A zeroed cluster buffer of `len` bytes, its room asked for fallibly first.
+    fn fresh(&mut self, len: usize) -> Result<vetro_snapshot::Shared, BlockError> {
         let mut v: Vec<u8> = Vec::new();
-        if v.try_reserve_exact(len).is_err() {
+        if v.try_reserve_exact(len + 16).is_err() {
             self.full = true;
             return Err(BlockError::Full);
         }
-        v.resize(len, 0);
-        Ok(v.into_boxed_slice())
+        drop(v);
+        Ok(zeroed(len))
     }
 
     /// Number of written clusters.
@@ -350,13 +355,14 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
         // ones filled from the base): a write that cannot be held, or whose
         // base is not there yet, changes nothing.
         self.room_for(self.missing(r.start as u64, data.len()))?;
-        let mut new: Vec<(u64, Box<[u8]>)> = Vec::new();
+        let mut new: Vec<(u64, vetro_snapshot::Shared)> = Vec::new();
         Self::pieces(r.start as u64, data.len(), |c, _, a, b| {
             if !self.clusters.contains_key(&c) {
                 let len = self.cluster_len(c);
                 let mut fresh = self.fresh(len)?;
                 if b - a < len {
-                    self.base.read_sectors(c * Self::CLUSTER / BLK_SECTOR_SIZE, &mut fresh)?;
+                    let buf = std::sync::Arc::get_mut(&mut fresh).expect("a new cluster is not shared");
+                    self.base.read_sectors(c * Self::CLUSTER / BLK_SECTOR_SIZE, buf)?;
                 }
                 new.push((c, fresh));
             }
@@ -365,7 +371,8 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
         self.clusters.extend(new);
         Self::pieces(r.start as u64, data.len(), |c, off, a, b| {
             let cl = self.clusters.get_mut(&c).expect("cluster allocated above");
-            cl[off..off + (b - a)].copy_from_slice(&data[a..b]);
+            // A cluster a deferred save still holds is copied first (ADR 0107).
+            std::sync::Arc::make_mut(cl)[off..off + (b - a)].copy_from_slice(&data[a..b]);
             self.dirty.insert(c);
             Ok(())
         })
@@ -392,7 +399,7 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
         w.u64(self.base.size());
         w.seq(&self.clusters, |w, (&c, data)| {
             w.u64(c);
-            vetro_snapshot::compress(w, data);
+            vetro_snapshot::compress_shared(w, data);
         });
         self.base.save_state(w);
     }
@@ -445,12 +452,17 @@ impl<B: BlockBackend> CowBackend<B> {
             if c >= clusters || self.clusters.contains_key(&c) {
                 return Err(vetro_snapshot::Error::invalid(format!("disk cluster {c}")));
             }
-            let mut data = vec![0u8; self.cluster_len(c)].into_boxed_slice();
-            r.decompress_into(&mut data)?;
+            let mut data = zeroed(self.cluster_len(c));
+            r.decompress_into(std::sync::Arc::get_mut(&mut data).expect("a new cluster is not shared"))?;
             self.clusters.insert(c, data);
         }
         Ok(())
     }
+}
+
+/// A zeroed cluster, allocated once in its reference-counted block.
+fn zeroed(len: usize) -> vetro_snapshot::Shared {
+    core::iter::repeat_n(0u8, len).collect()
 }
 
 /// virtio-blk parameters.

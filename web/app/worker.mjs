@@ -647,6 +647,7 @@ async function build(c, sources) {
   // saved with another core count).
   feeder?.close();
   m = await newMachine(c);
+  if (c.bgShare) m.snapshotBgShare(true);
   if (glExec) m.glEnable();
   // ADR 0099, amendment: a guest read the network cannot serve waits (the
   // guest's time stopped) instead of an I/O error; `?diskwait=0` (a test

@@ -219,6 +219,9 @@ pub struct Vm {
     /// Deferred save in progress (ABI 16, ADR 0046) and whether its last
     /// bytes have been given.
     deferred: Option<(vetro_machine::DeferredSave, bool)>,
+    /// A deferred save shares the disks' written clusters instead of copying
+    /// them (ADR 0107, `vetro_snapshot_bg_share`; off by default for now).
+    bg_share: bool,
     /// The most heap a save in the foreground may ask for (ABI 24, ADR 0088):
     /// `usize::MAX` but in tests and measurements (`vetro_snapshot_save_limit`).
     save_limit: usize,
@@ -327,6 +330,7 @@ impl Vm {
             disks: Vec::new(),
             snapshot: Vec::new(),
             deferred: None,
+            bg_share: false,
             save_limit: usize::MAX,
             overlays: Vec::new(),
             patches: Vec::new(),
@@ -1923,6 +1927,16 @@ pub unsafe extern "C" fn vetro_snapshot_save_limit(vm: *mut Vm, bytes: u64) {
     vm.save_limit = if bytes == 0 { usize::MAX } else { usize::try_from(bytes).unwrap_or(usize::MAX) };
 }
 
+/// Whether the next deferred saves share the disks' written clusters
+/// instead of copying them (ADR 0107; `on` 0 or 1, off by default). An
+/// addition without an ABI change: JS calls it only where it exists.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_bg_share(vm: *mut Vm, on: u32) {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    vm.bg_share = on != 0;
+}
+
 /// Starts a deferred save (ABI 16, ADR 0046) of the machine as it is now:
 /// the sections before the RAM are copied as they are and the RAM is trapped
 /// (a page the guest writes is copied first), so the guest goes on at once.
@@ -1950,7 +1964,9 @@ pub unsafe extern "C" fn vetro_snapshot_bg_begin(vm: *mut Vm) -> usize {
     // goes), not abort the machine. The buffer is given back at once: the
     // writer and the readback take its place.
     let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
-    let reserve = cow * (4096 + 64) + (16 << 20) + gpu;
+    // Sharing (ADR 0107): a mark and a reference per cluster, not its bytes.
+    let per_cluster = if vm.bg_share { 64 } else { 4096 + 64 };
+    let reserve = cow * per_cluster + (16 << 20) + gpu;
     if gpu > 0 {
         let mut probe: Vec<u8> = Vec::new();
         if probe.try_reserve_exact(reserve + gpu + (8 << 20)).is_err() {
@@ -1961,7 +1977,8 @@ pub unsafe extern "C" fn vetro_snapshot_bg_begin(vm: *mut Vm) -> usize {
             return 0;
         }
     }
-    match vm.m.save_deferred(reserve) {
+    let started = if vm.bg_share { vm.m.save_deferred_sharing(reserve) } else { vm.m.save_deferred(reserve) };
+    match started {
         Ok(s) => {
             vm.snapshot = s.plan().encode();
             vm.deferred = Some((s, false));

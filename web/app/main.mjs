@@ -1793,6 +1793,9 @@ async function start() {
     // written disk clusters; a write past them stops the phone, unsaved
     // (tests/web/android-save.mjs --full).
     cowLimit: Number(q.get('cowlimit') ?? 0),
+    // ADR 0107: `?bgshare=1`, a deferred save shares the disk's written
+    // clusters instead of copying them (the old copy is the default for now).
+    bgShare: q.get('bgshare') === '1',
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
     // `log` (the default, rotate=1): WindowManager's own text log; `watch` (rotate=watch):
     // the app_process watcher (ADR 0081, "Candidates").

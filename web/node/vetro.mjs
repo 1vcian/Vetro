@@ -832,6 +832,17 @@ export class Machine {
   }
 
   /**
+   * Whether the next deferred saves share the disks' written clusters
+   * instead of copying them (ADR 0107; off by default). False with a
+   * vetro-wasm that cannot.
+   */
+  snapshotBgShare(on) {
+    if (!this.#x.vetro_snapshot_bg_share) return false;
+    this.#x.vetro_snapshot_bg_share(this.#vm, on ? 1 : 0);
+    return true;
+  }
+
+  /**
    * Starts a deferred save (ABI 16, ADR 0046) of the machine as it is now and
    * returns its plan (Uint8Array): the guest goes on at once, and
    * `snapshotPump` gives the raw stream that a `SnapshotAssembler` (another
