@@ -227,8 +227,9 @@ phone's network, and with it the page's adb connection (4 of 60 runs of
 12 minutes on 4-thread runners, 2026-12-19): the network card's
 edge-triggered interrupt was lost when the guest's acknowledgement and the
 device's next raise fell between two samples of the line. The fall now
-reaches the interrupt controller at the guest's access, as in QEMU
-([ADR 0106](docs/adr/0106-adb-silent-with-four-cores.md)).
+reaches the interrupt controller at the guest's access, as in QEMU: 0
+stalls in 60 four-core runs with the fix (2026-12-19 and 2026-12-20,
+[ADR 0106](docs/adr/0106-adb-silent-with-four-cores.md)).
 
 **A first visit on a slower line.** Measured on GitHub's runners (4
 threads, WebGL2 drawn in software) through one shaped line, three visits per
@@ -371,7 +372,16 @@ app can still tell that it runs on an emulated device
   value you set or freeze is written into guest RAM, so the app sees it as
   it would any change of its memory. The introspection is tested on the
   Linux guest (`tests/boot/tests/introspect.rs`); on the Android phone the
-  scanner and Pause are used by hand and have no automated test yet.
+  phone test `analysis` (`tests/web/android-analysis.mjs`, run on demand
+  through `phone-tests.yml`, green in runs 50562428059 and 50563765699)
+  drives Pause and the scanner through the page: a scan, a refine, Set and
+  Freeze on a process holding a known value, the hex view. Until 2026-12-20
+  Freeze did nothing with the cores in parallel (it read core 0's
+  registers from the wrong place and dropped the entry); fixed, with a
+  machine-level test ([ADR 0109](docs/adr/0109-recording-refused-without-room-and-files-during-pause.md)).
+  Scan, refine, Set and the hex view always worked: they pause the cores.
+  The hosted runner gives the phone one core; the parallel path was run on
+  an M2 Pro Mac.
 - **Network inspector and timeline**
   ([guide](docs/user/network-and-timeline.md), [ADR 0016](docs/adr/0016-network-analysis-pcap-har.md),
   [ADR 0023](docs/adr/0023-inspector-timeline-and-replay-in-the-browser.md)). The phone's only
@@ -390,7 +400,20 @@ app can still tell that it runs on an emulated device
   verifies, so a wrong guess cannot produce plaintext. Proved byte for byte
   with no CA in the guest for Conscrypt and the WebView's own BoringSSL on
   image 160cb2d (`tests/web/android-tls.mjs`, CI run 50360001885), and on
-  the Linux guest against Wireshark's own decryption. **Not covered:** TLS
+  the Linux guest against Wireshark's own decryption. **With the cores in
+  parallel** (what a computer with 6 threads or more gets) it did not work
+  before 2026-12-20: no TLS connection was seen at all, because the socket
+  tap read core 0's registers from the wrong place, and with that fixed the
+  search lost the race against the library wiping its secrets while the
+  other cores ran on. Now the cores run in turns while a search goes on
+  (under half a second for the apps measured, up to about 10 s for one
+  that ends in "secrets not found") and return to parallel afterwards
+  ([ADR 0109](docs/adr/0109-recording-refused-without-room-and-files-during-pause.md),
+  item 6): three runs of `android-tls.mjs` on an M2 Pro Mac with four cores
+  in parallel decrypted both apps byte for byte (Conscrypt 11 of 11
+  records; the WebView 5 of 5, and 7 of 12 or 10 of 10), with 4 to 5 holds
+  a run. CI's runners keep the phone on one core, so CI does not show this
+  path; other multi-core hosts and Windows are not verified. **Not covered:** TLS
   1.2 and older, QUIC and HTTP/3, HelloRetryRequest and KeyUpdate,
   connections open before you tick the box, a connection whose app wiped its
   TLS state before the search reached it; Cronet, Chromium browsers and
@@ -405,12 +428,17 @@ app can still tell that it runs on an emulated device
   through the guest's own kernel and talks to the page over virtio-vsock.
   Writing the disk image from outside while the guest runs would corrupt
   its file system; this way it stays consistent, and a saved file keeps its
-  owner, permissions and SELinux label. Nothing is added to the apps. Every
-  edit is a recorded input. Checked by hand on the Android phone on
+  owner, permissions and SELinux label. Nothing is added to the apps, but
+  any app in the phone can reach the service today: it accepts any peer
+  on its vsock port, with no authentication, and the whole image runs
+  SELinux permissive; restricting it to the host waits for the next image
+  ([threat model](docs/threat-model.md)). Every edit is a recorded input. Checked by hand on the Android phone on
   2026-12-20 (a SQLite row inserted and a cell edited, read back by the
   guest's `sqlite3` and by Settings; a SharedPreferences file saved with its
-  owner and label kept; the live watch within 0.1 to 1.2 s); a file opened
-  while the phone is paused gets no answer yet. The same service switches the parked cores on
+  owner and label kept; the live watch within 0.1 to 1.2 s), and since
+  then by the phone test `analysis` above. A file opened while the phone
+  is paused waits and is answered after Play (the service is frozen with
+  the phone; ADR 0109). The same service switches the parked cores on
   ([ADR 0084](docs/adr/0084-first-action-after-a-restore.md)); the page's
   other conveniences (installs, the clipboard, rotation) go through the
   phone's adb, as a developer's would.
@@ -427,11 +455,15 @@ app can still tell that it runs on an emulated device
   every full CI run); GPU readbacks are not in the log
   ([fidelity](docs/fidelity.md)). **On the Android phone recording cannot
   start yet:** a recording begins with a keyframe, a snapshot built inside
-  the module's 4 GiB memory, and with the phone using about 2.7 GiB of it a
-  keyframe of 0.7 GB or more does not fit (found on 2026-12-20; the page
-  refuses Record there with a sentence that says so). Keyframes built
-  outside the module's memory, as the deferred save already does, are the
-  way to it.
+  the module's 4 GiB memory, and its worst case on the phone (about 2.2
+  GiB) is more than one allocation there can be. Until 2026-12-20 pressing
+  Record stopped the phone with a trap; now the page refuses it and says
+  "Recording is not available on this phone yet: its first keyframe does
+  not fit in the page's memory. The phone goes on as before. Recording
+  works with the Linux demo (?os=linux)."
+  ([ADR 0109](docs/adr/0109-recording-refused-without-room-and-files-during-pause.md)).
+  Keyframes built outside the module's memory, as the deferred save already
+  does, are the way to it.
 
 <img src="docs/assets/icons/book-open.svg" width="22" height="22" alt="" align="absmiddle">&nbsp;**User guide:** [docs/user](docs/user/README.md) (also on the site, under
 [docs/](https://1vcian.me/Vetro/docs/)): getting started, where the phone
