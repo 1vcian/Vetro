@@ -43,6 +43,16 @@ status line says so, with its progress). Apps are searched before the
 phone's own system connections. The details and the measurements are in
 the [design notes](https://github.com/1vcian/Vetro/blob/main/docs/adr/0092-tls-secrets-from-outside.md).
 
+When the phone runs several cores in parallel (a computer with 6 threads or
+more), the search needs the phone to stand still: while one goes on, the
+cores run in turns, one at a time, and they go back to parallel when it
+ends. Before 2026-12-20 Decrypt HTTPS saw no connection at all with the
+cores in parallel. Measured since on an M2 Pro Mac with four cores: both
+tested apps decrypted byte for byte in three runs; other computers and
+Windows are not checked yet, and the project's automated tests run the
+phone on one core
+([ADR 0109](https://github.com/1vcian/Vetro/blob/main/docs/adr/0109-recording-refused-without-room-and-files-during-pause.md)).
+
 ## What is covered
 
 - **TLS 1.3**, with the three standard cipher suites
