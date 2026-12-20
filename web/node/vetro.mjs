@@ -1403,6 +1403,16 @@ export class Machine {
     }
   }
 
+  /**
+   * The interrupts, the virtio queues' indices and the host connections'
+   * TCP state as text (Machine::irq_diag, ADR 0106); null on an older
+   * build without the export. Reads only.
+   */
+  irqDiag() {
+    if (!this.#x.vetro_irq_diag) return null;
+    return utf8.decode(this.#result(this.#x.vetro_irq_diag(this.#vm)));
+  }
+
   /** The registers at the point reached (text of Machine::registers_text). */
   registersText() {
     return utf8.decode(this.#result(this.#x.vetro_registers_text(this.#vm)));

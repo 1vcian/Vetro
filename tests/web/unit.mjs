@@ -3297,7 +3297,8 @@ test('a download step that is not the network never waits for ever, and says whe
   check(trace.step === 'done' && trace.verified === 2 && trace.requests === 1 && trace.got === size && trace.digestMs > 0 && trace.maxSaveResumeMs >= 0, `the trace: ${JSON.stringify(trace)}`);
   eq(STEP_MS, 60_000, 'the steps\' limit');
   // The page and the tests read it: the Worker answers `diag` from its event loop, chrome.mjs prints it.
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes("if (msg.type === 'diag') return post({ type: 'diag', id: msg.id, diag: workerDiag() });"), 'worker.mjs answers diag');
+  // ADR 0106: the plain answer at once; `deep` (the machine's interrupts, the guest's view) later.
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes("if (msg.type === 'diag' && !msg.deep) return post({ type: 'diag', id: msg.id, diag: workerDiag() });"), 'worker.mjs answers diag');
   check(readFileSync(join(root, 'tests/web/chrome.mjs'), 'utf8').includes('window.vetroDiag ? window.vetroDiag({ ms: 5000 }) : null'), 'chrome.mjs prints the diagnostics');
 });
 

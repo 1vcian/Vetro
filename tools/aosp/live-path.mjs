@@ -442,9 +442,52 @@ async function swipe(x0, y0, x1, y1, ms = 300) {
   await mouse('mouseReleased', await at(x1, y1), 0);
 }
 
+/**
+ * ADR 0106: the page's deep diagnostics the first time an adb request gets
+ * no answer (the page's adb client and request queue, the machine's
+ * interrupts and virtio queues, the guest's own view through a new adb
+ * stream or the console), in `<visit>-adb-diag.json`, with a summary in
+ * the log. Once per run: later silences are the same one.
+ */
+let adbDiagDone = null;
+function adbDiag(why) {
+  if (adbDiagDone) return adbDiagDone;
+  adbDiagDone = (async () => {
+    log(`adb diagnostics (${why})`);
+    const d = await ev('window.vetroDiag ? window.vetroDiag({ deep: true, probeMs: 30000 }) : null', 150_000).catch((e) => ({ error: String(e.message ?? e) }));
+    result.adbDiag = { why, atS: (Date.now() - t0) / 1000, file: `${VISIT}-adb-diag.json` };
+    writeFileSync(join(OUT, `${VISIT}-adb-diag.json`), JSON.stringify(d, null, 2));
+    const w = d?.worker;
+    const deep = w?.deep;
+    const a = w?.adb;
+    const lines = [];
+    if (a) {
+      lines.push(`adb: ready ${a.adbReady}, busy ${a.busy}, current ${JSON.stringify(a.current)}, queued ${a.queued}, history ${JSON.stringify(a.history)}`);
+      const c = a.client;
+      if (c) {
+        lines.push(`client: lost ${c.lost}, out queued ${c.outQueued} B, in partial ${c.inPartial} B, last sent ${c.lastSentAgoMs} ms ago, last received ${c.lastRecv} ${c.lastRecvAgoMs} ms ago, transport ${JSON.stringify(c.transport)}`);
+        for (const st of c.streams) lines.push(`  stream ${st.local}/${st.remote} ${st.service.slice(0, 60)}: age ${st.ageMs} ms, in ${st.bytesIn} B (last ${st.lastIn} ${st.lastInAgoMs} ms ago), out ${st.bytesOut} B (last ${st.lastOut} ${st.lastOutAgoMs} ms ago), waitingOkay ${st.waitingOkay}, queued ${st.queued}`);
+      }
+    }
+    if (typeof deep === 'object' && deep) {
+      const net = (t) => (t ?? '').split('\n').filter((l, i, all) => /^(core|gic|virtio slot \d+ \(net\)|host conn)/.test(l) || (/^  queue/.test(l) && /\(net\)/.test(all.slice(0, i).reverse().find((x) => /^virtio slot/.test(x)) ?? '')));
+      lines.push('machine (first):', ...net(deep.irq1).map((l) => `  ${l}`));
+      lines.push('machine (3 s later):', ...net(deep.irq2).map((l) => `  ${l}`));
+      lines.push(`guest via a new adb stream: ${deep.probe?.ok ? `answered in ${deep.probe.ms} ms` : `no (${deep.probe?.error})`}`);
+      if (deep.probe?.ok) lines.push(...String(deep.probe.stdout).split('\n').slice(0, 60).map((l) => `  ${l}`));
+      if (deep.console) lines.push(`guest via the console: ${deep.console.complete ? 'complete' : 'incomplete'} in ${deep.console.ms} ms`, ...deep.console.text.split('\n').slice(0, 60).map((l) => `  ${l}`));
+    } else lines.push(`deep: ${JSON.stringify(deep ?? d)}`.slice(0, 2000));
+    for (const l of lines) log(l);
+    result.adbDiag.summary = lines.slice(0, 200);
+    save();
+  })().catch((e) => log(`adb diagnostics failed: ${e.message ?? e}`));
+  return adbDiagDone;
+}
+
 const sh = async (cmd, ms = 120_000) => {
   waitingFor(`adb shell: ${cmd.slice(0, 60)}`);
-  const r = await Promise.race([ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), sleep(ms).then(() => ({ stdout: `(timeout ${ms / 1000} s)` }))]);
+  const r = await Promise.race([ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), sleep(ms).then(() => ({ stdout: `(timeout ${ms / 1000} s)`, timedOut: true }))]);
+  if (r.timedOut) await adbDiag(`no answer in ${ms / 1000} s to adb shell ${cmd.slice(0, 60)}`);
   return r.stdout ?? '';
 };
 const focus = async () => (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
@@ -753,6 +796,7 @@ async function guestStep(what, cmd, ms) {
   const t = Date.now();
   const out = await dog.limit(page.eval(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), ms, `adb shell: ${what}`)
     .catch(async (e) => {
+      await adbDiag(`${e.message}`.slice(0, 120));
       const c = costs(s0, await stats().catch(() => null));
       throw new Error(`${e.message} (meanwhile the guest ran ${c.guestS?.toFixed(1)} s at ${c.mips?.toFixed(0)} MIPS)`);
     });
@@ -1315,6 +1359,7 @@ try {
   if (!e.done) {
     result.error = String(e.stack ?? e);
     log(`error: ${e.message ?? e}`);
+    if (/adb|vetroAndroid/.test(String(e.message))) await adbDiag(String(e.message).slice(0, 120));
     await shot('error').catch(() => {});
   }
 } finally {

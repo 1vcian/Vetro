@@ -196,6 +196,28 @@ async function main() {
     threw = true;
   }
   check(threw, 'message with the wrong magic rejected');
+
+  // ADR 0106: what the diagnostics show of a client whose device stopped
+  // answering. After a whole shell: no stream left, the last message each way.
+  const seenState = c.debugState();
+  check(seenState.connected && !seenState.lost && seenState.streams.length === 0 && seenState.messagesIn > 0 && seenState.messagesOut > 0 &&
+    /^(CLSE|OKAY|WRTE) /.test(seenState.lastRecv) && seenState.lastRecvAgoMs >= 0 && seenState.outQueued === 0, `debugState after a shell: ${JSON.stringify(seenState)}`);
+  // A transport that takes the bytes and never answers: the stream waits for
+  // its OPEN's OKAY, with what it sent and nothing received.
+  const mute = new AdbClient({ send: (bytes) => bytes.length, recv: () => new Uint8Array(), state: () => ({ state: 'Open', guestEof: false }) });
+  mute.banner = { features: [] };
+  mute.open('shell:dumpsys activity activities');
+  mute.pump();
+  const ms = mute.debugState();
+  const st = ms.streams[0];
+  check(ms.streams.length === 1 && st.service === 'shell:dumpsys activity activities' && st.remote === 0 && st.bytesIn === 0 && st.lastIn === null &&
+    ms.lastQueued.startsWith('OPEN 1 0 ') && ms.lastSentAgoMs !== null && ms.lastRecv === null && ms.transport.state === 'Open',
+  `debugState of a stream that got no OKAY: ${JSON.stringify(ms)}`);
+  // A lost connection says why and since when.
+  const gone = new AdbClient({ send: (bytes) => bytes.length, recv: () => new Uint8Array(), state: () => ({ state: 'Closed', reason: 'Timeout', guestEof: false }) });
+  gone.pump();
+  const gs = gone.debugState();
+  check(gs.lost === 'Timeout' && gs.lostAgoMs >= 0, `debugState of a lost connection: ${JSON.stringify(gs)}`);
   console.log('adb: all good');
 }
 

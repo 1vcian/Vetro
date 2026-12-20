@@ -287,8 +287,11 @@ let diagId = 0;
  * progress, the storage estimate, and the origin's Web Locks (held and
  * waited for: other pages and frames of the site that run a phone).
  */
-async function diagnostics({ ms = 5000 } = {}) {
+async function diagnostics({ ms = 5000, deep = false, probeMs = 30_000 } = {}) {
   const id = ++diagId;
+  // ADR 0106: `deep` adds the machine's interrupts and virtio queues and the
+  // guest's own view (a new adb stream, else the console): tens of seconds.
+  if (deep) ms = Math.max(ms, 2 * probeMs + 15_000);
   const fromWorker = worker
     ? await new Promise((ok) => {
       const t = setTimeout(() => {
@@ -299,7 +302,7 @@ async function diagnostics({ ms = 5000 } = {}) {
         clearTimeout(t);
         ok(d);
       });
-      worker.postMessage({ type: 'diag', id });
+      worker.postMessage({ type: 'diag', id, deep, probeMs });
     })
     : 'no Worker';
   const estimate = await navigator.storage?.estimate?.().catch((e) => String(e)) ?? null;

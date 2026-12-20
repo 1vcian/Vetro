@@ -1350,9 +1350,15 @@ impl Board {
     }
 
     fn mmio_touched(&mut self, pa: u64) {
+        let virtio_end = map::VIRTIO_BASE + map::VIRTIO_SLOTS * map::VIRTIO_SLOT_SIZE;
+        if (map::VIRTIO_BASE..virtio_end).contains(&pa) {
+            // ADR 0106: a line the access lowered falls in the GIC now, so a
+            // device that raises it again before the next `update_irqs` makes
+            // a rising edge (cores in turns or in parallel alike).
+            self.virt.virtio_accessed(((pa - map::VIRTIO_BASE) / map::VIRTIO_SLOT_SIZE) as u32);
+        }
         self.lines_changed();
         self.irq_dirty = true;
-        let virtio_end = map::VIRTIO_BASE + map::VIRTIO_SLOTS * map::VIRTIO_SLOT_SIZE;
         if (map::VIRTIO_BASE..virtio_end).contains(&pa) {
             self.virtio_dirty = true;
             if self.virt.current_cpu() != 0 {
@@ -1501,6 +1507,46 @@ pub(crate) enum Request {
 
 #[allow(dead_code)] // the coordination of the parallel cores: machine::parallel
 impl Cores {
+    /// The cores' shared state as text, for diagnostics (ADR 0106): per
+    /// core whether it is on, its IRQ line as last computed, kicks posted
+    /// and looked at, its WFI wake time (0 = not waiting), its timer
+    /// deadline, whether it waits for the host's horizon, requests posted
+    /// and applied; then the clock, the waiting cores, the horizon and the
+    /// network deadline. Reads only (no lock).
+    pub(crate) fn debug_text(&self) -> String {
+        let l = |v: u64| if v == u64::MAX { "none".to_string() } else { v.to_string() };
+        let mut s = format!(
+            "parallel={} clock={} idle={} horizon={} net_deadline={} stop={} halt={} lost={}",
+            self.parallel.load(Ordering::SeqCst) as u8,
+            self.clock.load(Ordering::SeqCst),
+            self.idle.load(Ordering::SeqCst),
+            l(self.horizon.load(Ordering::SeqCst)),
+            l(self.net_deadline.load(Ordering::SeqCst)),
+            self.stop.load(Ordering::SeqCst) as u8,
+            self.halt.load(Ordering::SeqCst),
+            self.lost.load(Ordering::SeqCst)
+        );
+        for (i, c) in self.slots.iter().enumerate() {
+            let irq = match c.irq.load(Ordering::SeqCst) {
+                IRQ_HIGH => "high",
+                IRQ_LOW => "low",
+                _ => "unknown",
+            };
+            s += &format!(
+                "\ncore {i}: on={} irq={irq} kick={} seen={} wait_until={} deadline={} held={} posted={} applied={}",
+                c.on.load(Ordering::SeqCst) as u8,
+                c.kick.load(Ordering::SeqCst),
+                c.seen.load(Ordering::SeqCst),
+                l(c.wait_until.load(Ordering::SeqCst)),
+                l(c.deadline.load(Ordering::SeqCst)),
+                c.held.load(Ordering::SeqCst) as u8,
+                c.posted.load(Ordering::SeqCst),
+                c.applied.load(Ordering::SeqCst)
+            );
+        }
+        s
+    }
+
     fn new(n: usize) -> Self {
         Cores {
             slots: (0..n)

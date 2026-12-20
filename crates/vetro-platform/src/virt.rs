@@ -204,6 +204,37 @@ impl Virt {
         }
     }
 
+    /// A guest access to virtio slot `k` (ADR 0106): if its line is now
+    /// low (an INTERRUPT_ACK, a reset), the GIC sees it fall at once, as
+    /// QEMU's `qemu_set_irq` does on every change of the line. Otherwise
+    /// the fall waited for the next [`Virt::update_irqs`], and a device that
+    /// raised the line again before it (a service right after the ACK) made
+    /// no rising edge: the virtio SPIs are edge-triggered (device tree), so
+    /// the interrupt was lost and the driver waited for ever. Rises are
+    /// still brought by `update_irqs`, at the same points as before.
+    pub fn virtio_accessed(&mut self, k: u32) {
+        if self.virtio(k).is_some_and(|t| !t.irq_level()) {
+            self.gic_mut().set_spi_level(map::VIRTIO_SPI_BASE + k, false);
+        }
+    }
+
+    /// After a restore (ADR 0106): a virtio line that is high, with its
+    /// device's InterruptStatus set, whose edge-triggered SPI is neither
+    /// pending nor active, lost its edge before the save (a machine saved
+    /// stuck by the bug [`Virt::virtio_accessed`] fixes). It is latched
+    /// pending once, so the driver is interrupted and acknowledges it; a
+    /// machine saved in any other state is left exactly as it was.
+    /// Returns the slots re-latched.
+    pub fn relatch_lost_virtio_edges(&mut self) -> Vec<u32> {
+        let high: Vec<u32> = (0..map::VIRTIO_SLOTS as u32)
+            .filter(|&k| self.virtio(k).is_some_and(VirtioMmio::irq_level))
+            .collect();
+        let gic = self.gic_mut();
+        high.into_iter()
+            .filter(|&k| gic.relatch_lost_edge(map::SPI_BASE + map::VIRTIO_SPI_BASE + k))
+            .collect()
+    }
+
     /// IRQ line to the current core.
     pub fn irq_line(&self) -> bool {
         self.gic().irq_line()
@@ -271,6 +302,7 @@ impl vetro_snapshot::Snapshot for Virt {
             }
             sec.finish()?;
         }
+        self.relatch_lost_virtio_edges();
         Ok(())
     }
 }
@@ -302,6 +334,7 @@ impl Virt {
                 })
             })?;
         }
+        self.relatch_lost_virtio_edges();
         Ok(())
     }
 }
@@ -475,6 +508,8 @@ mod tests {
         }
         fn wr(&mut self, off: u64, val: u32) {
             assert!(self.v.bus.write(slot_base(self.slot) + off, 4, u64::from(val)));
+            // What the machine's board does after every guest access to a slot.
+            self.v.virtio_accessed(self.slot);
         }
         fn cfg(&mut self, off: u64, size: u8) -> u64 {
             self.v.bus.read(slot_base(self.slot) + vio::CONFIG + off, size).unwrap()
@@ -519,5 +554,117 @@ mod tests {
         d.t.v.update_irqs(0);
         d.t.v.gic_mut().write_eoir1(u64::from(intid));
         assert!(!d.t.v.irq_line());
+    }
+
+    /// The device's SPI with its edge-triggered setup (as in the device tree).
+    fn edge_spi(v: &mut Virt, intid: u32) {
+        let (reg, bit) = (u64::from(intid / 32) * 4, intid % 32);
+        v.bus.write(map::GICD_BASE + GICD_IGROUPR + reg, 4, 0xFFFF_FFFF);
+        v.bus.write(map::GICD_BASE + GICD_ISENABLER + reg, 4, 1 << bit);
+        let cfg_reg = u64::from(intid / 16) * 4;
+        v.bus.write(map::GICD_BASE + GICD_ICFGR + cfg_reg, 4, 2 << ((intid % 16) * 2));
+    }
+
+    /// ADR 0106: the guest's handler acknowledges InterruptStatus, and the
+    /// device raises it again (more work done) before the lines are brought
+    /// to the GIC. Before the fix the GIC saw the line high, then high: no
+    /// rising edge, the edge-triggered SPI never pending again, the driver
+    /// waiting for ever (the four-core phones' silent adb). With the fall
+    /// seen at the acknowledgement, the second raise is an edge: pending
+    /// while the first is active, delivered after its EOI.
+    #[test]
+    fn virtio_raised_again_right_after_its_ack_interrupts_again() {
+        let mut v = Virt::new(0);
+        let slot = v.attach_virtio_next(disco()).unwrap();
+        init_gic(&mut v);
+        let intid = map::SPI_BASE + map::VIRTIO_SPI_BASE + slot;
+        edge_spi(&mut v, intid);
+        let mut d = Driver::new(Porta { v, slot });
+        d.init(u64::MAX, 8);
+        let read = |d: &mut Driver<Porta>, sector: u8| {
+            let h = d.buf(&[0, 0, 0, 0, 0, 0, 0, 0, sector, 0, 0, 0, 0, 0, 0, 0]);
+            let data = d.alloc(512, 8);
+            let st = d.buf(&[0xFF]);
+            d.add(0, &[(h, 16, false), (data, 512, true), (st, 1, true)]);
+        };
+        read(&mut d, 1);
+        d.service();
+        assert_eq!(d.t.v.gic_mut().read_iar1(), u64::from(intid), "the first request interrupts");
+        // The handler: InterruptStatus read and acknowledged, used ring consumed.
+        assert_eq!(d.irq(), vio::INT_VRING);
+        assert!(d.pop_used(0).is_some());
+        // Before any `update_irqs`, the device has more done and raises the
+        // line again (the machine services the devices right after an access).
+        read(&mut d, 2);
+        d.service();
+        assert_eq!(
+            d.t.v.gic().irq_state(intid),
+            Some((true, true, true)),
+            "pending again while the first is active"
+        );
+        d.t.v.gic_mut().write_eoir1(u64::from(intid));
+        assert!(d.t.v.irq_line(), "the second interrupt is delivered after the EOI");
+        assert_eq!(d.t.v.gic_mut().read_iar1(), u64::from(intid));
+    }
+
+    fn snap(v: &Virt) -> Vec<u8> {
+        let mut w = vetro_snapshot::Writer::new();
+        vetro_snapshot::Snapshot::save(v, &mut w);
+        w.as_bytes().to_vec()
+    }
+
+    fn unsnap(bytes: &[u8], v: &mut Virt) {
+        vetro_snapshot::Snapshot::restore(v, &mut vetro_snapshot::Reader::new(bytes)).unwrap();
+    }
+
+    /// ADR 0106: a machine saved with the lost edge (line high, device's
+    /// InterruptStatus set, SPI neither pending nor active) is interrupted
+    /// once after the restore; one saved in any other state restores as it
+    /// was.
+    #[test]
+    fn a_lost_virtio_edge_is_latched_once_at_restore() {
+        let mut v = Virt::new(0);
+        let slot = v.attach_virtio_next(disco()).unwrap();
+        init_gic(&mut v);
+        let intid = map::SPI_BASE + map::VIRTIO_SPI_BASE + slot;
+        edge_spi(&mut v, intid);
+        let mut d = Driver::new(Porta { v, slot });
+        d.init(u64::MAX, 8);
+        let read = |d: &mut Driver<Porta>| {
+            let h = d.buf(&[0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+            let data = d.alloc(512, 8);
+            let st = d.buf(&[0xFF]);
+            d.add(0, &[(h, 16, false), (data, 512, true), (st, 1, true)]);
+        };
+        // A normal state: the interrupt taken, acknowledged by the driver,
+        // ended. Restored exactly as it was.
+        read(&mut d);
+        d.service();
+        assert_eq!(d.t.v.gic_mut().read_iar1(), u64::from(intid));
+        assert_eq!(d.irq(), vio::INT_VRING);
+        assert!(d.pop_used(0).is_some());
+        d.t.v.update_irqs(0);
+        d.t.v.gic_mut().write_eoir1(u64::from(intid));
+        let normal = snap(&d.t.v);
+        let mut w = Virt::new(0);
+        w.attach_virtio(slot, disco()).unwrap();
+        unsnap(&normal, &mut w);
+        assert_eq!(snap(&w), normal, "restored as it was");
+        // The stuck state a machine saved before the fix could hold: the line
+        // high with InterruptStatus set, the edge-triggered SPI neither
+        // pending nor active (here: an interrupt taken and ended that no
+        // driver acknowledged).
+        read(&mut d);
+        d.service();
+        assert_eq!(d.t.v.gic_mut().read_iar1(), u64::from(intid));
+        d.t.v.gic_mut().write_eoir1(u64::from(intid));
+        assert_eq!(d.t.v.gic().irq_state(intid), Some((true, false, false)));
+        assert!(d.t.v.virtio(slot).unwrap().irq_level());
+        let stuck = snap(&d.t.v);
+        let mut w = Virt::new(0);
+        w.attach_virtio(slot, disco()).unwrap();
+        unsnap(&stuck, &mut w);
+        assert_eq!(w.gic().irq_state(intid), Some((true, true, false)), "latched pending at the restore");
+        assert_eq!(w.relatch_lost_virtio_edges(), Vec::<u32>::new(), "once");
     }
 }
