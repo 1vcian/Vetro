@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/banner.jpeg" alt="Vetro: a complete arm64 phone system in a browser tab, with analysis that sees everything apps do from the outside." width="860">
+<img src="docs/assets/banner.jpeg" alt="Vetro: a complete arm64 phone system in a browser tab, with analysis tools that watch apps from outside the phone." width="860">
 
 ### Real apps in a browser tab, watched from the outside, where they can't tell.
 
@@ -68,7 +68,7 @@ small Linux guest with a BusyBox shell is there too, as a
   desktop Firefox no notice; Safari 27.2 restored the phone, but on the
   runners' virtual Macs its screen stayed black, and on the site it runs one
   core (the service worker's isolation does not work in Safari); the page
-  shows Safari and other browsers a notice that names the tested ones.
+  shows Safari and other non-Chromium desktop browsers a notice: "Vetro is made for desktop Chrome and Edge, and also runs in Firefox. If it does not start or is very slow in this browser, you can try Vetro Connect on your computer."
 - **8 GB of memory** on the computer; the tab needs close to 3 GiB
   ([Troubleshooting](docs/user/troubleshooting.md#memory)).
 - **A first download of about 0.7 GB** (the ready-made phone: 708 MiB for

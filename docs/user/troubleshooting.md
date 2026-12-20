@@ -32,9 +32,11 @@ another device (a phone, a tablet) reaches Connect only through a tunnel to
 the computer that runs it ([A computer without a screen](internet.md#a-computer-without-a-screen)). When something is missing in the browser tab
 the page shows a notice above the screen: **This browser cannot run Vetro** (the
 phone is not started) or **This browser may not run Vetro well** (a desktop
-browser Vetro is not tested with, such as Safari, where the notice suggests
-Vetro Connect; a phone or tablet; or less memory than the phone needs: the
-phone starts anyway).
+browser other than Chrome, Edge or Firefox, such as Safari, where the notice
+says: "Vetro is made for desktop Chrome and Edge, and also runs in Firefox.
+If it does not start or is very slow in this browser, you can try Vetro
+Connect on your computer."; a phone or tablet; or less memory than the
+phone needs: the phone starts anyway).
 
 Private (incognito) windows are not recommended: browsers give them much
 less storage, which may not fit the saved phone, and they forget everything
