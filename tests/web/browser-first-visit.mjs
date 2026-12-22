@@ -213,7 +213,7 @@ run(async () => {
 
     // 3. The memory scanner's list.
     await click(page, '#tabs [data-tab="mem"]');
-    await page.waitFor('the process list', () => page.eval('window.vetroAnalysis.mem().processes.length === 2'), 15_000);
+    await page.waitFor('the process list and the installed apps', () => page.eval("window.vetroAnalysis.mem().processes.length === 2 && window.vetroAnalysis.mem().installedApps.has('com.bytehamster.flowitgame')"), 15_000);
     await click(page, '#mem-proc-input');
     await page.eval("(() => { const i = document.getElementById('mem-proc-input'); i.value = 'flowit'; i.dispatchEvent(new Event('input')); })()");
     const LIST = "[...document.querySelectorAll('#mem-proc-list li')].map((l) => ({ cls: l.className, text: l.innerText.replace(/\\s+/g, ' ').trim(), open: !!l.querySelector('button') }))";
@@ -245,12 +245,14 @@ run(async () => {
     await page.eval("document.getElementById('android-dev').scrollIntoView()");
     await page.shot('adb-queued');
     await page.eval("(() => { const id = (c) => hold.find((m) => m.cmd === c || m.op === c).id; fake.emit({ type: 'adb-reply', id: id('install'), ok: false, error: 'not an APK' }); fake.emit({ type: 'adb-started', id: id('echo one') }); })()");
-    await wait(2300);
-    const mid = (await out()).split('\n');
-    check(/^\$ echo one {2}\[running, [12] s\]$/.test(mid[0]) && /^\$ echo two {2}\[queued.*waiting for another command\]$/.test(mid[1]), `one runs, one waits: ${JSON.stringify(mid)}`);
+    // The seconds come with the page's own timer.
+    await page.waitFor('one runs, one waits', async () => {
+      const mid = (await out()).split('\n');
+      return /^\$ echo one {2}\[running, \d+ s\]$/.test(mid[0]) && /^\$ echo two {2}\[queued.*waiting for another command\]$/.test(mid[1]);
+    }, 10_000).catch(async (e) => { throw new Fail(`${e.message}: ${JSON.stringify(await out())}`); });
     await page.eval("(() => { const id = (c) => hold.find((m) => m.cmd === c).id; fake.emit({ type: 'adb-reply', id: id('echo one'), ok: true, ms: 1, result: { stdout: 'one\\n', stderr: '', exitCode: 0 } }); fake.emit({ type: 'adb-started', id: id('echo two') }); fake.emit({ type: 'adb-reply', id: id('echo two'), ok: true, ms: 1, result: { stdout: 'two', stderr: '', exitCode: 3 } }); })()");
-    await wait(100);
-    check((await out()) === '$ echo one\none\n$ echo two\ntwo[exit code 3]\n', `each output under its own command: ${JSON.stringify(await out())}`);
+    await page.waitFor('each output under its own command', async () => (await out()) === '$ echo one\none\n$ echo two\ntwo[exit code 3]\n', 5000)
+      .catch(async (e) => { throw new Fail(`${e.message}: ${JSON.stringify(await out())}`); });
     console.log('adb: queued and running are said, each output is under its own command');
 
     // 5. The file browser at phone width.
