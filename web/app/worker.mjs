@@ -135,7 +135,7 @@ import { nextSpeed, speedBackoff, SPEED_WINDOW_MS } from './speed.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
-import { BackgroundSave } from '../node/background-save.mjs';
+import { BackgroundSave, startSaver } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
 import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
@@ -743,33 +743,22 @@ async function saveSnapshot(why) {
 
 /** The saver Worker, started once; null if it cannot run (then saves are synchronous). */
 function getSaver() {
-  saver ??= new Promise((ok) => {
-    if (typeof Worker === 'undefined' || !wasmModule) return ok(null);
-    let w;
-    try {
-      w = new Worker(new URL('./save-worker.mjs', import.meta.url), { type: 'module' });
-    } catch (e) {
-      status(`snapshots in the foreground: no saver Worker (${e.message ?? e})`);
-      return ok(null);
-    }
-    w.onmessage = (e) => {
-      const msg = e.data;
-      if (msg.type === 'ready') return ok(w);
+  if (typeof Worker === 'undefined' || !wasmModule) return (saver ??= Promise.resolve(null));
+  saver ??= startSaver(new URL('./save-worker.mjs', import.meta.url), {
+    module: wasmModule,
+    dir: 'vetro-snapshots',
+    onReply: (msg) => {
       if (bgSave) {
         bgSave.reply(msg);
         wake?.();
-      } else if (msg.type === 'error') {
-        status(`snapshots in the foreground: ${msg.message}`);
-        ok(null);
-      }
-    };
-    w.onerror = (e) => {
-      status(`snapshots in the foreground: saver Worker failed (${e.message ?? e})`);
+      } else if (msg.type === 'error') status(`snapshots in the foreground: ${msg.message}`);
+    },
+    onFail: (text, started) => {
+      if (!started) return status(`snapshots in the foreground: no saver Worker (${text})`);
+      status(`snapshots in the foreground: saver Worker failed (${text})`);
       bgSave?.cancel('saver Worker failed');
       saver = Promise.resolve(null);
-      ok(null);
-    };
-    w.postMessage({ type: 'init', module: wasmModule, dir: 'vetro-snapshots' });
+    },
   });
   return saver;
 }

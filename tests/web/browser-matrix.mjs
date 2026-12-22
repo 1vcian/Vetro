@@ -17,6 +17,9 @@
 //   sw       the page without the headers, as GitHub Pages serves it (ADR
 //            0042): does coi-serviceworker make it cross-origin isolated
 //            when two cores are asked for (the live site's path to cores)?
+//   saver    the saver Worker (ADR 0046) started 30 times by a Worker that
+//            makes garbage meanwhile, as the machine's Worker does: it is
+//            ready every time, never collected while it starts (ADR 0111);
 //   linux    the Linux demo, one core: the kernel boots in the page, the
 //            console answers `echo VETRO-$((6*7))`; time to the prompt;
 //   smp      the same with two cores in the isolated page (the threads build,
@@ -31,7 +34,7 @@
 // printed. Exit 1 if a phase asked for failed: in another browser a failure
 // is a finding, and the job shows it.
 //
-//   node tests/web/browser-matrix.mjs --browser firefox|safari|chrome [--phases caps,sw,linux,smp,phone] [--repeat N] [--out DIR]
+//   node tests/web/browser-matrix.mjs --browser firefox|safari|chrome [--phases caps,sw,saver,linux,smp,phone] [--repeat N] [--out DIR]
 //
 // Needs both wasm builds and target/guest-kernel (caps, linux, smp, sw); the
 // phone needs a ready-made phone for this vetro-wasm on the default image
@@ -48,7 +51,7 @@ import { installedVersion, launchBrowser } from './webdriver.mjs';
 const args = process.argv.slice(2);
 const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const BROWSER = opt('--browser', 'firefox');
-const PHASES = opt('--phases', 'caps,sw,linux,smp,phone').split(',');
+const PHASES = opt('--phases', 'caps,sw,saver,linux,smp,phone').split(',');
 /** `--repeat N`: the linux and smp phases N times each (`smp`, `smp-2`, ...), for a failure's rate. */
 const REPEAT = Math.max(1, Number(opt('--repeat', '1')));
 const OUT = opt('--out', join(root, 'target/browser-matrix'));
@@ -241,6 +244,52 @@ const PROBE = `(async () => {
   return { ...r, ...got };
 })()`;
 
+/**
+ * In a Worker of the page: the saver Worker started `rounds` times with the
+ * app's own `startSaver` while this Worker allocates, so its collector runs
+ * in the time between `new Worker` and `ready`. The rounds' ends: 'ready',
+ * 'null' (refused), 'collected' (seen by a FinalizationRegistry) or 'silent'.
+ */
+const SAVER = (rounds) => `(async () => {
+  const at = (p) => new URL(p, location.href).href;
+  const src = \`
+    import { startSaver } from \${JSON.stringify(at('../node/background-save.mjs'))};
+    const module = await WebAssembly.compile(await (await fetch(\${JSON.stringify(at('../wasm/vetro_wasm_threads.wasm'))})).arrayBuffer());
+    const gone = new Set();
+    const registry = new FinalizationRegistry((k) => gone.add(k));
+    const ch = new MessageChannel();
+    let turn = null;
+    ch.port1.onmessage = () => turn();
+    const yieldNow = () => new Promise((ok) => { turn = ok; ch.port2.postMessage(0); });
+    const ends = {};
+    const messages = [];
+    for (let k = 0; k < ${rounds}; k++) {
+      class Seen extends Worker { constructor(...a) { super(...a); registry.register(this, k); } }
+      let end = null;
+      let worker = null;
+      startSaver(\${JSON.stringify(at('./save-worker.mjs'))}, { module, dir: 'vetro-matrix-saver', Worker: Seen,
+        onReply: (m) => messages.push(JSON.stringify(m).slice(0, 200)), onFail: (t) => messages.push(t) }).then((w) => { worker = w; end = w ? 'ready' : 'null'; });
+      const t0 = performance.now();
+      while (!end) {
+        for (let i = 0; i < 4; i++) new ArrayBuffer(8 << 20);
+        await yieldNow();
+        if (gone.has(k)) end = 'collected';
+        else if (performance.now() - t0 > 10_000) end = 'silent';
+      }
+      worker?.terminate();
+      ends[end] = (ends[end] ?? 0) + 1;
+    }
+    postMessage({ ends, messages: messages.slice(0, 5) });
+  \`;
+  const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });
+  try {
+    return await new Promise((ok) => {
+      w.onmessage = (e) => ok(e.data);
+      w.onerror = (e) => ok({ error: String(e.message ?? 'the Worker did not load') });
+    });
+  } finally { w.terminate(); }
+})()`;
+
 /** The support notice as the visitor reads it, and the page's own issues. */
 const SUPPORT = `(() => {
   const box = document.getElementById('unsupported');
@@ -379,6 +428,16 @@ run(async () => {
       log(`without server headers: ${JSON.stringify(s)}; the worker's headers: ${JSON.stringify(headers)}`);
       if (!s?.iso) throw new Fail(`not cross-origin isolated through coi-serviceworker in 45 s: ${JSON.stringify(s)}; headers ${JSON.stringify(headers)}`);
       return { isolated: true, controlled: s.ctrl, ms: Date.now() - t0, headers };
+    });
+
+    await phase('saver', async (open) => {
+      const page = await open(`${iso.url}/app/?os=linux&autostart=0`);
+      await page.waitFor('the page checked the browser', () => page.eval('Array.isArray(window.vetroState?.support)').catch(() => false), 60_000);
+      const rounds = 30;
+      const r = await page.eval(SAVER(rounds), { ms: rounds * 11_000 + 30_000 });
+      log(`the saver Worker started ${rounds} times: ${JSON.stringify(r)}`);
+      if (r.ends?.ready !== rounds) throw new Fail(`the saver Worker was not ready every time: ${JSON.stringify(r)}`);
+      return r;
     });
 
     // Each run on an origin of its own: nothing saved by one is restored by the next.

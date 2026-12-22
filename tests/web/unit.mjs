@@ -5535,6 +5535,51 @@ test('the Network tab\'s sample capture (ADR 0110): the test server\'s traffic o
     [true, true, true, true, true], 'refused');
 });
 
+test('a Worker that is starting or downloading is held: the collector cannot take it (ADR 0111)', () => {
+  // A browser's Worker is alive for the page only through references: here a
+  // fake one that never answers, whose collection is seen with a WeakRef.
+  const code = `
+    import { startSaver } from ${JSON.stringify(new URL('../../web/node/background-save.mjs', import.meta.url).href)};
+    import { LazyPhone } from ${JSON.stringify(new URL('../../web/node/lazy.mjs', import.meta.url).href)};
+    const settle = async () => { for (let i = 0; i < 5; i++) { await new Promise((ok) => setTimeout(ok, 5)); gc(); } };
+    let ref;
+    class Silent { constructor() { ref = new WeakRef(this); } postMessage() {} terminate() {} }
+    const out = {};
+    // The control: a Worker held only by its own handler goes.
+    const control = new Promise((ok) => { const w = new Silent(); w.onmessage = () => ok(w); });
+    await settle();
+    out.control = ref.deref() === undefined;
+    const saver = startSaver('x', { module: null, dir: 'd', onReply() {}, onFail() {}, Worker: Silent });
+    await settle();
+    out.saver = ref.deref() !== undefined;
+    // The lazy download, its fetcher Worker silent (e.g. waiting for a room in the pool).
+    const size = (16 << 20) + 4096;
+    const headLen = 1 << 20;
+    const side = new Uint8Array(60);
+    side.set(new TextEncoder().encode('VETROLZY'));
+    const dv = new DataView(side.buffer);
+    dv.setUint32(8, 1, true);
+    dv.setBigUint64(12, BigInt(size), true);
+    dv.setBigUint64(36, BigInt(headLen), true);
+    const kept = new Uint8Array(size);
+    const file = { write: (v, { at }) => (kept.set(v, at), v.length), read: (v, { at }) => (v.set(kept.subarray(at, at + v.length)), v.length), flush() {}, truncate() {}, getSize: () => size, close() {} };
+    const m = { snapshotRestoreLazy() {}, lazyGive: () => 1, lazyNext: () => [{ piece: 0, at: 16 << 20, len: 4096 }] };
+    const range = async (url, { headers }) => { const [, a, b] = /bytes=(\\d+)-(\\d+)/.exec(headers.Range); return { status: 206, arrayBuffer: async () => new ArrayBuffer(b - a + 1) }; };
+    const lp = new LazyPhone({ m, info: { size, chunks: ['s', 's'] }, url: 'x', index: side, file, fetch: range, digest: async () => 's', fetcher: () => new Silent() });
+    await lp.restore();
+    ref = null;
+    const running = lp.run();
+    await settle();
+    out.lazy = !!ref && ref.deref() !== undefined;
+    globalThis.keep = [control, saver, lp, running];
+    console.log(JSON.stringify(out));
+  `;
+  const r = JSON.parse(execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', code], { encoding: 'utf8' }).trim().split('\n').at(-1));
+  check(r.control, 'the control: an unreferenced Worker is collected');
+  check(r.saver, 'the saver Worker is held while it starts');
+  check(r.lazy, 'the lazy download\'s fetcher Worker is held while it runs');
+});
+
 test('a WebDriver page whose wait runs out says what it waited for and where the page is (tests/web/webdriver.mjs)', async () => {
   // Without DevTools: this path once died of "Cannot read properties of null
   // (reading 'send')" and hid what had stopped (browser-run 51129666410).
