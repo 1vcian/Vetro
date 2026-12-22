@@ -460,7 +460,7 @@ function screenDrawn(width, height) {
   else root.classList.add('embed-ready');
 }
 
-const panels = new AnalysisPanels({ post: (msg, transfer = []) => worker?.postMessage(msg, transfer), setStatus });
+const panels = new AnalysisPanels({ post: (msg, transfer = []) => worker?.postMessage(msg, transfer), setStatus, openApp: (pkg) => catalogDeps.open(pkg, null) });
 
 // ---- Console ---------------------------------------------------------------
 
@@ -1198,7 +1198,12 @@ const catalogDeps = {
     androidState.installs.push({ name, source: 'catalog', ...r, ms: performance.now() - t0 });
     return r;
   },
-  open: (pkg, launcher) => adbRequest('open', { package: pkg, launcher }),
+  open: async (pkg, launcher) => {
+    const r = await adbRequest('open', { package: pkg, launcher });
+    // The memory scanner's list follows the app, wherever it was opened from.
+    panels.mem.appOpened(pkg);
+    return r;
+  },
   shell: (cmd) => adbRequest('shell', { cmd }),
 };
 const catalog = new CatalogPanel({
@@ -1207,7 +1212,15 @@ const catalog = new CatalogPanel({
   advancedBox: $('catalog-advanced'),
   advancedList: $('catalog-advanced-list'),
   note: $('catalog-note'),
-}, catalogDeps);
+}, {
+  ...catalogDeps,
+  // The Installed tab, the memory scanner and the file manager name the new app too.
+  install: async (...args) => {
+    const r = await catalogDeps.install(...args);
+    fdroid?.refresh();
+    return r;
+  },
+});
 
 // F-Droid catalog + Installed apps tabs: on localhost uses the local dev proxy
 // if available, otherwise defaults to Vetro's R2 index + Cloudflare Worker APK
@@ -1304,6 +1317,7 @@ async function installApk(bytes, name = 'app.apk') {
     androidState.installs.push(entry);
     $('apk-status').textContent = `${r.info.package} installed (${(r.installMs / 1000).toFixed(1)} s) and opened (${(r.openMs / 1000).toFixed(1)} s): ${r.component ?? 'no main activity'}`;
     refreshCatalog();
+    if (r.component) panels.mem.appOpened(r.info.package);
     screen.focus({ preventScroll: true });
     return entry;
   } catch (e) {

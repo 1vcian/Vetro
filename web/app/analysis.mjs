@@ -724,6 +724,26 @@ class ReplayPanel {
 
 // ---- Out-of-band Memory Scanner (GameGuardian / Cheat Engine style) ----------
 
+/** After an app is opened, how often and how many times its process is looked for. */
+export const APP_WAIT_MS = 2000;
+export const APP_WAIT_TRIES = 30;
+/** A process list older than this is read again when the box opens with stopped apps in it. */
+export const PROCESSES_STALE_MS = 5000;
+
+/** True if process `p` belongs to package `pkg` (its main process or a `:service` one). */
+export function isProcessOf(p, pkg) {
+  if (p.name.split(':')[0] === pkg) return true;
+  // The full name could not be read: the kernel's comm is the last 15 characters.
+  return p.name === p.comm && p.uid >= 10000 && p.comm.length === 15 && pkg.endsWith(p.comm);
+}
+
+/** The installed apps (`Map` package -> name) with no process in `processes`, as list rows. */
+export function stoppedApps(installed, processes) {
+  return [...installed].filter(([pkg]) => !processes.some((p) => isProcessOf(p, pkg)))
+    .map(([pkg, label]) => ({ stopped: true, pid: 0, uid: 10000, comm: '', name: pkg, label }))
+    .sort((a, b) => a.label.toLowerCase().localeCompare(b.label.toLowerCase()));
+}
+
 class MemoryPanel {
   constructor(app) {
     this.app = app;
@@ -738,6 +758,13 @@ class MemoryPanel {
     this.activePid = 0;
     this.activeType = 'any';
     this.hits = [];
+    /** What the process box is filtered by (its text may be the selected process's label). */
+    this.query = '';
+    this.loadedAt = 0;
+    /** Packages opened and not yet seen running. */
+    this.opening = new Set();
+    /** The package to select once it runs: the last one opened from this list. */
+    this.pickWhenRunning = null;
     if (!$('tab-mem')) return;
 
     const togglePause = () => {
@@ -779,7 +806,7 @@ class MemoryPanel {
       } else if (e.key === 'Enter' && this.comboOpen) {
         e.preventDefault();
         const pick = this.filteredProcesses[Math.max(0, this.highlightIdx)];
-        if (pick) this.selectProcess(pick);
+        if (pick) this.pick(pick);
       } else if (e.key === 'Escape' && this.comboOpen) {
         e.preventDefault();
         this.closeCombo(true);
@@ -812,6 +839,12 @@ class MemoryPanel {
         this.scan(this.hasScan ? 'exact' : 'new');
       }
     });
+  }
+
+  /** A row chosen: a running process is selected, a stopped app is opened. */
+  pick(p) {
+    if (p.stopped) this.openStopped(p.name);
+    else this.selectProcess(p);
   }
 
   installedLabel(p) {
@@ -851,31 +884,53 @@ class MemoryPanel {
   }
 
   selectProcess(p) {
+    this.pickWhenRunning = null;
     this.selectedProc = p;
     $('mem-proc-input').value = this.formatProcLabel(p);
     this.closeCombo(false);
   }
 
-  openCombo(query) {
+  /** The rows in order: installed apps that run, installed apps that do not, the rest. */
+  rows() {
+    if (!this.processes.length) return [];
+    const stopped = stoppedApps(this.installedApps, this.processes);
+    const first = this.processes.findIndex((p) => !this.isInstalledProc(p));
+    const at = first < 0 ? this.processes.length : first;
+    return [...this.processes.slice(0, at), ...stopped, ...this.processes.slice(at)];
+  }
+
+  openCombo(query, { keep = false } = {}) {
     const listEl = $('mem-proc-list');
     if (!listEl) return;
+    const wasOpen = this.comboOpen;
+    const before = keep ? this.filteredProcesses[this.highlightIdx] : null;
     this.comboOpen = true;
+    this.query = String(query ?? '');
     $('mem-proc-input')?.setAttribute('aria-expanded', 'true');
     const q = String(query ?? '').trim().toLowerCase();
+    const rows = this.rows();
     this.filteredProcesses = q
-      ? this.processes.filter((p) => {
+      ? rows.filter((p) => {
         const friendly = this.installedLabel(p);
-        const tag = friendly ? 'installed' : (p.uid >= 10000 ? 'app' : 'sys');
+        const tag = p.stopped ? 'installed not running' : friendly ? 'installed' : (p.uid >= 10000 ? 'app' : 'sys');
         return p.name.toLowerCase().includes(q)
           || p.comm.toLowerCase().includes(q)
           || (friendly && friendly.toLowerCase().includes(q))
-          || String(p.pid).includes(q)
+          || (!p.stopped && String(p.pid).includes(q))
           || tag.includes(q);
       })
-      : this.processes;
-    this.highlightIdx = this.filteredProcesses.length ? 0 : -1;
+      : rows;
+    // A list read again under the visitor's eyes keeps its highlight and its place.
+    const same = before ? this.filteredProcesses.findIndex((p) => p.name === before.name && (p.pid === before.pid || !before.pid)) : -1;
+    this.highlightIdx = same >= 0 ? same : this.filteredProcesses.length ? 0 : -1;
+    const scrolled = keep ? listEl.scrollTop : 0;
     this.renderProcessList();
     listEl.hidden = false;
+    listEl.scrollTop = scrolled;
+    // An app shown as not running may have been started on the phone since.
+    if (!wasOpen && this.filteredProcesses.some((p) => p.stopped) && performance.now() - this.loadedAt > PROCESSES_STALE_MS) {
+      this.loadProcesses({ quiet: true });
+    }
   }
 
   closeCombo(restoreLabel) {
@@ -895,13 +950,17 @@ class MemoryPanel {
     if (!this.filteredProcesses.length) {
       const empty = el('li', {
         class: 'mem-combo-empty',
-        text: this.processes.length ? 'No matching process' : 'Click "Refresh processes" to load running processes',
+        text: this.processes.length ? 'No matching process or installed app' : 'Click "Refresh processes" to load running processes',
       });
       listEl.append(empty);
       return;
     }
     for (let i = 0; i < this.filteredProcesses.length; i++) {
       const p = this.filteredProcesses[i];
+      if (p.stopped) {
+        listEl.append(this.stoppedRow(p, i));
+        continue;
+      }
       const friendly = this.installedLabel(p);
       const isUser = friendly !== null;
       const tag = isUser ? 'user' : (p.uid >= 10000 ? 'app' : 'sys');
@@ -929,6 +988,74 @@ class MemoryPanel {
         this.syncComboHighlight(false);
       });
       listEl.append(li);
+    }
+  }
+
+  /** An installed app that is not running: greyed, with Open. */
+  stoppedRow(p, i) {
+    const opening = this.opening.has(p.name);
+    const open = el('button', { type: 'button', class: 'fsmall mem-combo-open', tabindex: '-1', text: opening ? 'Opening…' : 'Open', disabled: opening, title: `Open ${p.label} on the phone` });
+    const li = el('li', { class: `mem-combo-item stopped${i === this.highlightIdx ? ' active' : ''}`, role: 'option', 'data-idx': i, 'data-package': p.name },
+      el('span', { class: 'mem-combo-tag stopped', text: 'not running' }),
+      el('span', { class: 'mem-combo-name', text: p.label.toLowerCase() === p.name.toLowerCase() ? p.name : `${p.label} · ${p.name}`, title: p.name }),
+      open,
+    );
+    li.addEventListener('mousedown', (e) => {
+      // Keeps the focus in the box, so the list stays open.
+      e.preventDefault();
+      if (e.target !== open) $('mem-status').textContent = `${p.label} is installed but not running: open it to scan its memory.`;
+    });
+    open.addEventListener('click', () => this.openStopped(p.name));
+    li.addEventListener('mouseenter', () => {
+      this.highlightIdx = i;
+      this.syncComboHighlight(false);
+    });
+    return li;
+  }
+
+  /** Opens an installed app from the list; it is selected once it runs. */
+  async openStopped(pkg) {
+    if (this.opening.has(pkg)) return;
+    const label = this.installedApps.get(pkg) ?? pkg;
+    this.opening.add(pkg);
+    this.pickWhenRunning = pkg;
+    if (this.comboOpen) this.openCombo(this.query, { keep: true });
+    $('mem-status').textContent = `Opening ${label} on the phone…`;
+    try {
+      await this.app.openApp(pkg); // the page calls appOpened
+    } catch (e) {
+      this.opening.delete(pkg);
+      if (this.comboOpen) this.openCombo(this.query, { keep: true });
+      $('mem-status').textContent = `${label} was not opened: ${e.message}`;
+    }
+  }
+
+  /**
+   * An app was opened from the page (its card, this list): the process list
+   * is read again until the app is in it, APP_WAIT_TRIES times at most.
+   * Nothing to do while the scanner has not been used.
+   */
+  async appOpened(pkg) {
+    if (!this.processes.length || this.watched === pkg) return;
+    this.watched = pkg;
+    const label = this.installedApps.get(pkg) ?? pkg;
+    const find = () => this.processes.find((p) => p.name === pkg) ?? this.processes.find((p) => isProcessOf(p, pkg));
+    let found = null;
+    for (let i = 0; i < APP_WAIT_TRIES && this.watched === pkg; i++) {
+      if (i) await new Promise((ok) => setTimeout(ok, APP_WAIT_MS));
+      await this.loadProcesses({ quiet: true });
+      found = find();
+      if (found) break;
+    }
+    this.opening.delete(pkg);
+    if (this.watched === pkg) this.watched = null;
+    const wanted = this.pickWhenRunning === pkg;
+    if (found && wanted) {
+      this.selectProcess(found);
+      $('mem-status').textContent = `${label} is running (PID ${found.pid}) and selected: enter a value and run a New scan.`;
+    } else {
+      if (this.comboOpen) this.openCombo(this.query, { keep: true });
+      if (!found && wanted) $('mem-status').textContent = `${label} was opened, but its process did not appear: check the phone's screen, then click Refresh processes.`;
     }
   }
 
@@ -962,22 +1089,25 @@ class MemoryPanel {
     }
   }
 
-  async loadProcesses() {
+  /** Reads the running processes; `quiet`: the status line is left as it is. */
+  async loadProcesses({ quiet = false } = {}) {
     if (!$('mem-status') || this.loadingProcs) return;
     this.loadingProcs = true;
-    $('mem-status').textContent = 'Loading kernel symbols & running processes…';
+    const say = (text) => { if (!quiet) $('mem-status').textContent = text; };
+    say('Loading kernel symbols & running processes…');
     try {
       const r = await this.app.call('mem-processes');
       if (!r?.ok) {
-        $('mem-status').textContent = `Could not read processes: ${r?.error ?? 'unknown error'}`;
+        say(`Could not read processes: ${r?.error ?? 'unknown error'}`);
         return;
       }
       this.processes = r.processes ?? [];
+      this.loadedAt = performance.now();
       this.sortProcesses();
       this.renderProcessOptions();
-      $('mem-status').textContent = `${this.processes.length} running processes loaded.`;
+      say(`${this.processes.length} running processes loaded.`);
     } catch (e) {
-      $('mem-status').textContent = `Error: ${e.message}`;
+      say(`Error: ${e.message}`);
     } finally {
       this.loadingProcs = false;
     }
@@ -995,7 +1125,7 @@ class MemoryPanel {
     if (inp && !this.comboOpen) {
       inp.value = this.selectedProc ? this.formatProcLabel(this.selectedProc) : '';
     }
-    if (this.comboOpen) this.openCombo(inp?.value ?? '');
+    if (this.comboOpen) this.openCombo(this.query, { keep: true });
   }
 
   async scan(mode) {
@@ -1147,11 +1277,13 @@ class MemoryPanel {
 export class AnalysisPanels {
   /**
    * `post(msg, transfer)`: sends to the Worker; `setStatus(text)`: the
-   * status bar of the page.
+   * status bar of the page; `openApp(pkg)`: opens an installed app on the
+   * phone (a Promise).
    */
-  constructor({ post, setStatus }) {
+  constructor({ post, setStatus, openApp }) {
     this.post = post;
     this.setStatus = setStatus;
+    this.openApp = openApp;
     this.pending = new Map();
     this.id = 0;
     this.state = { requests: null, timeline: null, capture: null, rr: null, downloads: [], replayStarted: null, replayEnded: null, vmPaused: false };
