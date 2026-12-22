@@ -1195,6 +1195,38 @@ button.recording {
   border: 1px solid var(--line);
 }
 
+/* Nothing captured: why, and the sample capture (ADR 0110). */
+#net-empty {
+  padding: 14px 16px;
+  max-width: 62em;
+  line-height: 1.5;
+}
+
+#net-empty p {
+  margin: 0 0 10px;
+}
+
+#net-sample {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid #e3b341;
+  border-radius: 8px;
+  background: rgba(227, 179, 65, 0.12);
+}
+
+#net-sample > span {
+  flex: 1 1 320px;
+}
+
+#net-sample[hidden],
+#net-tls-bar[hidden] {
+  display: none;
+}
+
 /* HTTPS decrypted from outside (ADR 0092). */
 #net-table .tls-mark {
   color: #e3b341;

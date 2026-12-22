@@ -8,6 +8,8 @@
 // Exports: Blob + <a download>, which in the app (also on GitHub Pages)
 // downloads the file. The state can be read from `window.vetroAnalysis` (tests).
 
+import { loadSample } from './sample-traffic.mjs';
+
 const utf8Enc = new TextEncoder();
 
 /** Encodes a user string value for `type` ('any'|'u8'|'i16'|'i32'|'i64'|'f32'|'f64'|'utf8'|'hex') to little-endian bytes. */
@@ -176,7 +178,12 @@ const stamp = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 export class NetPanel {
   constructor(app) {
     this.app = app;
-    this.data = { frames: 0, requests: [], dns: [], tls: [] };
+    /** The phone's own traffic, from the Worker. */
+    this.live = { frames: 0, requests: [], dns: [], tls: [] };
+    /** The sample capture shown instead (ADR 0110, sample-traffic.mjs), or null. */
+    this.sample = null;
+    /** Whether the phone has a way to the internet; null before it starts. */
+    this.online = null;
     this.capture = null;
     this.selected = null;
     this.detail = null;
@@ -204,23 +211,84 @@ export class NetPanel {
       const tr = e.target.closest('tr[data-i]');
       if (tr) this.select(Number(tr.dataset.i));
     });
+    $('net-sample-load').addEventListener('click', () => this.openSample());
+    $('net-sample-close').addEventListener('click', () => this.closeSample());
+  }
+
+  /** What the list shows: the phone's traffic, or the sample instead of it; never both. */
+  get data() {
+    return this.sample ? this.sample.requests : this.live;
   }
 
   update(requests, capture) {
-    this.data = requests;
+    this.live = requests;
     this.capture = capture;
-    const methods = [...new Set(requests.requests.map((r) => r.method))].sort();
+    $('tab-count-net').textContent = requests.requests.length ? `(${requests.requests.length})` : '';
+    if (this.sample) return;
+    this.methods();
+    this.render();
+    if (this.selected !== null && this.selected >= requests.requests.length) this.deselect();
+  }
+
+  deselect() {
+    this.selected = null;
+    this.detail = null;
+    $('net-detail').replaceChildren();
+  }
+
+  /** The method menu for the requests shown. */
+  methods() {
+    const methods = [...new Set(this.data.requests.map((r) => r.method))].sort();
     const sel = $('net-method');
     const cur = sel.value;
     sel.replaceChildren(el('option', { value: '', text: 'all methods' }), ...methods.map((m) => el('option', { value: m, text: m })));
     sel.value = methods.includes(cur) ? cur : '';
-    $('tab-count-net').textContent = requests.requests.length ? `(${requests.requests.length})` : '';
+  }
+
+  /** `on`: the phone has a gateway to the internet (web/app/main.mjs, at the start). */
+  setOnline(on) {
+    this.online = on;
     this.render();
-    if (this.selected !== null && this.selected >= requests.requests.length) {
-      this.selected = null;
-      this.detail = null;
-      $('net-detail').replaceChildren();
+  }
+
+  /** The sample capture (ADR 0110), downloaded on this click, in place of the list. */
+  async openSample() {
+    const button = $('net-sample-load');
+    button.disabled = true;
+    $('net-sample-error').textContent = '';
+    try {
+      this.show(await loadSample());
+    } catch (e) {
+      $('net-sample-error').textContent = `The sample could not be loaded: ${e.message}`;
+    } finally {
+      button.disabled = false;
     }
+  }
+
+  closeSample() {
+    if (this.sample) this.show(null);
+  }
+
+  /** Switches the list to `sample`, or back to the phone's own traffic (null). */
+  show(sample) {
+    this.sample = sample;
+    this.deselect();
+    $('net-filter').value = $('net-status').value = $('net-kind').value = '';
+    $('net-sample').hidden = !sample;
+    $('net-sample-date').textContent = sample ? sample.recorded.slice(0, 10) : '';
+    // The live decryption's controls and connections leave with the live list.
+    $('net-tls-bar').hidden = !!sample;
+    this.methods();
+    this.buttons();
+    this.tlsList();
+    this.render();
+    if (sample) this.select(0);
+  }
+
+  /** The exports and Clear act on the phone's own capture: off while the sample is shown. */
+  buttons() {
+    $('net-har').disabled = $('net-pcap').disabled = $('net-clear').disabled = !!this.sample;
+    $('net-keys').disabled = $('net-pcap-keys').disabled = !!this.sample || !(this.tls.connections ?? []).some((c) => c.secrets > 0);
   }
 
   /** The decryption's state from the Worker (`tls` message). */
@@ -229,15 +297,20 @@ export class NetPanel {
     $('net-tls').checked = !!state.on;
     const conns = state.connections ?? [];
     const decrypted = conns.filter((c) => c.records[0] > 0).length;
-    $('net-keys').disabled = $('net-pcap-keys').disabled = !conns.some((c) => c.secrets > 0);
+    this.buttons();
     const s = state.searching;
     $('net-tls-info').textContent = !state.on ? '' : [
       `${conns.length} TLS connections, ${decrypted} decrypted`,
       s ? `searching ${s.client} → ${s.server}: ${Math.round(s.read / 1048576)} of ${Math.round(s.total / 1048576)} MiB (the phone runs slower until it ends)` : '',
       state.dropped ? `${state.dropped} socket events dropped` : '',
     ].filter(Boolean).join(' · ');
+    this.tlsList();
+  }
+
+  tlsList() {
+    const conns = (this.sample ? this.sample.connections : this.tls.on ? this.tls.connections : null) ?? [];
     const list = $('net-tls-list');
-    list.hidden = !state.on || conns.length === 0;
+    list.hidden = conns.length === 0;
     list.replaceChildren(...conns.map((c) => el('li', {
       text: `${c.process || '?'} (${c.pid}) ${c.host ?? c.server}: ${c.status}`,
       title: `${c.client} → ${c.server} · ${c.bytes[0]} bytes out, ${c.bytes[1]} in`,
@@ -280,17 +353,32 @@ export class NetPanel {
         el('td', { class: 'wf' }, el('span', { style: `left:${left}%;width:${width}%` })),
       );
     }));
+    // Nothing captured yet: why, and what to do (not when a filter hides the rows).
+    $('net-empty').hidden = !!this.sample || this.live.requests.length > 0;
+    $('net-empty-offline').hidden = this.online !== false;
+    $('net-empty-online').hidden = this.online === false;
+    if (this.sample) {
+      $('net-info').textContent = `sample: ${rows.length}/${this.data.requests.length} requests`;
+      return;
+    }
     const c = this.capture;
     $('net-info').textContent = c
       ? `${rows.length}/${this.data.requests.length} requests · ${this.data.dns.length} DNS · ${this.data.tls.length} TLS · ${c.frames} frames (${bytes(c.bytes)})${c.dropped ? ` · ${c.dropped} dropped` : ''}${c.on ? '' : ' · capture off'}`
       : '';
   }
 
+  /** Opens request `i` of the phone's own traffic (from the timeline), whatever is shown. */
+  selectLive(i) {
+    this.closeSample();
+    return this.select(i);
+  }
+
   async select(i) {
     this.selected = i;
     this.render();
-    const d = await this.app.call('request', { index: i });
-    if (this.selected !== i) return;
+    const sample = this.sample;
+    const d = sample ? sample.details[i] : await this.app.call('request', { index: i });
+    if (this.selected !== i || this.sample !== sample) return;
     this.detail = d;
     $('net-detail').replaceChildren(...(d ? this.renderDetail(d) : [el('p', { text: 'request not found' })]));
   }
@@ -396,7 +484,7 @@ class TimelinePanel {
       const req = e.target.closest('[data-req]');
       if (req) {
         app.showTab('net');
-        app.net.select(Number(req.dataset.req));
+        app.net.selectLive(Number(req.dataset.req));
       }
     });
   }
@@ -1075,7 +1163,7 @@ export class AnalysisPanels {
     window.vetroAnalysis = {
       state: () => this.state,
       detail: () => this.net.detail,
-      select: (i) => this.net.select(i),
+      select: (i) => this.net.selectLive(i),
       mem: () => this.mem,
       // A read in the Worker (tests: `tls-streams`, ADR 0092).
       call: (op, args = {}) => this.call(op, args),

@@ -1958,6 +1958,7 @@ async function start() {
   if ($('mute')) $('mute').hidden = !config.snd;
   // Android without a gateway is offline (the sinkhole): one line says how to
   // get internet (Vetro Connect, ADR 0050), unless offline was asked for.
+  panels.net.setOnline(!!config.gateway);
   $('net-hint').hidden = !(android && !config.gateway && q.get('net') !== 'offline');
   $('android-dev').hidden = !android;
   $('screen-demo').hidden = android;
