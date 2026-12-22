@@ -268,6 +268,25 @@ export function browserIssues(b, os = 'android') {
   return issues;
 }
 
+/** The demo video, for a visitor whose device cannot run the phone (the landing page's, ADR 0108). */
+export const DEMO_VIDEO = 'https://www.youtube.com/watch?v=N92bBW48z6g';
+
+/** The progress line while the page waits for that visitor (web/app/report.mjs knows it). */
+export const CONFIRM_LINE = 'Not started yet: Vetro needs a desktop computer.';
+
+/**
+ * True if the page must ask before it starts, and so before it downloads
+ * the phone (about 0.7 GB): on a phone or tablet (`probeBrowser`'s
+ * `mobile`: the device, never the window's or the frame's size, so an
+ * embedded phone in a narrow frame on a desktop starts at once), when the
+ * page would start Android by itself. `confirmed=1` says the embedding page
+ * asked already (Vetro Live's own warning). The Linux demo is small.
+ */
+export function mustConfirm(b, plan, search) {
+  const q = search instanceof URLSearchParams ? search : new URLSearchParams(search);
+  return b.mobile && plan.autostart && plan.os === 'android' && q.get('confirmed') !== '1';
+}
+
 /**
  * Why a phone boots from scratch, in plain words, from the worker's
  * `prebuilt` message (`reason`, from findPrebuiltIn) and the graphics it

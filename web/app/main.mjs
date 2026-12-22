@@ -80,7 +80,7 @@ import { FDROID_APK_BASE, FDROID_INDEX_URL, FDROID_REPO } from '../node/fdroid.m
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
 import { stallText } from '../node/stall.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK_WAIT_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, probeBrowser } from './launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, CONFIRM_LINE, DEMO_VIDEO, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK_WAIT_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, mustConfirm, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { Lifecycle, previousEnd, resumedText, resumeLabel, SESSION_KEY, sessionMarker, SILENT_TEXT } from './lifecycle.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
@@ -414,6 +414,11 @@ function embedNote(text, fraction, kind) {
   if (!embedded()) return;
   clearTimeout(embedNoteTimer);
   const note = $('embed-note');
+  // The question before the download stays until it is answered (askFirst).
+  if (!$('confirm').hidden) {
+    note.hidden = false;
+    return;
+  }
   note.hidden = !text && !cover;
   const linger = vetroState.progressNote ? EMBED_NOTE_LINGER_MS : 3000;
   if (text && !cover && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, linger);
@@ -1234,6 +1239,10 @@ const fdroidIndexUrl = fdroidDisabled ? null : (fdroidUrlParam.get('fdroid') || 
 const fdroidApkBase = fdroidDisabled ? null : (fdroidUrlParam.get('fdroidApk') || (isLocalHost ? new URL('/fdroid/apk', location.href).href : FDROID_APK_BASE));
 const fdroidRepoBase = fdroidUrlParam.get('fdroidRepo') || FDROID_REPO;
 let fdroid = null;
+// Resolved once the page may download: at once, but on a phone or tablet only
+// when the visitor says so (mustConfirm, at the end of this file).
+let allow;
+const goAhead = new Promise((ok) => (allow = ok));
 if (fdroidIndexUrl && fdroidApkBase && $('fdroid-pane')) {
   fdroid = new FdroidPanel({
     box: $('fdroid-pane'),
@@ -1271,7 +1280,7 @@ if (fdroidIndexUrl && fdroidApkBase && $('fdroid-pane')) {
   $('tab-installed').addEventListener('click', () => setCatalogTab('installed'));
   $('tab-featured').addEventListener('click', () => setCatalogTab('featured'));
   // Activate F-Droid | Installed | Featured tabs when the index endpoint is available.
-  fetch(fdroidIndexUrl, { method: 'HEAD' }).then((r) => {
+  goAhead.then(() => fetch(fdroidIndexUrl, { method: 'HEAD' })).then((r) => {
     if (r.ok) {
       $('catalog-tabs').hidden = false;
       $('catalog-box').hidden = false;
@@ -2611,8 +2620,36 @@ function showSupport(issues) {
   return fatal;
 }
 
-const issues = browserIssues(probeBrowser(), plan.os);
+/** Starts the machine, a failure said on the page. */
+function launchNow() {
+  start().catch((err) => {
+    setStatus(`error: ${err.message ?? err}`);
+    progress(`Something went wrong: ${err.message ?? err}. Reload the page to try again.`, undefined, 'error');
+  });
+}
+
+/** Asks the visitor of a phone or tablet before anything big is downloaded. */
+function askFirst() {
+  const box = $('confirm');
+  $('confirm-video').href = DEMO_VIDEO;
+  if (plan.embed) $('embed-note').append(box);
+  // It says what the notice would.
+  $('unsupported').hidden = true;
+  box.hidden = false;
+  progress(CONFIRM_LINE);
+  $('confirm-go').addEventListener('click', () => {
+    box.hidden = true;
+    showSupport(issues);
+    allow();
+    launchNow();
+  }, { once: true });
+}
+
+const browser = probeBrowser();
+const issues = browserIssues(browser, plan.os);
 const blocked = showSupport(issues);
+const ask = !blocked && mustConfirm(browser, plan, q);
+if (!ask) allow();
 if (blocked) {
   progress(blockedLine(issues, plan.embed), undefined, 'error');
   // Embedded, the notice is not shown: the line links to the guide instead.
@@ -2620,9 +2657,8 @@ if (blocked) {
     const a = Object.assign(document.createElement('a'), { id: 'blocked-help', href: new URL('../docs/troubleshooting.html', location.href).href, target: '_blank', rel: 'noopener', textContent: 'Why, and what to do' });
     $('progress-line').append(a);
   }
+} else if (ask) {
+  askFirst();
 } else if (plan.autostart) {
-  start().catch((err) => {
-    setStatus(`error: ${err.message ?? err}`);
-    progress(`Something went wrong: ${err.message ?? err}. Reload the page to try again.`, undefined, 'error');
-  });
+  launchNow();
 } else progress('Choose the options, then Start.');

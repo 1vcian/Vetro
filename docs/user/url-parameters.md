@@ -16,6 +16,7 @@ the address, joined with `&`, for example
 | `demo=1` | The shared demo phone (Minesweeper and Flowit installed and running) instead of the plain one; without `app=` it shows the home screen, with both apps behind it. It is saved as the same phone as `app=minesweeper` and `app=flowit`. |
 | `form=phone`, `form=tablet` | A shorthand for the two everyday profiles: `phone` is `phone-light`, `tablet` the default `tablet-light`. `profile=` wins if both are given. |
 | `embed=1` | Shows only the phone's screen, filling the page: for an iframe on another site ([Put a live phone on your site](embedding.md)). |
+| `confirmed=1` | On a phone or tablet: starts without asking first, for an embedding page that has asked already ([Put a live phone on your site](embedding.md)). No effect on a desktop. |
 | `gateway=<url>` | Real internet through that network gateway instead of looking for Vetro Connect on this computer ([Internet for the phone](internet.md)). |
 | `net=offline` | No internet: the phone's traffic stays inside the browser (useful for analysis). |
 | `gpu=swiftshader` | Draws the phone's graphics in the guest (slower) instead of with the browser's GPU (`gpu=webgl`, the default); its first start is a cold boot. |

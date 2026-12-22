@@ -96,6 +96,32 @@ body[data-mode='simple'] #status {
   padding-left: 20px;
 }
 
+/* Asked on a phone or tablet before the download (mustConfirm). */
+#confirm {
+  border: 1px solid #d29922;
+  background: rgb(210 153 34 / 0.12);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+
+#confirm h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+#confirm p {
+  margin: 0 0 12px;
+}
+
+#confirm .confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  margin: 0;
+}
+
 form {
   display: flex;
   flex-wrap: wrap;
@@ -1958,6 +1984,14 @@ button.quiet:hover:not(:disabled),
   .header-links a:not(:last-child) {
     display: none;
   }
+  /* The progress line on a row of its own, not squeezed beside the button. */
+  header {
+    flex-wrap: wrap;
+  }
+  header #progress-line {
+    order: 1;
+    flex: 1 0 100%;
+  }
 }
 
 #connect-guide {
@@ -2249,6 +2283,8 @@ html.embed #embed-note #progress-line {
   width: min(300px, 100%);
 }
 html.embed #embed-note #progress-bar { width: 100%; }
+html.embed #embed-note #confirm { margin: 0; width: min(320px, 100%); box-sizing: border-box; }
+html.embed #embed-note .confirm-actions { justify-content: center; }
 html.embed #embed-note #progress-note { flex-basis: auto; color: #aab4bf; }
 html.embed #embed-note #progress-line[data-kind='error'] { color: #ff9b9b; }
 html.embed #embed-note #blocked-help { color: #fff; text-decoration: underline; }

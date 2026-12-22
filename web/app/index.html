@@ -77,6 +77,17 @@
   </script>
   <noscript><p>Vetro needs JavaScript: enable it, or use a recent desktop Chrome or Edge.</p></noscript>
 
+  <!-- On a phone or tablet (mustConfirm, launch.mjs): asked before the phone's
+       download. Embedded, main.mjs moves it into #embed-note. -->
+  <section id="confirm" aria-labelledby="confirm-title" hidden>
+    <h2 id="confirm-title">Vetro needs desktop Chrome or Edge</h2>
+    <p>Phones and tablets are not supported. Continuing downloads about 0.7 GB, then up to about 0.2 GB more, and the phone will probably not start.</p>
+    <p class="confirm-actions">
+      <a id="confirm-video" target="_blank" rel="noopener">Watch the demo video</a>
+      <button id="confirm-go" type="button">Download and continue</button>
+    </p>
+  </section>
+
   <form id="setup" hidden>
     <fieldset id="os-box">
       <legend>System</legend>

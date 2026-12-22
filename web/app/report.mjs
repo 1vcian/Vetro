@@ -115,6 +115,7 @@ export const LOG_LINES = [
   /^(There is no ready-made phone|Ready-made phones need|The ready-made phone could not be reached)/,
   // The progress line (what the visitor reads at the top of the page).
   /^Starting (Vetro|the phone|Linux)/,
+  /^Not started yet: Vetro needs a desktop computer\.$/,
   /^Downloading the phone/,
   /^Downloaded\. Starting the phone/,
   /^Almost ready/,

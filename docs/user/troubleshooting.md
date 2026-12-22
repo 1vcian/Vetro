@@ -35,8 +35,10 @@ phone is not started) or **This browser may not run Vetro well** (a desktop
 browser other than Chrome, Edge or Firefox, such as Safari, where the notice
 says: "Vetro is made for desktop Chrome and Edge, and also runs in Firefox.
 If it does not start or is very slow in this browser, you can try Vetro
-Connect on your computer."; a phone or tablet; or less memory than the
-phone needs: the phone starts anyway).
+Connect on your computer."; or less memory than the phone needs: the phone
+starts anyway). On a phone or tablet the page asks first, **Vetro needs
+desktop Chrome or Edge**: nothing large is downloaded until you press
+**Download and continue**.
 
 Private (incognito) windows are not recommended: browsers give them much
 less storage, which may not fit the saved phone, and they forget everything
