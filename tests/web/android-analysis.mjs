@@ -343,16 +343,35 @@ run(async () => {
       await until('the catalog', `window.vetroCatalog.state().apps.some((a) => a.id === '${APP}')`, 120_000);
       const pkg = await ev(`window.vetroCatalog.state().apps.find((a) => a.id === '${APP}').package`);
       check((await sh(`pm list packages ${pkg}`)).trim() === '', `${pkg} is not installed yet`);
-      await ev(`window.vetroTestInstall = window.vetroCatalog.install('${APP}'); 0`);
+      // Sampled in the page: when the card says "installing" (the page has asked
+      // the Worker) and when the adb line names the install for both commands (the
+      // Worker has said it started it, at its next turn: not in the same instant).
+      await ev(`(() => {
+        const seen = window.vetroTestQueue = { asked: null, named: null, text: null };
+        const timer = setInterval(() => {
+          if (seen.asked === null && window.vetroCatalog.state().apps.find((a) => a.id === '${APP}').phase === 'installing') seen.asked = performance.now();
+          const text = document.getElementById('adb-out').textContent;
+          if ((text.match(/\\[queued[^\\]]*: waiting for an app install\\]/g) ?? []).length === 2) {
+            seen.named = performance.now();
+            seen.text = text;
+          }
+          if (seen.named !== null) clearInterval(timer);
+        }, 10);
+        window.vetroTestInstall = window.vetroCatalog.install('${APP}');
+      })()`);
       await until('the install at the phone', `window.vetroCatalog.state().apps.find((a) => a.id === '${APP}').phase === 'installing'`, 5 * 60_000);
       const type = (cmd) => ev(`(() => { document.getElementById('adb-cmd').value = ${JSON.stringify(cmd)}; document.getElementById('adb-shell').requestSubmit(); })()`);
       const out = () => ev("document.getElementById('adb-out').textContent");
       const t0 = Date.now();
       await type('sleep 4; echo first-$((40+2))');
       await type('echo second-$((40+3))');
-      const queued = await out();
-      check((queued.match(/\[queued/g) ?? []).length === 2 && /waiting for an app install/.test(queued), `both commands say they wait for the install: ${JSON.stringify(queued)}`);
-      log(`adb line during the install: ${JSON.stringify(queued)}`);
+      const typed = await ev('performance.now()');
+      const atOnce = await out();
+      check((atOnce.match(/\[queued/g) ?? []).length === 2, `both commands queued as soon as typed: ${JSON.stringify(atOnce)}`);
+      const queue = await until('both commands say they wait for the install', 'window.vetroTestQueue.named !== null ? window.vetroTestQueue : null', 10_000)
+        .catch(async (e) => { throw new Fail(`${e.message}\nadb line: ${JSON.stringify(await out())}`); });
+      log(`adb line during the install: ${JSON.stringify(queue.text)}`);
+      log(`the install named ${Math.round(queue.named - queue.asked)} ms after the page asked for it, ${Math.max(0, Math.round(queue.named - typed))} ms after the second command was typed (at once: ${JSON.stringify(atOnce)})`);
       const running = await page.waitFor('the first command running, the second waiting for it', async () => {
         const o = await out();
         return /first.*\[running/.test(o) && /second.*\[queued.*waiting for another command/.test(o) ? o : null;
