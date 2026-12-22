@@ -119,6 +119,13 @@ run(async () => {
       const w = await p.waitFor(`the live demo page as ${what}`, () => p.eval(`(() => document.readyState === 'complete' && document.getElementById('start') &&
         { warn: !document.getElementById('warn').hidden, text: document.getElementById('warn').textContent, start: document.getElementById('start').textContent })()`), 30_000);
       check(w.warn === liveWarn && (!liveWarn || /Phones and tablets are not supported/.test(w.text)), `live demo as ${what}: ${JSON.stringify(w)}`);
+      // A phone or tablet was asked here: its frame does not ask again (ADR
+      // 0110), and the snippet to copy never says so.
+      const src = await p.eval(`(() => { const f = document.querySelector('iframe'); document.getElementById('start').click();
+        const src = f.src; f.src = 'about:blank'; return src; })()`);
+      const snippet = await p.eval("document.getElementById('snippet').textContent");
+      check(/confirmed=1/.test(src) === liveWarn && /embed=1/.test(src) && !/confirmed/.test(snippet), `the live demo's frame as ${what}: ${src}`);
+      check(/Watch the demo video/.test(w.text) === liveWarn, `the demo video offered as ${what}: ${w.text}`);
       await cdp.send('Target.closeTarget', { targetId });
 
       const { page: ap, targetId: at } = await openPage(cdp, `${srv.url}/v/app/?advanced=1`, { before });
