@@ -49,6 +49,7 @@ import { fetchBytes, STALL_MS, stallGuard, stallText } from '../../web/node/stal
 import { Cdp, EVAL_MS, Page, WAIT_GRACE_MS, within } from './chrome.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { FILES_LOCK, heldElsewhere, holdFiles, SAVER_LOCK, waitForFiles } from '../../web/node/opfs-wait.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
 import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
@@ -833,6 +834,107 @@ async function withFakeOpfs(fn) {
     else delete navigator.storage;
   }
 }
+
+test("the saved phone while a page before this one still holds its files: waited for, never taken for missing (web/node/opfs-wait.mjs, ADR 0112)", async () => {
+  const dir = new KillableDir();
+  const store = new SnapshotStore(dir, null);
+  const bytes = new Uint8Array(64).fill(7);
+  await store.save('p', { savedAt: 'mine' }, bytes);
+  const later = (ms, f) => setTimeout(f, ms);
+  // Outside a start nothing waits: a file open elsewhere is refused at once.
+  const hold = async (name) => (await dir.getFileHandle(name)).createSyncAccessHandle();
+  let h = await hold('p.snap');
+  let t0 = performance.now();
+  let e = await store.loadMeta('p').then(() => null, (x) => x);
+  check(heldElsewhere(e), `a snapshot open elsewhere is not "no snapshot" (that would replace the visitor's phone): ${e}`);
+  check(performance.now() - t0 < 100, 'outside a start: no wait');
+  // In a start: the Worker of the page before ends, the phone is found.
+  let said = 0;
+  let s = waitForFiles({ ms: 5000, onWait: () => said++ });
+  later(400, () => h.close());
+  eq((await store.loadMeta('p')).savedAt, 'mine', 'the phone, once its file came free');
+  check(s.waitedMs >= 350 && said === 1, `the wait is counted and said once (${s.waitedMs} ms, ${said})`);
+  // The metadata's file, and a short wait: not said again.
+  h = await hold('p.json');
+  later(60, () => h.close());
+  eq((await store.loadMeta('p')).savedAt, 'mine', 'the metadata too');
+  eq(said, 1, 'said once');
+  s.end();
+  // The limit is one for the whole start: past it, files are refused at once.
+  s = waitForFiles({ ms: 150 });
+  h = await hold('p.snap');
+  t0 = performance.now();
+  check(heldElsewhere(await store.loadMeta('p').catch((x) => x)), 'still held at the limit: refused');
+  const first = performance.now() - t0;
+  t0 = performance.now();
+  check(heldElsewhere(await store.openReader('p').catch((x) => x)), 'and again');
+  check(first >= 140 && first < 1500 && performance.now() - t0 < 100, `one limit in all (${first} ms, then ${performance.now() - t0})`);
+  h.close();
+  s.end();
+  // A swap cut short (ADR 0091) whose new file is still held: left as it is.
+  const next = new TextEncoder().encode(JSON.stringify({ savedAt: 'newer', size: 3 }));
+  for (const [name, b] of [['p.next', next], ['p.new', new Uint8Array([1, 2, 3])]]) {
+    const f = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle();
+    f.write(b, { at: 0 });
+    f.close();
+  }
+  h = await hold('p.new');
+  check(heldElsewhere(await store.loadMeta('p').catch((x) => x)), 'the newer save is held: not decided');
+  check(dir.files.has('p.next') && dir.files.has('p.new') && dir.files.has('p.snap'), 'nothing of either save thrown away');
+  h.close();
+  eq((await store.loadMeta('p')).savedAt, 'newer', 'once free, the newer save is finished');
+});
+
+test('one Worker at a time on the saved files: the next one waits for the last to end, with a limit (holdFiles, ADR 0112)', async () => {
+  // Web Locks as a Worker sees them: exclusive and shared, `signal`, and
+  // `end(k)`: Worker `k` gone, its locks released.
+  const held = [];
+  const queue = [];
+  const free = (q) => !held.some((x) => x.name === q.name && (x.mode === 'exclusive' || q.mode === 'exclusive'));
+  const serve = () => {
+    for (const q of [...queue]) {
+      if (!free(q)) continue;
+      queue.splice(queue.indexOf(q), 1);
+      held.push(q);
+      Promise.resolve(q.cb()).then(() => { if (held.includes(q)) held.splice(held.indexOf(q), 1); serve(); q.ok(); });
+    }
+  };
+  const worker = (who) => ({
+    request: (name, { mode = 'exclusive', signal } = {}, cb) => new Promise((ok, ko) => {
+      const q = { who, name, mode, cb, ok };
+      signal?.addEventListener('abort', () => {
+        if (!queue.includes(q)) return;
+        queue.splice(queue.indexOf(q), 1);
+        ko(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      });
+      queue.push(q);
+      serve();
+    }),
+  });
+  const end = (who) => {
+    for (const q of held.filter((x) => x.who === who)) held.splice(held.indexOf(q), 1);
+    serve();
+  };
+  eq(await holdFiles(FILES_LOCK, { locks: worker('old') }), true, 'nobody there: at once');
+  eq([await holdFiles(SAVER_LOCK, { locks: worker('saver'), shared: true }), await holdFiles(SAVER_LOCK, { locks: worker('saver2'), shared: true })], [true, true], 'savers of one page do not wait for each other');
+  let s = waitForFiles({ ms: 100 });
+  eq(await holdFiles(FILES_LOCK, { locks: worker('new') }), false, 'the old machine still there at the limit: not taken');
+  eq(queue.length, 0, 'and no longer asked for');
+  s.end();
+  s = waitForFiles({ ms: 5000 });
+  let got = false;
+  const taking = holdFiles(FILES_LOCK, { locks: worker('new') }).then((ok) => ok && holdFiles(SAVER_LOCK, { locks: worker('new'), keep: false })).then((ok) => (got = ok));
+  setTimeout(() => end('old'), 60);
+  await new Promise((ok) => setTimeout(ok, 120));
+  eq(got, false, 'the old machine ended, its saver not yet: still waiting');
+  end('saver');
+  end('saver2');
+  eq(await taking, true, 'both ended');
+  await new Promise((ok) => setTimeout(ok, 5));
+  eq(held.map((x) => [x.who, x.name]), [['new', FILES_LOCK]], 'the new machine holds the files; the saver lock is left to its own saver');
+  s.end();
+  eq(await holdFiles(FILES_LOCK, { locks: undefined }), true, 'no Web Locks (or no navigator): the files themselves decide');
+});
 
 test('OPFS block cache: a second visit gets every block it downloaded from the cache, not the network (web/node/disk.mjs)', async () => {
   await withFakeOpfs(async (root) => {

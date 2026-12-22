@@ -646,6 +646,14 @@ in the Worker (`opfsFile(folder, name)`), `MemFile` in the tests.
   answers `ack`, `done` { size, ms, wallMs }, `error`);
   `startSaver(url, { module, dir, onReply, onFail })` starts the saver
   Worker and holds it (ADR 0111): the Worker once `ready`, or null.
+- `web/node/opfs-wait.mjs` (ADR 0112): the files a Worker of the page before
+  still holds. `waitForFiles({ ms, onWait })` opens a start's wait (15 s in
+  all; `waitedMs`, `end()`); `openSync(handle)` is
+  `createSyncAccessHandle()` that waits, in a start only, while the file is
+  open elsewhere; `holdFiles(name, { shared, keep })` takes a Web Lock for as
+  long as the Worker lives (`vetro-files`: the machine's Worker;
+  `vetro-files-saver`: the savers). `loadMeta` throws on a snapshot open
+  elsewhere (`heldElsewhere(e)`): that is not a missing one.
 - `snapshotKey(parts)`: SHA-256 (32 hex digits) of the JSON with sorted
   keys; `sha256Hex`; `staleReason(meta, overlays)`: null if every overlay
   is at the generation saved in the metadata, otherwise the reason;
