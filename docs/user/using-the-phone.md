@@ -159,6 +159,11 @@ below it, with the exit code when it is not zero. The shell runs as the
 `shell` user; this is a development (userdebug) build, so `su 0 <command>`
 runs a command as root.
 
+The phone answers one request at a time, and app installs use the same
+line: a command typed meanwhile waits its turn. Next to it the page says
+`queued`, and what it waits for, then `running`, with the seconds; its
+output always appears under the command it belongs to.
+
 Some examples:
 
 ```sh

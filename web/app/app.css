@@ -704,6 +704,15 @@ main {
   word-break: break-all;
 }
 
+/* A command's state while it waits for its answer (adb-console.mjs). */
+.adb-state {
+  color: var(--dim);
+}
+
+.adb-state[data-state='running'] {
+  color: var(--cyan);
+}
+
 /* File manager (M8) */
 #files-box {
   flex: 1 1 380px;

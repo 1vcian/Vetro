@@ -74,6 +74,7 @@ import { AnalysisPanels, download } from './analysis.mjs';
 import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, imageHasAudio, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { FdroidPanel } from './fdroid.mjs';
+import { AdbConsole } from './adb-console.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { FDROID_APK_BASE, FDROID_INDEX_URL, FDROID_REPO } from '../node/fdroid.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
@@ -1176,13 +1177,14 @@ const adbPending = new Map();
 
 /**
  * An ADB request to the Worker: a Promise of the result. `onProgress(msg)`
- * receives the request's `adb-progress` messages ({ text, fraction? }).
+ * receives the request's `adb-progress` messages ({ text, fraction? });
+ * `onStarted()` is called when the phone starts it (one at a time).
  */
-function adbRequest(op, args = {}, transfer = [], onProgress = null) {
+function adbRequest(op, args = {}, transfer = [], onProgress = null, onStarted = null) {
   return new Promise((ok, ko) => {
     if (!worker) return ko(new Error('machine off'));
     const id = ++adbId;
-    adbPending.set(id, { ok, ko, op, onProgress });
+    adbPending.set(id, { ok, ko, op, onProgress, onStarted, started: false });
     worker.postMessage({ type: 'adb', id, op, ...args }, transfer);
   });
 }
@@ -1573,6 +1575,15 @@ function onAndroidMessage(msg) {
       else $('apk-status').textContent = msg.text;
       return true;
     }
+    case 'adb-started': {
+      const p = adbPending.get(msg.id);
+      if (p) {
+        p.started = true;
+        p.onStarted?.();
+      }
+      adbConsole.refresh();
+      return true;
+    }
     case 'adb-reply': {
       const p = adbPending.get(msg.id);
       adbPending.delete(msg.id);
@@ -1653,19 +1664,22 @@ for (const target of [$('apk-drop'), $('screen-wrap')]) {
   });
 }
 $('apk-file').addEventListener('change', (e) => onApkFiles(e.target.files));
-$('adb-shell').addEventListener('submit', async (e) => {
+const adbConsole = new AdbConsole({
+  out: $('adb-out'),
+  // Progress of its own: "waiting for adbd" is the entry's state, not the APK box's line.
+  request: (cmd, onStarted) => adbRequest('shell', { cmd }, [], () => {}, onStarted),
+  phone: () => ({
+    busy: [...adbPending.values()].find((p) => p.started)?.op ?? null,
+    ready: androidState.adb.state === 'ready',
+    paused: panels.state.vmPaused,
+    stopped: !!vetroState.stopped,
+  }),
+});
+$('adb-shell').addEventListener('submit', (e) => {
   e.preventDefault();
   const cmd = $('adb-cmd').value.trim();
   if (!cmd) return;
-  const out = $('adb-out');
-  out.textContent += `$ ${cmd}\n`;
-  try {
-    const r = await adbRequest('shell', { cmd });
-    out.textContent += `${r.stdout}${r.stderr}${r.exitCode ? `[exit code ${r.exitCode}]\n` : ''}`;
-  } catch (err) {
-    out.textContent += `error: ${err.message}\n`;
-  }
-  out.scrollTop = out.scrollHeight;
+  adbConsole.run(cmd);
 });
 
 /**
