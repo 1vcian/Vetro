@@ -163,6 +163,14 @@ jobs:
             serve: false
             limit: 100
             run: VETRO_RUN_PORT=8080 VETRO_LAZY_PHONE=tablet-light node tests/web/android-lazy.mjs --only use
+          # The page reloaded while it starts, restores, saves, downloads, or
+          # while a lazy phone's memory arrives (ADR 0112): the next page waits
+          # for the old one's Workers and resumes the visitor's phone.
+          - name: reload
+            profile: ""
+            serve: false
+            limit: 60
+            run: VETRO_RUN_PORT=8080 VETRO_RELOAD_KINDS=app VETRO_RELOAD_N=2 node tests/web/reload-handles.mjs
           # The clipboard both ways and files dropped on the phone (ADR 0098).
           - name: clipdrop
             profile: phone-light
