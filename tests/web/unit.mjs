@@ -62,7 +62,8 @@ import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, h
 import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, mustConfirm, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { nextSpeed, speedBackoff, SPEED_BACKOFF_MAX, SPEED_MAX, SPEED_MIN_STEPS } from '../../web/app/speed.mjs';
-import { check, makeZip, root, run } from './lib.mjs';
+import { check, Fail, makeZip, root, run } from './lib.mjs';
+import { WdPage } from './webdriver.mjs';
 import { chainArsc, cyclicArsc, exampleArsc, makeAxml, overlappingPoolAxml, zeroSizeAttributesAxml } from './apk-build.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
 import { followFrames } from '../../tools/aosp/follow-frames.mjs';
@@ -5532,6 +5533,19 @@ test('the Network tab\'s sample capture (ADR 0110): the test server\'s traffic o
   const broken = (f) => { const c = JSON.parse(text); f(c); try { checkSample(c); return false; } catch { return true; } };
   eq([broken((c) => { c.requests.requests[0].host = 'example.org'; }), broken((c) => { c.requests.requests[0].secure = false; }), broken((c) => { c.details.pop(); }), broken((c) => { c.requests.dns.push({ name: 'example.org' }); }), broken((c) => { c.format = 'x'; })],
     [true, true, true, true, true], 'refused');
+});
+
+test('a WebDriver page whose wait runs out says what it waited for and where the page is (tests/web/webdriver.mjs)', async () => {
+  // Without DevTools: this path once died of "Cannot read properties of null
+  // (reading 'send')" and hid what had stopped (browser-run 51129666410).
+  const answers = (expr) => (expr.includes('vetroDiag') ? { worker: { saving: { step: 'stopping the cores' } } }
+    : expr.includes("getElementById('status')") ? 'the status line'
+      : expr.includes("getElementById('console')") ? '~ # the console tail' : null);
+  const page = new WdPage(async (fn) => JSON.stringify({ v: answers(fn), u: false }), async () => {});
+  page.grace = 1000;
+  const e = await page.waitFor('the prompt', () => null, 50).then(() => null, (x) => x);
+  check(e instanceof Fail, `a test failure, not ${e?.name}`);
+  for (const part of ['the prompt: did not arrive in 0.05 s', 'the status line', 'stopping the cores', '~ # the console tail', 'not available through WebDriver']) check(e.message.includes(part), `the failure says ${part}: ${e.message}`);
 });
 
 run(async () => {

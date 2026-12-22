@@ -56,7 +56,7 @@ function fromJson(text, expr) {
  * chrome.mjs's FramePage does across a frame's reloads; an exception in the
  * page is not.
  */
-class WdPage extends Page {
+export class WdPage extends Page {
   constructor(evalRaw, keys) {
     super(null, null);
     this.evalRaw = evalRaw;
@@ -76,6 +76,11 @@ class WdPage extends Page {
       }
       return fromJson(text, expr);
     }
+  }
+
+  /** Without DevTools: what the transport can list (Firefox's realms), or that it cannot. */
+  async targets() {
+    return this.listTargets ? this.listTargets() : '(not available through WebDriver)';
   }
 
   async key(key, code, text) {
@@ -209,6 +214,7 @@ async function launchFirefox({ profile }) {
       const page = new WdPage(evalRaw, keys);
       page.screenshot = async () => Buffer.from((await bidi.send('browsingContext.captureScreenshot', { context })).data, 'base64');
       page.close = () => bidi.send('browsingContext.close', { context }).catch(() => {});
+      page.listTargets = async () => (await bidi.send('script.getRealms')).realms.map((r) => `${r.type} ${r.origin}`).join('; ');
       await bidi.send('browsingContext.navigate', { context, url, wait: 'none' });
       return page;
     },

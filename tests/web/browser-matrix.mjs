@@ -31,7 +31,7 @@
 // printed. Exit 1 if a phase asked for failed: in another browser a failure
 // is a finding, and the job shows it.
 //
-//   node tests/web/browser-matrix.mjs --browser firefox|safari|chrome [--phases caps,sw,linux,smp,phone] [--out DIR]
+//   node tests/web/browser-matrix.mjs --browser firefox|safari|chrome [--phases caps,sw,linux,smp,phone] [--repeat N] [--out DIR]
 //
 // Needs both wasm builds and target/guest-kernel (caps, linux, smp, sw); the
 // phone needs a ready-made phone for this vetro-wasm on the default image
@@ -48,6 +48,8 @@ const args = process.argv.slice(2);
 const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const BROWSER = opt('--browser', 'firefox');
 const PHASES = opt('--phases', 'caps,sw,linux,smp,phone').split(',');
+/** `--repeat N`: the linux and smp phases N times each (`smp`, `smp-2`, ...), for a failure's rate. */
+const REPEAT = Math.max(1, Number(opt('--repeat', '1')));
 const OUT = opt('--out', join(root, 'target/browser-matrix'));
 /**
  * Results known to differ from Chrome (ADR 0101's findings): such a phase
@@ -297,7 +299,7 @@ run(async () => {
   };
   /** Runs phase `name` (if asked for): its result or its failure goes in the row. */
   const phase = async (name, fn) => {
-    if (!PHASES.includes(name)) return;
+    if (!PHASES.includes(name.replace(/-\d+$/, ''))) return;
     const t0 = Date.now();
     const res = { ok: false };
     row.phases[name] = res;
@@ -315,6 +317,10 @@ run(async () => {
       log(`${name}: FAILED: ${res.error}`);
       if (page) {
         res.state = await page.eval(STATUS, { ms: 20_000 }).catch((x) => `(no answer: ${x.message})`);
+        // Where the machine's Worker, its save and its cores are.
+        res.diag = await page.eval('window.vetroDiag ? window.vetroDiag({ deep: true, probeMs: 5000 }) : null', { ms: 40_000 }).catch((x) => `(no answer: ${x.message})`);
+        log(`${name}: state ${JSON.stringify(res.state)}`);
+        log(`${name}: diagnostics ${JSON.stringify(res.diag).slice(0, 8000)}`);
         await shot(page, `${name}-failed`);
       }
     }
@@ -405,8 +411,9 @@ run(async () => {
       await shot(page, `linux-${cpus}`);
       return r;
     };
-    await phase('linux', (open) => linux(open, 1));
-    await phase('smp', (open) => linux(open, 2));
+    for (const [name, cpus] of [['linux', 1], ['smp', 2]]) {
+      for (let i = 1; i <= REPEAT; i++) await phase(i === 1 ? name : `${name}-${i}`, (open) => linux(open, cpus));
+    }
 
     await phase('phone', async (open, res) => {
       // The bucket's CORS allows http://127.0.0.1:8080 (phone-tests.yml).

@@ -58,7 +58,14 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
  * shell does not ride on the network.
  */
 export async function deepDiag({ m, a, console: con = null, probeMs = 30_000, gapMs = 3000 }) {
-  const out = { irq1: m?.irqDiag?.() ?? null, adb1: adbDiagState(a) };
+  // The core Workers first: these reads take no lock, irqDiag takes the
+  // board's (a core lost with it held would keep this thread there).
+  const out = { cores1: m?.parallelState?.() ?? null };
+  m?.pingCores?.()?.catch?.(() => {});
+  await sleep(1000);
+  out.cores2 = m?.parallelState?.() ?? null;
+  out.irq1 = m?.irqDiag?.() ?? null;
+  out.adb1 = adbDiagState(a);
   await sleep(gapMs);
   out.irq2 = m?.irqDiag?.() ?? null;
   const adb = a?.adb;

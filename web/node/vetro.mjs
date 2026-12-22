@@ -1996,7 +1996,7 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
   let lastJit = null;
   const t0 = performance.now();
   const onMsg = (m) => {
-    last = `${m.type} at ${(performance.now() - t0).toFixed(0)} ms`;
+    last = `${m.type}${m.at ? ` (in ${m.at})` : ''} at ${(performance.now() - t0).toFixed(0)} ms`;
     if (m.type === 'pong') {
       if (m.jit) lastJit = m.jit;
       pongs.shift()?.();
