@@ -38,6 +38,7 @@
 // (tools/aosp/prebuilt-key.mjs --require). Without the browser: SKIP, exit
 // 0 (1 with VETRO_REQUIRE_BROWSER=1).
 
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
@@ -321,6 +322,10 @@ run(async () => {
         res.diag = await page.eval('window.vetroDiag ? window.vetroDiag({ deep: true, probeMs: 5000 }) : null', { ms: 40_000 }).catch((x) => `(no answer: ${x.message})`);
         log(`${name}: state ${JSON.stringify(res.state)}`);
         log(`${name}: diagnostics ${JSON.stringify(res.diag).slice(0, 8000)}`);
+        // VETRO_ON_FAIL: a command run while the failed page is still open
+        // (e.g. the browser's native stacks), with the phase's name and the
+        // output folder as arguments.
+        if (process.env.VETRO_ON_FAIL) spawnSync(process.env.VETRO_ON_FAIL, [name, OUT], { stdio: 'inherit', timeout: 300_000 });
         await shot(page, `${name}-failed`);
       }
     }
