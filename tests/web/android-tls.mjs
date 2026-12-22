@@ -35,6 +35,7 @@ import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { DEFAULT_MANIFEST } from '../../web/node/android.mjs';
 import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 import { Fail, root, run } from './lib.mjs';
+import { buildSample } from '../../web/app/sample-traffic.mjs';
 
 if (process.env.VETRO_ANDROID !== '1') {
   console.log('SKIP: Android TLS from outside (VETRO_ANDROID=1)');
@@ -293,6 +294,14 @@ run(async () => {
     const out = join(root, 'target/aosp');
     mkdirSync(out, { recursive: true });
     writeFileSync(join(out, 'tls.keys.pcapng'), pcap);
+    // The Network tab's sample capture (web/app/sample-traffic.mjs, ADR 0110):
+    // what the page itself shows of the fixture's requests, nothing else.
+    const seen = await page.eval('({ requests: window.vetroAnalysis.state().requests })');
+    const details = [];
+    for (const r of seen.requests.requests.filter((x) => x.host === host)) details.push(await call('request', { index: r.i }));
+    const sample = buildSample({ host, list: seen.requests, details, tls: await tlsState(), recorded: new Date().toISOString(), commit: process.env.GITHUB_SHA ?? 'local' });
+    writeFileSync(join(out, 'sample-traffic.json'), `${JSON.stringify(sample)}\n`);
+    console.log(`sample capture: ${sample.requests.requests.length} requests, ${JSON.stringify(sample).length} bytes`);
 
     sampling = false;
     await sampler;

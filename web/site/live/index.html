@@ -229,7 +229,7 @@
     // `?rotate=` on this page is passed to the phone (ADR 0081: the phone
     // follows its screen's rotation by default; `?rotate=0` turns it off).
     const rotate = new URLSearchParams(location.search).get('rotate');
-    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : '&demo=1') + (rotate && /^\w+$/.test(rotate) ? '&rotate=' + rotate : ''), site).href;
+    const embedUrl = (app) => new URL('app/?embed=1' + (app ? '&app=' + app : '&demo=1') + (rotate && /^\w+$/.test(rotate) ? '&rotate=' + rotate : '') + (mobile ? '&confirmed=1' : ''), site).href;
     const publicUrl = (app) => 'https://1vcian.me/Vetro/app/?embed=1' + (app ? '&app=' + app : '');
     const frame = document.getElementById('live');
     let app = '';
@@ -289,6 +289,8 @@
       warn.textContent = mobile
         ? 'Phones and tablets are not supported: the phone needs a desktop computer with Chrome or Edge and 8 GB of memory. Starting it here downloads about 0.7 GB, then up to about 0.2 GB more, and will probably fail.'
         : `This computer reports about ${navigator.deviceMemory} GB of memory; the phone needs 8 GB and may not start. Starting it downloads about 0.7 GB, then up to about 0.2 GB more.`;
+      // The phone's frame does not ask again (`confirmed=1`, embedUrl).
+      if (mobile) warn.append(' ', Object.assign(document.createElement('a'), { href: 'https://www.youtube.com/watch?v=N92bBW48z6g', target: '_blank', rel: 'noopener', textContent: 'Watch the demo video' }), ' instead.');
       warn.hidden = false;
       document.getElementById('start').textContent = 'Start anyway';
     }

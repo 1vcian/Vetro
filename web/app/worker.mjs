@@ -1905,6 +1905,8 @@ function runAdbOp(msg) {
   // ADR 0098: a paste's text and a dropped file are not logged, only their size.
   inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package, ...(msg.text === undefined ? {} : { length: msg.text.length }), ...(msg.file ? { size: msg.file.size } : {}) }]);
   const reply = (r) => post({ type: 'adb-reply', id: msg.id, ...r });
+  // The page shows which request runs and which wait (web/app/adb-console.mjs).
+  post({ type: 'adb-started', id: msg.id });
   const t0 = performance.now();
   // ADR 0081: an app the page opens or installs may turn the screen, so the
   // rotation source starts now rather than when the guest is idle.

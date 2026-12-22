@@ -24,6 +24,12 @@
 //             scan finds it, Exact refines after the value changes, Set
 //             writes a value the process then writes out, Freeze holds a
 //             value against the process's own change, Hex shows its bytes.
+//   visit     what a first visitor tries (ADR 0110): a catalog app installed
+//             while two commands are typed on the adb line (both say they
+//             wait for the install, then which runs, each output under its
+//             own command); then the app, installed but not running, found in
+//             the memory scanner's list, opened from there and selected once
+//             its process appears.
 //
 // Needs the release wasm builds and Chrome (VETRO_CHROME; SKIP without it
 // unless VETRO_REQUIRE_BROWSER=1). Outside a job it serves the app itself on
@@ -43,7 +49,7 @@ import { closeChrome, findChrome, launch, openPage } from './chrome.mjs';
 const args = process.argv.slice(2);
 const outDir = args.includes('--out') ? args[args.indexOf('--out') + 1] : null;
 const PROFILE = process.env.VETRO_ANALYSIS_PROFILE ?? 'tablet-light';
-const SECTIONS = (process.env.VETRO_ANALYSIS ?? 'record,pause,files,memory').split(',').map((s) => s.trim()).filter(Boolean);
+const SECTIONS = (process.env.VETRO_ANALYSIS ?? 'record,pause,files,memory,visit').split(',').map((s) => s.trim()).filter(Boolean);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const t00 = Date.now();
 const log = (s) => console.log(`[${((Date.now() - t00) / 1000).toFixed(0)} s] ${s}`);
@@ -329,6 +335,56 @@ run(async () => {
       await click('#mem-clear');
       await sh(`kill ${pid}; rm -f ${OUT} ${BUMP}`);
       log('PASS: the memory scanner on the phone');
+    }
+
+    if (SECTIONS.includes('visit')) {
+      // An app from the catalog, as a visitor installs it, and the adb line used meanwhile.
+      const APP = 'minesweeper';
+      await until('the catalog', `window.vetroCatalog.state().apps.some((a) => a.id === '${APP}')`, 120_000);
+      const pkg = await ev(`window.vetroCatalog.state().apps.find((a) => a.id === '${APP}').package`);
+      check((await sh(`pm list packages ${pkg}`)).trim() === '', `${pkg} is not installed yet`);
+      await ev(`window.vetroTestInstall = window.vetroCatalog.install('${APP}'); 0`);
+      await until('the install at the phone', `window.vetroCatalog.state().apps.find((a) => a.id === '${APP}').phase === 'installing'`, 5 * 60_000);
+      const type = (cmd) => ev(`(() => { document.getElementById('adb-cmd').value = ${JSON.stringify(cmd)}; document.getElementById('adb-shell').requestSubmit(); })()`);
+      const out = () => ev("document.getElementById('adb-out').textContent");
+      const t0 = Date.now();
+      await type('sleep 4; echo first-$((40+2))');
+      await type('echo second-$((40+3))');
+      const queued = await out();
+      check((queued.match(/\[queued/g) ?? []).length === 2 && /waiting for an app install/.test(queued), `both commands say they wait for the install: ${JSON.stringify(queued)}`);
+      log(`adb line during the install: ${JSON.stringify(queued)}`);
+      const running = await page.waitFor('the first command running, the second waiting for it', async () => {
+        const o = await out();
+        return /first.*\[running/.test(o) && /second.*\[queued.*waiting for another command/.test(o) ? o : null;
+      }, 5 * 60_000);
+      log(`after ${Date.now() - t0} ms: ${JSON.stringify(running)}`);
+      const done = await page.waitFor('both outputs', async () => {
+        const o = await out();
+        return /second-43/.test(o) ? o : null;
+      }, 120_000);
+      check(done.endsWith('$ sleep 4; echo first-$((40+2))\nfirst-42\n$ echo second-$((40+3))\nsecond-43\n'), `each output under its own command: ${JSON.stringify(done)}`);
+      const state = await ev('window.vetroTestInstall');
+      check(state.phase === 'installed', `the install: ${JSON.stringify(state)}`);
+      log('PASS: the adb line during an install');
+
+      // Installed, not running: in the scanner's list, opened from it, selected once it runs.
+      await click('#tabs [data-tab="mem"]');
+      await until('the process list', 'window.vetroAnalysis.mem().processes.length > 0', 300_000);
+      await until('the app known as installed', `window.vetroAnalysis.mem().installedApps.has('${pkg}')`, 120_000);
+      check(!(await ev(`window.vetroAnalysis.mem().processes.some((p) => p.name === '${pkg}')`)), `${pkg} is not running`);
+      await click('#mem-proc-input');
+      await ev(`(() => { const i = document.getElementById('mem-proc-input'); i.value = '${APP}'; i.dispatchEvent(new Event('input')); })()`);
+      const row = await ev("[...document.querySelectorAll('#mem-proc-list li')].map((l) => l.innerText.replace(/\\s+/g, ' '))");
+      check(row.length === 1 && /not running/i.test(row[0]) && /Open/.test(row[0]), `the stopped app in the list: ${JSON.stringify(row)}`);
+      await shot('visit-stopped');
+      const t1 = Date.now();
+      await click('.mem-combo-item.stopped button');
+      const picked = await until('the app selected once it runs', `(() => { const p = window.vetroAnalysis.mem().selectedProc; return p?.name === '${pkg}' ? p : null; })()`, 3 * 60_000);
+      const pidof = (await sh(`pidof ${pkg}`)).trim();
+      check(pidof.split(' ').includes(String(picked.pid)), `the selected process is the app's (${picked.pid}, pidof ${pidof})`);
+      log(`opened from the list and selected in ${Date.now() - t1} ms: ${await ev("document.getElementById('mem-status').textContent")}`);
+      await shot('visit-selected');
+      log('PASS: a stopped app opened from the memory scanner');
     }
   } finally {
     await srv?.close();

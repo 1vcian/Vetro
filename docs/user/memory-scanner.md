@@ -19,7 +19,8 @@ The first time you open the **Memory** tab, Vetro loads the Android kernel's sym
 Use the searchable process box to find any running Android process by app name, package ID, PID, or tag:
 
 - User-installed apps (from F-Droid, Featured, or drag-and-drop APKs) are **pinned to the top and highlighted in green** with an `INSTALLED` badge and their display name (for example `Flowit — Block Puzzle · com.bytehamster.flowitgame`).
-- Click **Refresh processes** after launching a new app so it appears in the list.
+- Installed apps that are **not running** are listed too, greyed, with an **Open** button (Enter on the highlighted row does the same): an app has memory to scan only while it runs. Once you open one, from this list or from its card, the list is read again by itself every 2 seconds until the app's process appears, for about a minute at most; an app opened from this list is then selected.
+- **Refresh processes** reads the list again at any time, for example after you started an app on the phone's own screen.
 
 ## Scanning, refining, editing, and freezing
 

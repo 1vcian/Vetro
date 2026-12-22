@@ -193,6 +193,9 @@
     }
     .lede b { color: var(--fg); font-weight: 650; }
     .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+    .choice { display: flex; flex-direction: column; align-items: flex-start; gap: 7px; max-width: 10.5rem; }
+    .choice small { color: var(--muted); font-size: .8rem; line-height: 1.35; }
+    .fine + .fine { margin-top: 10px; }
     .fine { color: var(--dim); font-size: .88rem; margin: 20px 0 0; max-width: 34rem; }
     .fine b { color: var(--muted); font-weight: 600; }
 
@@ -503,6 +506,7 @@
       section { padding: 62px 0; }
       .actions .label { display: none; }
       .cta .btn, .cta .button { width: 100%; }
+      .choice { width: 100%; max-width: none; }
       .mini-phone { display: none; }
     }
     @media (max-width: 480px) {
@@ -553,11 +557,12 @@
           <h1>A whole phone in a <span class="g">browser tab</span>.</h1>
           <p class="lede">Vetro is an <b>ARM64 emulator</b> written in Rust and compiled to WebAssembly. It boots a complete phone system, its own build of AOSP 15 with microG, and runs real apps on it; you can also see what they do from the outside. <b>Nothing to install, no account, nothing sent to a server.</b></p>
           <div class="cta">
-            <a class="button" href="app/">Vetro Analysis</a>
-            <a class="btn btn-ghost" href="live/">Vetro Live</a>
-            <a class="btn btn-ghost" href="docs/">Read the guide</a>
+            <div class="choice"><a class="button" href="app/" aria-describedby="about-analysis">Vetro Analysis</a><small id="about-analysis">The phone plus the memory scanner, network and file tools</small></div>
+            <div class="choice"><a class="btn btn-ghost" href="live/" aria-describedby="about-live">Vetro Live</a><small id="about-live">Just the phone, to try or to embed in your site</small></div>
+            <div class="choice"><a class="btn btn-ghost" href="docs/">Read the guide</a></div>
           </div>
           <p class="fine">Desktop <b>Chrome or Edge</b>, 8 GB of memory. The first visit downloads the ready-made phone once (about 0.7 GB, then up to about 0.2 GB more in the background); after that it resumes in seconds.</p>
+          <p class="fine" id="offline-note">The phone starts offline. For its apps to reach the internet, you run <a href="#internet">Vetro Connect</a>, a small program, on your computer.</p>
         </div>
         <div>
           <div class="showcase">

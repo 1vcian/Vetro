@@ -276,7 +276,7 @@ jobs:
       - if: always()
         run: |
           [ -f target/aosp/tls-measurements.json ] && echo "::notice title=Android TLS measurements::$(tr -d '\n' < target/aosp/tls-measurements.json | cut -c1-3000)" || true
-          [ -s android-tls.log ] && grep -E '^(Conscrypt|WebView|Network panel|exports|search|socket tap|Decrypt|while searching|connections)' android-tls.log | head -n 14 | sed 's/^/::notice title=Android TLS::/' || true
+          [ -s android-tls.log ] && grep -E '^(Conscrypt|WebView|Network panel|exports|search|socket tap|Decrypt|while searching|connections|sample capture)' android-tls.log | head -n 15 | sed 's/^/::notice title=Android TLS::/' || true
       - if: failure() || cancelled()
         run: |
           [ -s android-https-fixture.log ] && echo "::error title=android-https-fixture.log::$(grep -vE '^\s*$' android-https-fixture.log | tail -n 40 | awk '{gsub(/%/, "%25"); gsub(/\r/, ""); printf "%s%%0A", $0}')" || true
@@ -288,6 +288,7 @@ jobs:
           path: |
             target/aosp/tls-measurements.json
             target/aosp/tls.keys.pcapng
+            target/aosp/sample-traffic.json
           if-no-files-found: ignore
 
   # The owner's path with its measurements (tools/aosp/live-path.mjs), on the

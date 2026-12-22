@@ -55,9 +55,11 @@ import {
   prefsToXml, sizeString,
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sharePairs, sqlValue } from '../../web/node/vetro.mjs';
-import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
+import { bodyCell, duration, fromB64, guestTime, hexdump, isProcessOf, stoppedApps, typeText } from '../../web/app/analysis.mjs';
+import { adbStateText } from '../../web/app/adb-console.mjs';
+import { checkSample, SAMPLE_HOST } from '../../web/app/sample-traffic.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, mustConfirm, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
 import { nextSpeed, speedBackoff, SPEED_BACKOFF_MAX, SPEED_MAX, SPEED_MIN_STEPS } from '../../web/app/speed.mjs';
 import { check, makeZip, root, run } from './lib.mjs';
@@ -5480,6 +5482,56 @@ test('clipboard (ADR 0098): the paste shortcut', () => {
   eq(macEditKey(k('KeyZ', { metaKey: true, shiftKey: true }), true), 44, 'Cmd+Shift+Z (redo)');
   eq([macEditKey(k('KeyC', { metaKey: true }), false), macEditKey(k('KeyC', { ctrlKey: true }), true), macEditKey(k('KeyV', { metaKey: true }), true), macEditKey(k('KeyB', { metaKey: true }), true), macEditKey(k('KeyC', { metaKey: true, altKey: true }), true)],
     [null, null, null, null, null], 'not elsewhere, not Ctrl, not V (the paste), not other letters, not with Alt');
+});
+
+test('first visit (ADR 0110): a phone or tablet is asked before the download, never a desktop', () => {
+  const ask = (b, url) => mustConfirm(b, launchPlan(url), url);
+  const [phone, desktop] = [{ mobile: true }, { mobile: false }];
+  eq(['', '?embed=1', '?embed=1&app=flowit', '?profile=phone-light', '?advanced=1&autostart=1'].map((u) => ask(phone, u)), [true, true, true, true, true], 'a mobile device, whatever starts the phone by itself');
+  eq(['', '?embed=1', '?embed=1&app=flowit'].map((u) => ask(desktop, u)), [false, false, false], 'a desktop starts at once');
+  eq([ask(phone, '?embed=1&confirmed=1'), ask(phone, '?os=linux'), ask(phone, '?advanced=1')], [false, false, false], 'asked already by the embedding page; the small Linux demo; the form, which has its own Start');
+});
+
+test('first visit (ADR 0110): the state of a command on the adb line', () => {
+  eq(adbStateText({ busy: 'install', seconds: 12.7 }), 'queued, 12 s: waiting for an app install', 'behind an install');
+  eq(adbStateText({ busy: 'shell' }), 'queued: waiting for another command', 'behind a command');
+  eq(adbStateText({}), 'queued', 'nothing known to wait for');
+  eq(adbStateText({ ready: false }), 'queued: waiting for the phone to finish starting', 'before adb');
+  eq(adbStateText({ started: true, seconds: 3, busy: 'shell' }), 'running, 3 s', 'its own turn');
+  eq([adbStateText({ paused: true }), adbStateText({ paused: true, started: true })], ['queued: the phone is paused', 'running: the phone is paused'], 'paused');
+  eq(adbStateText({ started: true, stopped: true }), 'no answer: the phone stopped', 'the machine gone');
+});
+
+test('first visit (ADR 0110): installed apps that are not running', () => {
+  const installed = new Map([['org.b.app', 'Zebra'], ['org.a.game', 'apple'], ['org.c.runs', 'Runs'], ['com.long.package.service', 'Long']]);
+  const processes = [{ pid: 5, uid: 10001, comm: 'org.c.runs', name: 'org.c.runs:remote' }, { pid: 6, uid: 10002, comm: 'package.service', name: 'package.service' }, { pid: 7, uid: 1000, comm: 'org.a.game', name: 'org.a.gameplay' }];
+  eq(stoppedApps(installed, processes).map((p) => [p.name, p.label, p.stopped]), [['org.a.game', 'apple', true], ['org.b.app', 'Zebra', true]], 'those without a process, by name');
+  check(isProcessOf(processes[1], 'com.long.package.service'), 'a process known only by its truncated comm');
+  check(!isProcessOf({ pid: 8, uid: 1000, comm: 'package.service', name: 'package.service' }, 'com.long.package.service'), 'not a system process with such a name');
+});
+
+test('the Network tab\'s sample capture (ADR 0110): the test server\'s traffic only, small', () => {
+  const text = readFileSync(join(root, 'web/app/sample-traffic.json'), 'utf8');
+  check(text.length < 200_000, `the sample is small (${text.length} bytes)`);
+  const s = checkSample(JSON.parse(text));
+  check(s.requests.requests.some((r) => r.method === 'POST' && r.status === 200) && s.requests.requests.some((r) => r.method === 'GET' && r.status === 200), 'a POST and a GET, answered');
+  check(s.connections.length === 2 && s.connections.every((c) => /^decrypted [1-9]\d*\/\d+ records/.test(c.status)), `two connections decrypted: ${s.connections.map((c) => c.status)}`);
+  for (const d of s.details) {
+    const length = d.response.headers.find(([k]) => k.toLowerCase() === 'content-length')[1];
+    eq([d.row.complete, d.response.body.size, d.response.body.truncated ?? false], [true, Number(length), false], `${d.row.method} ${d.row.path}: the whole response`);
+  }
+  // No other site, and no address outside the emulated network and the test's own.
+  const hosts = [...text.matchAll(/https?:\/\/([^/"\\\s]+)/g)].map((x) => x[1]);
+  check(hosts.length > 0 && hosts.every((h) => h === SAMPLE_HOST), `hosts named: ${[...new Set(hosts)]}`);
+  const ips = [...new Set([...text.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map((x) => x[0]))].filter((x) => !/^(10\.0\.2\.15|93\.184\.215\.14)$/.test(x));
+  eq(ips, [], 'addresses');
+  // An older Vetro Connect loads its own analysis.mjs into this page: what that one does not know stays hidden.
+  const page = readFileSync(join(root, 'web/app/index.html'), 'utf8');
+  check(/<div id="net-empty" hidden>/.test(page) && /<div id="net-sample" [^>]*hidden>/.test(page), 'the empty state and the banner are hidden until analysis.mjs shows them');
+  // What is not a sample is refused: another host, a request in clear, a missing detail.
+  const broken = (f) => { const c = JSON.parse(text); f(c); try { checkSample(c); return false; } catch { return true; } };
+  eq([broken((c) => { c.requests.requests[0].host = 'example.org'; }), broken((c) => { c.requests.requests[0].secure = false; }), broken((c) => { c.details.pop(); }), broken((c) => { c.requests.dns.push({ name: 'example.org' }); }), broken((c) => { c.format = 'x'; })],
+    [true, true, true, true, true], 'refused');
 });
 
 run(async () => {

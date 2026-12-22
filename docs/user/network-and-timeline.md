@@ -46,6 +46,17 @@ Connect is running.
 
 ![The Network tab, with the system's own connectivity check](images/tab-net.jpg)
 
+**An empty tab.** Without internet the phone's apps reach no server, so the
+tab usually stays empty; it says so, with a link to
+[Vetro Connect](internet.md). **Load sample traffic** shows what the tab
+does without it: a small capture (downloaded from this site only when you
+press the button) that Vetro recorded and decrypted itself, of two test apps
+on the emulated phone talking TLS 1.3 to a test server. It is marked as a
+sample, takes the place of the list instead of joining it, and is never in
+your exports: Export HAR, Export pcapng and Clear are off until you press
+**Close sample**. The phone's own requests go on being recorded meanwhile,
+and their number stays on the tab.
+
 Right after start-up you will typically see the system checking whether it
 is online (its connectivity check): answered by the real server when the
 phone is online, by the sinkhole when it is offline.

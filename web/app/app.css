@@ -96,6 +96,32 @@ body[data-mode='simple'] #status {
   padding-left: 20px;
 }
 
+/* Asked on a phone or tablet before the download (mustConfirm). */
+#confirm {
+  border: 1px solid #d29922;
+  background: rgb(210 153 34 / 0.12);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+}
+
+#confirm h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+#confirm p {
+  margin: 0 0 12px;
+}
+
+#confirm .confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 18px;
+  margin: 0;
+}
+
 form {
   display: flex;
   flex-wrap: wrap;
@@ -704,6 +730,15 @@ main {
   word-break: break-all;
 }
 
+/* A command's state while it waits for its answer (adb-console.mjs). */
+.adb-state {
+  color: var(--dim);
+}
+
+.adb-state[data-state='running'] {
+  color: var(--cyan);
+}
+
 /* File manager (M8) */
 #files-box {
   flex: 1 1 380px;
@@ -768,6 +803,13 @@ main {
   color: var(--dim);
 }
 
+.fname {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .fname.dir {
   color: var(--accent);
 }
@@ -779,6 +821,29 @@ main {
 .fmeta {
   margin-left: auto;
   padding-right: 6px;
+  flex-shrink: 0;
+}
+
+/* Narrow (a phone, a narrow window): the mode, owner and size go under the
+   name, so a row never needs more than the panel's width. */
+@media (max-width: 640px) {
+  .fnode {
+    flex-wrap: wrap;
+    gap: 0 6px;
+  }
+
+  .fnode .fname {
+    flex: 1 1 0;
+  }
+
+  .fnode .fmeta {
+    flex: 1 0 100%;
+    margin-left: 0;
+    padding-left: calc(1em + 6px);
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .ferr,
@@ -1019,6 +1084,21 @@ main {
   color: #94a3b8;
 }
 
+/* Installed but not running: greyed, with Open. */
+.mem-combo-item.stopped .mem-combo-tag,
+.mem-combo-item.stopped .mem-combo-name {
+  opacity: 0.6;
+}
+
+.mem-combo-tag.stopped {
+  background: rgba(148, 163, 184, 0.18);
+  color: #94a3b8;
+}
+
+.mem-combo-open {
+  flex-shrink: 0;
+}
+
 .mem-combo-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -1193,6 +1273,38 @@ button.recording {
   max-height: 50vh;
   overflow: auto;
   border: 1px solid var(--line);
+}
+
+/* Nothing captured: why, and the sample capture (ADR 0110). */
+#net-empty {
+  padding: 14px 16px;
+  max-width: 62em;
+  line-height: 1.5;
+}
+
+#net-empty p {
+  margin: 0 0 10px;
+}
+
+#net-sample {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  border: 1px solid #e3b341;
+  border-radius: 8px;
+  background: rgba(227, 179, 65, 0.12);
+}
+
+#net-sample > span {
+  flex: 1 1 320px;
+}
+
+#net-sample[hidden],
+#net-tls-bar[hidden] {
+  display: none;
 }
 
 /* HTTPS decrypted from outside (ADR 0092). */
@@ -1902,6 +2014,14 @@ button.quiet:hover:not(:disabled),
   .header-links a:not(:last-child) {
     display: none;
   }
+  /* The progress line on a row of its own, not squeezed beside the button. */
+  header {
+    flex-wrap: wrap;
+  }
+  header #progress-line {
+    order: 1;
+    flex: 1 0 100%;
+  }
 }
 
 #connect-guide {
@@ -2193,6 +2313,8 @@ html.embed #embed-note #progress-line {
   width: min(300px, 100%);
 }
 html.embed #embed-note #progress-bar { width: 100%; }
+html.embed #embed-note #confirm { margin: 0; width: min(320px, 100%); box-sizing: border-box; }
+html.embed #embed-note .confirm-actions { justify-content: center; }
 html.embed #embed-note #progress-note { flex-basis: auto; color: #aab4bf; }
 html.embed #embed-note #progress-line[data-kind='error'] { color: #ff9b9b; }
 html.embed #embed-note #blocked-help { color: #fff; text-decoration: underline; }
