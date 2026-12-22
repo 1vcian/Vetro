@@ -803,6 +803,13 @@ main {
   color: var(--dim);
 }
 
+.fname {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .fname.dir {
   color: var(--accent);
 }
@@ -814,6 +821,29 @@ main {
 .fmeta {
   margin-left: auto;
   padding-right: 6px;
+  flex-shrink: 0;
+}
+
+/* Narrow (a phone, a narrow window): the mode, owner and size go under the
+   name, so a row never needs more than the panel's width. */
+@media (max-width: 640px) {
+  .fnode {
+    flex-wrap: wrap;
+    gap: 0 6px;
+  }
+
+  .fnode .fname {
+    flex: 1 1 0;
+  }
+
+  .fnode .fmeta {
+    flex: 1 0 100%;
+    margin-left: 0;
+    padding-left: calc(1em + 6px);
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .ferr,
