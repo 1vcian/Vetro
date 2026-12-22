@@ -137,6 +137,7 @@ import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFil
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave, startSaver } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
+import { FILES_LOCK, FILES_WAIT_STATUS, holdFiles, openSync, SAVER_LOCK, waitForFiles } from '../node/opfs-wait.mjs';
 import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout, downloadTrace, STEP_MS } from '../node/prebuilt.mjs';
@@ -912,6 +913,11 @@ async function start(c) {
   startT0 = t0;
   const times = {};
   status('loading vetro-wasm');
+  // ADR 0112: the page before this one is gone, but its Workers may not be:
+  // nothing of the saved data is opened or read before they are. Asked now,
+  // so that a start with nobody there waits for nothing.
+  const leftover = c.opfs ? waitForFiles({ onWait: () => status(FILES_WAIT_STATUS) }) : null;
+  const filesMine = leftover ? holdFiles(FILES_LOCK).then(async (ok) => ok && holdFiles(SAVER_LOCK, { keep: false })) : null;
   const wasm = await (await fetch(c.wasmUrl)).arrayBuffer();
   let jitEngine;
   // Compiled once: the saver Worker instantiates the same module (ADR 0046).
@@ -931,6 +937,10 @@ async function start(c) {
       c.gpu = null;
       post({ type: 'gpu', mode: 'swiftshader', why: g.why });
     }
+  }
+  if (leftover && !(await filesMine)) {
+    status('snapshot cache not available (a page before this one still has it open): nothing is saved in this visit');
+    c.opfs = false;
   }
   const sources = [];
   if (c.android) android = await prepareAndroid(c, sources);
@@ -1223,6 +1233,9 @@ async function start(c) {
     }
     post({ type: 'error', text: e.stack ?? String(e) });
   });
+  // The start is over: from here a file open elsewhere is not waited for.
+  leftover?.end();
+  if (leftover) post({ type: 'files-wait', ms: Math.round(leftover.waitedMs) });
   if (lazyPhone && c.lazyBackground !== false) finishLazy();
   // The disk's prefetch list waits for the RAM of a lazily restored phone
   // (ADR 0078): one line, and a missing RAM page stops a core, a missing
@@ -1579,7 +1592,7 @@ async function loadAndroidImageFile(f, { reportStatus = false } = {}) {
   let bytes = null;
   if (dir) {
     try {
-      const h = await (await dir.getFileHandle(`${f.sha256}.img`)).createSyncAccessHandle();
+      const h = await openSync(await dir.getFileHandle(`${f.sha256}.img`));
       try {
         if (h.getSize() === f.size) {
           bytes = new Uint8Array(f.size);
@@ -1597,7 +1610,7 @@ async function loadAndroidImageFile(f, { reportStatus = false } = {}) {
     if (got !== f.sha256) throw new Error(`${f.path}: sha256 ${got}, the manifest says ${f.sha256}`);
     if (dir) {
       try {
-        const h = await (await dir.getFileHandle(`${f.sha256}.img`, { create: true })).createSyncAccessHandle();
+        const h = await openSync(await dir.getFileHandle(`${f.sha256}.img`, { create: true }));
         h.truncate(0);
         h.write(bytes, { at: 0 });
         h.flush();

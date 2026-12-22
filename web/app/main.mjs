@@ -2221,6 +2221,10 @@ async function start() {
       case 'status':
         setStatus(msg.text);
         break;
+      case 'files-wait':
+        // ADR 0112: how long the start waited for the page before to let go of the saved files.
+        vetroState.filesWaitedMs = msg.ms;
+        break;
       case 'phone-file':
         onPhoneFile(msg);
         break;

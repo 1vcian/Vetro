@@ -16,6 +16,10 @@
 //   5. core: core 1's Worker throws: `stopped`, and the button "Resume from
 //      the last save"; clicked, the page reloads and resumes that save, with
 //      no "ended without closing" note (the stop was seen).
+//   5b. a reload while the machine's Worker is inside a long step with the
+//      saved machine's file open (ADR 0112): the browser lets the page go at
+//      once and the Worker later; the new page waits for it, says so, and
+//      resumes the saved machine (it used to take it for missing).
 //   6. worker: the machine's Worker closes itself without an error: within
 //      SILENT_MS the page is `silent` and says the phone has not answered.
 //   7. one machine per site (ADR 0052; ADR 0091 amendment of 2026-12-19):
@@ -165,6 +169,34 @@ run(async () => {
     await restoredOwn(s.page, 'the start after Resume');
     check((await lifecycle(s.page)).previous === null, 'after a stop seen by the visitor the next start says nothing about the previous page');
     console.log('Resume: the saved machine is back, with no "ended" note');
+
+    // 5b. The page reloaded while its machine's Worker is inside a long step
+    // (as a restore, or a slice that waits for memory still arriving) and has
+    // the saved machine's file open: the page's lock comes free at once, the
+    // file only when the browser stops the Worker.
+    await s.page.until('# ');
+    const mine = await s.page.eval('window.vetroState.snapshots.at(-1)?.savedAt ?? window.vetroState.boot.savedAt');
+    const busyWorker = await s.page.waitFor('the machine Worker attached', async () => [...s.workers].find(([, u]) => /\/app\/worker\.mjs/.test(u))?.[0] ?? null, 30_000);
+    const holding = await cdp.send('Runtime.evaluate', {
+      awaitPromise: true, returnByValue: true,
+      expression: `(async () => {
+        const d = await (await navigator.storage.getDirectory()).getDirectoryHandle('vetro-snapshots');
+        const names = [];
+        globalThis.heldInTest = [];
+        for await (const [n, f] of d.entries()) if (n.endsWith('.snap')) { heldInTest.push(await f.createSyncAccessHandle()); names.push(n); }
+        setTimeout(() => { const t = Date.now(); while (Date.now() - t < 60000); }, 50);
+        return names;
+      })()`,
+    }, busyWorker);
+    check(holding.result?.value?.length === 1, `the saved machine's file open in the old Worker: ${JSON.stringify(holding)}`);
+    await sleep(500);
+    await cdp.send('Page.reload', {}, s.page.s);
+    await sleep(1000);
+    const bootHeld = await restoredOwn(s.page, 'the start after a reload with the old Worker still busy');
+    const waited = await s.page.waitFor('the wait counted', () => s.page.eval('window.vetroState.filesWaitedMs === undefined ? null : { ms: window.vetroState.filesWaitedMs, lock: window.vetroState.machineLock.waitedMs, said: window.vetroState.statusLog.filter((l) => l.includes("previous page to let go")).length }'), 30_000);
+    check(bootHeld.savedAt === mine, `the machine resumed is not the one saved (${bootHeld.savedAt}, not ${mine})`);
+    check(waited.ms > 300 && waited.said === 1, `the old Worker held nothing (this step no longer tests what it should), or the page did not say it waited: ${JSON.stringify(waited)}`);
+    console.log(`reloaded while the old machine Worker was in a long step with the saved machine open: waited ${waited.ms} ms for it (${waited.lock} ms for the page's lock), said so, and resumed the save of ${bootHeld.savedAt}`);
 
     // 6. The machine's Worker gone without a word.
     at = await s.page.until('# ');

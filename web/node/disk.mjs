@@ -21,6 +21,7 @@
 // cache: what the machine sees, and when, does not change (a block is still
 // delivered when the guest asks for it), so replay stays exact.
 
+import { openSync } from './opfs-wait.mjs';
 import { fetchBytes, readBody, STALL_MS, stallGuard } from './stall.mjs';
 
 /** A source read with HTTP Range. */
@@ -379,16 +380,17 @@ export class OpfsCache {
    * The cache of source `key` with `blocks` blocks of `blockSize` bytes
    * (`size` bytes in all: the last block may be shorter). Throws if OPFS
    * is not there or the files are open elsewhere (another Worker or tab:
-   * a sync access handle is exclusive), with nothing left open.
+   * a sync access handle is exclusive; a start waits for them, ADR 0112),
+   * with nothing left open.
    */
   static async open(key, blockSize, blocks, size = blocks * blockSize) {
     const root = await navigator.storage.getDirectory();
     const dir = await root.getDirectoryHandle('vetro-disks', { create: true });
     const name = await hashName(`${key}|${blockSize}`);
-    const data = await (await dir.getFileHandle(`${name}.img`, { create: true })).createSyncAccessHandle();
+    const data = await openSync(await dir.getFileHandle(`${name}.img`, { create: true }));
     let map;
     try {
-      map = await (await dir.getFileHandle(`${name}.map`, { create: true })).createSyncAccessHandle();
+      map = await openSync(await dir.getFileHandle(`${name}.map`, { create: true }));
     } catch (e) {
       data.close();
       throw e;

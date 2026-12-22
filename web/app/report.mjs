@@ -107,6 +107,7 @@ export const LOG_LINES = [
   /^accelerated graphics unavailable/,
   /^graphics: GL error /,
   /^waiting for another tab of this site to let go of Vetro$/,
+  /^waiting for this site's previous page to let go of the saved phone$/,
   /^There is no device profile /,
   /^saved data deleted/,
   /^deletion failed/,
