@@ -137,3 +137,4 @@ interface in `docs/specs/`.
 | [0109](0109-recording-refused-without-room-and-files-during-pause.md) | A recording whose first keyframe cannot fit is refused; the file manager's requests wait out a pause | accepted | M10, 2026-12-20 |
 | [0110](0110-what-a-first-visit-is-told.md) | What a first visit is told: a sample capture made by Vetro, a question before the download on phones and tablets, the adb queue in view | accepted | M10, 2026-12-22 |
 | [0111](0111-workers-held-while-they-start.md) | A Worker is held while it starts (Firefox collected the saver and the phone froze at its first save); what a WebDriver session does to Firefox | accepted | M10, 2026-12-22 |
+| [0112](0112-files-held-by-the-page-before.md) | A start waits for the saved files the previous page's Workers still hold (a reload during a restore booted cold and lost the saved phone) | accepted | M10, 2026-12-22 |

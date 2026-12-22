@@ -339,7 +339,9 @@ visitor who reloaded had a 4 s margin that a busy browser can exceed.
    closed. That is safe for the saved data: the lock is released when the
    first page has been torn down, and its Workers' access handles were
    already closed then in every measured round (56/56); the second page's
-   Worker is created only after the lock is its own.
+   Worker is created only after the lock is its own. **Corrected by ADR
+   0112:** those rounds all left a phone between two slices; a Worker inside
+   a long step (a restore) keeps its files for up to 2 s after the lock.
 4. **Embedded phones** (ADR 0052) run the same code: the words go to the
    frame's note (the bar keeps the note up), and the frame starts when the
    lock comes free. A frame on another site has its locks and channels

@@ -178,7 +178,7 @@ run(async () => {
           } else {
             const b = await booted(t, 'the page after the reload');
             row.boot = { mode: b.mode, prebuilt: b.prebuilt, ms: Math.round(b.ms), savedAt: b.savedAt };
-            row.filesWaitedMs = await t.page.eval('window.vetroState.filesWaitedMs ?? null');
+            row.filesWaitedMs = await t.page.waitFor('the wait told', () => t.page.eval('window.vetroState.filesWaitedMs === undefined ? null : [window.vetroState.filesWaitedMs]'), 15_000).then((x) => x[0], () => null);
             row.resumedMine = m.saved ? b.savedAt === own || (name.startsWith('saving') && !b.prebuilt && b.mode === 'snapshot') : null;
             const log = await statusLog(t);
             row.said = log.filter((l) => /not available|resuming at|not used|waiting for/.test(l)).map((l) => l.slice(0, 160));
