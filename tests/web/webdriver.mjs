@@ -226,6 +226,26 @@ async function launchFirefox({ profile }) {
   };
 }
 
+/**
+ * Firefox on `url` with no automation at all, as a visitor runs it (the page
+ * reports by itself, e.g. with a request): `{ close() }`.
+ */
+export function launchPlainFirefox(url) {
+  const bin = FIREFOX.find((p) => existsSync(p));
+  if (!bin) throw new Fail('Firefox not found');
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-firefox-plain-'));
+  writeFileSync(join(profile, 'user.js'), Object.entries(FIREFOX_PREFS).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});\n`).join(''));
+  const headless = process.env.VETRO_FIREFOX_HEADLESS === '0' ? [] : ['--headless'];
+  const proc = spawn(bin, [...headless, '--profile', profile, '--no-remote', '--new-instance', url], { stdio: 'ignore', detached: true });
+  return {
+    async close() {
+      proc.kill();
+      await killGroup(proc);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    },
+  };
+}
+
 // ---- Safari: classic WebDriver (safaridriver) ----------------------------------
 
 async function launchSafari() {

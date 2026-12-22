@@ -46,7 +46,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { Fail, root, run } from './lib.mjs';
-import { installedVersion, launchBrowser } from './webdriver.mjs';
+import { installedVersion, launchBrowser, launchPlainFirefox } from './webdriver.mjs';
 
 const args = process.argv.slice(2);
 const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
@@ -244,52 +244,6 @@ const PROBE = `(async () => {
   return { ...r, ...got };
 })()`;
 
-/**
- * In a Worker of the page: the saver Worker started `rounds` times with the
- * app's own `startSaver` while this Worker allocates, so its collector runs
- * in the time between `new Worker` and `ready`. The rounds' ends: 'ready',
- * 'null' (refused), 'collected' (seen by a FinalizationRegistry) or 'silent'.
- */
-const SAVER = (rounds) => `(async () => {
-  const at = (p) => new URL(p, location.href).href;
-  const src = \`
-    import { startSaver } from \${JSON.stringify(at('../node/background-save.mjs'))};
-    const module = await WebAssembly.compile(await (await fetch(\${JSON.stringify(at('../wasm/vetro_wasm_threads.wasm'))})).arrayBuffer());
-    const gone = new Set();
-    const registry = new FinalizationRegistry((k) => gone.add(k));
-    const ch = new MessageChannel();
-    let turn = null;
-    ch.port1.onmessage = () => turn();
-    const yieldNow = () => new Promise((ok) => { turn = ok; ch.port2.postMessage(0); });
-    const ends = {};
-    const messages = [];
-    for (let k = 0; k < ${rounds}; k++) {
-      class Seen extends Worker { constructor(...a) { super(...a); registry.register(this, k); } }
-      let end = null;
-      let worker = null;
-      startSaver(\${JSON.stringify(at('./save-worker.mjs'))}, { module, dir: 'vetro-matrix-saver', Worker: Seen,
-        onReply: (m) => messages.push(JSON.stringify(m).slice(0, 200)), onFail: (t) => messages.push(t) }).then((w) => { worker = w; end = w ? 'ready' : 'null'; });
-      const t0 = performance.now();
-      while (!end) {
-        for (let i = 0; i < 4; i++) new ArrayBuffer(8 << 20);
-        await yieldNow();
-        if (gone.has(k)) end = 'collected';
-        else if (performance.now() - t0 > 10_000) end = 'silent';
-      }
-      worker?.terminate();
-      ends[end] = (ends[end] ?? 0) + 1;
-    }
-    postMessage({ ends, messages: messages.slice(0, 5) });
-  \`;
-  const w = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })), { type: 'module' });
-  try {
-    return await new Promise((ok) => {
-      w.onmessage = (e) => ok(e.data);
-      w.onerror = (e) => ok({ error: String(e.message ?? 'the Worker did not load') });
-    });
-  } finally { w.terminate(); }
-})()`;
-
 /** The support notice as the visitor reads it, and the page's own issues. */
 const SUPPORT = `(() => {
   const box = document.getElementById('unsupported');
@@ -370,6 +324,12 @@ run(async () => {
         // Where the machine's Worker, its save and its cores are.
         res.diag = await page.eval('window.vetroDiag ? window.vetroDiag({ deep: true, probeMs: 5000 }) : null', { ms: 40_000 }).catch((x) => `(no answer: ${x.message})`);
         log(`${name}: state ${JSON.stringify(res.state)}`);
+        // Said, not retried: whether it was this one is in the native stacks
+        // (VETRO_ON_FAIL: WorkerPrivate::WaitForIsDebuggerRegistered).
+        if (BROWSER === 'firefox' && /event loop is held/.test(res.diag?.worker ?? '')) {
+          res.hint = "the machine's Worker is held: under WebDriver BiDi Firefox blocks a nested new Worker now and then (ADR 0111), never without it";
+          log(`${name}: ${res.hint}`);
+        }
         log(`${name}: diagnostics ${JSON.stringify(res.diag).slice(0, 8000)}`);
         // VETRO_ON_FAIL: a command run while the failed page is still open
         // (e.g. the browser's native stacks), with the phase's name and the
@@ -431,13 +391,29 @@ run(async () => {
     });
 
     await phase('saver', async (open) => {
-      const page = await open(`${iso.url}/app/?os=linux&autostart=0`);
-      await page.waitFor('the page checked the browser', () => page.eval('Array.isArray(window.vetroState?.support)').catch(() => false), 60_000);
+      // The result arrives as a request (saver-held.html), so Firefox runs
+      // without WebDriver, as a visitor's does: with a BiDi session it blocks
+      // about one nested `new Worker` in 300, for good (ADR 0111).
       const rounds = 30;
-      const r = await page.eval(SAVER(rounds), { ms: rounds * 11_000 + 30_000 });
-      log(`the saver Worker started ${rounds} times: ${JSON.stringify(r)}`);
-      if (r.ends?.ready !== rounds) throw new Fail(`the saver Worker was not ready every time: ${JSON.stringify(r)}`);
-      return r;
+      let got = null;
+      const own = await server({
+        mounts: [['/app/saver-held.html', join(root, 'tests/web/saver-held.html')], ['/app/saver-held.mjs', join(root, 'tests/web/saver-held.mjs')], ...appMounts()],
+        onRequest: ({ path }) => {
+          if (path.startsWith('/report/')) got ??= JSON.parse(decodeURIComponent(path.slice('/report/'.length)));
+        },
+      });
+      const url = `${own.url}/app/saver-held.html?rounds=${rounds}`;
+      const plain = BROWSER === 'firefox' ? launchPlainFirefox(url) : null;
+      try {
+        if (!plain) await open(url);
+        const t0 = Date.now();
+        while (!got && Date.now() - t0 < rounds * 11_000 + 60_000) await sleep(200);
+      } finally {
+        await plain?.close();
+      }
+      log(`the saver Worker started ${rounds} times: ${JSON.stringify(got)}`);
+      if (got?.ends?.ready !== rounds) throw new Fail(`the saver Worker was not ready every time: ${JSON.stringify(got ?? 'no report from the page')}`);
+      return got;
     });
 
     // Each run on an origin of its own: nothing saved by one is restored by the next.
