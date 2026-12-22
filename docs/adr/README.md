@@ -135,3 +135,4 @@ interface in `docs/specs/`.
 | [0106](0106-adb-silent-with-four-cores.md) | An adb that goes silent with four guest cores: a virtio interrupt edge lost in the GIC model | accepted | M4, 2026-12-19 |
 | [0108](0108-demo-video-on-press.md) | The demo video on the landing page: loaded from YouTube only on a press | accepted | M10, 2026-12-20 |
 | [0109](0109-recording-refused-without-room-and-files-during-pause.md) | A recording whose first keyframe cannot fit is refused; the file manager's requests wait out a pause | accepted | M10, 2026-12-20 |
+| [0110](0110-what-a-first-visit-is-told.md) | What a first visit is told: a sample capture made by Vetro, a question before the download on phones and tablets, the adb queue in view | accepted | M10, 2026-12-22 |
