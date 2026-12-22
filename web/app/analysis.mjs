@@ -213,6 +213,7 @@ export class NetPanel {
     });
     $('net-sample-load').addEventListener('click', () => this.openSample());
     $('net-sample-close').addEventListener('click', () => this.closeSample());
+    this.render();
   }
 
   /** What the list shows: the phone's traffic, or the sample instead of it; never both. */

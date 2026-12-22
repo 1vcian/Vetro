@@ -42,6 +42,8 @@ them guessing:
      with it: the live capture goes on in the Worker and is counted on the
      tab. The exports, Clear and the decryption's controls act on the live
      capture, so they are off or hidden until the sample is closed.
+   - The local phone's page (Vetro Connect) uses the same panel: Connect
+     serves the module and the sample itself.
    - Rejected: a pcapng loaded into the machine's own inspector (it would
      share the live capture's store and exports); a demo server on the
      internet (the phone would need a way out, which is what is missing).

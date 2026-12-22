@@ -164,6 +164,8 @@ const inspector = new NetPanel({
     return op === 'pcapng' ? new Uint8Array(await r.arrayBuffer()) : op === 'har' ? r.text() : r.json();
   },
 });
+// Decrypting HTTPS from outside needs the browser emulator.
+if ($('net-empty-https')) $('net-empty-https').hidden = true;
 $('tab-timeline').replaceChildren(document.createTextNode('Android event log'), document.createElement('pre'));
 $('tab-replay').textContent = 'Instruction recording and replay require the browser emulator.';
 if ($('tab-mem')) $('tab-mem').textContent = 'Process memory scanning and VM pause require the browser emulator.';

@@ -5525,6 +5525,9 @@ test('the Network tab\'s sample capture (ADR 0110): the test server\'s traffic o
   check(hosts.length > 0 && hosts.every((h) => h === SAMPLE_HOST), `hosts named: ${[...new Set(hosts)]}`);
   const ips = [...new Set([...text.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map((x) => x[0]))].filter((x) => !/^(10\.0\.2\.15|93\.184\.215\.14)$/.test(x));
   eq(ips, [], 'addresses');
+  // An older Vetro Connect loads its own analysis.mjs into this page: what that one does not know stays hidden.
+  const page = readFileSync(join(root, 'web/app/index.html'), 'utf8');
+  check(/<div id="net-empty" hidden>/.test(page) && /<div id="net-sample" [^>]*hidden>/.test(page), 'the empty state and the banner are hidden until analysis.mjs shows them');
   // What is not a sample is refused: another host, a request in clear, a missing detail.
   const broken = (f) => { const c = JSON.parse(text); f(c); try { checkSample(c); return false; } catch { return true; } };
   eq([broken((c) => { c.requests.requests[0].host = 'example.org'; }), broken((c) => { c.requests.requests[0].secure = false; }), broken((c) => { c.details.pop(); }), broken((c) => { c.requests.dns.push({ name: 'example.org' }); }), broken((c) => { c.format = 'x'; })],

@@ -380,9 +380,10 @@
                   <thead><tr><th>#</th><th>start</th><th>method</th><th>host</th><th>path</th><th>status</th><th>request</th><th>response</th><th>type</th><th>duration</th><th class="wf">waterfall</th></tr></thead>
                   <tbody></tbody>
                 </table>
-                <div id="net-empty">
+                <!-- Hidden until analysis.mjs shows it: a Vetro Connect older than it loads its own analysis.mjs into this page. -->
+                <div id="net-empty" hidden>
                   <p id="net-empty-offline" hidden><strong>No requests: this phone has no internet.</strong> A web page cannot open connections for it, so apps reach no server and their HTTPS requests never get sent. <a href="../docs/internet.html" target="_blank" rel="noopener">Give it internet with Vetro Connect</a>, a small program for your computer, then open an app: its requests appear here.</p>
-                  <p id="net-empty-online"><strong>No requests yet.</strong> Open an app that uses the network: its requests appear here. For HTTPS, turn on <em>Decrypt HTTPS</em> above before the app connects.</p>
+                  <p id="net-empty-online"><strong>No requests yet.</strong> Open an app that uses the network: its requests appear here. <span id="net-empty-https">For HTTPS, turn on <em>Decrypt HTTPS</em> above before the app connects.</span></p>
                   <p><button id="net-sample-load" type="button">Load sample traffic</button> <span class="dim">a small capture with decrypted TLS 1.3, to see what this tab shows</span></p>
                   <p id="net-sample-error" class="dim" role="alert"></p>
                 </div>

@@ -287,6 +287,11 @@ class DisplayTests(unittest.IsolatedAsyncioTestCase):
         r = await self.machine.http(Request("GET", "/machine/app/wheel.mjs", site))
         self.assertEqual(r.body, (web / "app/wheel.mjs").read_bytes())
         self.assertEqual(r.headers["content-type"], "text/javascript")
+        # The Network tab's sample capture (ADR 0110), fetched by sample-traffic.mjs.
+        self.assertIn("/machine/app/sample-traffic.mjs", seen)
+        r = await self.machine.http(Request("GET", "/machine/app/sample-traffic.json", site))
+        self.assertEqual((r.status, r.headers["content-type"], r.headers["access-control-allow-origin"]), (200, "application/json", "https://1vcian.me"))
+        self.assertEqual(r.body, (web / "app/sample-traffic.json").read_bytes())
 
     async def test_foreign_origin_gets_no_cors(self):
         evil = {**self.host, "origin": "https://example.org"}
