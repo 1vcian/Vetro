@@ -102,13 +102,15 @@ Hosted runners, Chrome, 2026-12-22, f89967ed and 6bd4a20e (the same app code).
 | | without | with the fix |
 |---|---|---|
 | `android-lazy.mjs --only reload` | 7 of 30 cold (dev, two commits) | 0 of 36 (run 51175232398); 14 of them took about 1.8 s longer to start, the wait |
-| reload during a restore of the saved phone | 36 of 36 cold; 16 of 16 followed up had lost the phone | 0 of 20 (runs 51175332347, 51175339818) |
-| reload while a lazy phone's memory arrives | 12 of 16 cold | 0 of 10 |
-| the other six moments | all resumed | all resumed, 10 of each |
+| reload during a restore of the saved phone | 36 of 36 cold; 16 of 16 followed up had lost the phone | 0 of 32 (runs 51175332347, 51175339818, 51191863499) |
+| reload while a lazy phone's memory arrives | 12 of 16 cold | 0 of 16 |
+| the other six moments | all resumed | all resumed, 10 of each or more |
 
 The start after a reload during a restore: 5.2 s at the median, against 3.6
 of the start after a phone that was running. A start with nobody to wait for:
-NORMAL.
+1 or
+2 ms (18 starts after a phone that was running or saving, run 51191863499); in
+the same run a start after a restore or an arriving memory waited 1.77-1.85 s.
 
 The phone tests of saves and restores (`android-save`, `android-snapfile`,
 `lazy`, `analysis`, `outage-offline-60`) pass on f89967ed (run 51175237424),
