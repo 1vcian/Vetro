@@ -23,7 +23,7 @@ on:
         type: string
         default: ""
       phases:
-        description: "Phases (caps,sw,linux,smp,phone; empty: all)"
+        description: "Phases (caps,sw,saver,linux,smp,phone; empty: all)"
         type: string
         default: ""
 

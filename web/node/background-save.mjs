@@ -23,6 +23,53 @@ export const PIECE = 4 << 20;
 /** Raw stream bytes handed over and not yet taken by the saver. */
 export const WINDOW = 16 << 20;
 
+/**
+ * The saver Workers in use, held here (ADR 0111). A Worker nothing refers to
+ * may be collected while it starts: its own handlers are not a reference
+ * from outside, and until its `ready` nobody else had one. Firefox does it
+ * (the Worker's event loop is idle while its module is instantiated), with no
+ * `error` event: the save waited for `ready` for ever, and the machine with it.
+ */
+const heldSavers = new Set();
+
+/**
+ * Starts the saver Worker `url` (save-worker.mjs) with the compiled `module`
+ * and the snapshots' folder `dir`. Resolves with the Worker once it is ready,
+ * or with null if it cannot run. `onReply(msg)`: its messages after `ready`,
+ * and an error before it; `onFail(text, started)`: it could not be made
+ * (`started` false) or it failed. `Worker`: the constructor (tests).
+ */
+export function startSaver(url, { module, dir, onReply, onFail, Worker = globalThis.Worker }) {
+  return new Promise((ok) => {
+    let w;
+    try {
+      w = new Worker(url, { type: 'module' });
+    } catch (e) {
+      onFail(String(e.message ?? e), false);
+      return ok(null);
+    }
+    heldSavers.add(w);
+    let ready = false;
+    const gone = () => {
+      heldSavers.delete(w);
+      ok(null);
+    };
+    w.onmessage = (e) => {
+      if (e.data.type === 'ready') {
+        ready = true;
+        return ok(w);
+      }
+      onReply(e.data);
+      if (!ready && e.data.type === 'error') gone();
+    };
+    w.onerror = (e) => {
+      onFail(String(e.message ?? e), true);
+      gone();
+    };
+    w.postMessage({ type: 'init', module, dir });
+  });
+}
+
 /** The machine side of one deferred save. */
 export class BackgroundSave {
   #m;

@@ -503,6 +503,10 @@ export class LazyPhone {
    */
   async #runFetcher() {
     const w = this.fetcher();
+    // Held while it runs (ADR 0111): `w`, its handlers and this function's
+    // wait only refer to each other, and a Worker nothing else refers to may
+    // be collected (Firefox), the download then stopping without an error.
+    this.fetcherWorker = w;
     const byPiece = new Map(this.order.map((p) => [p.piece, p]));
     const all = this.hostCheck && this.m.lazySums ? this.m.lazySums() : null;
     const sums = all?.length ? all : null;
@@ -593,6 +597,7 @@ export class LazyPhone {
           giver: giver ? { stackTop, tls, ram, module, memory } : null });
       });
     } finally {
+      this.fetcherWorker = null;
       w.terminate?.();
       // The Worker no longer runs: its stack, its thread's storage and its
       // reference to the RAM can go.

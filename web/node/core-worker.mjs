@@ -12,8 +12,8 @@
 // stop (`vetro_parallel_request_stop` or the machine powered off)
 // { type: 'done', stop, executed, jit } or { type: 'error', error } (after
 // `ready`: the core is lost, `vetro_core_fail`, and the machine stops). In
-// { type: 'ping' } at any time -> out { type: 'pong', jit } from the event loop
-// (jit: the engine's counters, ADR 0104, or null before the core starts).
+// { type: 'ping' } at any time -> out { type: 'pong', at, jit } from the event loop
+// (at: where the run is, for the diagnostics; jit: the engine's counters, ADR 0104, or null before the core starts).
 //
 // A WFI waits in Rust (Atomics.wait, allowed in Workers), and the stop
 // request arrives through the shared memory. The loop still returns to the
@@ -103,6 +103,7 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
   engine.attach(x);
   x.vetro_core_set_jit(core, jit ? jit.threshold : 0, jit ? jit.batch : 0);
   post({ type: 'ready' });
+  at = 'the core';
   let stop = 'Budget';
   let last = performance.now();
   try {
@@ -110,7 +111,9 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
       stop = STOP[x.vetro_core_run(core, BigInt(budget))] ?? 'Unknown';
       if (stop !== 'Budget' && stop !== 'Idle') break;
       if (performance.now() - last >= YIELD_MS) {
+        at = 'its event loop';
         await turn();
+        at = 'the core';
         last = performance.now();
       }
     }
@@ -124,6 +127,7 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
     x.vetro_core_fail?.(core);
     throw e;
   }
+  at = 'its end';
   const executed = Number(x.vetro_core_executed(core));
   x.vetro_core_drop_jit(core);
   engine.disconnect();
@@ -132,6 +136,8 @@ async function run({ module, memory, core, stackTop, tls, jit, jitBudget, budget
 
 /** This Worker's engine, for the pongs (ADR 0104: its counters, read from outside). */
 let current = null;
+/** Where `run` is, for the pongs: a Worker that answers `its event loop` for seconds lost its turn. */
+let at = 'its start';
 
 async function onMessage(m, post) {
   try {
@@ -146,7 +152,7 @@ function listen(post) {
   let started = false;
   return (m) => {
     // ADR 0104: a pong carries the engine's counters (memory and compile).
-    if (m?.type === 'ping') post({ type: 'pong', jit: current ? { ...current.memory(), modules: current.stats.modules, adopted: current.stats.adopted, dropped: current.stats.dropped, resets: current.stats.resets, compileMs: Math.round(current.stats.compileMs), refused: current.stats.refused, shared: current.stats.shared } : null });
+    if (m?.type === 'ping') post({ type: 'pong', at, jit: current ? { ...current.memory(), modules: current.stats.modules, adopted: current.stats.adopted, dropped: current.stats.dropped, resets: current.stats.resets, compileMs: Math.round(current.stats.compileMs), refused: current.stats.refused, shared: current.stats.shared } : null });
     else if (!started) {
       started = true;
       onMessage(m, post);

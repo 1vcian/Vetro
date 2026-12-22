@@ -135,7 +135,7 @@ import { nextSpeed, speedBackoff, SPEED_WINDOW_MS } from './speed.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
-import { BackgroundSave } from '../node/background-save.mjs';
+import { BackgroundSave, startSaver } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
 import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
@@ -388,6 +388,9 @@ function workerDiag() {
     download: dlTrace ? { ...dlTrace, ageMs: Math.round(now - dlTrace.since), since: undefined } : null,
     feeder: feeder ? { ...feeder.stats } : null,
     lazy: lazyPhone ? { done: lazyPhone.done } : null,
+    // The save being started (which step, for how long) and the core Workers.
+    saving: saveAt ? { step: saveAt.step, ageMs: Math.round(now - saveAt.since) } : null,
+    cores: m?.parallelState?.() ?? null,
     // ADR 0106: the page's adb client and the request in progress.
     adb: android ? adbDiagState(android, now) : null,
   };
@@ -680,6 +683,10 @@ function showCores(cores, parallel) {
   if (line) status(line);
 }
 
+/** The step of the save being started, for the diagnostics: { step, since }, or null. */
+let saveAt = null;
+const saveStep = (step) => (saveAt = step ? { step, since: performance.now() } : null);
+
 /** Machine snapshot in OPFS, together with the overlays (saved first). */
 async function saveSnapshot(why) {
   // ADR 0091: a periodic save runs only in the background (a save in the
@@ -702,6 +709,7 @@ async function saveSnapshot(why) {
     status('the phone is saved before all of it arrived: the rest is fetched now');
     lazyPhone.abandon();
   }
+  saveStep('stopping the cores');
   await pauseCores();
   // A trap inside vetro-wasm (out of memory, a panic) may leave the board's
   // lock held: the cores would then wait for it for good and the phone would
@@ -711,50 +719,46 @@ async function saveSnapshot(why) {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
     // the next restore (`?jithot=0` turns it off).
     if (cfg.jit && cfg.jitHot) {
+      saveStep('writing the JIT hint');
       const t = performance.now();
       // An empty one (the cores in their own Workers) keeps the previous hint.
       const hot = m.jitHot();
       const saved = await saveJitHint(store, phoneKey, hot).catch((e) => status(`JIT hint not saved: ${e.message ?? e}`));
       jitHint.saved = { bytes: saved ? hot.length : 0, ms: performance.now() - t };
     }
-    if (!(await saveSnapshotBackground(why))) await saveSnapshotNow(why);
+    saveStep('starting the saver');
+    if (!(await saveSnapshotBackground(why))) {
+      saveStep('saving in the foreground');
+      await saveSnapshotNow(why);
+    }
   } catch (e) {
     trapped = e instanceof WebAssembly.RuntimeError;
     throw e;
   } finally {
+    saveStep('resuming the cores');
     if (!trapped) await resumeCores();
+    saveStep(null);
   }
 }
 
 /** The saver Worker, started once; null if it cannot run (then saves are synchronous). */
 function getSaver() {
-  saver ??= new Promise((ok) => {
-    if (typeof Worker === 'undefined' || !wasmModule) return ok(null);
-    let w;
-    try {
-      w = new Worker(new URL('./save-worker.mjs', import.meta.url), { type: 'module' });
-    } catch (e) {
-      status(`snapshots in the foreground: no saver Worker (${e.message ?? e})`);
-      return ok(null);
-    }
-    w.onmessage = (e) => {
-      const msg = e.data;
-      if (msg.type === 'ready') return ok(w);
+  if (typeof Worker === 'undefined' || !wasmModule) return (saver ??= Promise.resolve(null));
+  saver ??= startSaver(new URL('./save-worker.mjs', import.meta.url), {
+    module: wasmModule,
+    dir: 'vetro-snapshots',
+    onReply: (msg) => {
       if (bgSave) {
         bgSave.reply(msg);
         wake?.();
-      } else if (msg.type === 'error') {
-        status(`snapshots in the foreground: ${msg.message}`);
-        ok(null);
-      }
-    };
-    w.onerror = (e) => {
-      status(`snapshots in the foreground: saver Worker failed (${e.message ?? e})`);
+      } else if (msg.type === 'error') status(`snapshots in the foreground: ${msg.message}`);
+    },
+    onFail: (text, started) => {
+      if (!started) return status(`snapshots in the foreground: no saver Worker (${text})`);
+      status(`snapshots in the foreground: saver Worker failed (${text})`);
       bgSave?.cancel('saver Worker failed');
       saver = Promise.resolve(null);
-      ok(null);
-    };
-    w.postMessage({ type: 'init', module: wasmModule, dir: 'vetro-snapshots' });
+    },
   });
   return saver;
 }

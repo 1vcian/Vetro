@@ -643,7 +643,9 @@ in the Worker (`opfsFile(folder, name)`), `MemFile` in the tests.
   unacknowledged, `reply(msg)`, `cancel()`, `done`, and the costs on the
   machine's thread `beginMs`, `pumpMs`, `keptMax`); `SaveJob(exports, store,
   reply)` (saver side: `handle(msg)` for `begin`, `data`, `end`, `abort`;
-  answers `ack`, `done` { size, ms, wallMs }, `error`).
+  answers `ack`, `done` { size, ms, wallMs }, `error`);
+  `startSaver(url, { module, dir, onReply, onFail })` starts the saver
+  Worker and holds it (ADR 0111): the Worker once `ready`, or null.
 - `snapshotKey(parts)`: SHA-256 (32 hex digits) of the JSON with sorted
   keys; `sha256Hex`; `staleReason(meta, overlays)`: null if every overlay
   is at the generation saved in the metadata, otherwise the reason;

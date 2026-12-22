@@ -56,7 +56,7 @@ function fromJson(text, expr) {
  * chrome.mjs's FramePage does across a frame's reloads; an exception in the
  * page is not.
  */
-class WdPage extends Page {
+export class WdPage extends Page {
   constructor(evalRaw, keys) {
     super(null, null);
     this.evalRaw = evalRaw;
@@ -76,6 +76,11 @@ class WdPage extends Page {
       }
       return fromJson(text, expr);
     }
+  }
+
+  /** Without DevTools: what the transport can list (Firefox's realms), or that it cannot. */
+  async targets() {
+    return this.listTargets ? this.listTargets() : '(not available through WebDriver)';
   }
 
   async key(key, code, text) {
@@ -209,6 +214,7 @@ async function launchFirefox({ profile }) {
       const page = new WdPage(evalRaw, keys);
       page.screenshot = async () => Buffer.from((await bidi.send('browsingContext.captureScreenshot', { context })).data, 'base64');
       page.close = () => bidi.send('browsingContext.close', { context }).catch(() => {});
+      page.listTargets = async () => (await bidi.send('script.getRealms')).realms.map((r) => `${r.type} ${r.origin}`).join('; ');
       await bidi.send('browsingContext.navigate', { context, url, wait: 'none' });
       return page;
     },
@@ -216,6 +222,26 @@ async function launchFirefox({ profile }) {
       await Promise.race([bidi.send('browser.close').catch(() => {}), sleep(5000)]);
       bidi.close();
       await killGroup(proc);
+    },
+  };
+}
+
+/**
+ * Firefox on `url` with no automation at all, as a visitor runs it (the page
+ * reports by itself, e.g. with a request): `{ close() }`.
+ */
+export function launchPlainFirefox(url) {
+  const bin = FIREFOX.find((p) => existsSync(p));
+  if (!bin) throw new Fail('Firefox not found');
+  const profile = mkdtempSync(join(tmpdir(), 'vetro-firefox-plain-'));
+  writeFileSync(join(profile, 'user.js'), Object.entries(FIREFOX_PREFS).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});\n`).join(''));
+  const headless = process.env.VETRO_FIREFOX_HEADLESS === '0' ? [] : ['--headless'];
+  const proc = spawn(bin, [...headless, '--profile', profile, '--no-remote', '--new-instance', url], { stdio: 'ignore', detached: true });
+  return {
+    async close() {
+      proc.kill();
+      await killGroup(proc);
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     },
   };
 }
