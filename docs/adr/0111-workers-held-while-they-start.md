@@ -86,12 +86,14 @@ sequence `caps,sw,linux,smp` in a fresh browser each time.
 
 | | without the reference | with it |
 | --- | --- | --- |
-| Firefox, natural: saver collected | 26 of 660 (runs 51134315637, 51140103823) | 0 of 660 (51140103823, 51147791471) |
+| Firefox, natural: the saver never ready | 26 of 660 (runs 51134315637, 51140103823) | 0 of 660 (51140103823, 51147791471) |
 | Firefox without WebDriver, saver under allocation: collected | 298 of 300 (51147791471) | 0 of 2100 (51147791471) |
 | Chrome, saver under allocation: collected | 0 of 180 | 0 of 180 |
 | Firefox, natural: blocked in `new Worker` (fault 2) | 1 of 660 | 5 of 660 |
 | Chrome, natural: any failure | 0 of 150 | 0 of 30 |
 
+Of the 26, the collection itself was traced in the 4 of run 51140103823; the
+22 of run 51134315637, before that trace existed, stopped at the same step.
 The rate depends on the host: one runner lost 10 savers of 30, most none.
 Fault 2 is unrelated to the change (5 against 1 is within chance for a rare
 event, p about 0.2); all six had the stack above. It leaves the phase `smp`
