@@ -116,6 +116,10 @@ or a part of a file already bounded.
    whose clusters covered system bytes (`vetro_disk_covered`,
    `REREAD_COMMAND`; not in a ready-made one, where it would only cost time).
    Pages a running process has mapped stay as they are until it ends.
+   Without it four of the phone's seven apps crashed when opened (contacts,
+   clock, gallery, WebView shell; runs 51266569359, 51266572778, 51270539293,
+   51270543936), with it none (runs 51277135857, 51277135495; the untouched
+   ready-made phone has one crash of its own, a WebView service, there too).
 4. A disk larger than 4 GiB is saved with bit 63 of its size set, then its
    clusters under their true numbers, then the `cut` ones left. The code
    before this one refuses such a file ("disk size"). Disks of up to 4 GiB
@@ -156,7 +160,17 @@ run 51265053187, the best of several passes): a written cluster 206-274 /
 199 ns per 4 KiB with the clusters of a ready-made phone, 400 / 388 ns with
 100,000 clusters; a cluster of the image 146-147 / 143 and 156 / 148 ns; a
 save 220-224 / 217 ms and 893 / 897 ms; a restore 290-296 / 291 ms and 1046 /
-1028 ms. Nothing measurable. @@COST@@
+1028 ms. Nothing measurable. (Measured before clusters were let
+go; that adds a few map lookups to the first write of a cluster, only in a
+phone saved with cut positions.)
+
+In the phone, the same job on the same machine, a copy of 364 MiB written
+from a cold cache in the old page (copies 2 and 4) and in this one (copies 1
+to 4), mean seconds: 35 / 34 (run 51273694704), 23 / 22 (51273696958), 29 / 28
+(51277135495), 37 / 37 (51277135857); read back 23 / 23, 15 / 15, 18 / 18,
+23 / 21. A background save of the phone after eight copies: 986 ms on the
+machine's thread and 15.8 s in the saver before (run 51264661738), 722-1139 ms
+and 15.9-16.4 s after (runs 51264642230, 51264645682, 51264650271).
 
 ## Tests
 
