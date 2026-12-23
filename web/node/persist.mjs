@@ -16,6 +16,8 @@
 // (getSize, read, write, truncate, flush, close): the real OPFS ones in the
 // Worker, `MemFile` elsewhere.
 
+import { heldElsewhere, openSync } from './opfs-wait.mjs';
+
 /** An in-memory file with the FileSystemSyncAccessHandle interface. */
 export class MemFile {
   #buf;
@@ -81,7 +83,7 @@ export async function opfsDir(name) {
 /** Synchronous handle on file `name` of OPFS directory `dir` (only in a Worker). */
 export async function opfsFile(dir, name) {
   const d = typeof dir === 'string' ? await opfsDir(dir) : dir;
-  return (await d.getFileHandle(name, { create: true })).createSyncAccessHandle();
+  return openSync(await d.getFileHandle(name, { create: true }));
 }
 
 /** Hex SHA-256 of bytes or of a string. */
@@ -198,7 +200,7 @@ export class SnapshotStore {
     note('getFileHandle');
     const fh = await this.#dir.getFileHandle(name, { create: true });
     note('createSyncAccessHandle');
-    const h = await fh.createSyncAccessHandle();
+    const h = await openSync(fh);
     try {
       note('write');
       h.truncate(0);
@@ -218,7 +220,7 @@ export class SnapshotStore {
     } catch {
       return null;
     }
-    const h = await fh.createSyncAccessHandle();
+    const h = await openSync(fh);
     try {
       return readAll(h);
     } finally {
@@ -249,16 +251,21 @@ export class SnapshotStore {
     await this.#remove(`${key}.next`);
   }
 
-  /** The length of file `name`, or null if it is missing or cannot be opened. */
+  /**
+   * The length of file `name`, or null if it is missing or cannot be opened.
+   * Throws if it is open elsewhere: that says nothing about the file, and
+   * `#recover` would throw a good save away (ADR 0112).
+   */
   async #size(name) {
     try {
-      const h = await (await this.#dir.getFileHandle(name)).createSyncAccessHandle();
+      const h = await openSync(await this.#dir.getFileHandle(name));
       try {
         return h.getSize();
       } finally {
         h.close();
       }
-    } catch {
+    } catch (e) {
+      if (heldElsewhere(e)) throw e;
       return null;
     }
   }
@@ -309,6 +316,8 @@ export class SnapshotStore {
    * Only the metadata of a complete snapshot (the file length matches),
    * without reading its bytes: for large snapshots (Android, hundreds of MiB)
    * the bytes are read with `readInto` or `openReader` right where needed.
+   * Throws if the snapshot is open elsewhere (ADR 0112): the caller must not
+   * take it for missing, which would replace the visitor's phone.
    */
   async loadMeta(key) {
     await this.#recover(key);
@@ -322,11 +331,12 @@ export class SnapshotStore {
     }
     if (this.#mem) return this.#mem.get(`${key}.snap`)?.length === meta.size ? meta : null;
     try {
-      const h = await (await this.#dir.getFileHandle(`${key}.snap`)).createSyncAccessHandle();
+      const h = await openSync(await this.#dir.getFileHandle(`${key}.snap`));
       const size = h.getSize();
       h.close();
       return size === meta.size ? meta : null;
-    } catch {
+    } catch (e) {
+      if (heldElsewhere(e)) throw e;
       return null;
     }
   }
@@ -340,7 +350,7 @@ export class SnapshotStore {
       const all = this.#mem.get(`${key}.snap`);
       return { size: all.length, readAt: (view, at) => view.set(all.subarray(at, at + view.length)), close: () => {} };
     }
-    const h = await (await this.#dir.getFileHandle(`${key}.snap`)).createSyncAccessHandle();
+    const h = await openSync(await this.#dir.getFileHandle(`${key}.snap`));
     return {
       size: h.getSize(),
       readAt: (view, at) => {
@@ -356,7 +366,7 @@ export class SnapshotStore {
       view.set(this.#mem.get(`${key}.snap`));
       return;
     }
-    const h = await (await this.#dir.getFileHandle(`${key}.snap`)).createSyncAccessHandle();
+    const h = await openSync(await this.#dir.getFileHandle(`${key}.snap`));
     try {
       if (h.read(view, { at: 0 }) !== view.length) throw new Error('snapshot: short read');
     } finally {
@@ -377,7 +387,7 @@ export class SnapshotStore {
       await this.#remove(`${key}.next`);
       const fh = await this.#dir.getFileHandle(`${key}.new`, { create: true });
       if (typeof fh.move === 'function') {
-        const h = await fh.createSyncAccessHandle();
+        const h = await openSync(fh);
         try {
           h.truncate(0);
           size = produce((b, at) => {
@@ -452,7 +462,7 @@ export class SnapshotStore {
     const movable = typeof fh.move === 'function';
     if (!movable) await this.#remove(`${key}.json`);
     const target = movable ? fh : await this.#dir.getFileHandle(`${key}.snap`, { create: true });
-    const file = await target.createSyncAccessHandle();
+    const file = await openSync(target);
     file.truncate(0);
     let open = true;
     const close = () => {

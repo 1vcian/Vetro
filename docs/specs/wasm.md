@@ -39,7 +39,7 @@ linear memory (two 1 GiB machines) they come out negative.
 
 ## Exports
 
-Version: `vetro_abi_version() -> u32`, currently **29** (`ABI_VERSION`, `crates/vetro-wasm/src/lib.rs`). It changes with every
+Version: `vetro_abi_version() -> u32`, currently **30** (`ABI_VERSION`, `crates/vetro-wasm/src/lib.rs`). It changes with every
 incompatible change to the signatures or codes below; the JS loader
 (`web/node/vetro.mjs`) checks it.
 
@@ -129,7 +129,7 @@ practice: take the view after every call that may allocate.
 | `vetro_steps` | `(vm) -> u64` | instructions executed (the guest clock, ADR 0011) |
 | `vetro_guest_ns` | `(vm) -> u64` | guest time in ns (10 ns per nominal step: one instruction per core at speed 1) |
 | `vetro_speed` | `(vm) -> u32` | ABI 19 (ADR 0051): the guest CPU speed: instructions per core in 10 ns of guest time; 1 by default and after a snapshot without a `CLK ` section |
-| `vetro_speed_set` | `(vm, speed: u32) -> u32` | ABI 19: changes it from this instruction on (`Input::Speed`, recorded): the guest's clock goes on from its value. 0 done; 1 refused (out of 1..=64, cores in parallel, replay in progress) and nothing changes |
+| `vetro_speed_set` | `(vm, speed: u32) -> u32` | ABI 19: changes it from this instruction on (`Input::Speed`, recorded): the guest's clock goes on from its value. With the cores in parallel the other cores pause for the change (ADR 0103; before it, refused there). 0 done; 1 refused (out of 1..=64, replay in progress, a parallel core that did not pause within about 50 ms) and nothing changes |
 | `vetro_console_read` | `(vm, dst: *mut u8, cap: usize) -> usize` | copies and consumes at most `cap` bytes of PL011 output; 0 = nothing new. The rest stays for the next call |
 | `vetro_console_write` | `(vm, src: *const u8, len: usize)` | queues input bytes, as if from the keyboard |
 | `vetro_message_ptr` / `vetro_message_len` | `(vm) -> *const u8` / `usize` | last UTF-8 message: load error or `what` of an unimplemented instruction. Valid until the next call on the machine |
@@ -436,7 +436,7 @@ annotated when `vetro_console_read` reads it.
 
 | Export | Signature | Meaning |
 |---|---|---|
-| `vetro_record_start` | `(vm, keyframe_every: u64)` | records from here, a keyframe every so many instructions (the first immediately; 0 = none) |
+| `vetro_record_start` | `(vm, keyframe_every: u64) -> u32` | records from here, a keyframe every so many instructions (the first immediately; 0 = none). 0 started; 1 refused (ABI 30, ADR 0109): the heap cannot hold the first keyframe, nothing changed, reason in the message |
 | `vetro_record_stop` | `(vm) -> u32` | stops; the log stays in the machine. 1 done, 0 was not recording |
 | `vetro_rr_status` | `(vm, out: *mut u64, cap) -> u32` | 0 idle, 1 recording, 2 replaying, 3 replay finished identical, 4 replay diverged (reason in the message). In `out`: events recorded or next event, log events, keyframes, start and end instruction, 1 if there is a log |
 | `vetro_log_encode` | `(vm) -> usize` | the log file with the keyframes present |
@@ -449,6 +449,7 @@ annotated when `vetro_console_read` reads it.
 | `vetro_log_keyframe_for` | `(vm, step: u64) -> i32` | the keyframe the replay towards `step` starts from, -1 none |
 | `vetro_replay_start` | `(vm, step: u64) -> u32` | replay from the last keyframe not beyond `step` (0 = from the beginning). Codes: 0 done, 1 no log, 2 keyframe not present, 3 rejected (reason in the message). Capture and timeline restart (timeline with the log's inputs), the file manager client is closed |
 | `vetro_registers_text` | `(vm) -> usize` | the registers (`Machine::registers_text`) |
+| `vetro_irq_diag` | `(vm) -> usize` | diagnostics text in the result buffer (`Machine::irq_diag`, ADR 0106): the cores' shared state, each core's GIC CPU interface, each virtio device's InterruptStatus, its SPI's state and its queues' indices, the network stack's host connections. Reads only; optional for the page (`Machine.irqDiag` returns null without it); no ABI version change |
 | `vetro_read_virt` | `(vm, va: u64, dst, len, fault: *mut u64) -> u32` | virtual memory (current tables, RAM only); 1 done, 0 with the first unreadable address in `fault` |
 | `vetro_translate` | `(vm, va: u64) -> u64` | physical address, `u64::MAX` if not mapped |
 | `vetro_read_phys` | `(vm, pa: u64, dst, len) -> u32` | RAM at the physical address; 0 outside the RAM |
@@ -645,7 +646,17 @@ in the Worker (`opfsFile(folder, name)`), `MemFile` in the tests.
   unacknowledged, `reply(msg)`, `cancel()`, `done`, and the costs on the
   machine's thread `beginMs`, `pumpMs`, `keptMax`); `SaveJob(exports, store,
   reply)` (saver side: `handle(msg)` for `begin`, `data`, `end`, `abort`;
-  answers `ack`, `done` { size, ms, wallMs }, `error`).
+  answers `ack`, `done` { size, ms, wallMs }, `error`);
+  `startSaver(url, { module, dir, onReply, onFail })` starts the saver
+  Worker and holds it (ADR 0111): the Worker once `ready`, or null.
+- `web/node/opfs-wait.mjs` (ADR 0112): the files a Worker of the page before
+  still holds. `waitForFiles({ ms, onWait })` opens a start's wait (15 s in
+  all; `waitedMs`, `end()`); `openSync(handle)` is
+  `createSyncAccessHandle()` that waits, in a start only, while the file is
+  open elsewhere; `holdFiles(name, { shared, keep })` takes a Web Lock for as
+  long as the Worker lives (`vetro-files`: the machine's Worker;
+  `vetro-files-saver`: the savers). `loadMeta` throws on a snapshot open
+  elsewhere (`heldElsewhere(e)`): that is not a missing one.
 - `snapshotKey(parts)`: SHA-256 (32 hex digits) of the JSON with sorted
   keys; `sha256Hex`; `staleReason(meta, overlays)`: null if every overlay
   is at the generation saved in the metadata, otherwise the reason;

@@ -107,6 +107,7 @@ export const LOG_LINES = [
   /^accelerated graphics unavailable/,
   /^graphics: GL error /,
   /^waiting for another tab of this site to let go of Vetro$/,
+  /^waiting for this site's previous page to let go of the saved phone$/,
   /^There is no device profile /,
   /^saved data deleted/,
   /^deletion failed/,
@@ -115,6 +116,7 @@ export const LOG_LINES = [
   /^(There is no ready-made phone|Ready-made phones need|The ready-made phone could not be reached)/,
   // The progress line (what the visitor reads at the top of the page).
   /^Starting (Vetro|the phone|Linux)/,
+  /^Not started yet: Vetro needs a desktop computer\.$/,
   /^Downloading the phone/,
   /^Downloaded\. Starting the phone/,
   /^Almost ready/,

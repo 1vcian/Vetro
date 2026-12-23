@@ -124,7 +124,10 @@ use display::WebDisplay;
 /// 29: HTTPS in clear from outside (ADR 0092): `vetro_tls_set`,
 /// `vetro_tls_pump`, `vetro_tls_state`, `vetro_tls_keylog`,
 /// `vetro_tls_streams`, `vetro_inspect_pcapng_keys`.
-pub const ABI_VERSION: u32 = 29;
+/// 30: `vetro_record_start` returns 0, or 1 when it refuses a recording
+/// whose first keyframe the heap cannot hold (the reason in the message;
+/// ADR 0109).
+pub const ABI_VERSION: u32 = 30;
 
 /// The module's allocator, counted (ADR 0107): `vetro_heap_used`.
 #[cfg(target_arch = "wasm32")]
@@ -1100,8 +1103,9 @@ pub unsafe extern "C" fn vetro_time_cores(vm: *const Vm) -> u32 {
 /// Changes the guest CPU speed from this instruction on (ABI 19, ADR 0051):
 /// the guest's clock goes on from its value and then needs `speed` times the
 /// instructions per tick. A host input, recorded for replay. 0 if done, 1 if
-/// refused (`speed` not in 1..=`MAX_SPEED`, the cores in parallel, a replay
-/// in progress): then nothing changes.
+/// refused (`speed` not in 1..=`MAX_SPEED`, a replay in progress, or with
+/// the cores in parallel a core that did not pause for the change, ADR
+/// 0103): then nothing changes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vetro_speed_set(vm: *mut Vm, speed: u32) -> u32 {
     // SAFETY: `vm` comes from `vetro_machine_new`.
@@ -1856,7 +1860,7 @@ fn save_room(vm: &mut Vm) -> Result<(), SaveRoom> {
 }
 
 /// What a save in the foreground of the machine as it is now asks for.
-fn save_need(vm: &mut Vm) -> SaveRoom {
+pub(crate) fn save_need(vm: &mut Vm) -> SaveRoom {
     let cow: usize = (0..vm.disks.len() as u32).map(|i| vm.disk_dirty_clusters(i)).sum();
     let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
     // Streamed (ADR 0088 step 2): the written clusters go to the sink as
@@ -1868,14 +1872,14 @@ fn save_need(vm: &mut Vm) -> SaveRoom {
 }
 
 /// What a save in the foreground asked for ([`save_room`]), for its refusal.
-struct SaveRoom {
-    need: usize,
-    cow: usize,
-    gpu: usize,
+pub(crate) struct SaveRoom {
+    pub(crate) need: usize,
+    pub(crate) cow: usize,
+    pub(crate) gpu: usize,
 }
 
 /// The module's memory now, in bytes (0 on the native target).
-fn heap_bytes() -> usize {
+pub(crate) fn heap_bytes() -> usize {
     #[cfg(target_arch = "wasm32")]
     {
         core::arch::wasm32::memory_size(0) * 65536

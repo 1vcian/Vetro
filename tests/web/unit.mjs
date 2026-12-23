@@ -49,17 +49,22 @@ import { fetchBytes, STALL_MS, stallGuard, stallText } from '../../web/node/stal
 import { Cdp, EVAL_MS, Page, WAIT_GRACE_MS, within } from './chrome.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { FILES_LOCK, heldElsewhere, holdFiles, SAVER_LOCK, waitForFiles } from '../../web/node/opfs-wait.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
 import {
   asText, checkPrefValue, detectView, displayName, hexDump, imageType, javaFloatString, modeString, parseHex, parsePrefs, parseXml,
   prefsToXml, sizeString,
 } from '../../web/app/files.mjs';
 import { encodeSqlArgs, pathBytes, pathString, sharePairs, sqlValue, trapFrames } from '../../web/node/vetro.mjs';
-import { bodyCell, duration, fromB64, guestTime, hexdump, typeText } from '../../web/app/analysis.mjs';
+import { bodyCell, duration, fromB64, guestTime, hexdump, isProcessOf, stoppedApps, typeText } from '../../web/app/analysis.mjs';
+import { adbStateText } from '../../web/app/adb-console.mjs';
+import { checkSample, SAMPLE_HOST } from '../../web/app/sample-traffic.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from '../../web/app/embed.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, ETA_MIN_BYTES, ETA_MIN_MS, formProfile, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK, MACHINE_NUDGE_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, mustConfirm, LINUX_DEMO_CMDLINE, MEMORY_GB, probeBrowser, SIMD_PROBE, TAIL_CALL_PROBE } from '../../web/app/launch.mjs';
 import { AdbClient, INSTALL_DEXOPT, installCommand } from '../../web/node/adb.mjs';
-import { check, makeZip, root, run } from './lib.mjs';
+import { nextSpeed, speedBackoff, SPEED_BACKOFF_MAX, SPEED_MAX, SPEED_MIN_STEPS } from '../../web/app/speed.mjs';
+import { check, Fail, makeZip, root, run } from './lib.mjs';
+import { WdPage } from './webdriver.mjs';
 import { chainArsc, cyclicArsc, exampleArsc, makeAxml, overlappingPoolAxml, zeroSizeAttributesAxml } from './apk-build.mjs';
 import { busyUntil, median, profileShares } from '../../tools/aosp/first-action-summary.mjs';
 import { followFrames } from '../../tools/aosp/follow-frames.mjs';
@@ -72,7 +77,7 @@ import { displayUrl, touchesAfterFailure } from '../../relay/py/vetro_connect/vi
 import { connectLocalUrl, LOCAL_KEY, peekLocalKey, takeLocalKey } from '../../web/app/local-key.mjs';
 import { allowed, buildReport, gather, leafPaths, LOG_LINES, logLine, REPORT_FIELDS, scrub } from '../../web/app/report.mjs';
 import { CODE_BUDGET, engineBudget, JitEngine } from '../../web/node/jit-engine.mjs';
-import { attachStore, fetchPieces, groupPieces, LazyPhone, lazyIndexHead, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
+import { attachStore, fetchPieces, firstUseOrder, groupPieces, LAZY_ORDER_FORMAT, LazyPhone, lazyIndexHead, lazyIndexPieces, lazyIndexSum, lazyOrderPieces, lazyStopText, PieceStore, Ranges, syncRangeFetcher } from '../../web/node/lazy.mjs';
 import { stepToward, WHEEL_START, WHEEL_STEP, wheelBeginsDrag, wheelDrag, wheelMotion, wheelScale } from '../../web/app/wheel.mjs';
 import { normRotation, parseRotationLine, ROTATE_CAP_MS, ROTATE_IDLE_MS, rotateSource, RotationGate, rotationStart, parseTurnLine, SHOWN_GRACE_GUEST_MS, TURN_CAP_GUEST_MS, TurnOnFrame, screenLayout, shownSize, systemNavBar, toPhysical, toShown, turnDegrees } from '../../web/app/rotation.mjs';
 import { ROTATION_DEX_PATH, ROTATION_DEX_SHA256, ROTATION_LOG, ROTATION_PROCESS, ROTATION_TURN, ROTATION_TURN_DEX_PATH, ROTATION_TURN_DEX_SHA256, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../../web/node/rotation-watch.mjs';
@@ -80,7 +85,7 @@ import {
   downloadPrebuilt, downloadTrace, STEP_MS, fetchJitHint, findLegacyPhone, findOlderPhone, findPhone, findPrebuilt, findPrebuiltIn, findSavedPhone, JIT_HINT_MAX, jitHintForRestore, prebuiltAppBase, prebuiltBlocksUrl, PREBUILT_CHUNK, PREBUILT_FORMAT, prebuiltInfoUrl, prebuiltJitUrl,
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
-import { SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
+import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
 import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
 
 import {
@@ -830,6 +835,107 @@ async function withFakeOpfs(fn) {
   }
 }
 
+test("the saved phone while a page before this one still holds its files: waited for, never taken for missing (web/node/opfs-wait.mjs, ADR 0112)", async () => {
+  const dir = new KillableDir();
+  const store = new SnapshotStore(dir, null);
+  const bytes = new Uint8Array(64).fill(7);
+  await store.save('p', { savedAt: 'mine' }, bytes);
+  const later = (ms, f) => setTimeout(f, ms);
+  // Outside a start nothing waits: a file open elsewhere is refused at once.
+  const hold = async (name) => (await dir.getFileHandle(name)).createSyncAccessHandle();
+  let h = await hold('p.snap');
+  let t0 = performance.now();
+  let e = await store.loadMeta('p').then(() => null, (x) => x);
+  check(heldElsewhere(e), `a snapshot open elsewhere is not "no snapshot" (that would replace the visitor's phone): ${e}`);
+  check(performance.now() - t0 < 100, 'outside a start: no wait');
+  // In a start: the Worker of the page before ends, the phone is found.
+  let said = 0;
+  let s = waitForFiles({ ms: 5000, onWait: () => said++ });
+  later(400, () => h.close());
+  eq((await store.loadMeta('p')).savedAt, 'mine', 'the phone, once its file came free');
+  check(s.waitedMs >= 350 && said === 1, `the wait is counted and said once (${s.waitedMs} ms, ${said})`);
+  // The metadata's file, and a short wait: not said again.
+  h = await hold('p.json');
+  later(60, () => h.close());
+  eq((await store.loadMeta('p')).savedAt, 'mine', 'the metadata too');
+  eq(said, 1, 'said once');
+  s.end();
+  // The limit is one for the whole start: past it, files are refused at once.
+  s = waitForFiles({ ms: 150 });
+  h = await hold('p.snap');
+  t0 = performance.now();
+  check(heldElsewhere(await store.loadMeta('p').catch((x) => x)), 'still held at the limit: refused');
+  const first = performance.now() - t0;
+  t0 = performance.now();
+  check(heldElsewhere(await store.openReader('p').catch((x) => x)), 'and again');
+  check(first >= 140 && first < 1500 && performance.now() - t0 < 100, `one limit in all (${first} ms, then ${performance.now() - t0})`);
+  h.close();
+  s.end();
+  // A swap cut short (ADR 0091) whose new file is still held: left as it is.
+  const next = new TextEncoder().encode(JSON.stringify({ savedAt: 'newer', size: 3 }));
+  for (const [name, b] of [['p.next', next], ['p.new', new Uint8Array([1, 2, 3])]]) {
+    const f = await (await dir.getFileHandle(name, { create: true })).createSyncAccessHandle();
+    f.write(b, { at: 0 });
+    f.close();
+  }
+  h = await hold('p.new');
+  check(heldElsewhere(await store.loadMeta('p').catch((x) => x)), 'the newer save is held: not decided');
+  check(dir.files.has('p.next') && dir.files.has('p.new') && dir.files.has('p.snap'), 'nothing of either save thrown away');
+  h.close();
+  eq((await store.loadMeta('p')).savedAt, 'newer', 'once free, the newer save is finished');
+});
+
+test('one Worker at a time on the saved files: the next one waits for the last to end, with a limit (holdFiles, ADR 0112)', async () => {
+  // Web Locks as a Worker sees them: exclusive and shared, `signal`, and
+  // `end(k)`: Worker `k` gone, its locks released.
+  const held = [];
+  const queue = [];
+  const free = (q) => !held.some((x) => x.name === q.name && (x.mode === 'exclusive' || q.mode === 'exclusive'));
+  const serve = () => {
+    for (const q of [...queue]) {
+      if (!free(q)) continue;
+      queue.splice(queue.indexOf(q), 1);
+      held.push(q);
+      Promise.resolve(q.cb()).then(() => { if (held.includes(q)) held.splice(held.indexOf(q), 1); serve(); q.ok(); });
+    }
+  };
+  const worker = (who) => ({
+    request: (name, { mode = 'exclusive', signal } = {}, cb) => new Promise((ok, ko) => {
+      const q = { who, name, mode, cb, ok };
+      signal?.addEventListener('abort', () => {
+        if (!queue.includes(q)) return;
+        queue.splice(queue.indexOf(q), 1);
+        ko(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      });
+      queue.push(q);
+      serve();
+    }),
+  });
+  const end = (who) => {
+    for (const q of held.filter((x) => x.who === who)) held.splice(held.indexOf(q), 1);
+    serve();
+  };
+  eq(await holdFiles(FILES_LOCK, { locks: worker('old') }), true, 'nobody there: at once');
+  eq([await holdFiles(SAVER_LOCK, { locks: worker('saver'), shared: true }), await holdFiles(SAVER_LOCK, { locks: worker('saver2'), shared: true })], [true, true], 'savers of one page do not wait for each other');
+  let s = waitForFiles({ ms: 100 });
+  eq(await holdFiles(FILES_LOCK, { locks: worker('new') }), false, 'the old machine still there at the limit: not taken');
+  eq(queue.length, 0, 'and no longer asked for');
+  s.end();
+  s = waitForFiles({ ms: 5000 });
+  let got = false;
+  const taking = holdFiles(FILES_LOCK, { locks: worker('new') }).then((ok) => ok && holdFiles(SAVER_LOCK, { locks: worker('new'), keep: false })).then((ok) => (got = ok));
+  setTimeout(() => end('old'), 60);
+  await new Promise((ok) => setTimeout(ok, 120));
+  eq(got, false, 'the old machine ended, its saver not yet: still waiting');
+  end('saver');
+  end('saver2');
+  eq(await taking, true, 'both ended');
+  await new Promise((ok) => setTimeout(ok, 5));
+  eq(held.map((x) => [x.who, x.name]), [['new', FILES_LOCK]], 'the new machine holds the files; the saver lock is left to its own saver');
+  s.end();
+  eq(await holdFiles(FILES_LOCK, { locks: undefined }), true, 'no Web Locks (or no navigator): the files themselves decide');
+});
+
 test('OPFS block cache: a second visit gets every block it downloaded from the cache, not the network (web/node/disk.mjs)', async () => {
   await withFakeOpfs(async (root) => {
     // Like the phone's disk: many blocks, and the guest reads a few, none near
@@ -1449,6 +1555,39 @@ test('the JIT code budget is split by the cores that run, not by the parked ones
   eq(engineBudget(CODE_BUDGET, 1), CODE_BUDGET, 'one');
   eq(engineBudget(CODE_BUDGET, 0), CODE_BUDGET, 'never divided by zero');
   eq(engineBudget(CODE_BUDGET, null), CODE_BUDGET, 'unknown: one');
+});
+
+test('the guest CPU speed: the same rule in turns and with the cores in parallel (ADR 0051, ADR 0103)', () => {
+  // A window of one second in which the Worker spent `runMs` in Machine.run,
+  // the guest keeping up with real time.
+  const win = (o) => nextSpeed({ speed: 1, ran: 0, runMs: 1000, timeCores: 1, guestMs: 1000, wallMs: 1000, lower: 0, ...o });
+  // One core whose host thread runs 300 M instructions per second: 2.55 of
+  // speed 1's 100 M, so speed 4.
+  eq(win({ ran: 300e6 }), { speed: 4, lower: 0 }, 'one core, a fast host: raised at once');
+  // Two cores in parallel, one busy: the clock counts its steps twice
+  // (cores / running), divided by the two cores that share guest time.
+  eq(win({ ran: 600e6, timeCores: 2 }), { speed: 4, lower: 0 }, 'two cores, one busy on the same host: the same speed');
+  // Both busy on one free host thread: each gets half of it.
+  eq(win({ ran: 300e6, timeCores: 2 }), { speed: 2, lower: 0 }, 'two busy cores sharing one host thread: lower');
+  // The 4-core phone with all four cores in parallel and two online, one busy.
+  eq(win({ ran: 1200e6, timeCores: 4 }), { speed: 4, lower: 0 }, 'four cores, one busy: the same again');
+  eq(win({ ran: 2e9, speed: 4 }).speed, SPEED_MAX, 'at most SPEED_MAX');
+  // A guest behind real time by more than a factor of two is not pushed
+  // further, however fast the time in run says the host is.
+  eq(win({ ran: 600e6, timeCores: 2, guestMs: 400 }), { speed: 1, lower: 0 }, 'behind real time: no raise');
+  eq(win({ ran: 600e6, timeCores: 2, guestMs: 500 }), { speed: 4, lower: 0 }, 'at half of real time: raised');
+  // Down only after two windows that agree, then at once to the target.
+  const one = win({ ran: 150e6, timeCores: 2, speed: 8 });
+  eq(one, { speed: 8, lower: 1 }, 'a first window that wants less: kept');
+  eq(win({ ran: 150e6, timeCores: 2, speed: 8, lower: one.lower }), { speed: 1, lower: 0 }, 'the second: lowered');
+  eq(win({ ran: 1.5e9, timeCores: 2, speed: 8, lower: 1 }), { speed: 8, lower: 0 }, 'a window that agrees with the speed resets the count');
+  // Behind real time, lowering is allowed (it brings the guest back).
+  eq(win({ ran: 150e6, timeCores: 2, speed: 8, lower: 1, guestMs: 100 }).speed, 1, 'behind: lowered all the same');
+  // A window with little work says nothing: an idle guest keeps its speed.
+  eq(win({ ran: SPEED_MIN_STEPS - 1, speed: 8, lower: 1 }), { speed: 8, lower: 1 }, 'idle: nothing changes');
+  eq(win({ ran: 300e6, runMs: 100 }), { speed: 1, lower: 0 }, 'too little time in run: nothing changes');
+  // Refused changes (a core that did not pause in time): back off.
+  eq([0, 1, 2, 3, 4, 5, 6, 9].map(speedBackoff), [0, 1, 2, 4, 8, 16, 16, SPEED_BACKOFF_MAX], 'windows skipped after refusals in a row');
 });
 
 test('file manager: viewers', () => {
@@ -2290,7 +2429,10 @@ test('browser check: notice instead of a silent failure (web/app/launch.mjs)', (
   eq([noTail.simd, noTail.tailCall], [true, false], 'probe of an engine with SIMD and without tail calls');
   eq(ids({ ...chrome, wasm: false, simd: false }), ['wasm!'], 'no WebAssembly at all');
   eq(ids({ ...chrome, worker: false, bigint: false }), ['worker!', 'bigint!'], 'no Workers, no BigInt64Array');
-  eq(ids({ ...chrome, brands: null }), ['browser'], 'Firefox or Safari (no userAgentData): a warning');
+  eq(ids({ ...chrome, brands: null }), ['browser'], 'Safari or another non-Chromium desktop browser (no userAgentData): a warning');
+  eq(ids({ ...chrome, brands: null, firefox: true }), [], 'desktop Firefox: tested, no warning (ADR 0101, amendment of 2026-12-20)');
+  eq(browserIssues({ ...chrome, brands: null })[0].text, 'Vetro is made for desktop Chrome and Edge, and also runs in Firefox. If it does not start or is very slow in this browser, you can try Vetro Connect on your computer.', 'the warning names the browsers Vetro is made for, Firefox, and Vetro Connect');
+  check(!browserIssues({ ...chrome, brands: null })[0].fatal, 'the browser notice is a warning');
   eq(ids({ ...chrome, mobile: true }), ['mobile'], 'a phone: a warning');
   eq(ids({ ...chrome, opfs: false }), ['opfs'], 'no OPFS: nothing is saved');
   eq(ids({ ...chrome, memoryGB: 4 }), ['memory'], 'the phone with 4 GB');
@@ -2313,9 +2455,14 @@ test('browser check: notice instead of a silent failure (web/app/launch.mjs)', (
   const SAFARI_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
   eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 5 })), ['mobile'], 'iPad desktop-class Safari: mobile warning');
   eq(ids(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 0 })), ['browser'], 'Mac Safari: browser warning');
+  check(browserIssues(probe({ userAgent: SAFARI_MAC, maxTouchPoints: 0 }))[0].text.startsWith('Vetro is made for desktop Chrome and Edge, and also runs in Firefox.'), 'Mac Safari: the new sentence');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (Android 15; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0', maxTouchPoints: 5 })), ['mobile'], 'Firefox on an Android phone: mobile warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (Android 15; Tablet; rv:140.0) Gecko/140.0 Firefox/140.0', maxTouchPoints: 5 })), ['mobile'], 'Firefox on an Android tablet: mobile warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/140.0 Mobile/15E148 Safari/605.1.15', maxTouchPoints: 5 })), ['mobile'], 'Firefox on an iPhone: mobile warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0', maxTouchPoints: 0 })), [], 'Mac Firefox: no browser warning');
   eq(ids(probe({ userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', userAgentData: { brands: [{ brand: 'Google Chrome' }], mobile: true } })), ['mobile'], 'Android phone Chrome: mobile warning');
   eq(ids(probe({ userAgent: 'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', userAgentData: { brands: [{ brand: 'Google Chrome' }], mobile: false } })), ['mobile'], 'Android tablet Chrome (userAgentData.mobile=false): mobile warning');
-  eq(ids(probe({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', maxTouchPoints: 0 })), ['browser'], 'desktop Firefox: browser warning');
+  eq(ids(probe({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', maxTouchPoints: 0 })), [], 'desktop Firefox: no browser warning (ADR 0101, amendment of 2026-12-20)');
 
   // The default page: no setup form, the developer panels behind a closed Tools toggle.
   const html = readFileSync(join(root, 'web/app/index.html'), 'utf8');
@@ -3263,7 +3410,8 @@ test('a download step that is not the network never waits for ever, and says whe
   check(trace.step === 'done' && trace.verified === 2 && trace.requests === 1 && trace.got === size && trace.digestMs > 0 && trace.maxSaveResumeMs >= 0, `the trace: ${JSON.stringify(trace)}`);
   eq(STEP_MS, 60_000, 'the steps\' limit');
   // The page and the tests read it: the Worker answers `diag` from its event loop, chrome.mjs prints it.
-  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes("if (msg.type === 'diag') return post({ type: 'diag', id: msg.id, diag: workerDiag() });"), 'worker.mjs answers diag');
+  // ADR 0106: the plain answer at once; `deep` (the machine's interrupts, the guest's view) later.
+  check(readFileSync(join(root, 'web/app/worker.mjs'), 'utf8').includes("if (msg.type === 'diag' && !msg.deep) return post({ type: 'diag', id: msg.id, diag: workerDiag() });"), 'worker.mjs answers diag');
   check(readFileSync(join(root, 'tests/web/chrome.mjs'), 'utf8').includes('window.vetroDiag ? window.vetroDiag({ ms: 5000 }) : null'), 'chrome.mjs prints the diagnostics');
 });
 
@@ -4476,6 +4624,145 @@ test('lazy restore: ranges, grouped pieces, side file head, blocking fetcher, ba
   check(/performance\.now\(\) - lastStatsAt < LAZY_STALL_MS/.test(mainJs) && /progressNote\('lazy', 'Waiting for the network/.test(mainJs), 'the page says it waits for the network');
 });
 
+test('lazy restore: the order of first use shipped with the site (web/node/lazy.mjs, web/app/prefetch, ADR 0105)', async () => {
+  // A side file as far as the order list sees it: its head, its piece count, its own SHA-256 at the end.
+  const sideOf = (pieces, seed) => {
+    const b = new Uint8Array(200);
+    b.set(new TextEncoder().encode('VETROLZY'));
+    const dv = new DataView(b.buffer);
+    dv.setUint32(8, 1, true);
+    dv.setUint32(52, pieces, true);
+    b[100] = seed;
+    b.set(createHash('sha256').update(b.subarray(0, 168)).digest(), 168);
+    return b;
+  };
+  const side = sideOf(10, 1);
+  eq(lazyIndexPieces(side), 10, 'piece count');
+  eq(lazyIndexSum(side), createHash('sha256').update(side.subarray(0, 168)).digest('hex'), 'the side file\'s own SHA-256');
+  const list = (o) => ({ format: LAZY_ORDER_FORMAT, version: 1, side: lazyIndexSum(side), pieces: 10, ...o });
+  eq(lazyOrderPieces(list({ order: [[7, 2], [2, 1], [8, 1], 0] }), side), [7, 8, 2, 0], 'runs, repeats dropped');
+  const refused = (o, s = side) => {
+    try {
+      lazyOrderPieces(o, s);
+      return null;
+    } catch (e) {
+      return e.message;
+    }
+  };
+  check(/another side file/.test(refused(list({ order: [] }), sideOf(10, 2))), 'another side file (same piece count): refused');
+  check(/for 9 pieces/.test(refused(list({ pieces: 9, order: [] }))), 'another piece count: refused');
+  check(/run/.test(refused(list({ order: [[9, 2]] }))) && /run/.test(refused(list({ order: [[-1, 1]] }))) && /run/.test(refused(list({ order: [[1.5, 1]] }))), 'a run outside the side file: refused');
+  check(/not a lazy order/.test(refused({ ...list({ order: [] }), format: 'x' })) && /not a lazy order/.test(refused({ ...list({ order: [] }), version: 2 })), 'another format or version: refused');
+  check(/without runs/.test(refused(list({ order: null }))), 'no runs: refused');
+  // The background download's order: the site's first, then the module's.
+  const ps = [0, 1, 2, 3, 4, 5].map((p) => ({ piece: p, at: 100 * p, len: 100 }));
+  eq(firstUseOrder(ps, [4, 9, 1]).map((p) => p.piece), [4, 1, 0, 2, 3, 5], 'first use first; a piece the module has not listed skipped');
+  eq(firstUseOrder(ps, null), ps, 'no order: unchanged');
+  // LazyPhone without the fetcher Worker: its requests follow the site's order first.
+  {
+    const size = PREBUILT_CHUNK + 8 * 4096;
+    const snap = new Uint8Array(size);
+    for (let i = 0; i < size; i++) snap[i] = (i * 31) & 255;
+    const headLen = PREBUILT_CHUNK - 16 - 4096;
+    const head = new Uint8Array(200);
+    head.set(sideOf(9, 3));
+    const dv = new DataView(head.buffer);
+    dv.setBigUint64(12, BigInt(size), true);
+    dv.setBigUint64(36, BigInt(headLen), true);
+    const pieces = [];
+    for (let i = 0, at = headLen + 16; at < size; i++, at += 4096) pieces.push({ piece: i, at, len: Math.min(4096, size - at) });
+    const given = new Set();
+    const m = { snapshotRestoreLazy: () => {}, lazyNext: (max) => pieces.filter((p) => !given.has(p.piece)).slice(0, max), lazyGive: (p) => given.add(p) };
+    const info = { size, chunks: [PREBUILT_CHUNK, size].map((b, c) => createHash('sha256').update(snap.subarray(c * PREBUILT_CHUNK, Math.min(size, b))).digest('hex')) };
+    const requests = [];
+    const fetchRange = async (url, { headers }) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number);
+      requests.push(a);
+      return { status: 206, arrayBuffer: async () => snap.slice(a, b + 1).buffer };
+    };
+    const lp = new LazyPhone({ m, info, url: 'x', index: head, file: new MemFile(), fetch: fetchRange, digest: async (b) => createHash('sha256').update(b).digest('hex'), inFlight: 1, firstUse: [6, 3, 7] });
+    await lp.restore();
+    eq(lp.stats.firstUse, 3, 'the order counted');
+    requests.length = 0;
+    await lp.run();
+    // Piece 0 lies in the head's chunk (given at once); then 6, 3, 7; then the rest.
+    eq(requests.slice(0, 3), [pieces[6].at, pieces[3].at, pieces[7].at], 'the site\'s pieces first, in its order');
+    check(lp.done && given.size === pieces.length, 'every piece given');
+  }
+  // The fetcher's requests on one event loop: a request waiting for pool
+  // slots must not hold the response of one already on its way (a fault may
+  // be waiting for that piece while the pool waits for the fault's thread).
+  {
+    const ps = Array.from({ length: 8 }, (_, i) => ({ piece: i, at: 100 * i, len: 100 }));
+    const store = PieceStore.create(ps.length, 3, 100);
+    store.lens = ps.map((p) => p.len);
+    const t0 = performance.now();
+    let landed = null;
+    let freeing = false;
+    const slow = async (url, { headers }) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number);
+      await new Promise((ok) => setTimeout(ok, a === 100 ? 300 : 5));
+      return { status: 206, arrayBuffer: async () => new Uint8Array(b + 1 - a).buffer };
+    };
+    // Another thread frees the pool after 1.5 s whatever happens (so a
+    // fetcher that blocks its own thread ends, late, instead of hanging).
+    const { Worker: ThreadWorker } = await import('node:worker_threads');
+    const freer = new ThreadWorker(`const { workerData: { sab, n, slots } } = require('node:worker_threads');
+      const own = new Int32Array(sab, 4 * n, slots); const ctl = new Int32Array(sab, 4 * (n + slots), 4); const st = new Int32Array(sab, 0, n);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+      for (let p = 0; p < n; p++) { const x = Atomics.load(st, p); if (x >= 0) { Atomics.store(st, p, -3); Atomics.store(own, x, -1); Atomics.add(ctl, 1, 1); Atomics.add(ctl, 0, 1); Atomics.notify(ctl, 0); } }`,
+    { eval: true, workerData: store.shared });
+    await fetchPieces({ url: 'x', store, order: ps, inFlight: 2, maxGroup: 100, fetch: slow,
+      onArrived: (got) => {
+        if (got.includes(1)) (landed = performance.now() - t0), (freeing = true);
+        // Nobody takes the pieces until piece 1 is in (the machine's Worker blocked on it).
+        if (freeing) for (let p = 0; p < ps.length; p++) store.take(p);
+      } });
+    await freer.terminate();
+    check(landed !== null && landed < 700, `a piece on its way lands while another request waits for slots (${landed?.toFixed(0)} ms; 1000 ms and more when the wait blocked the fetcher)`);
+  }
+  // What the site ships: every order named, every one named shipped, each
+  // bound to the side file published next to its phone (their SHA-256 and
+  // piece counts, read from the bucket on 2026-12-19), and holding every
+  // piece of the traces it was made from.
+  const sides = {
+    'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/snapshots/7d11bd86292c75a1667c5062cd80648a': ['4f42f603848c7b82dc0bd40291f77750fc27740b072f107a725f0a07f7129726', 9740],
+    'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/snapshots/4fb6b9a2c85dc2cefd4b15e50f1ee653': ['503616e592bf1a45a6a18fc0e99d779d26fc328b68720477a010238bed246273', 9726],
+    'android-15.0.0_r36-BP1A.250505.005.D1-160cb2d/apps/demo/snapshots/4fb6b9a2c85dc2cefd4b15e50f1ee653': ['5c343f3826043325eae640e9b43d53d968d50148b32833293b37ac3c9a286fe1', 9833],
+  };
+  const dir = join(root, 'web/app/prefetch');
+  const files = [];
+  const walk = (d) => { for (const e of readdirSync(join(dir, d), { withFileTypes: true })) { const p = d ? `${d}/${e.name}` : e.name; if (e.isDirectory()) walk(p); else if (p.endsWith('.lazy-order.json')) files.push(p); } };
+  walk('');
+  eq(files.sort(), [...SITE_LAZY_ORDERS].sort(), 'web/app/prefetch/lists.mjs names exactly the orders shipped');
+  for (const rel of SITE_LAZY_ORDERS) {
+    const phone = rel.replace('.lazy-order.json', '');
+    check(!!sides[phone], `${rel}: a published side file this test knows`);
+    const [sum, n] = sides[phone];
+    const json = JSON.parse(readFileSync(join(dir, rel), 'utf8'));
+    eq([json.format, json.version, json.side, json.pieces], [LAZY_ORDER_FORMAT, 1, sum, n], `${rel}: bound to its side file`);
+    const fake = sideOf(n, 0);
+    fake.set(Buffer.from(sum, 'hex'), 168);
+    const order = lazyOrderPieces(json, fake);
+    check(order.length > 0 && order.length < n, `${rel}: ${order.length} of ${n} pieces`);
+    const at = new Set(order);
+    const traces = join(root, 'tools/aosp/lazy-traces', phone);
+    const tf = readdirSync(traces);
+    check(tf.length > 0, `${rel}: its traces are kept`);
+    for (const f of tf) {
+      const t = JSON.parse(readFileSync(join(traces, f), 'utf8'));
+      const miss = t.filter((p) => !at.has(p)).length;
+      eq(miss, 0, `${rel}: every piece of ${f} is in it`);
+    }
+  }
+  // The page: `?lazyorder=0` leaves it out; the Worker asks for it next to the disk lists.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(/lazyOrder: q\.get\('lazyorder'\) !== '0'/.test(readFileSync(join(root, 'web/app/main.mjs'), 'utf8')), '?lazyorder=0 parsed, on by default');
+  check(/cfg\.lazyOrder === false \? null : await siteLazyOrder\(base, index\)/.test(w) && /sitePrefetchList\(lazyIndexUrl\(base, snapKey\)\.replace\(/.test(w), 'the Worker looks up the site\'s order for the side file it restores with');
+  check(/async function lazyPrebuilt\([^]*?if \(typeof SharedArrayBuffer === 'undefined'\) \{\n\s*status\('lazy restore not used: this page is not cross-origin isolated[^]*?return null;[^]*?lazyIndexUrl\(base, snapKey\)/.test(w), 'a page that is not cross-origin isolated downloads the whole phone, before asking for the side file');
+  check(/if \(fetched > 16 << 20 && lp\.stats\.headMs > 0\) phoneDownload = \{ bytes: fetched, ms: lp\.stats\.headMs \};/.test(w), 'a lazy restore\'s head download gives the line\'s rate for the site\'s disk list');
+});
+
 test('screen rotation: the turned canvas and the touch mapping agree in all four rotations (ADR 0081)', () => {
   // Where a physical point of a w x h frame appears when the canvas is
   // turned by turnDegrees (CSS rotate: clockwise on the page, y down) about
@@ -5306,6 +5593,114 @@ test('clipboard (ADR 0098): the paste shortcut', () => {
   eq(macEditKey(k('KeyZ', { metaKey: true, shiftKey: true }), true), 44, 'Cmd+Shift+Z (redo)');
   eq([macEditKey(k('KeyC', { metaKey: true }), false), macEditKey(k('KeyC', { ctrlKey: true }), true), macEditKey(k('KeyV', { metaKey: true }), true), macEditKey(k('KeyB', { metaKey: true }), true), macEditKey(k('KeyC', { metaKey: true, altKey: true }), true)],
     [null, null, null, null, null], 'not elsewhere, not Ctrl, not V (the paste), not other letters, not with Alt');
+});
+
+test('first visit (ADR 0110): a phone or tablet is asked before the download, never a desktop', () => {
+  const ask = (b, url) => mustConfirm(b, launchPlan(url), url);
+  const [phone, desktop] = [{ mobile: true }, { mobile: false }];
+  eq(['', '?embed=1', '?embed=1&app=flowit', '?profile=phone-light', '?advanced=1&autostart=1'].map((u) => ask(phone, u)), [true, true, true, true, true], 'a mobile device, whatever starts the phone by itself');
+  eq(['', '?embed=1', '?embed=1&app=flowit'].map((u) => ask(desktop, u)), [false, false, false], 'a desktop starts at once');
+  eq([ask(phone, '?embed=1&confirmed=1'), ask(phone, '?os=linux'), ask(phone, '?advanced=1')], [false, false, false], 'asked already by the embedding page; the small Linux demo; the form, which has its own Start');
+});
+
+test('first visit (ADR 0110): the state of a command on the adb line', () => {
+  eq(adbStateText({ busy: 'install', seconds: 12.7 }), 'queued, 12 s: waiting for an app install', 'behind an install');
+  eq(adbStateText({ busy: 'shell' }), 'queued: waiting for another command', 'behind a command');
+  eq(adbStateText({}), 'queued', 'nothing known to wait for');
+  eq(adbStateText({ ready: false }), 'queued: waiting for the phone to finish starting', 'before adb');
+  eq(adbStateText({ started: true, seconds: 3, busy: 'shell' }), 'running, 3 s', 'its own turn');
+  eq([adbStateText({ paused: true }), adbStateText({ paused: true, started: true })], ['queued: the phone is paused', 'running: the phone is paused'], 'paused');
+  eq(adbStateText({ started: true, stopped: true }), 'no answer: the phone stopped', 'the machine gone');
+});
+
+test('first visit (ADR 0110): installed apps that are not running', () => {
+  const installed = new Map([['org.b.app', 'Zebra'], ['org.a.game', 'apple'], ['org.c.runs', 'Runs'], ['com.long.package.service', 'Long']]);
+  const processes = [{ pid: 5, uid: 10001, comm: 'org.c.runs', name: 'org.c.runs:remote' }, { pid: 6, uid: 10002, comm: 'package.service', name: 'package.service' }, { pid: 7, uid: 1000, comm: 'org.a.game', name: 'org.a.gameplay' }];
+  eq(stoppedApps(installed, processes).map((p) => [p.name, p.label, p.stopped]), [['org.a.game', 'apple', true], ['org.b.app', 'Zebra', true]], 'those without a process, by name');
+  check(isProcessOf(processes[1], 'com.long.package.service'), 'a process known only by its truncated comm');
+  check(!isProcessOf({ pid: 8, uid: 1000, comm: 'package.service', name: 'package.service' }, 'com.long.package.service'), 'not a system process with such a name');
+});
+
+test('the Network tab\'s sample capture (ADR 0110): the test server\'s traffic only, small', () => {
+  const text = readFileSync(join(root, 'web/app/sample-traffic.json'), 'utf8');
+  check(text.length < 200_000, `the sample is small (${text.length} bytes)`);
+  const s = checkSample(JSON.parse(text));
+  check(s.requests.requests.some((r) => r.method === 'POST' && r.status === 200) && s.requests.requests.some((r) => r.method === 'GET' && r.status === 200), 'a POST and a GET, answered');
+  check(s.connections.length === 2 && s.connections.every((c) => /^decrypted [1-9]\d*\/\d+ records/.test(c.status)), `two connections decrypted: ${s.connections.map((c) => c.status)}`);
+  for (const d of s.details) {
+    const length = d.response.headers.find(([k]) => k.toLowerCase() === 'content-length')[1];
+    eq([d.row.complete, d.response.body.size, d.response.body.truncated ?? false], [true, Number(length), false], `${d.row.method} ${d.row.path}: the whole response`);
+  }
+  // No other site, and no address outside the emulated network and the test's own.
+  const hosts = [...text.matchAll(/https?:\/\/([^/"\\\s]+)/g)].map((x) => x[1]);
+  check(hosts.length > 0 && hosts.every((h) => h === SAMPLE_HOST), `hosts named: ${[...new Set(hosts)]}`);
+  const ips = [...new Set([...text.matchAll(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)].map((x) => x[0]))].filter((x) => !/^(10\.0\.2\.15|93\.184\.215\.14)$/.test(x));
+  eq(ips, [], 'addresses');
+  // An older Vetro Connect loads its own analysis.mjs into this page: what that one does not know stays hidden.
+  const page = readFileSync(join(root, 'web/app/index.html'), 'utf8');
+  check(/<div id="net-empty" hidden>/.test(page) && /<div id="net-sample" [^>]*hidden>/.test(page), 'the empty state and the banner are hidden until analysis.mjs shows them');
+  // What is not a sample is refused: another host, a request in clear, a missing detail.
+  const broken = (f) => { const c = JSON.parse(text); f(c); try { checkSample(c); return false; } catch { return true; } };
+  eq([broken((c) => { c.requests.requests[0].host = 'example.org'; }), broken((c) => { c.requests.requests[0].secure = false; }), broken((c) => { c.details.pop(); }), broken((c) => { c.requests.dns.push({ name: 'example.org' }); }), broken((c) => { c.format = 'x'; })],
+    [true, true, true, true, true], 'refused');
+});
+
+test('a Worker that is starting or downloading is held: the collector cannot take it (ADR 0111)', () => {
+  // A browser's Worker is alive for the page only through references: here a
+  // fake one that never answers, whose collection is seen with a WeakRef.
+  const code = `
+    import { startSaver } from ${JSON.stringify(new URL('../../web/node/background-save.mjs', import.meta.url).href)};
+    import { LazyPhone } from ${JSON.stringify(new URL('../../web/node/lazy.mjs', import.meta.url).href)};
+    const settle = async () => { for (let i = 0; i < 5; i++) { await new Promise((ok) => setTimeout(ok, 5)); gc(); } };
+    let ref;
+    class Silent { constructor() { ref = new WeakRef(this); } postMessage() {} terminate() {} }
+    const out = {};
+    // The control: a Worker held only by its own handler goes.
+    const control = new Promise((ok) => { const w = new Silent(); w.onmessage = () => ok(w); });
+    await settle();
+    out.control = ref.deref() === undefined;
+    const saver = startSaver('x', { module: null, dir: 'd', onReply() {}, onFail() {}, Worker: Silent });
+    await settle();
+    out.saver = ref.deref() !== undefined;
+    // The lazy download, its fetcher Worker silent (e.g. waiting for a room in the pool).
+    const size = (16 << 20) + 4096;
+    const headLen = 1 << 20;
+    const side = new Uint8Array(60);
+    side.set(new TextEncoder().encode('VETROLZY'));
+    const dv = new DataView(side.buffer);
+    dv.setUint32(8, 1, true);
+    dv.setBigUint64(12, BigInt(size), true);
+    dv.setBigUint64(36, BigInt(headLen), true);
+    const kept = new Uint8Array(size);
+    const file = { write: (v, { at }) => (kept.set(v, at), v.length), read: (v, { at }) => (v.set(kept.subarray(at, at + v.length)), v.length), flush() {}, truncate() {}, getSize: () => size, close() {} };
+    const m = { snapshotRestoreLazy() {}, lazyGive: () => 1, lazyNext: () => [{ piece: 0, at: 16 << 20, len: 4096 }] };
+    const range = async (url, { headers }) => { const [, a, b] = /bytes=(\\d+)-(\\d+)/.exec(headers.Range); return { status: 206, arrayBuffer: async () => new ArrayBuffer(b - a + 1) }; };
+    const lp = new LazyPhone({ m, info: { size, chunks: ['s', 's'] }, url: 'x', index: side, file, fetch: range, digest: async () => 's', fetcher: () => new Silent() });
+    await lp.restore();
+    ref = null;
+    const running = lp.run();
+    await settle();
+    out.lazy = !!ref && ref.deref() !== undefined;
+    globalThis.keep = [control, saver, lp, running];
+    console.log(JSON.stringify(out));
+  `;
+  const r = JSON.parse(execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', code], { encoding: 'utf8' }).trim().split('\n').at(-1));
+  check(r.control, 'the control: an unreferenced Worker is collected');
+  check(r.saver, 'the saver Worker is held while it starts');
+  check(r.lazy, 'the lazy download\'s fetcher Worker is held while it runs');
+});
+
+test('a WebDriver page whose wait runs out says what it waited for and where the page is (tests/web/webdriver.mjs)', async () => {
+  // Without DevTools: this path once died of "Cannot read properties of null
+  // (reading 'send')" and hid what had stopped (browser-run 51129666410).
+  const answers = (expr) => (expr.includes('vetroDiag') ? { worker: { saving: { step: 'stopping the cores' } } }
+    : expr.includes("getElementById('status')") ? 'the status line'
+      : expr.includes("getElementById('console')") ? '~ # the console tail' : null);
+  const page = new WdPage(async (fn) => JSON.stringify({ v: answers(fn), u: false }), async () => {});
+  page.grace = 1000;
+  const e = await page.waitFor('the prompt', () => null, 50).then(() => null, (x) => x);
+  check(e instanceof Fail, `a test failure, not ${e?.name}`);
+  for (const part of ['the prompt: did not arrive in 0.05 s', 'the status line', 'stopping the cores', '~ # the console tail', 'not available through WebDriver']) check(e.message.includes(part), `the failure says ${part}: ${e.message}`);
 });
 
 run(async () => {

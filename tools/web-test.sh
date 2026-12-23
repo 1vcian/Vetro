@@ -289,6 +289,8 @@ echo "==> the visitor's saved phones kept apart in OPFS in Chrome"
 $limit 15 node tests/web/browser-phones.mjs
 echo "==> the live demo page: requests kept until the embedded app is ready (Chrome)"
 $limit 15 node tests/web/browser-live.mjs
+echo "==> a first visit: the question on a phone, the empty Network tab and its sample, a stopped app in the scanner, the adb queue (ADR 0110, Chrome)"
+$limit 10 node tests/web/browser-first-visit.mjs
 echo "==> cross-origin isolation without server headers and two cores in parallel under it (coi-serviceworker, ADR 0042)"
 $limit 15 node tests/web/browser-isolation.mjs
 echo "==> Document-Isolation-Policy in a cross-site frame, and an embedded phone isolated under it (ADR 0076)"

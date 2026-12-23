@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, engineBudget, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 29;
+export const ABI_VERSION = 30;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
@@ -1357,9 +1357,16 @@ export class Machine {
 
   // ---- Record & replay (ABI 8, ADR 0019 e 0023) ------------------------------
 
-  /** Records from here, with a keyframe every `keyframeEvery` instructions (the first one immediately). */
+  /**
+   * Records from here, with a keyframe every `keyframeEvery` instructions (the
+   * first one immediately). Throws an error with code `Memory` (nothing
+   * started, the machine untouched) when the heap cannot hold that first
+   * keyframe (ABI 30, ADR 0109).
+   */
   recordStart(keyframeEvery = 200_000_000) {
-    this.#x.vetro_record_start(this.#vm, BigInt(keyframeEvery));
+    if (this.#x.vetro_record_start(this.#vm, BigInt(keyframeEvery)) !== 0) {
+      throw Object.assign(new Error(this.#message()), { code: 'Memory' });
+    }
   }
 
   /** Ends the recording (the log stays in the machine); false if it wasn't recording. */
@@ -1442,6 +1449,16 @@ export class Machine {
       const code = REPLAY_START[r] ?? String(r);
       throw Object.assign(new Error(`replay: ${code}: ${this.#message()}`), { code });
     }
+  }
+
+  /**
+   * The interrupts, the virtio queues' indices and the host connections'
+   * TCP state as text (Machine::irq_diag, ADR 0106); null on an older
+   * build without the export. Reads only.
+   */
+  irqDiag() {
+    if (!this.#x.vetro_irq_diag) return null;
+    return utf8.decode(this.#result(this.#x.vetro_irq_diag(this.#vm)));
   }
 
   /** The registers at the point reached (text of Machine::registers_text). */
@@ -1761,7 +1778,8 @@ export class Machine {
   /**
    * Changes the guest CPU speed from this instruction on: the guest's clock
    * goes on from its value. An input, recorded for replay. False if refused
-   * (out of 1..64, the cores in parallel, a replay in progress).
+   * (out of 1..64, a replay in progress, or with the cores in parallel a
+   * core that did not pause for the change, ADR 0103).
    */
   setSpeed(speed) {
     return this.#x.vetro_speed_set(this.#vm, speed) === 0;
@@ -2020,7 +2038,7 @@ async function spawnCore(url, msg, transfer = [], onLost = () => {}) {
   let lastJit = null;
   const t0 = performance.now();
   const onMsg = (m) => {
-    last = `${m.type} at ${(performance.now() - t0).toFixed(0)} ms`;
+    last = `${m.type}${m.at ? ` (in ${m.at})` : ''} at ${(performance.now() - t0).toFixed(0)} ms`;
     if (m.type === 'pong') {
       if (m.jit) lastJit = m.jit;
       pongs.shift()?.();

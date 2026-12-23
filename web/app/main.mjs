@@ -74,12 +74,13 @@ import { AnalysisPanels, download } from './analysis.mjs';
 import { ANDROID_CORES, ANDROID_MACHINE, phoneOnlineCores, ANDROID_VERSIONS, DEFAULT_GPU, DEFAULT_MANIFEST, imageHasAudio, landscapeNavKeys, olderImageNote, olderImages, PHASES } from '../node/android.mjs';
 import { CatalogPanel } from './catalog.mjs';
 import { FdroidPanel } from './fdroid.mjs';
+import { AdbConsole } from './adb-console.mjs';
 import { APP_ID, CATALOG_URL } from '../node/catalog.mjs';
 import { FDROID_APK_BASE, FDROID_INDEX_URL, FDROID_REPO } from '../node/fdroid.mjs';
 import { DEFAULT_GATEWAY } from '../node/relay.mjs';
 import { FETCH_TIMEOUT_MS, withTimeout } from '../node/prebuilt.mjs';
 import { stallText } from '../node/stall.mjs';
-import { autoCpus, blockedLine, browserIssues, coldBootReason, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK_WAIT_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, probeBrowser } from './launch.mjs';
+import { autoCpus, blockedLine, browserIssues, coldBootReason, CONFIRM_LINE, DEMO_VIDEO, downloadRate, EMBED_PROFILE, formSwitchHref, holdMachineLock, launchPlan, MACHINE_LOCK_WAIT_MS, MACHINE_WAIT_STATUS, MACHINE_WAIT_TEXT, mustConfirm, probeBrowser } from './launch.mjs';
 import { appLauncher, appProblem, EMBED_READY, embedRequest, homeAfterRestore, homeAgain, prebuiltRequest } from './embed.mjs';
 import { Lifecycle, previousEnd, resumedText, resumeLabel, SESSION_KEY, sessionMarker, SILENT_TEXT } from './lifecycle.mjs';
 import { DEFAULT_PROFILE, parseProfile, PREBUILT_PROFILES, profileAdbCommands, profileBootParams, profileUrl, STARTER_PROFILES } from '../node/profiles.mjs';
@@ -290,8 +291,11 @@ let diagId = 0;
  * progress, the storage estimate, and the origin's Web Locks (held and
  * waited for: other pages and frames of the site that run a phone).
  */
-async function diagnostics({ ms = 5000 } = {}) {
+async function diagnostics({ ms = 5000, deep = false, probeMs = 30_000 } = {}) {
   const id = ++diagId;
+  // ADR 0106: `deep` adds the machine's interrupts and virtio queues and the
+  // guest's own view (a new adb stream, else the console): tens of seconds.
+  if (deep) ms = Math.max(ms, 2 * probeMs + 15_000);
   const fromWorker = worker
     ? await new Promise((ok) => {
       const t = setTimeout(() => {
@@ -302,7 +306,7 @@ async function diagnostics({ ms = 5000 } = {}) {
         clearTimeout(t);
         ok(d);
       });
-      worker.postMessage({ type: 'diag', id });
+      worker.postMessage({ type: 'diag', id, deep, probeMs });
     })
     : 'no Worker';
   const estimate = await navigator.storage?.estimate?.().catch((e) => String(e)) ?? null;
@@ -413,6 +417,11 @@ function embedNote(text, fraction, kind) {
   if (!embedded()) return;
   clearTimeout(embedNoteTimer);
   const note = $('embed-note');
+  // The question before the download stays until it is answered (askFirst).
+  if (!$('confirm').hidden) {
+    note.hidden = false;
+    return;
+  }
   note.hidden = !text && !cover;
   const linger = vetroState.progressNote ? EMBED_NOTE_LINGER_MS : 3000;
   if (text && !cover && kind !== 'error' && fraction === undefined) embedNoteTimer = setTimeout(() => { note.hidden = true; }, linger);
@@ -460,7 +469,7 @@ function screenDrawn(width, height) {
   else root.classList.add('embed-ready');
 }
 
-const panels = new AnalysisPanels({ post: (msg, transfer = []) => worker?.postMessage(msg, transfer), setStatus });
+const panels = new AnalysisPanels({ post: (msg, transfer = []) => worker?.postMessage(msg, transfer), setStatus, openApp: (pkg) => catalogDeps.open(pkg, null) });
 
 // ---- Console ---------------------------------------------------------------
 
@@ -1176,13 +1185,14 @@ const adbPending = new Map();
 
 /**
  * An ADB request to the Worker: a Promise of the result. `onProgress(msg)`
- * receives the request's `adb-progress` messages ({ text, fraction? }).
+ * receives the request's `adb-progress` messages ({ text, fraction? });
+ * `onStarted()` is called when the phone starts it (one at a time).
  */
-function adbRequest(op, args = {}, transfer = [], onProgress = null) {
+function adbRequest(op, args = {}, transfer = [], onProgress = null, onStarted = null) {
   return new Promise((ok, ko) => {
     if (!worker) return ko(new Error('machine off'));
     const id = ++adbId;
-    adbPending.set(id, { ok, ko, op, onProgress });
+    adbPending.set(id, { ok, ko, op, onProgress, onStarted, started: false });
     worker.postMessage({ type: 'adb', id, op, ...args }, transfer);
   });
 }
@@ -1198,7 +1208,12 @@ const catalogDeps = {
     androidState.installs.push({ name, source: 'catalog', ...r, ms: performance.now() - t0 });
     return r;
   },
-  open: (pkg, launcher) => adbRequest('open', { package: pkg, launcher }),
+  open: async (pkg, launcher) => {
+    const r = await adbRequest('open', { package: pkg, launcher });
+    // The memory scanner's list follows the app, wherever it was opened from.
+    panels.mem.appOpened(pkg);
+    return r;
+  },
   shell: (cmd) => adbRequest('shell', { cmd }),
 };
 const catalog = new CatalogPanel({
@@ -1207,7 +1222,15 @@ const catalog = new CatalogPanel({
   advancedBox: $('catalog-advanced'),
   advancedList: $('catalog-advanced-list'),
   note: $('catalog-note'),
-}, catalogDeps);
+}, {
+  ...catalogDeps,
+  // The Installed tab, the memory scanner and the file manager name the new app too.
+  install: async (...args) => {
+    const r = await catalogDeps.install(...args);
+    fdroid?.refresh();
+    return r;
+  },
+});
 
 // F-Droid catalog + Installed apps tabs: on localhost uses the local dev proxy
 // if available, otherwise defaults to Vetro's R2 index + Cloudflare Worker APK
@@ -1219,6 +1242,10 @@ const fdroidIndexUrl = fdroidDisabled ? null : (fdroidUrlParam.get('fdroid') || 
 const fdroidApkBase = fdroidDisabled ? null : (fdroidUrlParam.get('fdroidApk') || (isLocalHost ? new URL('/fdroid/apk', location.href).href : FDROID_APK_BASE));
 const fdroidRepoBase = fdroidUrlParam.get('fdroidRepo') || FDROID_REPO;
 let fdroid = null;
+// Resolved once the page may download: at once, but on a phone or tablet only
+// when the visitor says so (mustConfirm, at the end of this file).
+let allow;
+const goAhead = new Promise((ok) => (allow = ok));
 if (fdroidIndexUrl && fdroidApkBase && $('fdroid-pane')) {
   fdroid = new FdroidPanel({
     box: $('fdroid-pane'),
@@ -1256,7 +1283,7 @@ if (fdroidIndexUrl && fdroidApkBase && $('fdroid-pane')) {
   $('tab-installed').addEventListener('click', () => setCatalogTab('installed'));
   $('tab-featured').addEventListener('click', () => setCatalogTab('featured'));
   // Activate F-Droid | Installed | Featured tabs when the index endpoint is available.
-  fetch(fdroidIndexUrl, { method: 'HEAD' }).then((r) => {
+  goAhead.then(() => fetch(fdroidIndexUrl, { method: 'HEAD' })).then((r) => {
     if (r.ok) {
       $('catalog-tabs').hidden = false;
       $('catalog-box').hidden = false;
@@ -1304,6 +1331,7 @@ async function installApk(bytes, name = 'app.apk') {
     androidState.installs.push(entry);
     $('apk-status').textContent = `${r.info.package} installed (${(r.installMs / 1000).toFixed(1)} s) and opened (${(r.openMs / 1000).toFixed(1)} s): ${r.component ?? 'no main activity'}`;
     refreshCatalog();
+    if (r.component) panels.mem.appOpened(r.info.package);
     screen.focus({ preventScroll: true });
     return entry;
   } catch (e) {
@@ -1559,6 +1587,15 @@ function onAndroidMessage(msg) {
       else $('apk-status').textContent = msg.text;
       return true;
     }
+    case 'adb-started': {
+      const p = adbPending.get(msg.id);
+      if (p) {
+        p.started = true;
+        p.onStarted?.();
+      }
+      adbConsole.refresh();
+      return true;
+    }
     case 'adb-reply': {
       const p = adbPending.get(msg.id);
       adbPending.delete(msg.id);
@@ -1639,19 +1676,22 @@ for (const target of [$('apk-drop'), $('screen-wrap')]) {
   });
 }
 $('apk-file').addEventListener('change', (e) => onApkFiles(e.target.files));
-$('adb-shell').addEventListener('submit', async (e) => {
+const adbConsole = new AdbConsole({
+  out: $('adb-out'),
+  // Progress of its own: "waiting for adbd" is the entry's state, not the APK box's line.
+  request: (cmd, onStarted) => adbRequest('shell', { cmd }, [], () => {}, onStarted),
+  phone: () => ({
+    busy: [...adbPending.values()].find((p) => p.started)?.op ?? null,
+    ready: androidState.adb.state === 'ready',
+    paused: panels.state.vmPaused,
+    stopped: !!vetroState.stopped,
+  }),
+});
+$('adb-shell').addEventListener('submit', (e) => {
   e.preventDefault();
   const cmd = $('adb-cmd').value.trim();
   if (!cmd) return;
-  const out = $('adb-out');
-  out.textContent += `$ ${cmd}\n`;
-  try {
-    const r = await adbRequest('shell', { cmd });
-    out.textContent += `${r.stdout}${r.stderr}${r.exitCode ? `[exit code ${r.exitCode}]\n` : ''}`;
-  } catch (err) {
-    out.textContent += `error: ${err.message}\n`;
-  }
-  out.scrollTop = out.scrollHeight;
+  adbConsole.run(cmd);
 });
 
 /**
@@ -1767,6 +1807,9 @@ async function start() {
     // pieces arrived (a save after a download that failed part-way).
     lazyBgFail: Number(q.get('lazybgfail')) > 0 ? Number(q.get('lazybgfail')) : 0,
     lazyHostCheck: q.get('lazycheck') !== 'module',
+    // ADR 0105, measurements: `?lazyorder=0` leaves out the site's order of
+    // first use (web/app/prefetch/, the side file's own order then).
+    lazyOrder: q.get('lazyorder') !== '0',
     // A test knob (ADR 0099, amendment): `?diskwait=0`, a disk read the
     // network cannot serve is an I/O error for the guest, as before.
     diskWait: q.get('diskwait') !== '0',
@@ -1958,6 +2001,7 @@ async function start() {
   if ($('mute')) $('mute').hidden = !config.snd;
   // Android without a gateway is offline (the sinkhole): one line says how to
   // get internet (Vetro Connect, ADR 0050), unless offline was asked for.
+  panels.net.setOnline(!!config.gateway);
   $('net-hint').hidden = !(android && !config.gateway && q.get('net') !== 'offline');
   $('android-dev').hidden = !android;
   $('screen-demo').hidden = android;
@@ -2182,6 +2226,10 @@ async function start() {
         break;
       case 'status':
         setStatus(msg.text);
+        break;
+      case 'files-wait':
+        // ADR 0112: how long the start waited for the page before to let go of the saved files.
+        vetroState.filesWaitedMs = msg.ms;
         break;
       case 'phone-file':
         onPhoneFile(msg);
@@ -2583,8 +2631,36 @@ function showSupport(issues) {
   return fatal;
 }
 
-const issues = browserIssues(probeBrowser(), plan.os);
+/** Starts the machine, a failure said on the page. */
+function launchNow() {
+  start().catch((err) => {
+    setStatus(`error: ${err.message ?? err}`);
+    progress(`Something went wrong: ${err.message ?? err}. Reload the page to try again.`, undefined, 'error');
+  });
+}
+
+/** Asks the visitor of a phone or tablet before anything big is downloaded. */
+function askFirst() {
+  const box = $('confirm');
+  $('confirm-video').href = DEMO_VIDEO;
+  if (plan.embed) $('embed-note').append(box);
+  // It says what the notice would.
+  $('unsupported').hidden = true;
+  box.hidden = false;
+  progress(CONFIRM_LINE);
+  $('confirm-go').addEventListener('click', () => {
+    box.hidden = true;
+    showSupport(issues);
+    allow();
+    launchNow();
+  }, { once: true });
+}
+
+const browser = probeBrowser();
+const issues = browserIssues(browser, plan.os);
 const blocked = showSupport(issues);
+const ask = !blocked && mustConfirm(browser, plan, q);
+if (!ask) allow();
 if (blocked) {
   progress(blockedLine(issues, plan.embed), undefined, 'error');
   // Embedded, the notice is not shown: the line links to the guide instead.
@@ -2592,9 +2668,8 @@ if (blocked) {
     const a = Object.assign(document.createElement('a'), { id: 'blocked-help', href: new URL('../docs/troubleshooting.html', location.href).href, target: '_blank', rel: 'noopener', textContent: 'Why, and what to do' });
     $('progress-line').append(a);
   }
+} else if (ask) {
+  askFirst();
 } else if (plan.autostart) {
-  start().catch((err) => {
-    setStatus(`error: ${err.message ?? err}`);
-    progress(`Something went wrong: ${err.message ?? err}. Reload the page to try again.`, undefined, 'error');
-  });
+  launchNow();
 } else progress('Choose the options, then Start.');

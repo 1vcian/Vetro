@@ -15,7 +15,9 @@
 //   - jump to the instruction taken halfway on another machine: same
 //     registers and same memory;
 //   - a keyframe put back with a changed byte: the replay is not identical;
-//   - with and without JIT in the replay (the recording with the JIT).
+//   - with and without JIT in the replay (the recording with the JIT);
+//   - first, a recording without room for its first keyframe is refused
+//     (ADR 0109).
 //
 //   node tests/web/replay.mjs [--no-jit]
 
@@ -56,6 +58,21 @@ run(async () => {
   const s = new Session(exports, kernel, { jit, machine: { devices: DEV.DEFAULT } });
   s.m.capture(true);
   let at = await s.until(SHELL_PROMPT);
+  // ADR 0109: a recording whose first keyframe the heap cannot hold (here
+  // a limit of 1 MiB, as the phone's 2 GiB of RAM in the page) is refused
+  // before anything is taken: an error with code Memory, nothing recorded,
+  // and the machine goes on (the recording below starts from this state).
+  s.m.setSaveLimit(2 ** 20);
+  let noRoom = null;
+  try {
+    s.m.recordStart(KEYFRAMES);
+  } catch (e) {
+    noRoom = e;
+  }
+  check(noRoom?.code === 'Memory' && noRoom.message.includes("no memory for the recording's first keyframe"), `refused recording: ${noRoom?.code} ${noRoom?.message}`);
+  check(s.m.rrStatus().state === 'Idle' && !s.m.rrStatus().hasLog, `state after the refusal: ${JSON.stringify(s.m.rrStatus())}`);
+  s.m.setSaveLimit(0);
+  console.log(`refused without room for the first keyframe: ${noRoom.message}`);
   s.m.recordStart(KEYFRAMES);
   check(s.m.rrStatus().state === 'Recording', 'recording not started');
   const logFrom = s.log.length;

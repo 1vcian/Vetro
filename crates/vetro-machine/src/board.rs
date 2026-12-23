@@ -1394,9 +1394,15 @@ impl Board {
     }
 
     fn mmio_touched(&mut self, pa: u64) {
+        let virtio_end = map::VIRTIO_BASE + map::VIRTIO_SLOTS * map::VIRTIO_SLOT_SIZE;
+        if (map::VIRTIO_BASE..virtio_end).contains(&pa) {
+            // ADR 0106: a line the access lowered falls in the GIC now, so a
+            // device that raises it again before the next `update_irqs` makes
+            // a rising edge (cores in turns or in parallel alike).
+            self.virt.virtio_accessed(((pa - map::VIRTIO_BASE) / map::VIRTIO_SLOT_SIZE) as u32);
+        }
         self.lines_changed();
         self.irq_dirty = true;
-        let virtio_end = map::VIRTIO_BASE + map::VIRTIO_SLOTS * map::VIRTIO_SLOT_SIZE;
         if (map::VIRTIO_BASE..virtio_end).contains(&pa) {
             self.virtio_dirty = true;
             if self.virt.current_cpu() != 0 {
@@ -1429,6 +1435,12 @@ pub(crate) struct Cores {
     pub idle: AtomicUsize,
     /// The host wants the cores to stop (`Machine::stop_parallel`).
     pub stop: AtomicBool,
+    /// A change of the clock's rate is in progress (ADR 0103): every other
+    /// core adds its steps to the clock and waits until it is lowered.
+    pub pause: AtomicBool,
+    /// With the cores in parallel: the clock's divisor, cores × guest CPU
+    /// speed (ADR 0051). Changed only while every core is paused.
+    pub rate: AtomicU64,
     /// A core powered the machine off (1) or reset it (2).
     pub halt: AtomicU8,
     /// Clock value of the network stack's next deadline (`u64::MAX` none),
@@ -1500,6 +1512,13 @@ pub(crate) struct Slot {
     /// a core other than 0 that reached it runs no further, so guest time
     /// never runs ahead of the host (`machine::parallel`).
     pub held: AtomicBool,
+    /// Its host thread is inside `Core::run` (ADR 0103): a change of the
+    /// clock's rate waits for it to pause. Outside, it does not touch the
+    /// clock, and it reloads the rate when it comes back.
+    pub inside: AtomicBool,
+    /// Paused for a change of the clock's rate ([`Cores::pause`]), its
+    /// steps in the clock.
+    pub paused: AtomicBool,
 }
 
 impl Slot {
@@ -1532,6 +1551,46 @@ pub(crate) enum Request {
 
 #[allow(dead_code)] // the coordination of the parallel cores: machine::parallel
 impl Cores {
+    /// The cores' shared state as text, for diagnostics (ADR 0106): per
+    /// core whether it is on, its IRQ line as last computed, kicks posted
+    /// and looked at, its WFI wake time (0 = not waiting), its timer
+    /// deadline, whether it waits for the host's horizon, requests posted
+    /// and applied; then the clock, the waiting cores, the horizon and the
+    /// network deadline. Reads only (no lock).
+    pub(crate) fn debug_text(&self) -> String {
+        let l = |v: u64| if v == u64::MAX { "none".to_string() } else { v.to_string() };
+        let mut s = format!(
+            "parallel={} clock={} idle={} horizon={} net_deadline={} stop={} halt={} lost={}",
+            self.parallel.load(Ordering::SeqCst) as u8,
+            self.clock.load(Ordering::SeqCst),
+            self.idle.load(Ordering::SeqCst),
+            l(self.horizon.load(Ordering::SeqCst)),
+            l(self.net_deadline.load(Ordering::SeqCst)),
+            self.stop.load(Ordering::SeqCst) as u8,
+            self.halt.load(Ordering::SeqCst),
+            self.lost.load(Ordering::SeqCst)
+        );
+        for (i, c) in self.slots.iter().enumerate() {
+            let irq = match c.irq.load(Ordering::SeqCst) {
+                IRQ_HIGH => "high",
+                IRQ_LOW => "low",
+                _ => "unknown",
+            };
+            s += &format!(
+                "\ncore {i}: on={} irq={irq} kick={} seen={} wait_until={} deadline={} held={} posted={} applied={}",
+                c.on.load(Ordering::SeqCst) as u8,
+                c.kick.load(Ordering::SeqCst),
+                c.seen.load(Ordering::SeqCst),
+                l(c.wait_until.load(Ordering::SeqCst)),
+                l(c.deadline.load(Ordering::SeqCst)),
+                c.held.load(Ordering::SeqCst) as u8,
+                c.posted.load(Ordering::SeqCst),
+                c.applied.load(Ordering::SeqCst)
+            );
+        }
+        s
+    }
+
     fn new(n: usize) -> Self {
         Cores {
             slots: (0..n)
@@ -1551,12 +1610,16 @@ impl Cores {
                     wait_until: AtomicU64::new(0),
                     deadline: AtomicU64::new(u64::MAX),
                     held: AtomicBool::new(false),
+                    inside: AtomicBool::new(false),
+                    paused: AtomicBool::new(false),
                 })
                 .collect(),
             parallel: AtomicBool::new(false),
             clock: Line(AtomicU64::new(0)),
             idle: AtomicUsize::new(0),
             stop: AtomicBool::new(false),
+            pause: AtomicBool::new(false),
+            rate: AtomicU64::new(1),
             halt: AtomicU8::new(0),
             net_deadline: AtomicU64::new(u64::MAX),
             horizon: AtomicU64::new(u64::MAX),
@@ -1576,6 +1639,15 @@ impl Cores {
                 let _g = lock(&s.sleep);
                 s.wake.notify_all();
             }
+        }
+    }
+
+    /// Wakes every core that sleeps on its slot (the pause is over, ADR
+    /// 0103), without a kick.
+    pub fn wake_all(&self) {
+        for s in &self.slots {
+            let _g = lock(&s.sleep);
+            s.wake.notify_all();
         }
     }
 

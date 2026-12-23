@@ -94,7 +94,7 @@ run(async () => {
     // Every row of the browser table in docs/user/troubleshooting.md (B10):
     // `/live/` warns phones and tablets before the download, and `/app/?advanced=1`
     // shows the clear notice ("This browser may not run Vetro well") for
-    // unsupported browsers and phones/tablets instead of failing silently.
+    // untested desktop browsers and phones/tablets instead of failing silently.
     const SAFARI_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
     const as = (ua, touch, uad = undefined) => `(() => { const n = Navigator.prototype;
       Object.defineProperty(n, 'userAgent', { get: () => ${JSON.stringify(ua)} });
@@ -104,8 +104,10 @@ run(async () => {
     const rows = [
       ['Chrome desktop', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36', 0, { brands: [{ brand: 'Google Chrome' }], mobile: false }, false, null],
       ['Edge desktop', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0', 0, { brands: [{ brand: 'Microsoft Edge' }], mobile: false }, false, null],
-      ['Firefox desktop', 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', 0, undefined, false, /desktop Chrome or Edge/],
-      ['Mac (Safari)', SAFARI_MAC, 0, undefined, false, /desktop Chrome or Edge/],
+      // Desktop Firefox is tested (ADR 0101, amendment of 2026-12-20): no notice.
+      ['Firefox desktop', 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0', 0, undefined, false, null],
+      ['Mac (Safari)', SAFARI_MAC, 0, undefined, false, /made for desktop Chrome and Edge, and also runs in Firefox\..*Vetro Connect/],
+      ['Firefox on an Android phone', 'Mozilla/5.0 (Android 15; Mobile; rv:140.0) Gecko/140.0 Firefox/140.0', 5, undefined, true, /Phones and tablets are not supported/],
       ['iPad (desktop-class Safari)', SAFARI_MAC, 5, undefined, true, /Phones and tablets are not supported/],
       ['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1', 5, undefined, true, /Phones and tablets are not supported/],
       ['Android phone', 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36', 5, { brands: [{ brand: 'Google Chrome' }], mobile: true }, true, /Phones and tablets are not supported/],
@@ -117,6 +119,13 @@ run(async () => {
       const w = await p.waitFor(`the live demo page as ${what}`, () => p.eval(`(() => document.readyState === 'complete' && document.getElementById('start') &&
         { warn: !document.getElementById('warn').hidden, text: document.getElementById('warn').textContent, start: document.getElementById('start').textContent })()`), 30_000);
       check(w.warn === liveWarn && (!liveWarn || /Phones and tablets are not supported/.test(w.text)), `live demo as ${what}: ${JSON.stringify(w)}`);
+      // A phone or tablet was asked here: its frame does not ask again (ADR
+      // 0110), and the snippet to copy never says so.
+      const src = await p.eval(`(() => { const f = document.querySelector('iframe'); document.getElementById('start').click();
+        const src = f.src; f.src = 'about:blank'; return src; })()`);
+      const snippet = await p.eval("document.getElementById('snippet').textContent");
+      check(/confirmed=1/.test(src) === liveWarn && /embed=1/.test(src) && !/confirmed/.test(snippet), `the live demo's frame as ${what}: ${src}`);
+      check(/Watch the demo video/.test(w.text) === liveWarn, `the demo video offered as ${what}: ${w.text}`);
       await cdp.send('Target.closeTarget', { targetId });
 
       const { page: ap, targetId: at } = await openPage(cdp, `${srv.url}/v/app/?advanced=1`, { before });

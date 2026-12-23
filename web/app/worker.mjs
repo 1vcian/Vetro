@@ -119,23 +119,26 @@
 import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, setLazyWaitHook, TIMELINE_EFFECT, TIMELINE_INPUT, trapFrames } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
-import { Recording } from '../node/recording.mjs';
+import { Recording, recordRefusedText } from '../node/recording.mjs';
 import { BlobSource, DiskFeeder, LayoutSource, MemoryCache, OpfsCache, prefetchBlocks, RangeSource } from '../node/disk.mjs';
 import { AdbClient } from '../node/adb.mjs';
+import { adbDiagState, deepDiag, noteAdb } from './adb-diag.mjs';
 import { ROTATION_DEX_PATH, ROTATION_LOG, ROTATION_TURN, ROTATION_TURN_CLIP, ROTATION_TURN_DEX_PATH, ROTATION_WATCH, rotationDex, rotationTurnDex } from '../node/rotation-watch.mjs';
 import { parseRotationLine, parseTurnLine, RotationGate, TurnOnFrame } from './rotation.mjs';
 import { CLIP_DEX_PATH, CLIP_MAX_BYTES, CLIP_SERVE, ClipServer, clipDex } from '../node/clipboard.mjs';
 import { DROP_DIR, dropPlanCommand, dropRefusal, nameCandidates, parseDropPlan, safeFileName, scanCommand } from '../node/file-drop.mjs';
 import { noPrefetchRecord } from '../node/prebuilt.mjs';
 import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
-import { SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
+import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
+import { nextSpeed, speedBackoff, SPEED_WINDOW_MS } from './speed.mjs';
 import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
-import { BackgroundSave } from '../node/background-save.mjs';
+import { BackgroundSave, startSaver } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
-import { LazyPhone, lazyIndexUrl, lazyStopText } from '../node/lazy.mjs';
+import { FILES_LOCK, FILES_WAIT_STATUS, holdFiles, openSync, SAVER_LOCK, waitForFiles } from '../node/opfs-wait.mjs';
+import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout, downloadTrace, STEP_MS } from '../node/prebuilt.mjs';
 
@@ -154,26 +157,10 @@ import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, f
 const JIT_THRESHOLD = 256;
 const JIT_BATCH = 16;
 
-/**
- * The guest CPU speed (ADR 0051): how many instructions per core make 10 ns
- * of guest time. At 1 (the reference machine's 100 MHz) a host that can run
- * more than 100 M instructions per second waits for real time while the
- * guest still has work. The Worker measures what the host really executes
- * (instructions run, not the idle time the clock skips, over the time spent
- * running them) in windows of SPEED_WINDOW_MS, and sets the speed to the
- * power of two that covers SPEED_FILL of it: the guest's clock then allows
- * what the host can do, and guest time stays between about half of real
- * time and real time while the guest works. A window with little work
- * (SPEED_MIN_STEPS, SPEED_MIN_MS) says nothing and changes nothing; going
- * up is at once, going down after SPEED_PATIENCE windows that agree. Every
- * change is a recorded input. `?speed=N` fixes it instead.
- */
-const SPEED_WINDOW_MS = 1000;
-const SPEED_FILL = 0.85;
-const SPEED_MIN_STEPS = 20_000_000;
-const SPEED_MIN_MS = 150;
-const SPEED_PATIENCE = 2;
-const SPEED_MAX = 16;
+// The guest CPU speed (ADR 0051, ADR 0103): the rule is `nextSpeed`
+// (speed.mjs), applied once every SPEED_WINDOW_MS, also with the cores in
+// parallel. Every change is a machine input (recorded when a recording
+// runs, which needs the cores in turns). `?speed=N` fixes it instead.
 
 /** Largest quantum (instructions). */
 const QUANTUM = 1_000_000;
@@ -402,8 +389,16 @@ function workerDiag() {
     download: dlTrace ? { ...dlTrace, ageMs: Math.round(now - dlTrace.since), since: undefined } : null,
     feeder: feeder ? { ...feeder.stats } : null,
     lazy: lazyPhone ? { done: lazyPhone.done } : null,
+    // The save being started (which step, for how long) and the core Workers.
+    saving: saveAt ? { step: saveAt.step, ageMs: Math.round(now - saveAt.since) } : null,
+    cores: m?.parallelState?.() ?? null,
+    // ADR 0106: the page's adb client and the request in progress.
+    adb: android ? adbDiagState(android, now) : null,
   };
 }
+
+/** The console's output while deep diagnostics read it (ADR 0106), else null. */
+let diagConsole = null;
 
 /** The bytes of a chosen file or of a URL. */
 async function bytesOf(src, what) {
@@ -720,6 +715,10 @@ function showCores(cores, parallel) {
   if (line) status(line);
 }
 
+/** The step of the save being started, for the diagnostics: { step, since }, or null. */
+let saveAt = null;
+const saveStep = (step) => (saveAt = step ? { step, since: performance.now() } : null);
+
 /** Machine snapshot in OPFS, together with the overlays (saved first). */
 async function saveSnapshot(why) {
   // ADR 0091: a periodic save runs only in the background (a save in the
@@ -742,6 +741,7 @@ async function saveSnapshot(why) {
     status('the phone is saved before all of it arrived: the rest is fetched now');
     lazyPhone.abandon();
   }
+  saveStep('stopping the cores');
   await pauseCores();
   // A trap inside vetro-wasm (out of memory, a panic) may leave the board's
   // lock held: the cores would then wait for it for good and the phone would
@@ -751,50 +751,46 @@ async function saveSnapshot(why) {
     // ADR 0063: the JIT's hot region starts next to the snapshot, a hint for
     // the next restore (`?jithot=0` turns it off).
     if (cfg.jit && cfg.jitHot) {
+      saveStep('writing the JIT hint');
       const t = performance.now();
       // An empty one (the cores in their own Workers) keeps the previous hint.
       const hot = m.jitHot();
       const saved = await saveJitHint(store, phoneKey, hot).catch((e) => status(`JIT hint not saved: ${e.message ?? e}`));
       jitHint.saved = { bytes: saved ? hot.length : 0, ms: performance.now() - t };
     }
-    if (!(await saveSnapshotBackground(why))) await saveSnapshotNow(why);
+    saveStep('starting the saver');
+    if (!(await saveSnapshotBackground(why))) {
+      saveStep('saving in the foreground');
+      await saveSnapshotNow(why);
+    }
   } catch (e) {
     trapped = e instanceof WebAssembly.RuntimeError;
     throw e;
   } finally {
+    saveStep('resuming the cores');
     if (!trapped) await resumeCores();
+    saveStep(null);
   }
 }
 
 /** The saver Worker, started once; null if it cannot run (then saves are synchronous). */
 function getSaver() {
-  saver ??= new Promise((ok) => {
-    if (typeof Worker === 'undefined' || !wasmModule) return ok(null);
-    let w;
-    try {
-      w = new Worker(new URL('./save-worker.mjs', import.meta.url), { type: 'module' });
-    } catch (e) {
-      status(`snapshots in the foreground: no saver Worker (${e.message ?? e})`);
-      return ok(null);
-    }
-    w.onmessage = (e) => {
-      const msg = e.data;
-      if (msg.type === 'ready') return ok(w);
+  if (typeof Worker === 'undefined' || !wasmModule) return (saver ??= Promise.resolve(null));
+  saver ??= startSaver(new URL('./save-worker.mjs', import.meta.url), {
+    module: wasmModule,
+    dir: 'vetro-snapshots',
+    onReply: (msg) => {
       if (bgSave) {
         bgSave.reply(msg);
         wake?.();
-      } else if (msg.type === 'error') {
-        status(`snapshots in the foreground: ${msg.message}`);
-        ok(null);
-      }
-    };
-    w.onerror = (e) => {
-      status(`snapshots in the foreground: saver Worker failed (${e.message ?? e})`);
+      } else if (msg.type === 'error') status(`snapshots in the foreground: ${msg.message}`);
+    },
+    onFail: (text, started) => {
+      if (!started) return status(`snapshots in the foreground: no saver Worker (${text})`);
+      status(`snapshots in the foreground: saver Worker failed (${text})`);
       bgSave?.cancel('saver Worker failed');
       saver = Promise.resolve(null);
-      ok(null);
-    };
-    w.postMessage({ type: 'init', module: wasmModule, dir: 'vetro-snapshots' });
+    },
   });
   return saver;
 }
@@ -948,6 +944,11 @@ async function start(c) {
   startT0 = t0;
   const times = {};
   status('loading vetro-wasm');
+  // ADR 0112: the page before this one is gone, but its Workers may not be:
+  // nothing of the saved data is opened or read before they are. Asked now,
+  // so that a start with nobody there waits for nothing.
+  const leftover = c.opfs ? waitForFiles({ onWait: () => status(FILES_WAIT_STATUS) }) : null;
+  const filesMine = leftover ? holdFiles(FILES_LOCK).then(async (ok) => ok && holdFiles(SAVER_LOCK, { keep: false })) : null;
   const wasm = await (await fetch(c.wasmUrl)).arrayBuffer();
   let jitEngine;
   // Compiled once: the saver Worker instantiates the same module (ADR 0046).
@@ -967,6 +968,10 @@ async function start(c) {
       c.gpu = null;
       post({ type: 'gpu', mode: 'swiftshader', why: g.why });
     }
+  }
+  if (leftover && !(await filesMine)) {
+    status('snapshot cache not available (a page before this one still has it open): nothing is saved in this visit');
+    c.opfs = false;
   }
   const sources = [];
   if (c.android) android = await prepareAndroid(c, sources);
@@ -1262,6 +1267,9 @@ async function start(c) {
     }
     post({ type: 'error', text: e.stack ?? String(e) });
   });
+  // The start is over: from here a file open elsewhere is not waited for.
+  leftover?.end();
+  if (leftover) post({ type: 'files-wait', ms: Math.round(leftover.waitedMs) });
   if (lazyPhone && c.lazyBackground !== false) finishLazy();
   // The disk's prefetch list waits for the RAM of a lazily restored phone
   // (ADR 0078): one line, and a missing RAM page stops a core, a missing
@@ -1487,6 +1495,14 @@ async function fetchPrebuilt(times, found) {
 async function lazyPrebuilt(times, found) {
   const t0 = performance.now();
   const { base, info } = found;
+  // ADR 0105: without cross-origin isolation there is no shared memory, so
+  // no fetcher Worker: the machine's own Worker would download the rest
+  // between slices (adb after 398 s and more on a 4-thread host). The whole
+  // phone instead, said in the status line.
+  if (typeof SharedArrayBuffer === 'undefined') {
+    status('lazy restore not used: this page is not cross-origin isolated (one core); the whole phone is downloaded');
+    return null;
+  }
   let index = null;
   try {
     index = await withTimeout(FETCH_TIMEOUT_MS, 'the lazy-restore side file', async (signal) => {
@@ -1500,10 +1516,11 @@ async function lazyPrebuilt(times, found) {
   }
   ({ apps: phoneApps, from: prebuiltFrom } = phoneOrigin({ ...info.meta, from: base }));
   if (cfg.jit && cfg.jitHot && wantsPrebuiltHint(cfg)) prebuiltHint = fetchJitHint(prebuiltHintUrl());
+  const firstUse = cfg.lazyOrder === false ? null : await siteLazyOrder(base, index);
   const target = await store.downloadTarget(phoneKey);
   let lp;
   try {
-    lp = new LazyPhone({ m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
+    lp = new LazyPhone({ firstUse, m, info, url: prebuiltSnapUrl(base, snapKey), index, file: target.file, resume: target.resume,
       // The background download in a Worker of its own (needs the isolation's SharedArrayBuffer).
       fetcher: () => new Worker(new URL('./lazy-fetcher.mjs', import.meta.url), { type: 'module' }),
       hostCheck: cfg.lazyHostCheck !== false, giver: cfg.lazyGiver !== false,
@@ -1532,12 +1549,39 @@ async function lazyPrebuilt(times, found) {
   setLazyWaitHook((ms, bytes) => lp.noteWait(ms, bytes));
   times.prebuilt = performance.now() - t0;
   times.lazyHead = lp.stats.headMs;
+  // ADR 0105: the head was downloaded on this visit, so its rate is the
+  // line's for the site's disk prefetch list (ADR 0090's rule), as the whole
+  // phone's is for an eager download (a resumed head counts what it fetched).
+  const fetched = lp.headLen - Math.min(lp.headLen, lp.resumed ?? 0);
+  if (fetched > 16 << 20 && lp.stats.headMs > 0) phoneDownload = { bytes: fetched, ms: lp.stats.headMs };
   times.restore = lp.stats.restoreMs ?? Math.max(0, times.prebuilt - (lp.stats.headMs ?? 0));
   post({ type: 'prebuilt', state: 'done', size: info.size, bytes: lp.headLen, ms: times.prebuilt, lazy: true });
   lazyPhone = lp;
   lp.target = target;
   lp.meta = { ...info.meta, image: android.manifest.version, from: base };
   return { ...lp.meta, size: info.size };
+}
+
+/**
+ * ADR 0105: the order of first use the site ships for this phone's side
+ * file (web/app/prefetch/, `SITE_LAZY_ORDERS`), as piece numbers, or null
+ * (none for this phone, or not this side file's: then the side file's own
+ * order). Never fails the start.
+ */
+async function siteLazyOrder(base, index) {
+  const at = sitePrefetchList(lazyIndexUrl(base, snapKey).replace(/\.lazy$/, '.lazy-order.json'), android.manifest.version, SITE_LAZY_ORDERS);
+  if (!at) return null;
+  try {
+    const url = new URL(`prefetch/${at}`, import.meta.url).href;
+    const json = await withTimeout(FETCH_TIMEOUT_MS, url, async (signal) => {
+      const { res, bytes } = await fetchBytes((...a) => fetch(...a), url, { cache: 'no-cache', signal });
+      return res.ok ? JSON.parse(new TextDecoder().decode(bytes)) : null;
+    });
+    return json ? lazyOrderPieces(json, index) : null;
+  } catch (e) {
+    status(`the site's order for the lazy restore not used: ${e.message ?? e}`);
+    return null;
+  }
 }
 
 /** The rest of a lazily restored phone, in the background; then kept as a whole in the cache. */
@@ -1582,7 +1626,7 @@ async function loadAndroidImageFile(f, { reportStatus = false } = {}) {
   let bytes = null;
   if (dir) {
     try {
-      const h = await (await dir.getFileHandle(`${f.sha256}.img`)).createSyncAccessHandle();
+      const h = await openSync(await dir.getFileHandle(`${f.sha256}.img`));
       try {
         if (h.getSize() === f.size) {
           bytes = new Uint8Array(f.size);
@@ -1600,7 +1644,7 @@ async function loadAndroidImageFile(f, { reportStatus = false } = {}) {
     if (got !== f.sha256) throw new Error(`${f.path}: sha256 ${got}, the manifest says ${f.sha256}`);
     if (dir) {
       try {
-        const h = await (await dir.getFileHandle(`${f.sha256}.img`, { create: true })).createSyncAccessHandle();
+        const h = await openSync(await dir.getFileHandle(`${f.sha256}.img`, { create: true }));
         h.truncate(0);
         h.write(bytes, { at: 0 });
         h.flush();
@@ -1690,6 +1734,7 @@ function androidTick() {
       t[name] = Math.round(performance.now() - s0);
     };
     post({ type: 'adb-status', state: 'connecting' });
+    noteAdb(a, 'connecting');
     adb.connect().then(async (banner) => {
       t.connect = Math.round(performance.now() - t0);
       // ADR 0084: first, alone, as many guest cores online as this page runs
@@ -1761,6 +1806,7 @@ function androidTick() {
       if (rest && !late && cfg.clockWhen === 'idle') deferredRest = { send: sendRest, deadline: loopStartedAt + CLOCK_DEFER_MS };
       else if (rest || late) sendRest();
       a.adbReady = true;
+      noteAdb(a, 'ready');
       t.ready = Math.round(performance.now() - startT0);
       a.adbTimes = null;
       const devices = await adb.devices();
@@ -1771,6 +1817,7 @@ function androidTick() {
       a.adbReady = false;
       a.adbRetryNs = m.guestNs + ADB_RETRY_NS;
       post({ type: 'adb-status', state: 'waiting', error: String(e.message ?? e) });
+      noteAdb(a, 'failed', String(e.message ?? e));
     });
   }
   a.adb?.pump();
@@ -1782,6 +1829,7 @@ function androidTick() {
     a.rotationWatch = null;
     a.adbRetryNs = m.guestNs + ADB_RETRY_NS;
     post({ type: 'adb-status', state: 'waiting', error: `connection closed (${why})` });
+    noteAdb(a, 'lost', why);
   }
   // The home screen: the focused window becomes the launcher, and the scanout
   // shows it (FallbackHome can stay for tens of seconds of guest time first).
@@ -1904,9 +1952,12 @@ function turnWithFrame(why) {
 function runAdbOp(msg) {
   const a = android;
   a.busy = true;
+  a.current = { op: msg.op, cmd: msg.cmd ? String(msg.cmd).slice(0, 120) : undefined, at: performance.now() };
   // ADR 0098: a paste's text and a dropped file are not logged, only their size.
   inputLog.push([Number(m.steps), { type: 'adb', op: msg.op, name: msg.name, cmd: msg.cmd, package: msg.package, ...(msg.text === undefined ? {} : { length: msg.text.length }), ...(msg.file ? { size: msg.file.size } : {}) }]);
   const reply = (r) => post({ type: 'adb-reply', id: msg.id, ...r });
+  // The page shows which request runs and which wait (web/app/adb-console.mjs).
+  post({ type: 'adb-started', id: msg.id });
   const t0 = performance.now();
   // ADR 0081: an app the page opens or installs may turn the screen, so the
   // rotation source starts now rather than when the guest is idle.
@@ -1941,7 +1992,10 @@ function runAdbOp(msg) {
       p = Promise.reject(new Error(`unknown adb operation ${msg.op}`));
   }
   p.then((result) => reply({ ok: true, result, ms: performance.now() - t0 }), (e) => reply({ ok: false, error: String(e.message ?? e), ms: performance.now() - t0 }))
-    .finally(() => (a.busy = false));
+    .finally(() => {
+      a.busy = false;
+      a.current = null;
+    });
 }
 
 /**
@@ -2277,6 +2331,7 @@ function flush() {
   const out = m.consoleRead();
   if (out.length) {
     active = true;
+    if (diagConsole !== null && diagConsole.length < 256 * 1024) diagConsole += latin1.decode(out);
     if (android) androidConsole(out);
     keepTail(out);
     post({ type: 'console', bytes: out }, [out.buffer]);
@@ -2345,11 +2400,12 @@ function postRr(extra = {}) {
  * the state goes to the page when it changes (at most every 700 ms).
  */
 const TLS_PUMP_MS = 4;
-const tls = { on: false, posted: '', at: 0, searchMs: 0, pumps: 0 };
+const tls = { on: false, posted: '', at: 0, searchMs: 0, pumps: 0, heldCores: false, holds: 0 };
+/** One step of the search; true while a search goes on. */
 function tlsTick(force = false) {
   if (!tls.on) {
     if (force) post({ type: 'tls', state: { on: false, connections: [] } });
-    return;
+    return false;
   }
   const t0 = performance.now();
   let busy;
@@ -2358,14 +2414,34 @@ function tlsTick(force = false) {
   // A search goes on even while the guest waits for input.
   if (busy) setTimeout(() => wake?.(), 20);
   const now = performance.now();
-  if (!force && now - tls.at < 700) return;
+  if (!force && now - tls.at < 700) return busy;
   tls.at = now;
   const state = m.tlsState();
   const key = JSON.stringify(state);
-  if (!force && key === tls.posted) return;
+  if (!force && key === tls.posted) return busy;
   tls.posted = key;
-  post({ type: 'tls', state: { ...state, searchMs: Math.round(tls.searchMs) } });
+  post({ type: 'tls', state: { ...state, searchMs: Math.round(tls.searchMs), coreHolds: tls.holds } });
   postAnalysis(true);
+  return busy;
+}
+
+/**
+ * ADR 0109: the search relies on the guest standing still between two
+ * slices (ADR 0092: the library zeroes a connection's secrets when it is
+ * done with them). With the cores in parallel, cores 1..n kept running
+ * through the search and the secrets were often gone before it reached
+ * them ("secrets not found"). While a search goes on the cores run in turns
+ * again, as on a single-core host; they go back to parallel when it ends.
+ */
+async function tlsHoldCores(searching) {
+  if (searching && m.parallel && mode === 'live') {
+    await pauseCores();
+    tls.heldCores = true;
+    tls.holds++;
+  } else if (!searching && tls.heldCores) {
+    tls.heldCores = false;
+    wantCores = true;
+  }
 }
 
 /** Inspector list and timeline, if they changed (at most every 700 ms, or at once with `force`). */
@@ -2475,16 +2551,30 @@ async function startReplay(step, stopAt) {
   if (target !== null && m.steps >= target) pause();
 }
 
+/** Pause (ADR 0109): only the file manager's requests stay in the inbox, in order. */
+function keepWhilePaused(inbox) {
+  const kept = inbox.filter((msg) => msg.type === 'files');
+  inbox.length = 0;
+  inbox.push(...kept);
+}
+
 /** A recording or replay command. */
 async function rr(cmd) {
   // Recording and replay need the cores in turns (deterministic); they run
   // in parallel again once both are over.
   await pauseCores();
+  let refusal = null;
   try {
     switch (cmd.op) {
       case 'record-start':
         if (mode !== 'live') throw new Error('finish the replay first');
-        m.recordStart(cmd.keyframeEvery);
+        try {
+          m.recordStart(cmd.keyframeEvery);
+        } catch (e) {
+          // ADR 0109: refused before anything was taken; the phone runs on.
+          if (e.code === 'Memory') throw Object.assign(new Error(recordRefusedText(!!android)), { detail: e.message, refused: true });
+          throw e;
+        }
         status(`recording (keyframe every ${cmd.keyframeEvery / 1e6} M instructions)`);
         break;
       case 'record-stop': {
@@ -2526,11 +2616,23 @@ async function rr(cmd) {
         break;
     }
   } catch (e) {
-    status(`${cmd.op}: ${e.message ?? e}`);
-    post({ type: 'rr-error', op: cmd.op, message: String(e.message ?? e) });
+    // A trap inside vetro-wasm (ADR 0088, 0109): the machine is not trusted
+    // (the board's lock may be held), so the cores are not resumed; the run
+    // loop ends and the page shows the phone stopped, with the way out.
+    if (e instanceof WebAssembly.RuntimeError) throw e;
+    if (e.refused) {
+      refusal = `${e.message} (${e.detail})`;
+      status(refusal);
+      post({ type: 'rr-error', op: cmd.op, message: e.message, detail: e.detail, refused: true });
+    } else {
+      status(`${cmd.op}: ${e.message ?? e}`);
+      post({ type: 'rr-error', op: cmd.op, message: String(e.message ?? e) });
+    }
   }
   postRr();
   if (mode === 'live' && m.rrStatus().state !== 'Recording') await resumeCores();
+  // The refusal stays the last word (the cores' own line comes after it).
+  if (refusal) status(refusal);
 }
 
 /** ADR 0088, amendment: the module's limit (wasm32), the warning's threshold, how often it is checked. */
@@ -2561,6 +2663,11 @@ function heldInput(now) {
   return false;
 }
 
+/** The automatic speed's changes (ADR 0103), for the stats. */
+// `ms`, `maxMs`: the Worker's time inside the changes (with the cores in
+// parallel, the pause), in all and the longest.
+const speedChanges = { turns: 0, turnsRefused: 0, parallel: 0, parallelRefused: 0, ms: 0, maxMs: 0 };
+
 /** When the machine loop started (performance.now()): the restore's end. */
 let loopStartedAt = 0;
 
@@ -2575,7 +2682,9 @@ async function loop() {
   if (cfg.speed && cfg.speed !== speed && m.setSpeed(cfg.speed)) speed = cfg.speed;
   // Instructions really executed: the clock's steps without the idle time it skipped.
   const executed = () => Number(m.steps) - (m.perf()?.wfiSteps ?? 0);
-  const speedWindow = { t: performance.now(), x: executed(), runMs: 0, lower: 0 };
+  // `g` and `paused`: guest time and the host's waits at the window's start.
+  // `refused`, `skip`: changes refused in a row, windows still to wait (speedBackoff).
+  const speedWindow = { t: performance.now(), x: executed(), runMs: 0, lower: 0, g: m.guestNs, paused: clock.paused, refused: 0, skip: 0 };
   /** Share of the last speed window the Worker spent running the machine. */
   let busy = 1;
   const adjustSpeed = (now) => {
@@ -2584,25 +2693,42 @@ async function loop() {
     // The machine's own value: a replay or a restore may have changed it.
     speed = m.speed;
     const x = executed();
-    const ran = x - w.x;
-    // Not while replaying (the changes come from the log) and not with the
-    // cores in parallel (the machine refuses it there).
-    if (!cfg.speed && mode === 'live' && !m.parallel && ran >= SPEED_MIN_STEPS && w.runMs >= SPEED_MIN_MS) {
-      // Instructions per ms the host ran, against the 100 000 per core that
-      // speed 1 allows.
+    const g = m.guestNs;
+    // Not while replaying (the changes come from the log). With the cores in
+    // parallel too (ADR 0103): the machine pauses them for the change.
+    if (w.skip > 0) w.skip--;
+    else if (!cfg.speed && mode === 'live') {
       // Per core that shares guest time: in turns the cores that are on, so
-      // the cores parked with CPU hotplug do not count (ADR 0074).
-      const fits = (SPEED_FILL * ran) / w.runMs / (STEPS_PER_MS * (m.timeCores ?? cfg.cpus ?? 1));
-      const target = Math.min(SPEED_MAX, 2 ** Math.max(0, Math.ceil(Math.log2(fits))));
-      if (target >= speed) w.lower = 0;
-      if (target > speed || (target < speed && ++w.lower >= SPEED_PATIENCE)) {
-        if (m.setSpeed(target)) speed = target;
-        w.lower = 0;
+      // the cores parked with CPU hotplug do not count (ADR 0074); in
+      // parallel all of them (the clock's divisor).
+      const next = nextSpeed({
+        speed,
+        ran: x - w.x,
+        runMs: w.runMs,
+        timeCores: m.timeCores ?? cfg.cpus ?? 1,
+        guestMs: Number(g - w.g) / 1e6,
+        wallMs: (now - w.t - (clock.paused - w.paused)) * (cfg.pace ?? 1),
+        lower: w.lower,
+      });
+      w.lower = next.lower;
+      if (next.speed !== speed) {
+        const t0 = performance.now();
+        const ok = m.setSpeed(next.speed);
+        const took = performance.now() - t0;
+        speedChanges.ms = Math.round((speedChanges.ms + took) * 10) / 10;
+        speedChanges.maxMs = Math.max(speedChanges.maxMs, Math.round(took * 10) / 10);
+        speedChanges[`${m.parallel ? 'parallel' : 'turns'}${ok ? '' : 'Refused'}`]++;
+        if (ok) speed = next.speed;
+        // After a refusal, wait 1, 2, 4… windows before the next attempt.
+        w.refused = ok ? 0 : w.refused + 1;
+        w.skip = speedBackoff(w.refused);
       }
     }
     busy = w.runMs / (now - w.t);
     w.t = now;
     w.x = x;
+    w.g = g;
+    w.paused = clock.paused;
     w.runMs = 0;
   };
   /** Guest time ahead of the real clock (ms). */
@@ -2629,7 +2755,11 @@ async function loop() {
       await resumeCores();
     }
     if (mode === 'paused') {
-      if (vmPauseAt) inbox.length = 0;
+      // Paused by the visitor: taps and keys are dropped (the phone must not
+      // get them later), but the file manager's requests wait for Play: they
+      // are answered by the guest's own service, which is frozen meanwhile,
+      // and a dropped one would never be answered (ADR 0109).
+      if (vmPauseAt) keepWhilePaused(inbox);
       else while (inbox.length) apply(inbox.shift());
       if (!control.length && !memQueue.length) await new Promise((ok) => (wake = ok));
       wake = null;
@@ -2852,8 +2982,11 @@ async function loop() {
         heap: heapStats(now),
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),
-        // The guest CPU speed (ADR 0051): instructions per 10 ns of guest time.
+        // The guest CPU speed (ADR 0051): instructions per 10 ns of guest time;
+        // its changes made and refused (with the cores in parallel a core that
+        // did not pause in time, ADR 0103), in parallel or in turns.
         speed,
+        speedChanges,
         // Guest time ahead of the real clock (ms; > 0: the guest is early).
         aheadMs: aheadMs(),
         // The deferred save in progress (ADR 0046): raw bytes handed over and
@@ -2866,7 +2999,7 @@ async function loop() {
       wall0 = now;
     }
     postAnalysis();
-    if (tls.on) tlsTick();
+    if (tls.on) await tlsHoldCores(tlsTick());
     if (stop === 'Idle' && mode === 'live') {
       status('the guest is waiting for input');
       // A deferred snapshot is saved once the inputs pause (SAVE_QUIET_MS); a
@@ -2933,6 +3066,11 @@ async function inspect(msg) {
       tls.on = !!msg.on && !r.error;
       tls.posted = '';
       tlsTick(true);
+      // Off during a search: the cores go back to parallel (ADR 0109).
+      if (!tls.on && tls.heldCores) {
+        tls.heldCores = false;
+        wantCores = true;
+      }
       return { result: r };
     }
     case 'tls-keylog': {
@@ -3137,7 +3275,17 @@ onmessage = (e) => {
   // ADR 0099: where the Worker is, for a page (or a test) whose phone does
   // not arrive: answered from the event loop, so no answer at all says the
   // loop itself is held.
-  if (msg.type === 'diag') return post({ type: 'diag', id: msg.id, diag: workerDiag() });
+  if (msg.type === 'diag' && !msg.deep) return post({ type: 'diag', id: msg.id, diag: workerDiag() });
+  // ADR 0106: with `deep`, also the machine's interrupts and queues and the
+  // guest's own view (a new adb stream, else the console), seconds later.
+  if (msg.type === 'diag') {
+    const con = { write: (t) => m?.consoleWrite(t), take: () => { const t = diagConsole ?? ''; diagConsole = ''; return t; } };
+    diagConsole = '';
+    deepDiag({ m, a: android, console: m ? con : null, probeMs: msg.probeMs ?? 30_000 })
+      .then((deep) => post({ type: 'diag', id: msg.id, diag: { ...workerDiag(), deep } }), (e) => post({ type: 'diag', id: msg.id, diag: { ...workerDiag(), deep: String(e?.stack ?? e) } }))
+      .finally(() => (diagConsole = null));
+    return;
+  }
   // ADR 0097: answered even before the machine runs (with a refusal then).
   if (msg.type === 'phone-export' || msg.type === 'phone-import' || msg.type === 'phone-import-answer') {
     phoneFile(msg).catch((e) => post({ type: 'phone-file', op: 'refused', what: msg.type === 'phone-export' ? 'export' : 'import', code: e?.code ?? null, text: refusalText(e) }));

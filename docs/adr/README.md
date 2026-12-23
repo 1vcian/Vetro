@@ -115,9 +115,9 @@ interface in `docs/specs/`.
 | 0086 | (number not used: no ADR was written with it) | — | — |
 | [0087](0087-saved-phone-keeps-its-image.md) | A saved phone keeps its image when the default image changes | accepted | M5, 2026-12-05 |
 | [0088](0088-a-save-without-room-is-refused.md) | A save the heap cannot hold is refused, and a trap stops the phone visibly | accepted | M4, 2026-12-06 |
-| [0089](0089-sound-tablet-default-and-project-domains.md) | Sound, the tablet as the default profile, and the project's own domains | accepted, recorded after the change | M5/M10, 2026-12-08 (recorded 2026-12-10) |
+| [0089](0089-sound-tablet-default-and-project-domains.md) | Sound, the tablet as the default profile, and the project's own domains | accepted, recorded after the change; amended 2026-12-19 (the APK Worker's checks, not deployed) | M5/M10, 2026-12-08 (recorded 2026-12-10) |
 | [0090](0090-first-half-minute-of-a-first-visit.md) | The first half minute of a first visit: prefetch lists shipped with the site | accepted | M10, 2026-12-18 |
-| [0091](0091-page-lifecycle.md) | The page lifecycle: machine states, saves when the page is hidden, and a way back after a crash | accepted | M6, 2026-12-18 |
+| [0091](0091-page-lifecycle.md) | The page lifecycle: machine states, saves when the page is hidden, and a way back after a crash | accepted; amended 2026-12-19 (a page waits for the machine lock) | M6, 2026-12-18 |
 | [0092](0092-tls-secrets-from-outside.md) | HTTPS in clear from outside: TLS secrets found in the app's memory | accepted (TLS 1.3: M3 guest; Android 160cb2d, Conscrypt and WebView) | M7, 2026-12-18 |
 | [0093](0093-isb-drops-stale-code.md) | An ISB drops the code another core rewrote | accepted | M4, 2026-12-18 |
 | [0094](0094-ci-checks-that-check.md) | CI checks that check: Chrome on the arm runner, tests that follow the default phone, tools that ask the guest for little | accepted | M5, 2026-12-18 |
@@ -125,9 +125,17 @@ interface in `docs/specs/`.
 | [0096](0096-gpu-snapshot-test-reads-every-batch.md) | The GPU snapshot test hands over every readback batch | accepted | M4, 2026-12-18 |
 | [0097](0097-saved-phone-export-and-import.md) | A saved phone exported to a file and imported back | accepted | M6, 2026-12-19 |
 | [0098](0098-clipboard-and-file-drop.md) | The clipboard both ways, and any file dropped on the phone | accepted | M5, 2026-12-19 |
-| [0099](0099-downloads-that-go-quiet.md) | Downloads that go quiet are abandoned and resumed | accepted | M10, 2026-12-19 |
-| [0100](0100-fuzzing.md) | Fuzzing the readers of bytes someone else controls | accepted | M10, 2026-12-19 |
+| [0099](0099-downloads-that-go-quiet.md) | Downloads that go quiet are abandoned and resumed | accepted; amended twice 2026-12-19 (disk reads that wait for the network; the resume record) | M10, 2026-12-19 |
+| [0100](0100-fuzzing.md) | Fuzzing the readers of bytes someone else controls | accepted; amended 2026-12-19 (the APK parser) | M10, 2026-12-19 |
 | [0101](0101-firefox-and-safari-runs.md) | Firefox and Safari, driven by the standards and measured on hosted runners | accepted | M5, 2026-12-19 |
 | [0102](0102-two-cores-on-small-hosts.md) | Two cores on a 4-thread host: the renderer's 8 GiB data limit, and the guest speed fixed at 1 in parallel | accepted | M4, 2026-12-19 |
+| [0103](0103-guest-speed-with-the-cores-in-parallel.md) | The guest CPU speed with the cores in parallel: a brief pause of the cores, the same rule | accepted; amended 2026-12-19 (evening) | M4, 2026-12-19 |
 | [0104](0104-renderer-memory-over-an-hour.md) | The renderer's memory over an hour: parked cores are posted no JIT modules | accepted | M4, 2026-12-19 |
+| [0105](0105-lazy-restore-as-the-default.md) | Lazy restore as the default: the order of first use with the site, and the numbers that decide (not flipped) | accepted for the order of first use and the fetcher fix; the default not flipped | M10, 2026-12-19 |
+| [0106](0106-adb-silent-with-four-cores.md) | An adb that goes silent with four guest cores: a virtio interrupt edge lost in the GIC model | accepted | M4, 2026-12-19 |
 | [0107](0107-the-disks-writes-and-the-pages-memory.md) | The disk's writes and the page's memory: what they cost, where the ceiling is | proposed | M6, 2026-12-19 |
+| [0108](0108-demo-video-on-press.md) | The demo video on the landing page: loaded from YouTube only on a press | accepted | M10, 2026-12-20 |
+| [0109](0109-recording-refused-without-room-and-files-during-pause.md) | A recording whose first keyframe cannot fit is refused; the file manager's requests wait out a pause | accepted | M10, 2026-12-20 |
+| [0110](0110-what-a-first-visit-is-told.md) | What a first visit is told: a sample capture made by Vetro, a question before the download on phones and tablets, the adb queue in view | accepted | M10, 2026-12-22 |
+| [0111](0111-workers-held-while-they-start.md) | A Worker is held while it starts (Firefox collected the saver and the phone froze at its first save); what a WebDriver session does to Firefox | accepted | M10, 2026-12-22 |
+| [0112](0112-files-held-by-the-page-before.md) | A start waits for the saved files the previous page's Workers still hold (a reload during a restore booted cold and lost the saved phone) | accepted | M10, 2026-12-22 |

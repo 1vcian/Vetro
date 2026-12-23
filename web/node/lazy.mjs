@@ -21,6 +21,71 @@ import { fetchBytes } from './stall.mjs';
 /** URL of a snapshot's side file for lazy restore. */
 export const lazyIndexUrl = (base, key) => new URL(`snapshots/${key}.lazy`, base).href;
 
+/**
+ * The order of first use shipped with the site for a phone's side file (ADR
+ * 0105): `<key>.lazy-order.json` next to the disk prefetch lists
+ * (web/app/prefetch/), made by tools/aosp/lazy-order.mjs from traced first
+ * visits. The side files on the bucket stay as published; this list only
+ * changes the order of the background download.
+ */
+export const LAZY_ORDER_FORMAT = 'vetro-lazy-order';
+
+/** Hex of the side file's own SHA-256 (its last 32 bytes, vetro_snapshot::lazy). */
+export function lazyIndexSum(bytes) {
+  if (!(bytes?.length >= 92)) throw new Error('not a lazy-restore side file');
+  return Array.from(bytes.subarray(bytes.length - 32), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** The number of pieces a side file cuts the RAM section into. */
+export function lazyIndexPieces(bytes) {
+  lazyIndexHead(bytes);
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(52, true);
+}
+
+/**
+ * The pieces of a site order list (`json`, parsed) for side file `index`
+ * (bytes), in order, repeats dropped; throws with the reason when the list is
+ * not this side file's (another image, phone or side file: its `side` is the
+ * side file's own SHA-256) or is malformed. `order` is a list of runs
+ * [first piece, count].
+ */
+export function lazyOrderPieces(json, index) {
+  if (json?.format !== LAZY_ORDER_FORMAT || json.version !== 1) throw new Error('not a lazy order list');
+  if (json.side !== lazyIndexSum(index)) throw new Error('order list of another side file');
+  const n = lazyIndexPieces(index);
+  if (json.pieces !== n) throw new Error(`order list for ${json.pieces} pieces, side file of ${n}`);
+  if (!Array.isArray(json.order)) throw new Error('order list without runs');
+  const seen = new Uint8Array(n);
+  const out = [];
+  for (const r of json.order) {
+    const [a, k] = Array.isArray(r) ? r : [r, 1];
+    if (!Number.isInteger(a) || !Number.isInteger(k) || a < 0 || k < 1 || a + k > n) throw new Error(`order list run ${JSON.stringify(r)}`);
+    for (let p = a; p < a + k; p++) if (!seen[p]) (seen[p] = 1), out.push(p);
+  }
+  return out;
+}
+
+/**
+ * The background download's order (`pieces`: { piece, at, len } in the side
+ * file's order, as `lazyNext` lists them) with the pieces of `first` (piece
+ * numbers, in the order of first use) moved to the front in that order; the
+ * others keep their order after them. Pieces of `first` the module no longer
+ * lacks are skipped.
+ */
+export function firstUseOrder(pieces, first) {
+  if (!first?.length) return pieces;
+  const by = new Map(pieces.map((p) => [p.piece, p]));
+  const front = [];
+  for (const k of first) {
+    const p = by.get(k);
+    if (p) {
+      front.push(p);
+      by.delete(k);
+    }
+  }
+  return [...front, ...pieces.filter((p) => by.has(p.piece))];
+}
+
 /** Bytes of a snapshot header (vetro_snapshot::HEADER_LEN). */
 const HEADER_LEN = 36;
 
@@ -172,7 +237,9 @@ export function groupPieces(pieces, max = 4 << 20) {
  * download target's file (FileSystemSyncAccessHandle interface); `fetch`.
  */
 export class LazyPhone {
-  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {}, resume = null, saveResume = async () => {}, fetcher = null, hostCheck = true, giver = true }) {
+  constructor({ m, info, url, index, file, fetch: f = (...a) => globalThis.fetch(...a), digest = sha256Hex, inFlight = 2, onWait = () => {}, resume = null, saveResume = async () => {}, fetcher = null, hostCheck = true, giver = true, firstUse = null }) {
+    // `firstUse`: the site's order of first use (piece numbers,
+    // `lazyOrderPieces`, ADR 0105): the background download starts with them.
     // `fetcher`: () => a Worker running lazy-fetcher.mjs (with SharedArrayBuffer):
     // the background download runs there, else on this thread.
     // `hostCheck`: the fetcher checks each piece's SHA-256 (WebCrypto, off
@@ -180,7 +247,7 @@ export class LazyPhone {
     // threads build the fetcher also gives the pieces to the module itself,
     // so the machine's Worker only keeps them in the cache (ADR 0078, the
     // cost on a fast line). Both off: the module checks, this thread gives.
-    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait, resume, saveResume, fetcher, hostCheck, giver });
+    Object.assign(this, { m, info, url, index, file, fetch: f, digest, inFlight, onWait, resume, saveResume, fetcher, hostCheck, giver, firstUse });
     let ramDone;
     /** Resolves once the module has every piece (before the kept file's final check). */
     this.ramDone = new Promise((ok) => (ramDone = ok));
@@ -200,7 +267,9 @@ export class LazyPhone {
     // fetcherGiven: pieces the fetcher gave itself (its giveMs, hashMs);
     // ramDoneMs: the module had every piece; verifyMs: the kept file's check.
     this.stats = { waits: 0, waitMs: 0, maxWaitMs: 0, waitBytes: 0, background: 0, backgroundBytes: 0, headMs: 0, completeMs: 0,
-      drainMs: 0, maxDrainMs: 0, giveMs: 0, keepMs: 0, fetcherGiven: 0, fetcherGiveMs: 0, fetcherHashMs: 0, hashRefused: 0, ramDoneMs: 0, verifyMs: 0, mode: null };
+      drainMs: 0, maxDrainMs: 0, giveMs: 0, keepMs: 0, fetcherGiven: 0, fetcherGiveMs: 0, fetcherHashMs: 0, hashRefused: 0, ramDoneMs: 0, verifyMs: 0, mode: null,
+      // ADR 0105: pieces in the site's order of first use (0: none).
+      firstUse: firstUse?.length ?? 0 };
     this.t0 = performance.now();
   }
 
@@ -302,7 +371,7 @@ export class LazyPhone {
     this.#giveKept();
     // The pool the fetcher Worker fills (shared with the core Workers).
     if (this.fetcher && typeof SharedArrayBuffer !== 'undefined') {
-      this.order = this.m.lazyNext(1 << 20);
+      this.order = firstUseOrder(this.m.lazyNext(1 << 20), this.firstUse);
       const n = this.order.reduce((k, p) => Math.max(k, p.piece + 1), 0);
       const lens = new Array(n).fill(0);
       for (const p of this.order) lens[p.piece] = p.len;
@@ -374,10 +443,15 @@ export class LazyPhone {
     // that many pieces arrived, as a connection lost for good would.
     this.failAfter = failAfter;
     if (this.store) await this.#runFetcher();
+    // Without the fetcher Worker (no shared memory): the site's order of
+    // first use first here too (ADR 0105), then the module's.
+    const pending = this.store || !this.firstUse?.length ? [] : firstUseOrder(this.m.lazyNext(1 << 20), this.firstUse).slice(0, this.firstUse.length);
     for (;;) {
-      const next = this.m.lazyNext(256).filter((p) => !this.have.has(p.at, p.at + p.len));
-      if (!next.length && this.m.lazyNext(1).length === 0) break;
-      const groups = groupPieces(next).slice(0, this.inFlight * 4);
+      const fromPending = pending.length > 0;
+      const next = (fromPending ? pending.splice(0, 64) : this.m.lazyNext(256)).filter((p) => !this.have.has(p.at, p.at + p.len));
+      if (!next.length && !pending.length && this.m.lazyNext(1).length === 0) break;
+      // The site's pieces taken are all fetched (the module's are listed again).
+      const groups = fromPending ? groupPieces(next) : groupPieces(next).slice(0, this.inFlight * 4);
       if (!groups.length) {
         // Every listed piece is in the target but not in the module.
         this.#giveKept();
@@ -429,6 +503,10 @@ export class LazyPhone {
    */
   async #runFetcher() {
     const w = this.fetcher();
+    // Held while it runs (ADR 0111): `w`, its handlers and this function's
+    // wait only refer to each other, and a Worker nothing else refers to may
+    // be collected (Firefox), the download then stopping without an error.
+    this.fetcherWorker = w;
     const byPiece = new Map(this.order.map((p) => [p.piece, p]));
     const all = this.hostCheck && this.m.lazySums ? this.m.lazySums() : null;
     const sums = all?.length ? all : null;
@@ -519,6 +597,7 @@ export class LazyPhone {
           giver: giver ? { stackTop, tls, ram, module, memory } : null });
       });
     } finally {
+      this.fetcherWorker = null;
       w.terminate?.();
       // The Worker no longer runs: its stack, its thread's storage and its
       // reference to the RAM can go.
@@ -597,9 +676,32 @@ export class PieceStore {
    */
   reserve(k) {
     for (;;) {
+      const seen = Atomics.load(this.ctl, 0);
       const free = Atomics.load(this.ctl, 1);
       if (free >= k && Atomics.compareExchange(this.ctl, 1, free, free - k) === free) return;
-      if (free < k) Atomics.wait(this.ctl, 0, Atomics.load(this.ctl, 0), 1000);
+      if (free < k) Atomics.wait(this.ctl, 0, seen, 1000);
+    }
+  }
+
+  /**
+   * `reserve` without blocking the calling thread (ADR 0105): the fetcher
+   * Worker runs several requests on one event loop, and a blocking wait for
+   * slots there held the responses of the requests already on their way, so
+   * pieces a fault waited for stayed "on their way" while the pool waited
+   * for the machine's Worker, which was the thread waiting: every lazy run
+   * on the hosted runners had a 3 s wait (the fault's limit).
+   */
+  async reserveAsync(k) {
+    for (;;) {
+      // The change counter first, then the free count: a release between
+      // the two then wakes the wait at once instead of after its timeout.
+      const seen = Atomics.load(this.ctl, 0);
+      const free = Atomics.load(this.ctl, 1);
+      if (free >= k && Atomics.compareExchange(this.ctl, 1, free, free - k) === free) return;
+      if (free >= k) continue;
+      const w = typeof Atomics.waitAsync === 'function' ? Atomics.waitAsync(this.ctl, 0, seen, 1000) : null;
+      if (w?.async) await w.value;
+      else if (!w) await new Promise((ok) => setTimeout(ok, 4));
     }
   }
 
@@ -618,6 +720,8 @@ export class PieceStore {
   /** The fetcher puts piece `p`'s bytes in a free slot (waiting for one). */
   put(p, bytes) {
     for (;;) {
+      // Read before the slots are looked at (a slot freed meanwhile wakes the wait).
+      const seen = Atomics.load(this.ctl, 0);
       for (let s = 0; s < this.slots; s++) {
         if (Atomics.load(this.owner, s) === NONE && Atomics.compareExchange(this.owner, s, NONE, p) === NONE) {
           this.data.set(bytes, s * this.slotSize);
@@ -627,7 +731,6 @@ export class PieceStore {
         }
       }
       // Full: wait for the machine's Worker to give some to the module.
-      const seen = Atomics.load(this.ctl, 0);
       Atomics.wait(this.ctl, 0, seen, 1000);
     }
   }
@@ -722,13 +825,13 @@ export async function fetchPieces({ url, store, order, inFlight = 3, maxGroup = 
   const most = Math.min(Math.floor(store.slots / (inFlight + 1)), Math.max(1, Math.ceil(maxGroup / Math.max(1, Math.min(...order.map((p) => p.len))))));
   const worker = async () => {
     for (;;) {
-      store.reserve(most);
+      await store.reserveAsync(most);
       const g = next();
       if (!g) {
         store.release(most);
         break;
       }
-      if (g.length > most) store.reserve(g.length - most);
+      if (g.length > most) await store.reserveAsync(g.length - most);
       else store.release(most - g.length);
       const a = g[0].at;
       const b = g.at(-1).at + g.at(-1).len;

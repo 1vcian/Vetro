@@ -262,7 +262,7 @@ async function stats(ms = EVAL_MS) {
   const http = s.disks.reduce((a, d) => ({ requests: a.requests + d.http.requests, bytes: a.bytes + d.http.bytes }), { requests: 0, bytes: 0 });
   return { wall: (Date.now() - t0) / 1000, guest: s.guestSecs, steps: s.steps, mips: s.mips, waitS: s.feeder.waitMs / 1000, served: s.feeder.served, fromSource: s.feeder.fromSource,
     fromCache: s.feeder.fromCache, requests: http.requests, mib: http.bytes / 2 ** 20, memory: s.memory / 2 ** 20, aheadMs: s.aheadMs,
-    speed: s.speed ?? 1, frames: s.frames, prefetched: s.feeder.prefetched ?? null, jitModules: s.jit?.modules ?? null, jitCompileS: s.jitHost ? s.jitHost.compileMs / 1000 : null,
+    speed: s.speed ?? 1, speedChanges: s.speedChanges ?? null, frames: s.frames, prefetched: s.feeder.prefetched ?? null, jitModules: s.jit?.modules ?? null, jitCompileS: s.jitHost ? s.jitHost.compileMs / 1000 : null,
     // Every JIT counter (cumulative: an action's are the difference).
     jit: s.jit ? Object.fromEntries(Object.entries(s.jit).filter(([, v]) => typeof v === 'number')) : null,
     // A deferred snapshot save in progress (ADR 0046).
@@ -301,6 +301,10 @@ const costs = (s0, s1) => (s0 && s1 ? {
   jitCompileS: s1.jitCompileS !== null && s0.jitCompileS !== null ? s1.jitCompileS - s0.jitCompileS : null,
   kstats: s0.kstats && s1.kstats ? s1.kstats.map((v, i) => v - (s0.kstats[i] ?? 0)) : null,
   perf: s0.perf && s1.perf ? Object.fromEntries(Object.keys(s1.perf).map((k) => [k, s1.perf[k] - (s0.perf[k] ?? 0)])) : null,
+  // The guest CPU speed at the end (ADR 0051, 0103).
+  speed: s1.speed,
+  // A lazy restore (ADR 0078): the waits for a piece of RAM during the action.
+  lazyWaits: s0.lazy && s1.lazy ? s1.lazy.waits - s0.lazy.waits : null, lazyWaitS: s0.lazy && s1.lazy ? (s1.lazy.waitMs - s0.lazy.waitMs) / 1000 : null,
 } : { diskWaitS: null, httpReads: null, httpMiB: null, guestS: null, mips: null, steps: null, jit: null, jitCompileS: null });
 
 let sampling = true;
@@ -458,9 +462,52 @@ async function swipe(x0, y0, x1, y1, ms = 300) {
   await mouse('mouseReleased', await at(x1, y1), 0);
 }
 
+/**
+ * ADR 0106: the page's deep diagnostics the first time an adb request gets
+ * no answer (the page's adb client and request queue, the machine's
+ * interrupts and virtio queues, the guest's own view through a new adb
+ * stream or the console), in `<visit>-adb-diag.json`, with a summary in
+ * the log. Once per run: later silences are the same one.
+ */
+let adbDiagDone = null;
+function adbDiag(why) {
+  if (adbDiagDone) return adbDiagDone;
+  adbDiagDone = (async () => {
+    log(`adb diagnostics (${why})`);
+    const d = await ev('window.vetroDiag ? window.vetroDiag({ deep: true, probeMs: 30000 }) : null', 150_000).catch((e) => ({ error: String(e.message ?? e) }));
+    result.adbDiag = { why, atS: (Date.now() - t0) / 1000, file: `${VISIT}-adb-diag.json` };
+    writeFileSync(join(OUT, `${VISIT}-adb-diag.json`), JSON.stringify(d, null, 2));
+    const w = d?.worker;
+    const deep = w?.deep;
+    const a = w?.adb;
+    const lines = [];
+    if (a) {
+      lines.push(`adb: ready ${a.adbReady}, busy ${a.busy}, current ${JSON.stringify(a.current)}, queued ${a.queued}, history ${JSON.stringify(a.history)}`);
+      const c = a.client;
+      if (c) {
+        lines.push(`client: lost ${c.lost}, out queued ${c.outQueued} B, in partial ${c.inPartial} B, last sent ${c.lastSentAgoMs} ms ago, last received ${c.lastRecv} ${c.lastRecvAgoMs} ms ago, transport ${JSON.stringify(c.transport)}`);
+        for (const st of c.streams) lines.push(`  stream ${st.local}/${st.remote} ${st.service.slice(0, 60)}: age ${st.ageMs} ms, in ${st.bytesIn} B (last ${st.lastIn} ${st.lastInAgoMs} ms ago), out ${st.bytesOut} B (last ${st.lastOut} ${st.lastOutAgoMs} ms ago), waitingOkay ${st.waitingOkay}, queued ${st.queued}`);
+      }
+    }
+    if (typeof deep === 'object' && deep) {
+      const net = (t) => (t ?? '').split('\n').filter((l, i, all) => /^(core|gic|virtio slot \d+ \(net\)|host conn)/.test(l) || (/^  queue/.test(l) && /\(net\)/.test(all.slice(0, i).reverse().find((x) => /^virtio slot/.test(x)) ?? '')));
+      lines.push('machine (first):', ...net(deep.irq1).map((l) => `  ${l}`));
+      lines.push('machine (3 s later):', ...net(deep.irq2).map((l) => `  ${l}`));
+      lines.push(`guest via a new adb stream: ${deep.probe?.ok ? `answered in ${deep.probe.ms} ms` : `no (${deep.probe?.error})`}`);
+      if (deep.probe?.ok) lines.push(...String(deep.probe.stdout).split('\n').slice(0, 60).map((l) => `  ${l}`));
+      if (deep.console) lines.push(`guest via the console: ${deep.console.complete ? 'complete' : 'incomplete'} in ${deep.console.ms} ms`, ...deep.console.text.split('\n').slice(0, 60).map((l) => `  ${l}`));
+    } else lines.push(`deep: ${JSON.stringify(deep ?? d)}`.slice(0, 2000));
+    for (const l of lines) log(l);
+    result.adbDiag.summary = lines.slice(0, 200);
+    save();
+  })().catch((e) => log(`adb diagnostics failed: ${e.message ?? e}`));
+  return adbDiagDone;
+}
+
 const sh = async (cmd, ms = 120_000) => {
   waitingFor(`adb shell: ${cmd.slice(0, 60)}`);
-  const r = await Promise.race([ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), sleep(ms).then(() => ({ stdout: `(timeout ${ms / 1000} s)` }))]);
+  const r = await Promise.race([ev(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), sleep(ms).then(() => ({ stdout: `(timeout ${ms / 1000} s)`, timedOut: true }))]);
+  if (r.timedOut) await adbDiag(`no answer in ${ms / 1000} s to adb shell ${cmd.slice(0, 60)}`);
   return r.stdout ?? '';
 };
 const focus = async () => (await sh('dumpsys window | grep -m1 mCurrentFocus')).trim();
@@ -751,10 +798,14 @@ async function cpuBench() {
     for (let k = 0; k < 2; k++) {
       const { cost } = await guestStep(`cpu bench, ${what}`, cmd, 900_000);
       (result.cpuBench ??= []).push(cost);
-      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps})`);
+      log(`cpu bench, ${what}: ${cost.ms} ms, guest ${cost.guestS?.toFixed(1)} s, ${cost.mips?.toFixed(0)} MIPS (clock steps ${cost.steps}), speed ${cost.speed}`);
       save();
     }
   }
+  // The automatic speed's changes over the whole run (ADR 0103).
+  result.speedChanges = (await stats().catch(() => null))?.speedChanges ?? null;
+  log(`speed changes: ${JSON.stringify(result.speedChanges)}`);
+  save();
 }
 
 const GUEST_LOG_PAT = /dex2oat|artd|ArtService|Dexopt|dexopt|PackageManager|PackageInstaller|installd|am_proc_start|am_proc_bound|launch_time|Displayed|Start proc|ActivityTaskManager: START|am_kill|lowmemorykiller|lmkd|Skipped .* frames|Zygote|apk_verity|ApkSignature|ApkChecksums|BackupManager|PackageWatchdog|am_create_activity|am_restart_activity|wm_on_resume|am_on_resume|ShortcutService|LauncherApps|PACKAGE_ADDED|installing|verif|Compact|compact|reez|ProfileSaver|BackgroundDexOpt|bg-dexopt|Jit|jit|GC freed|Background concurrent|am_freeze|am_unfreeze|am_compact|lowmem|kswapd|Slow operation|Davey/;
@@ -765,11 +816,12 @@ async function guestStep(what, cmd, ms) {
   const t = Date.now();
   const out = await dog.limit(page.eval(`window.vetroAndroid.shell(${JSON.stringify(cmd)})`), ms, `adb shell: ${what}`)
     .catch(async (e) => {
+      await adbDiag(`${e.message}`.slice(0, 120));
       const c = costs(s0, await stats().catch(() => null));
       throw new Error(`${e.message} (meanwhile the guest ran ${c.guestS?.toFixed(1)} s at ${c.mips?.toFixed(0)} MIPS)`);
     });
   const c = costs(s0, await stats());
-  return { out: out.stdout ?? '', cost: { what, ms: Date.now() - t, guestS: c.guestS, mips: c.mips, steps: c.steps } };
+  return { out: out.stdout ?? '', cost: { what, ms: Date.now() - t, guestS: c.guestS, mips: c.mips, steps: c.steps, speed: c.speed ?? null } };
 }
 async function guestLog() {
   const dump = await guestStep('logcat -d to a file',
@@ -1049,7 +1101,8 @@ async function firstAction() {
     first.dmesg = (await sh('su 0 dmesg | tail -n 300')).split('\n');
   }
   if (FIRST === 'drawer' || FIRST === 'settings') {
-    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: 60_000 }));
+    // --first-limit S: how long the first action may take (default 60 s).
+    done.push(await timed('open app drawer', () => swipe(W * 0.5, H * 0.85, W * 0.5, H * 0.25), { until: DRAWER_READY, limitMs: Number(arg('first-limit', 60)) * 1000 }));
   }
   if (FIRST === 'settings' && done[0].doneMs !== null) {
     const icon = await settingsAt(W, H);
@@ -1111,6 +1164,8 @@ async function firstAction() {
   const consoleText = await ev("document.getElementById('console')?.textContent ?? ''");
   first.kernelCores = consoleText.split('\n').filter((l) => /secondary processor|CPU\d+: shutdown|CPU\d+ killed|psci: CPU\d+/.test(l)).slice(-24);
   firstTimes();
+  // ADR 0078: the lazy restore's counters (with ?lazybg=0, the trace of first use).
+  result.lazy = await ev('window.vetroState.stats?.lazy ?? null');
   log(`adb ready ${first.adbReady?.fromShownS} s after the phone showed; cores ${first.coresOnline?.online ?? '(none)'} online ${first.coresOnline?.fromShownS ?? '-'} s after it (${first.coresOnline?.fromTapS ?? '-'} s from the tap)`);
   save();
 }
@@ -1469,6 +1524,7 @@ try {
   if (!e.done) {
     result.error = String(e.stack ?? e);
     log(`error: ${e.message ?? e}`);
+    if (/adb|vetroAndroid/.test(String(e.message))) await adbDiag(String(e.message).slice(0, 120));
     await shot('error').catch(() => {});
   }
 } finally {

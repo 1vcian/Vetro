@@ -254,6 +254,33 @@ impl TcpConn {
         !matches!(self.state, State::Connecting | State::SynSent | State::SynReceived | State::Closed)
     }
 
+    /// The connection as text, for diagnostics (ADR 0106): its state, what
+    /// is sent towards the guest and acknowledged, what came from it, the
+    /// windows, the retransmission timer and its retries. Reads only.
+    pub(crate) fn debug_text(&self) -> String {
+        format!(
+            "{:?} snd_una+{} snd_nxt+{} snd_max+{} snd_wnd={} cwnd={} tx={}B rcv_nxt+{} rx={}B adv_edge+{} ack_pending={} rto={}us retries={} dup_acks={} rtx_deadline={:?} to_guest={}B from_guest={}B close={:?}",
+            self.state,
+            self.snd_una.wrapping_sub(self.iss),
+            self.snd_nxt.wrapping_sub(self.iss),
+            self.snd_max.wrapping_sub(self.iss),
+            self.snd_wnd,
+            self.cwnd,
+            self.tx.len(),
+            self.rcv_nxt.wrapping_sub(self.irs),
+            self.rx.len(),
+            self.adv_edge.wrapping_sub(self.irs),
+            self.ack_pending as u8,
+            self.rto,
+            self.retries,
+            self.dup_acks,
+            self.rtx_deadline.map(|t| t.0),
+            self.bytes_to_guest,
+            self.bytes_to_remote,
+            self.close_reason,
+        )
+    }
+
     pub(crate) fn is_closed(&self) -> bool {
         self.state == State::Closed
     }

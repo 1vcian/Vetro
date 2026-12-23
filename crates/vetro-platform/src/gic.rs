@@ -310,6 +310,69 @@ impl Gic {
         self.irq(0, intid as usize).map(|i| (i.enabled, i.is_pending(), i.active))
     }
 
+    /// An edge-triggered interrupt whose line is high and that is neither
+    /// pending nor active: its rising edge was lost (ADR 0106, the state a
+    /// machine saved before that fix could be in). Latches it pending, as
+    /// the edge would have; true if it did. Anything else is left alone.
+    pub fn relatch_lost_edge(&mut self, intid: u32) -> bool {
+        let Some(i) = self.irq_mut(0, intid as usize) else { return false };
+        if i.edge && i.level && !i.pending && !i.active {
+            i.pending = true;
+            return true;
+        }
+        false
+    }
+
+    /// One interrupt as text, for diagnostics (ADR 0106): enabled, the
+    /// pending latch, the line's level, active, group, priority and, for an
+    /// SPI, the core GICD_IROUTER sends it to. Reads only.
+    pub fn debug_irq(&self, cpu: usize, intid: u32) -> Option<String> {
+        let i = self.irq(cpu, intid as usize)?;
+        let to = if intid >= 32 {
+            if i.router & (1 << 31) != 0 {
+                " to=any(core 0)".to_string()
+            } else {
+                let target = (0..self.cpus.len())
+                    .find(|&c| router_affinity(i.router) == router_affinity(cpu_affinity(c)));
+                format!(
+                    " to={}",
+                    target.map_or_else(|| format!("none(router {:#x})", i.router), |c| c.to_string())
+                )
+            }
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "intid {intid}: enabled={} pending={} level={} active={} group1={} edge={} prio={:#x}{to}",
+            i.enabled as u8,
+            i.pending as u8,
+            i.level as u8,
+            i.active as u8,
+            i.group1 as u8,
+            i.edge as u8,
+            i.priority
+        ))
+    }
+
+    /// One core's CPU interface as text, for diagnostics (ADR 0106): the
+    /// distributor's group 1 enable, its own enable, PMR, the active
+    /// priorities, the redistributor's ProcessorSleep, the highest pending
+    /// interrupt routed to it and whether its IRQ line is up. Reads only.
+    pub fn debug_cpu(&self, cpu: usize) -> String {
+        let Some(c) = self.cpus.get(cpu) else { return format!("core {cpu}: none") };
+        let active: Vec<String> = c.active_prio.iter().map(|(i, p)| format!("{i}@{p:#x}")).collect();
+        format!(
+            "core {cpu}: grp1={} igrpen1={} pmr={:#x} active=[{}] sleep={} hppi={:?} line={}",
+            (self.gicd_ctlr & GICD_CTLR_ENABLE_GRP1 != 0) as u8,
+            c.igrpen1 as u8,
+            c.pmr,
+            active.join(","),
+            c.processor_sleep as u8,
+            self.highest_pending_of(cpu),
+            self.irq_line_of(cpu) as u8
+        )
+    }
+
     // ---- Selection ---------------------------------------------------------
 
     /// An SPI goes to the core whose affinity is in GICD_IROUTER; with

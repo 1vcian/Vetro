@@ -26,6 +26,9 @@
 // --mbps N: every target's download limited to N Mbit/s with the DevTools
 // protocol (the page, its Workers and the page's service worker, through
 // which the app's requests go: so one shared line in practice).
+// --webgl: WebGL2 on Chrome's own SwiftShader (a host without a GPU, such as
+// a hosted runner), as live-path.mjs --webgl. The lazy restore's counters
+// (ADR 0078, `stats.lazy`, with `?lazybg=0` its trace) are kept in `lazy`.
 // Delete the profile afterwards; one visit downloads about 0.7 GB.
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -40,6 +43,9 @@ const URL_ = arg('url', 'https://1vcian.me/Vetro/app/?embed=1&demo=1') + arg('ex
 const CHROME = findChrome();
 const TRACE = arg('trace', null);
 const MBPS = Number(arg('mbps', 0));
+const WEBGL = process.argv.includes('--webgl');
+// --limit S: how long a step may take to settle (default 90 s).
+const LIMIT = Number(arg('limit', 90));
 if (!PROFILE || !OUT) {
   console.error('usage: first-half-minute.mjs --profile DIR --out FILE.json [--steps S] [--url URL] [--extra Q] [--tail S] [--trace FILE]');
   process.exit(2);
@@ -49,7 +55,8 @@ const hostT = () => cpus().reduce((a, c) => { const t = c.times; const all = t.u
 
 const proc = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check',
   '--hide-scrollbars', '--mute-audio', '--window-size=1280,900', '--lang=en-US',
-  '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+  '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows',
+  ...(WEBGL ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [])], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
 const wsUrl = await new Promise((ok, ko) => {
   let err = '';
   const t = setTimeout(() => ko(new Error('Chrome does not answer')), 60_000);
@@ -175,8 +182,8 @@ try {
         r.steps.push(cur);
         console.log(`[${tt.toFixed(1)}] ${cur.kind}: ready +${cur.readyS ?? '-'} first change +${cur.firstChangeS} settled +${cur.settledS}`);
         cur = null; nextAt = tt + 2; if (si >= steps.length) endAt = tt + TAIL;
-      } else if (tt - cur.tap > 90) {
-        cur.error = cur.error ?? 'no settle in 90 s'; delete cur.sig; delete cur.h; r.steps.push(cur); cur = null; nextAt = tt + 2; if (si >= steps.length) endAt = tt + TAIL;
+      } else if (tt - cur.tap > LIMIT) {
+        cur.error = cur.error ?? `no settle in ${LIMIT} s`; delete cur.sig; delete cur.h; r.steps.push(cur); cur = null; nextAt = tt + 2; if (si >= steps.length) endAt = tt + TAIL;
       }
     }
     if (shownAt === null && t > 900) throw new Error('not shown in 900 s');
@@ -192,6 +199,8 @@ try {
   r.jitHint = await page.eval('window.vetroState?.stats?.jitHint ?? null').catch(() => null);
   r.coresOnline = await page.eval('window.vetroState?.stats?.coresOnline ?? null').catch(() => null);
   r.restoreShell = await page.eval('window.vetroState?.stats?.restoreShell ?? null').catch(() => null);
+  r.lazy = await page.eval('window.vetroState?.stats?.lazy ?? null').catch(() => null);
+  r.stopped = await page.eval('window.vetroState?.stopped ?? null').catch(() => null);
   if (TRACE && r.diskTrace) writeFileSync(TRACE, JSON.stringify(r.diskTrace[0]));
   summary(r);
 } catch (e) {

@@ -518,10 +518,15 @@ impl Machine {
     /// counter goes on from its current value, `speed` times slower per
     /// instruction. Through [`Machine::input`] it is recorded
     /// ([`crate::Input::Speed`]). False (nothing changes) if `speed` is not
-    /// in `1..=MAX_SPEED` or the cores run in parallel (stop them first).
+    /// in `1..=MAX_SPEED`. With the cores in parallel the other cores pause
+    /// for the change (ADR 0103, `set_speed_parallel`), which fails if one
+    /// of them does not pause in time.
     pub(crate) fn set_speed(&mut self, speed: u32) -> bool {
-        if speed == 0 || speed > MAX_SPEED || self.is_parallel() {
+        if speed == 0 || speed > MAX_SPEED {
             return false;
+        }
+        if self.is_parallel() {
+            return u64::from(speed) == self.speed || self.set_speed_parallel(u64::from(speed));
         }
         let mut c = self.guest_clock();
         c.set_speed(self.steps, u64::from(speed));
@@ -616,7 +621,15 @@ impl Machine {
     /// between one quantum and the next.
     pub fn with_guest<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
         let b = self.board.borrow();
-        f(&GuestView { cpu: &self.cpu, ram: &b.ram, steps: self.steps })
+        f(&GuestView { cpu: self.core0(), ram: &b.ram, steps: self.steps })
+    }
+
+    /// Core 0's state as it is now: with the cores in parallel it lives in
+    /// `par` (ADR 0042) and `cpu` is left empty, so the introspection (the
+    /// memory scanner's freezer, the TLS search) would read zero registers
+    /// and find no kernel (ADR 0109).
+    fn core0(&self) -> &Cpu {
+        self.par.as_ref().map_or(&self.cpu, |p| &p.cpu)
     }
 
     /// Like [`Machine::with_guest`], without taking the devices' lock: the
@@ -625,7 +638,7 @@ impl Machine {
     /// TLS memory search: a candidate counts only if it opens a record), so
     /// the other cores' device accesses are not held for its duration.
     pub fn with_guest_unlocked<R>(&self, f: impl FnOnce(&GuestView<'_>) -> R) -> R {
-        f(&GuestView { cpu: &self.cpu, ram: self.board.ram(), steps: self.steps })
+        f(&GuestView { cpu: self.core0(), ram: self.board.ram(), steps: self.steps })
     }
 
     /// Measurement counters ([`Perf`]).
@@ -844,6 +857,64 @@ impl Machine {
         self.net_deadline = Some(0);
         self.timer_deadline = Some(0);
         Some(r)
+    }
+
+    /// Where the interrupts and the virtio queues are, as text (ADR 0106):
+    /// for a page whose adb went silent, what the devices and the cores see.
+    /// The cores' shared state (on, IRQ line, kicks, WFI wake time, timer
+    /// deadline, horizon), each core's GIC CPU interface, and per virtio
+    /// device its status, InterruptStatus, the GIC state of its SPI and its
+    /// queues' indices (the device's and the guest's rings); then the
+    /// network stack's host connections (TCP sequence state). Reads only:
+    /// no effect on the machine, any time, cores in parallel or not.
+    pub fn irq_diag(&self) -> String {
+        use vetro_platform::virtio::mmio::VirtioMmio;
+        let b = self.board.borrow();
+        let mut s = format!(
+            "steps={} cntpct={} cores in parallel: {}\n{}",
+            self.steps,
+            b.cntpct,
+            self.is_parallel() as u8,
+            b.cores.debug_text()
+        );
+        let gic = b.virt.gic();
+        for c in 0..gic.cpus() {
+            s += &format!("\ngic {}", gic.debug_cpu(c));
+        }
+        let named = [
+            ("gpu", self.slots.gpu),
+            ("keyboard", self.slots.keyboard),
+            ("pointer", self.slots.pointer),
+            ("net", self.slots.net),
+            ("vsock", self.slots.vsock),
+            ("snd", self.slots.snd),
+        ];
+        let ram = crate::board::RamRef(&b.ram);
+        for k in 0..vetro_platform::map::VIRTIO_SLOTS as u32 {
+            let Some(t) = b.virt.virtio(k).filter(|t: &&VirtioMmio| t.device().is_some()) else { continue };
+            let name = named.iter().find(|(_, s)| *s == Some(k)).map_or("disk/other", |(n, _)| n);
+            let intid = vetro_platform::map::SPI_BASE + vetro_platform::map::VIRTIO_SPI_BASE + k;
+            s += &format!(
+                "\nvirtio slot {k} ({name}): status={:#x} interrupt_status={:#x} error={:?}; {}",
+                t.status(),
+                t.interrupt_status(),
+                t.last_error(),
+                gic.debug_irq(0, intid).unwrap_or_default()
+            );
+            for q in 0.. {
+                let Some(vq) = t.queue(q) else { break };
+                s += &format!("\n  queue {q}: {}", vq.debug(&ram));
+            }
+        }
+        drop(b);
+        if let Some(conns) = self.net_view(|n| {
+            n.host_conns()
+                .filter_map(|id| n.host_conn_debug(id).map(|d| format!("\nhost conn {id:?}: {d}")))
+                .collect::<String>()
+        }) {
+            s += &conns;
+        }
+        s
     }
 
     /// The network stack, read-only (log, connections, sinkhole bytes), with
@@ -1602,6 +1673,189 @@ impl Machine {
 mod tests {
     use super::*;
     use vetro_platform::virtio::{self as vio, BlockBackend, BlockError, MemBackend, VirtioBlk};
+
+    /// A virtio device that raises a configuration interrupt every time it
+    /// is serviced while `on` (ADR 0106): a device with more work right after
+    /// the guest acknowledged the last interrupt.
+    struct Raiser(std::sync::Arc<core::sync::atomic::AtomicBool>);
+
+    impl vio::VirtioDevice for Raiser {
+        fn device_id(&self) -> u32 {
+            vio::ID_BLOCK
+        }
+        fn features(&self) -> u64 {
+            0
+        }
+        fn queue_max_sizes(&self) -> &[u16] {
+            &[]
+        }
+        fn read_config(&self, _offset: u64, data: &mut [u8]) {
+            data.fill(0);
+        }
+        fn service(&mut self, ctx: &mut vio::ServiceCtx<'_>) -> Result<(), vio::QueueError> {
+            if self.0.load(core::sync::atomic::Ordering::SeqCst) {
+                ctx.config_changed();
+            }
+            Ok(())
+        }
+        fn save_state(&self, _w: &mut vetro_snapshot::Writer) {}
+        fn restore_state(&mut self, _r: &mut vetro_snapshot::Reader<'_>) -> vetro_snapshot::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// ADR 0106, at the machine's level, with one core (cores in turns): the
+    /// guest acknowledges a virtio interrupt with a store to INTERRUPT_ACK;
+    /// the machine services the device after that access, the device raises
+    /// the line again, and only then the lines reach the GIC. Before the fix
+    /// the edge-triggered SPI saw the line high, then high: no edge, never
+    /// pending again (the stall of the four-core phones, here with one core).
+    #[test]
+    fn virtio_interrupt_raised_right_after_the_guests_ack_is_not_lost() {
+        use vetro_platform::gic::*;
+        let mut m = Machine::with_devices(
+            &MachineConfig { ram_size: 16 << 20, ..MachineConfig::default() },
+            &Devices::none(),
+        );
+        let on = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let (slot, intid) = {
+            let mut b = m.board.borrow_mut();
+            let slot = b.virt.attach_virtio_next(Box::new(Raiser(on.clone()))).unwrap();
+            let intid = map::SPI_BASE + map::VIRTIO_SPI_BASE + slot;
+            let base = map::VIRTIO_BASE + u64::from(slot) * map::VIRTIO_SLOT_SIZE;
+            let bus = &mut b.virt.bus;
+            assert!(bus.write(base + vio::STATUS, 4, 1 | 2 | u64::from(vio::STATUS_DRIVER_OK)));
+            assert!(bus.write(map::GICR_BASE + GICR_WAKER, 4, 0));
+            bus.write(map::GICD_BASE + GICD_CTLR, 4, u64::from(GICD_CTLR_ENABLE_GRP1));
+            let (reg, bit) = (u64::from(intid / 32) * 4, intid % 32);
+            bus.write(map::GICD_BASE + GICD_IGROUPR + reg, 4, 0xFFFF_FFFF);
+            bus.write(map::GICD_BASE + GICD_ISENABLER + reg, 4, 1 << bit);
+            // Rising edge, as in the device tree.
+            bus.write(map::GICD_BASE + GICD_ICFGR + u64::from(intid / 16) * 4, 4, 2 << ((intid % 16) * 2));
+            let g = b.virt.gic_mut();
+            g.write_pmr(0xF0);
+            g.write_igrpen1(1);
+            // The device raises its line; the interrupt is taken (IAR).
+            on.store(true, core::sync::atomic::Ordering::SeqCst);
+            b.service_virtio();
+            b.update_irqs();
+            assert_eq!(
+                b.virt.gic().irq_state(intid),
+                Some((true, true, false)),
+                "the first interrupt is pending"
+            );
+            assert_eq!(b.virt.gic_mut().read_iar1(), u64::from(intid));
+            // The guest's handler: str w1, [x0] (the acknowledgement); b .
+            let code = [0xb900_0001u32, 0x1400_0000];
+            for (i, w) in code.iter().enumerate() {
+                assert!(b.ram.write(map::RAM_BASE + 4 * i as u64, &w.to_le_bytes()));
+            }
+            (slot, intid)
+        };
+        m.cpu.pc = map::RAM_BASE;
+        m.cpu.x[0] = map::VIRTIO_BASE + u64::from(slot) * map::VIRTIO_SLOT_SIZE + vio::INTERRUPT_ACK;
+        m.cpu.x[1] = u64::from(vio::INT_CONFIG);
+        m.run(1000);
+        let mut b = m.board.borrow_mut();
+        assert!(
+            b.virt.virtio(slot).unwrap().irq_level(),
+            "the device raised the line again after the acknowledgement"
+        );
+        assert_eq!(
+            b.virt.gic().irq_state(intid),
+            Some((true, true, true)),
+            "the second raise is an edge: pending while the first is active"
+        );
+        b.virt.gic_mut().write_eoir1(u64::from(intid));
+        assert!(b.virt.irq_line_of(0), "and is delivered after the EOI");
+    }
+
+    /// ADR 0106: a machine saved right after a device raised its line (the
+    /// raise not yet brought to the GIC) takes that interrupt once restored:
+    /// the fall at the guest's acknowledgement is in the GIC's saved state
+    /// and the raise in the device's, so no transient state is lost.
+    #[test]
+    fn virtio_raise_saved_before_the_lines_update_is_taken_after_restore() {
+        use vetro_platform::gic::*;
+        let cfg = MachineConfig { ram_size: 16 << 20, ..MachineConfig::default() };
+        let build = |on: &std::sync::Arc<core::sync::atomic::AtomicBool>| {
+            let m = Machine::with_devices(&cfg, &Devices::none());
+            let slot = m.board.borrow_mut().virt.attach_virtio_next(Box::new(Raiser(on.clone()))).unwrap();
+            (m, slot)
+        };
+        let on = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let (mut m, slot) = build(&on);
+        let intid = map::SPI_BASE + map::VIRTIO_SPI_BASE + slot;
+        let base = map::VIRTIO_BASE + u64::from(slot) * map::VIRTIO_SLOT_SIZE;
+        {
+            let mut b = m.board.borrow_mut();
+            let bus = &mut b.virt.bus;
+            assert!(bus.write(base + vio::STATUS, 4, 1 | 2 | u64::from(vio::STATUS_DRIVER_OK)));
+            assert!(bus.write(map::GICR_BASE + GICR_WAKER, 4, 0));
+            bus.write(map::GICD_BASE + GICD_CTLR, 4, u64::from(GICD_CTLR_ENABLE_GRP1));
+            let (reg, bit) = (u64::from(intid / 32) * 4, intid % 32);
+            bus.write(map::GICD_BASE + GICD_IGROUPR + reg, 4, 0xFFFF_FFFF);
+            bus.write(map::GICD_BASE + GICD_ISENABLER + reg, 4, 1 << bit);
+            bus.write(map::GICD_BASE + GICD_ICFGR + u64::from(intid / 16) * 4, 4, 2 << ((intid % 16) * 2));
+            let g = b.virt.gic_mut();
+            g.write_pmr(0xF0);
+            g.write_igrpen1(1);
+            on.store(true, core::sync::atomic::Ordering::SeqCst);
+            b.service_virtio();
+            b.update_irqs();
+            assert_eq!(b.virt.gic_mut().read_iar1(), u64::from(intid));
+            on.store(false, core::sync::atomic::Ordering::SeqCst);
+            // The guest acknowledges (str w1, [x0]; b .) and ends the interrupt.
+            for (i, w) in [0xb900_0001u32, 0x1400_0000].iter().enumerate() {
+                assert!(b.ram.write(map::RAM_BASE + 4 * i as u64, &w.to_le_bytes()));
+            }
+        }
+        m.cpu.pc = map::RAM_BASE;
+        m.cpu.x[0] = base + vio::INTERRUPT_ACK;
+        m.cpu.x[1] = u64::from(vio::INT_CONFIG);
+        m.run(1000);
+        {
+            let mut b = m.board.borrow_mut();
+            b.virt.gic_mut().write_eoir1(u64::from(intid));
+            assert_eq!(b.virt.gic().irq_state(intid), Some((true, false, false)));
+            // More work: the device raises its line, the lines not updated yet.
+            on.store(true, core::sync::atomic::Ordering::SeqCst);
+            b.service_virtio();
+            on.store(false, core::sync::atomic::Ordering::SeqCst);
+            assert!(b.virt.virtio(slot).unwrap().irq_level());
+            assert_eq!(b.virt.gic().irq_state(intid), Some((true, false, false)), "not in the GIC yet");
+        }
+        let saved = m.save();
+        let off = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let (mut r, _) = build(&off);
+        r.load_state(&saved).unwrap();
+        r.run(100);
+        let b = r.board.borrow_mut();
+        assert_eq!(
+            b.virt.gic().irq_state(intid),
+            Some((true, true, false)),
+            "the restored machine takes the interrupt"
+        );
+        assert!(b.virt.irq_line_of(0));
+    }
+
+    /// ADR 0106: the diagnostics name every core, its GIC interface, and
+    /// each virtio device with its SPI's state and queues; reading them
+    /// changes nothing.
+    #[test]
+    fn irq_diag_names_cores_devices_and_queues() {
+        let cfg = MachineConfig { ram_size: 16 << 20, cpus: 2, ..MachineConfig::default() };
+        let m = Machine::with_devices(&cfg, &Devices::default());
+        let steps = m.steps;
+        let t = m.irq_diag();
+        assert!(t.contains("\ncore 0: on=1") && t.contains("\ncore 1: on=0"), "{t}");
+        assert!(t.contains("\ngic core 0:") && t.contains("\ngic core 1:"), "{t}");
+        let net = t.lines().find(|l| l.contains("(net)")).expect("the network device");
+        let spi = map::SPI_BASE + map::VIRTIO_SPI_BASE + m.slots.net.unwrap();
+        assert!(net.contains(&format!("intid {spi}: enabled=0 pending=0")), "{net}");
+        assert!(t.contains("  queue 0: not ready") && t.contains("  queue 1: not ready"), "{t}");
+        assert_eq!(m.steps, steps);
+    }
 
     /// WFI with bytes arriving on the UART but without its interrupt: no
     /// wakeup, and with no timer deadlines the machine is idle (before, it

@@ -12,11 +12,14 @@
 - **A good connection for the first visit**: it downloads about 0.7 GB once,
   then, on a fast line, about 0.2 GB more of the phone's disk in the background.
 
-Phones and tablets cannot run Vetro yet: it needs a desktop browser.
+Phones and tablets cannot run Vetro yet: it needs a desktop browser. Opened
+on one, the page asks before it downloads the phone, and links a video of
+Vetro at work.
 
 If the browser cannot run Vetro (it lacks WebAssembly SIMD, for example), or
-may not run it well (another browser, a phone, too little memory), the page
-says so in a box above the screen instead of failing silently.
+may not run it well (a desktop browser other than Chrome, Edge or Firefox,
+a phone, too little memory), the page says so in a box above the screen instead of
+failing silently.
 
 ## Open the site
 

@@ -17,6 +17,9 @@
 //   sw       the page without the headers, as GitHub Pages serves it (ADR
 //            0042): does coi-serviceworker make it cross-origin isolated
 //            when two cores are asked for (the live site's path to cores)?
+//   saver    the saver Worker (ADR 0046) started 30 times by a Worker that
+//            makes garbage meanwhile, as the machine's Worker does: it is
+//            ready every time, never collected while it starts (ADR 0111);
 //   linux    the Linux demo, one core: the kernel boots in the page, the
 //            console answers `echo VETRO-$((6*7))`; time to the prompt;
 //   smp      the same with two cores in the isolated page (the threads build,
@@ -31,23 +34,26 @@
 // printed. Exit 1 if a phase asked for failed: in another browser a failure
 // is a finding, and the job shows it.
 //
-//   node tests/web/browser-matrix.mjs --browser firefox|safari|chrome [--phases caps,sw,linux,smp,phone] [--out DIR]
+//   node tests/web/browser-matrix.mjs --browser firefox|safari|chrome [--phases caps,sw,saver,linux,smp,phone] [--repeat N] [--out DIR]
 //
 // Needs both wasm builds and target/guest-kernel (caps, linux, smp, sw); the
 // phone needs a ready-made phone for this vetro-wasm on the default image
 // (tools/aosp/prebuilt-key.mjs --require). Without the browser: SKIP, exit
 // 0 (1 with VETRO_REQUIRE_BROWSER=1).
 
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { appMounts, serve } from '../../tools/web-serve.mjs';
 import { Fail, root, run } from './lib.mjs';
-import { installedVersion, launchBrowser } from './webdriver.mjs';
+import { installedVersion, launchBrowser, launchPlainFirefox } from './webdriver.mjs';
 
 const args = process.argv.slice(2);
 const opt = (n, d) => (args.includes(n) ? args[args.indexOf(n) + 1] : d);
 const BROWSER = opt('--browser', 'firefox');
-const PHASES = opt('--phases', 'caps,sw,linux,smp,phone').split(',');
+const PHASES = opt('--phases', 'caps,sw,saver,linux,smp,phone').split(',');
+/** `--repeat N`: the linux and smp phases N times each (`smp`, `smp-2`, ...), for a failure's rate. */
+const REPEAT = Math.max(1, Number(opt('--repeat', '1')));
 const OUT = opt('--out', join(root, 'target/browser-matrix'));
 /**
  * Results known to differ from Chrome (ADR 0101's findings): such a phase
@@ -297,7 +303,7 @@ run(async () => {
   };
   /** Runs phase `name` (if asked for): its result or its failure goes in the row. */
   const phase = async (name, fn) => {
-    if (!PHASES.includes(name)) return;
+    if (!PHASES.includes(name.replace(/-\d+$/, ''))) return;
     const t0 = Date.now();
     const res = { ok: false };
     row.phases[name] = res;
@@ -315,6 +321,20 @@ run(async () => {
       log(`${name}: FAILED: ${res.error}`);
       if (page) {
         res.state = await page.eval(STATUS, { ms: 20_000 }).catch((x) => `(no answer: ${x.message})`);
+        // Where the machine's Worker, its save and its cores are.
+        res.diag = await page.eval('window.vetroDiag ? window.vetroDiag({ deep: true, probeMs: 5000 }) : null', { ms: 40_000 }).catch((x) => `(no answer: ${x.message})`);
+        log(`${name}: state ${JSON.stringify(res.state)}`);
+        // Said, not retried: whether it was this one is in the native stacks
+        // (VETRO_ON_FAIL: WorkerPrivate::WaitForIsDebuggerRegistered).
+        if (BROWSER === 'firefox' && /event loop is held/.test(res.diag?.worker ?? '')) {
+          res.hint = "the machine's Worker is held: under WebDriver BiDi Firefox blocks a nested new Worker now and then (ADR 0111), never without it";
+          log(`${name}: ${res.hint}`);
+        }
+        log(`${name}: diagnostics ${JSON.stringify(res.diag).slice(0, 8000)}`);
+        // VETRO_ON_FAIL: a command run while the failed page is still open
+        // (e.g. the browser's native stacks), with the phase's name and the
+        // output folder as arguments.
+        if (process.env.VETRO_ON_FAIL) spawnSync(process.env.VETRO_ON_FAIL, [name, OUT], { stdio: 'inherit', timeout: 300_000 });
         await shot(page, `${name}-failed`);
       }
     }
@@ -344,6 +364,12 @@ run(async () => {
       const probe = await page.eval(PROBE, { ms: 120_000 });
       log(`support: ${JSON.stringify(support)}`);
       log(`probe: ${JSON.stringify(probe)}`);
+      // ADR 0101, amendment of 2026-12-20: Chrome and Firefox get no
+      // `browser` notice; any other desktop browser (Safari) does, a warning
+      // that names the tested browsers and Vetro Connect.
+      const notice = support.issues.find((i) => i.id === 'browser');
+      if (!!notice !== (BROWSER === 'safari')) throw new Fail(`the browser notice in ${BROWSER}: ${JSON.stringify(support)}`);
+      if (notice && (notice.fatal || !support.text.some((t) => t.startsWith('Vetro is made for desktop Chrome and Edge, and also runs in Firefox.')))) throw new Fail(`the browser notice's text: ${JSON.stringify(support)}`);
       return { support, probe };
     });
 
@@ -362,6 +388,32 @@ run(async () => {
       log(`without server headers: ${JSON.stringify(s)}; the worker's headers: ${JSON.stringify(headers)}`);
       if (!s?.iso) throw new Fail(`not cross-origin isolated through coi-serviceworker in 45 s: ${JSON.stringify(s)}; headers ${JSON.stringify(headers)}`);
       return { isolated: true, controlled: s.ctrl, ms: Date.now() - t0, headers };
+    });
+
+    await phase('saver', async (open) => {
+      // The result arrives as a request (saver-held.html), so Firefox runs
+      // without WebDriver, as a visitor's does: with a BiDi session it blocks
+      // about one nested `new Worker` in 300, for good (ADR 0111).
+      const rounds = 30;
+      let got = null;
+      const own = await server({
+        mounts: [['/app/saver-held.html', join(root, 'tests/web/saver-held.html')], ['/app/saver-held.mjs', join(root, 'tests/web/saver-held.mjs')], ...appMounts()],
+        onRequest: ({ path }) => {
+          if (path.startsWith('/report/')) got ??= JSON.parse(decodeURIComponent(path.slice('/report/'.length)));
+        },
+      });
+      const url = `${own.url}/app/saver-held.html?rounds=${rounds}`;
+      const plain = BROWSER === 'firefox' ? launchPlainFirefox(url) : null;
+      try {
+        if (!plain) await open(url);
+        const t0 = Date.now();
+        while (!got && Date.now() - t0 < rounds * 11_000 + 60_000) await sleep(200);
+      } finally {
+        await plain?.close();
+      }
+      log(`the saver Worker started ${rounds} times: ${JSON.stringify(got)}`);
+      if (got?.ends?.ready !== rounds) throw new Fail(`the saver Worker was not ready every time: ${JSON.stringify(got ?? 'no report from the page')}`);
+      return got;
     });
 
     // Each run on an origin of its own: nothing saved by one is restored by the next.
@@ -399,8 +451,9 @@ run(async () => {
       await shot(page, `linux-${cpus}`);
       return r;
     };
-    await phase('linux', (open) => linux(open, 1));
-    await phase('smp', (open) => linux(open, 2));
+    for (const [name, cpus] of [['linux', 1], ['smp', 2]]) {
+      for (let i = 1; i <= REPEAT; i++) await phase(i === 1 ? name : `${name}-${i}`, (open) => linux(open, cpus));
+    }
 
     await phase('phone', async (open, res) => {
       // The bucket's CORS allows http://127.0.0.1:8080 (phone-tests.yml).

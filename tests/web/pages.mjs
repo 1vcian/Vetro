@@ -16,7 +16,11 @@
 // phone image, the ready-made phones, the sources) with links to the release
 // the data names, and is linked from the landing page and the guide (the
 // remote files themselves are not fetched: before a release is published
-// its links answer 404).
+// its links answer 404); the landing page's demo video (ADR 0108,
+// tests/web/landing-video.mjs): nothing from YouTube before play, the player
+// in the picture's place on a press, Close and Escape, at desktop and phone
+// width, and, after the app pages, with the app's service worker registered
+// (it cannot control or isolate the landing page).
 //
 //   node tests/web/pages.mjs [target/pages]
 //
@@ -33,6 +37,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { serve } from '../../tools/web-serve.mjs';
 import { closeChrome, findChrome, followFrame, launch, openPage } from './chrome.mjs';
+import { checkLandingNotIsolated, checkLandingVideo } from './landing-video.mjs';
 import { check, Fail, root, run } from './lib.mjs';
 import { prebuiltKey } from '../../tools/aosp/prebuilt-key.mjs';
 import { DEFAULT_GPU } from '../../web/node/android.mjs';
@@ -189,7 +194,8 @@ run(async () => {
       // The whole document parsed: the buttons come before the support
       // section, and a read in between saw no crypto items (CI run on c1f7cc7).
       return b.length && document.readyState !== 'loading' && { buttons: b.map((a) => [a.textContent, a.href]), demo: document.querySelector('a.demo')?.href ?? '', hrefs,
-        // Nothing from another site: the page says so about itself.
+        // Nothing from another site until the visitor presses play on the
+        // demo video (ADR 0108): the page says so about itself.
         foreign: [...document.querySelectorAll('script[src], link[href], img[src], iframe[src]')].map((e) => e.src || e.href).filter((u) => !u.startsWith(location.origin)),
         crypto: [...document.querySelectorAll('.crypto-item')].map((e) => [e.querySelector('.c-name')?.textContent, e.querySelector('code')?.textContent, e.querySelector('img')?.getAttribute('src')]),
         wide: document.documentElement.scrollWidth > document.documentElement.clientWidth }; })()`), 30_000);
@@ -227,6 +233,8 @@ run(async () => {
     check(links.foreign.length === 0, `the landing page loads from other sites: ${links.foreign}`);
     check(!links.wide, 'the landing page scrolls sideways');
     check(links.hrefs.includes(`${srv.url}/Vetro/downloads/`) && links.hrefs.includes(`${srv.url}/Vetro/downloads/#connect`), 'the landing page does not link the Downloads page');
+    console.log(await checkLandingVideo(cdp, srv.url));
+    console.log(await checkLandingVideo(cdp, srv.url, { width: 375, height: 800 }));
     await checkDownloads(page, cdp, srv.url, site);
     // The button: the phone starts by itself, nothing to choose.
     await page.eval(`location.href = ${JSON.stringify(links.buttons[0][1])}`);
@@ -380,6 +388,9 @@ run(async () => {
     })()`), 10_000);
     check(JSON.stringify(cells) === JSON.stringify(['0 B', '0 B', 'empty']), `request, response, type cells: ${JSON.stringify(cells)}`);
     console.log(`site under /Vetro/ without COOP/COEP: shell in ${(ms / 1000).toFixed(2)} s, the console answers, the inspector sees the network (empty bodies: 0 B)`);
+    // Last, as it registers the app's service worker in this profile: the
+    // landing page after the app pages, with that worker in place.
+    console.log(await checkLandingNotIsolated(cdp, srv.url));
   } finally {
     await srv.close();
     await closeChrome(proc, cdp, profile);

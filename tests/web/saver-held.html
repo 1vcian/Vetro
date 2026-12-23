@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>the saver Worker, started under allocation pressure</title>
+<!-- The `saver` phase of browser-matrix.mjs, served as /app/saver-held.html. The result is a request to /report/<JSON>, so no automation is needed. -->
+<script type="module">
+  const w = new Worker(`./saver-held.mjs${location.search}`, { type: 'module' });
+  const report = (r) => fetch(`/report/${encodeURIComponent(JSON.stringify(r))}`).catch(() => {});
+  let round = 'before the first';
+  let timer = null;
+  const heard = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => report({ error: `no word for 30 s (round ${round}): new Worker did not return` }), 30_000);
+  };
+  heard();
+  w.onmessage = (e) => {
+    heard();
+    if (e.data.round !== undefined) return void (round = e.data.round);
+    clearTimeout(timer);
+    report(e.data);
+  };
+  w.onerror = (e) => report({ error: String(e.message ?? 'the Worker did not load') });
+</script>

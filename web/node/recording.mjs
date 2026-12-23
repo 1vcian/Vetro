@@ -9,6 +9,17 @@
 // sizes of the keyframes, start and end instructions). Every keyframe is written
 // first, then the log: a log in the archive has its keyframes.
 
+/**
+ * What the page says when vetro-wasm refuses a recording because its first
+ * keyframe (a whole snapshot, held in the module's memory) does not fit
+ * (ADR 0109). `android`: the phone, where this is always the case today.
+ */
+export function recordRefusedText(android) {
+  return android
+    ? "Recording is not available on this phone yet: its first keyframe does not fit in the page's memory. The phone goes on as before. Recording works with the Linux demo (?os=linux)."
+    : "Recording not started: its first keyframe does not fit in the page's memory. The machine goes on as before.";
+}
+
 export class Recording {
   #m;
   #store;

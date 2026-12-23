@@ -47,6 +47,12 @@ For the light phone, a frame about 360 pixels wide and 680 high (the screen
 plus the 40-pixel button bar) fits with no margin. The other parameters of
 the app's address work too, for example `&net=offline`.
 
+On a phone or tablet, which cannot run Vetro, the frame asks the visitor
+before it downloads anything large (about 0.7 GB). It goes by the device,
+not by the frame's size: a narrow frame on a desktop page starts at once.
+If your page already asks, add `&confirmed=1` to the frame's address, as
+[Vetro Live](https://1vcian.me/Vetro/live/) does after its own warning.
+
 ## Switch apps from your page
 
 Buttons on your page can change the app in the running phone, without

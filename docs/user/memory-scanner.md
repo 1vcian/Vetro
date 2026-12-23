@@ -1,6 +1,6 @@
 # Memory scanner and VM pause
 
-The **Memory** tab, under **Tools** → analysis panels, is an out-of-band process memory scanner, live value editor, freezer, and hex viewer (GameGuardian / Cheat Engine style). It runs entirely in the emulator outside the guest: nothing is injected into Android, no root agent runs inside the app, and apps cannot detect it.
+The **Memory** tab, under **Tools** → analysis panels, is an out-of-band process memory scanner, live value editor, freezer, and hex viewer (GameGuardian / Cheat Engine style). It runs entirely in the emulator outside the guest: nothing is injected into Android and no root agent runs inside the app. Reading leaves no trace inside the guest; a value you set or freeze is written into the app's memory, where the app sees it.
 
 > **Browser emulator only:** the Memory Scanner and VM Pause/Play inspect and freeze guest RAM directly inside Vetro's WebAssembly emulator, so they are **not yet available** when running Android natively on your computer through [Vetro Connect](where-it-runs.md#on-your-computer-with-vetro-connect).
 
@@ -19,7 +19,8 @@ The first time you open the **Memory** tab, Vetro loads the Android kernel's sym
 Use the searchable process box to find any running Android process by app name, package ID, PID, or tag:
 
 - User-installed apps (from F-Droid, Featured, or drag-and-drop APKs) are **pinned to the top and highlighted in green** with an `INSTALLED` badge and their display name (for example `Flowit — Block Puzzle · com.bytehamster.flowitgame`).
-- Click **Refresh processes** after launching a new app so it appears in the list.
+- Installed apps that are **not running** are listed too, greyed, with an **Open** button (Enter on the highlighted row does the same): an app has memory to scan only while it runs. Once you open one, from this list or from its card, the list is read again by itself every 2 seconds until the app's process appears, for about a minute at most; an app opened from this list is then selected.
+- **Refresh processes** reads the list again at any time, for example after you started an app on the phone's own screen.
 
 ## Scanning, refining, editing, and freezing
 

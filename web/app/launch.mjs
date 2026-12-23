@@ -231,6 +231,9 @@ export function probeBrowser(g = globalThis) {
     memoryGB: typeof nav.deviceMemory === 'number' ? nav.deviceMemory : null,
     // `userAgentData` exists only in secure contexts: elsewhere the UA string says Chromium or not.
     brands: nav.userAgentData?.brands?.map((b) => b.brand) ?? (/\b(HeadlessChrome|Chrome|Chromium|Edg)\/\d/.test(ua) ? ['Chromium'] : null),
+    // Firefox (Gecko), which ADR 0101 measured at Chrome's speed in every
+    // phase. Firefox on iOS is WebKit ("FxiOS"), not Gecko, and is mobile anyway.
+    firefox: /\bGecko\/\d+ Firefox\/\d/.test(ua),
     mobile: nav.userAgentData?.mobile === true || /Android|iPhone|iPad|Mobile/.test(ua) || ipad,
   };
 }
@@ -250,9 +253,12 @@ export function browserIssues(b, os = 'android') {
   else if (!b.tailCall) fatal('tailcall', 'This browser has no WebAssembly tail calls: Vetro cannot run here. Update the browser, or use a recent desktop Chrome or Edge.');
   if (!b.worker) fatal('worker', 'This browser has no Web Workers: Vetro cannot run here.');
   if (!b.bigint) fatal('bigint', 'This browser is too old (no BigInt64Array): use a recent desktop Chrome or Edge.');
+  // Desktop Chrome, Edge (Chromium) and Firefox are tested (ADR 0101 and its
+  // amendment of 2026-12-20); any other desktop browser (Safari among them)
+  // is warned, never stopped.
   if (b.mobile) warn('mobile', 'Phones and tablets are not supported: Vetro needs a desktop computer.');
-  else if (!b.brands || !b.brands.some((x) => CHROMIUM_BRANDS.includes(x))) {
-    warn('browser', 'Vetro in the browser is made for desktop Chrome or Edge: in this browser it may not start or may be very slow. To run Android from this browser, use Vetro Connect on your computer.');
+  else if (!b.firefox && (!b.brands || !b.brands.some((x) => CHROMIUM_BRANDS.includes(x)))) {
+    warn('browser', 'Vetro is made for desktop Chrome and Edge, and also runs in Firefox. If it does not start or is very slow in this browser, you can try Vetro Connect on your computer.');
   }
   if (!b.opfs) warn('opfs', "This browser has no private storage (OPFS): nothing is saved, and every visit starts over.");
   const need = MEMORY_GB[os] ?? MEMORY_GB.android;
@@ -260,6 +266,25 @@ export function browserIssues(b, os = 'android') {
     warn('memory', `This computer reports about ${b.memoryGB} GB of memory; ${os === 'linux' ? 'the Linux demo' : 'the phone'} needs at least ${need} GB and may not start.`);
   }
   return issues;
+}
+
+/** The demo video, for a visitor whose device cannot run the phone (the landing page's, ADR 0108). */
+export const DEMO_VIDEO = 'https://www.youtube.com/watch?v=N92bBW48z6g';
+
+/** The progress line while the page waits for that visitor (web/app/report.mjs knows it). */
+export const CONFIRM_LINE = 'Not started yet: Vetro needs a desktop computer.';
+
+/**
+ * True if the page must ask before it starts, and so before it downloads
+ * the phone (about 0.7 GB): on a phone or tablet (`probeBrowser`'s
+ * `mobile`: the device, never the window's or the frame's size, so an
+ * embedded phone in a narrow frame on a desktop starts at once), when the
+ * page would start Android by itself. `confirmed=1` says the embedding page
+ * asked already (Vetro Live's own warning). The Linux demo is small.
+ */
+export function mustConfirm(b, plan, search) {
+  const q = search instanceof URLSearchParams ? search : new URLSearchParams(search);
+  return b.mobile && plan.autostart && plan.os === 'android' && q.get('confirmed') !== '1';
 }
 
 /**

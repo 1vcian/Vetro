@@ -237,6 +237,32 @@ impl Virtqueue {
     pub fn ready(&self) -> bool {
         self.ready
     }
+    /// The queue as text, for diagnostics (ADR 0106): the indices as the
+    /// device keeps them (`last_avail`, `used_idx`, `signalled_used`) next
+    /// to those in the guest's rings (avail flags and idx, used_event; used
+    /// flags and idx, avail_event). Reads only.
+    pub fn debug(&self, ram: &dyn GuestRam) -> String {
+        if !self.ready {
+            return "not ready".into();
+        }
+        let r16 = |a: u64| ram.read_u16(a).map_or_else(|_| "?".to_string(), |v| v.to_string());
+        let n = u64::from(self.size);
+        format!(
+            "size={} event_idx={} dev[last_avail={} used_idx={} signalled_used={}] avail[flags={} idx={} used_event={}] used[flags={} idx={} avail_event={}]",
+            self.size,
+            self.event_idx as u8,
+            self.last_avail,
+            self.used_idx,
+            self.signalled_used,
+            r16(self.driver),
+            r16(self.driver + 2),
+            r16(self.driver + 4 + 2 * n),
+            r16(self.device),
+            r16(self.device + 2),
+            r16(self.device + 4 + 8 * n),
+        )
+    }
+
     /// Addresses of the table, driver area and device area.
     pub fn addrs(&self) -> (u64, u64, u64) {
         (self.desc, self.driver, self.device)

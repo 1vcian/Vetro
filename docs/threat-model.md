@@ -48,6 +48,26 @@ at the end. To report a problem, see [SECURITY.md](../SECURITY.md).
   corrupted list cannot hang the page
   ([`crates/vetro-analysis/src/introspect/linux.rs`](../crates/vetro-analysis/src/introspect/linux.rs) line 27).
 
+### Apps inside the phone and the phone's own services
+
+The phone image is a debuggable development build (`userdebug`,
+`ro.debuggable=1`) with SELinux permissive for the whole system
+(`androidboot.selinux=permissive`, `getenforce` says `Permissive`): Android's
+own walls between apps are weaker than on a production phone, by design, so
+the analysis tools and the adb shell can reach everything. In particular the
+file manager's service, `vetro-files`, runs as root and listens on
+virtio-vsock port 5200 for any peer. Checked on 2026-12-20 (ADR 0109): a
+process with an ordinary app's uid (10073) in the `untrusted_app` SELinux
+domain (started with `su` and `runcon`, so without the seccomp filter of an
+app forked by zygote) connected to that port through the guest's own CIDs
+(1 and 3) and received the service's greeting (`VTRF`, version 2). The
+protocol has no authentication, so an app inside the phone can ask the
+service to read or write any file as root, and can tell from it that it
+runs in Vetro. Nothing reaches the host this way: the service's requests act
+inside the guest only. Accepting only the host's address (CID 2, which the
+page connects from) is a small change to the service, waiting for the next
+image.
+
 ### A malicious web page trying to drive Vetro Connect
 
 - Connect listens on 127.0.0.1 only
@@ -201,7 +221,14 @@ certificate is removed in the next image build. Details and how to check it:
 ## Detection is not a security property
 
 The analysis reads the guest from outside and injects nothing into it
-([`docs/specs/introspection.md`](specs/introspection.md) line 106). This hides
+([`docs/specs/introspection.md`](specs/introspection.md) line 106), with
+one exception: the file manager works through `vetro-files`, a service of
+the system image that runs as root in a permissive SELinux domain of its
+own, started only on a debuggable build such as the published `userdebug`
+image, and answers the page over virtio-vsock
+([`file-manager.md`](user/file-manager.md),
+[`vetro-files.rc`](../guest/aosp/device/vetro/vetro_arm64/vetro-files/vetro-files.rc)).
+Nothing is added to the apps either way. This hides
 nothing about the platform: an app can still tell that it runs on an
 emulated device (CPU features, timing, devices). No anti-detection is claimed.
 
