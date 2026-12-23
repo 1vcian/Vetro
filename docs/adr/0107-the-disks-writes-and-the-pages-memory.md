@@ -482,7 +482,8 @@ computes (`prebuilt-key.mjs --require` in every phone run).
 Saves after every step (as in run 50568526728), the fifth at about 1.46 GiB of
 clusters: with the copy the first in the background and four in the foreground
 (31-37 s each, run 51226197922); sharing, all five in the background in 3 of 3
-(run 51231052877). A larger margin in what a sharing save asks for first was
+(run 51231052877), and in 3 of 3 again on the final code (run 51235076913:
+0.7-1.4 s on the machine's thread each). A larger margin in what a sharing save asks for first was
 tried and taken back: it sent the fifth to the foreground in 4 of 5 runs
 (51226197922, 51231047613). The buffer is now smaller by what the lists beside
 it need; the total asked for is the same.
@@ -492,8 +493,10 @@ it need; the total asked for is the same.
 The trap that part 1 could not place is a `Vec` growing in vetro-gfxstream
 (`handle_alloc_error`, named by the frames on the status line): at the ceiling
 a graphics command needs memory before the disk does. It came with the copy (1
-of 1) and with sharing (3 of 8 in the runs above); the reload after it resumed
-the last save each time it was tried (3 of 3). It is not fixed here.
+of 1) and with sharing (5 of 11 in the runs above, which save after every
+step; 0 of 3 in the runs that only write); the reload after it resumed the
+last save every time (6 of 6). Whether sharing makes it likelier than the copy
+is not known. It is not fixed here.
 
 ### Not this ADR's: files that go wrong in the guest
 
