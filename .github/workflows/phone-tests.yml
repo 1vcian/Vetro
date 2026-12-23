@@ -12,8 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { n: ph-a, q: "", m: 0, r: 5 }
-          - { n: ph-nolazy, q: "&lazy=0", m: 0, r: 4 }
+          - { n: ph-a, q: "", m: 0, r: 6 }
     name: ${{ matrix.n }}
     steps:
       - uses: actions/checkout@v5

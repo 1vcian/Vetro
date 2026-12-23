@@ -69,6 +69,12 @@ static void describe(const char *f, const char *when, long *l, int bad, int dump
 // As an ordinary program on the phone (adb shell): t MIB ROUNDS SENDFILE, files in the current directory.
 static void forget(const char *f) { int d = open(f, O_RDONLY); posix_fadvise(d, 0, 0, POSIX_FADV_DONTNEED); close(d); }
 static int phone(int c, char **v) {
+  if (!strcmp(v[1], "raw")) {
+    int d = open(v[2], O_RDONLY | O_DIRECT); unsigned char *b = mmap(0, 1 << 20, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (d < 0 || pread(d, b, 1 << 20, (off_t)atol(v[3]) << 20) != 1 << 20) return perror("raw"), 1;
+    uint64_t h = 1; long z = 0; for (int i = 0; i < 1 << 20; i++) { h = (h ^ b[i]) * 0x100000001b3ull; z += !b[i]; }
+    printf("%016lx zeros %ld ", (unsigned long)h, z); hex(b, 16); printf(" @512 "); hex(b + 512, 16); printf("\n"); return 0;
+  }
   long n = atol(v[1]) * 256, rounds = atol(v[2]), l[64]; int mode = c > 3 ? atoi(v[3]) : 0, total = 0; static uint64_t buf[512 * 32] __attribute__((aligned(P)));
   setvbuf(stdout, 0, _IOLBF, 0); struct stat st;
   if (stat("src", &st) || st.st_size != n * P) {
