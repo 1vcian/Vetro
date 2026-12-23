@@ -88,7 +88,7 @@ import {
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
-import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
+import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, readPhoneHeader, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
 
 import {
   BUCKET_AOSP, checkUrl, ghCommand, guideTable, imageAssetName, withGuideTable, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
@@ -5253,6 +5253,14 @@ test('saved phone file: export, then import into an empty browser, byte for byte
   check(got && got.bytes.length === size && got.bytes.every((x, i) => x === snap[i]), 'the snapshot bytes, identical');
   eq(got.meta, { savedAt: '2026-12-19T10:00:00.000Z', why: 'requested', image: 'img-a', steps: '123', generations: [null], size }, 'the metadata: known fields only, `from` of another origin dropped');
   eq(progress.at(-1), [size, size], 'progress up to the whole part');
+  // A file made before ADR 0113 (version 1) is still read.
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const { dataAt } = await readPhoneHeader(blob);
+  const older = encodeHeader({ ...header, version: 1 });
+  new DataView(older.buffer).setUint32(8, 1, true);
+  const c = SnapshotStore.memory();
+  await importPhoneFile({ file: new Blob([older, bytes.subarray(dataAt)]), page: pfPage(), store: c });
+  check((await c.load(PF_KEY)).bytes.every((x, i) => x === snap[i]), 'a version 1 file, imported');
   // Over a phone already saved there: replaced.
   await b.save(PF_KEY, { savedAt: 'old' }, fakeSnap(5000, 1));
   await importPhoneFile({ file: blob, page: pfPage(), store: b });
