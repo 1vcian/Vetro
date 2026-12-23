@@ -702,6 +702,10 @@ fn rewritten_clusters_of_an_old_phone_are_held_once() {
     cow.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap();
     cow.write_sectors(100 * 8, &[7; 4096]).unwrap();
     assert_eq!((cow.dirty_clusters(), first_byte(&mut cow, 2 * W + 100)), (5, 1));
+    // The limit counts what the phone was saved with, as `dirty_clusters` does.
+    cow.set_limit(cow.dirty_clusters());
+    assert_eq!(cow.write_sectors((2 * W + 700) * 8, &[1; 4096]), Err(BlockError::Full));
+    cow.set_limit(usize::MAX);
     // With both rewritten nothing needs it.
     cow.write_sectors((2 * W + 100) * 8, &[6; 4096]).unwrap();
     assert_eq!((cow.dirty_clusters(), first_byte(&mut cow, 2 * W + 301)), (5, 3));

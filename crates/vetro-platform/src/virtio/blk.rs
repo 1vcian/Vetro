@@ -334,7 +334,7 @@ impl<B: BlockBackend> CowBackend<B> {
     /// fallibly and given back (ADR 0088, amendment: out of memory a write
     /// stops the machine cleanly, it does not trap inside the device).
     fn room_for(&mut self, n: usize) -> Result<(), BlockError> {
-        let fits = self.clusters.len().checked_add(n).is_some_and(|t| t <= self.limit) && {
+        let fits = self.dirty_clusters().checked_add(n).is_some_and(|t| t <= self.limit) && {
             let mut probe: Vec<u8> = Vec::new();
             probe.try_reserve_exact(n.saturating_mul(Self::CLUSTER as usize + 64)).is_ok()
         };
