@@ -66,7 +66,29 @@ static void describe(const char *f, const char *when, long *l, int bad, int dump
   }
   close(fd); close(dev);
 }
-int main(void) {
+// As an ordinary program on the phone (adb shell): t MIB ROUNDS SENDFILE, files in the current directory.
+static void forget(const char *f) { int d = open(f, O_RDONLY); posix_fadvise(d, 0, 0, POSIX_FADV_DONTNEED); close(d); }
+static int phone(int c, char **v) {
+  long n = atol(v[1]) * 256, rounds = atol(v[2]), l[64]; int mode = c > 3 ? atoi(v[3]) : 0, total = 0; static uint64_t buf[512 * 32] __attribute__((aligned(P)));
+  setvbuf(stdout, 0, _IOLBF, 0); struct stat st;
+  if (stat("src", &st) || st.st_size != n * P) {
+    int s = open("src", O_CREAT | O_TRUNC | O_RDWR, 0600); if (s < 0) return perror("src"), 1;
+    for (long i = 0; i < n; i += 32) { for (int j = 0; j < 32; j++) fill(buf + j * 512, i + j); if (write(s, buf, sizeof buf) != sizeof buf) return perror("write"), 1; }
+    fsync(s); close(s); forget("src"); int b = bad_pages("src", n, l, 64); printf("SRC bad %d\n", b); if (b) describe("src", "disk", l, b, 8);
+  }
+  for (int r = 0; r < rounds; r++) {
+    double t = now(); int a = open("src", O_RDONLY), b = open("copy", O_CREAT | O_TRUNC | O_RDWR, 0600);
+    for (long i = 0; i < n;) { ssize_t w; if (!mode) w = sendfile(b, a, 0, 1 << 20); else { w = read(a, buf, 65536); if (w > 0 && write(b, buf, w) != w) w = -1; } if (w <= 0) return perror("copy"), 1; i += w / P; }
+    double t1 = now(); fsync(b); close(a); close(b); double t2 = now();
+    int c0 = bad_pages("copy", n, l, 64); if (c0) describe("copy", "cached", l, c0, 4);
+    forget("copy"); int c1 = bad_pages("copy", n, l, 64); if (c1) describe("copy", "disk", l, c1, 16);
+    forget("copy"); int c2 = bad_pages("copy", n, l, 64); total += !!c1; forget("copy"); forget("src");
+    printf("ROUND %d copy %.1f s sync %.1f s bad cached %d disk %d again %d\n", r, t1 - t, t2 - t1, c0, c1, c2);
+  }
+  printf("RESULT %d bad copies of %ld\n", total, rounds); return 0;
+}
+int main(int argc, char **argv) {
+  if (getpid() != 1) return phone(argc, argv);
   mkdir("/proc", 0755); mkdir("/sys", 0755); mkdir("/dev", 0755); mkdir("/d", 0755);
   mount("proc", "/proc", "proc", 0, 0); mount("sysfs", "/sys", "sysfs", 0, 0);
   mount("tmpfs", "/dev", "tmpfs", 0, 0);
