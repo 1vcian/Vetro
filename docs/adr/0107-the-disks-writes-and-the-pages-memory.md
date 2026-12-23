@@ -1,7 +1,7 @@
 # ADR 0107 — The disk's writes and the page's memory: what they cost, where the ceiling is
 
-- Status: parts 1 and 2 decided and built; option 3 open (M6, 2026-12-19/20,
-  branch `disk/overlay-outside-memory`).
+- Status: accepted, parts 1 and 2; option 3 open (M6, 2026-12-19/20, amended
+  2026-12-23, branch `disk/overlay-outside-memory`).
   Roadmap item 0c, second half ("disk overlay outside page RAM"). Follows ADR
   0017 (the copy-on-write layer and its overlay file), 0046 (deferred saves),
   0088 and its amendment (a save or a write the heap cannot hold), 0098 (file
@@ -321,7 +321,7 @@ goes to the foreground.
   in progress (its references are dropped with it); export and import (ADR
   0097) read the finished file; the foreground save (ADR 0088 step 2)
   already streams the clusters.
-- **The knob.** `?bgshare=1` turns sharing on (`vetro_snapshot_bg_share`,
+- **The knob** (before the flip below). `?bgshare=1` turns sharing on (`vetro_snapshot_bg_share`,
   an addition without an ABI change); the default stays the copy until the
   flip, which is a separate last commit.
 - **Measured before and after, in one push** (`--fill` with
@@ -428,3 +428,78 @@ The page's deferred saves share the clusters by default; `?bgshare=0` keeps
 the copy. vetro-wasm's own default (`vetro_snapshot_bg_share` off) is
 unchanged, so the Node tools, Vetro Connect and the tests that do not ask
 for it save as before.
+
+## Amendment, 2026-12-23: merged with ADRs 0108 to 0112
+
+### Two waits in one start
+
+A start after a reload now waits twice for the page before it: for its
+files (ADR 0112, 15 s in all), then for its memory (part 1, 20 s). The order
+is fixed: the files' lock comes free when the old Workers have ended, and
+their memory can only go after that. Three things were changed for them to
+meet safely:
+
+- The files' limit was a point in time set at the start, so a long wait for
+  memory used it up: a file still open after it would have been refused at
+  once and the phone booted cold. The time spent waiting for memory is now
+  given back (`waitForRam`, `web/node/ram-wait.mjs`; `extend`).
+- A machine built a second time in the same start (a phone saved with another
+  core count or on an older image) and refused its memory was caught as
+  "snapshot cache not available", and the start went on with the machine just
+  freed. It now ends with part 1's words, the saved phone untouched.
+- Each wait is said on the status line in its turn; neither replaces the
+  other while it lasts. The longest start before the page gives up is 35 s.
+
+At the ceiling with two cores (run 51226197922): the first reload waited 2-6
+ms for the files and 2.0 and 2.1 s for the memory (3 tries), and resumed the
+saved phone in 6.7 and 6.8 s; the second in 4.7 s. The hang of the second
+reload described above did not come back in these 2 runs. With one core
+neither reload waited.
+
+### Phones saved before and after
+
+The snapshot's format and key are unchanged. On one origin and one Chrome
+profile, the site of `dev` (0059d327) and this one opened each other's phones
+five times in a row (dev, new, dev, new, new), each writing 96 MiB more and
+checking every file written so far (run 51226205474): all resumed, all files
+as written. The ready-made phones on the bucket have the key this vetro-wasm
+computes (`prebuilt-key.mjs --require` in every phone run).
+
+### The sharing itself
+
+- `tests/web/snapshot.mjs` H (every CI run): a guest kernel writes 73 clusters
+  or more, a sharing save starts and is held back while the guest writes other
+  bytes over every one of them, then is taken. The file must be the
+  synchronous save of the instant it started, the machine must keep the new
+  bytes, and the restored machine must have the old ones.
+- With the copy before a write taken out (a mutation, by hand), the two Rust
+  tests of part 2 fail: "the save kept the bytes of its instant", "the file of
+  the save's instant". In safe Rust a cluster with two references cannot be
+  written at all.
+- Phone test `android-save-large`: 1.1 GiB of written clusters, saved in the
+  background, restored, both large files as they were before the save.
+
+Saves after every step (as in run 50568526728), the fifth at about 1.46 GiB of
+clusters: with the copy the first in the background and four in the foreground
+(31-37 s each, run 51226197922); sharing, all five in the background in 3 of 3
+(run 51231052877). A larger margin in what a sharing save asks for first was
+tried and taken back: it sent the fifth to the foreground in 4 of 5 runs
+(51226197922, 51231047613). The buffer is now smaller by what the lists beside
+it need; the total asked for is the same.
+
+### Where the trap at the ceiling is
+
+The trap that part 1 could not place is a `Vec` growing in vetro-gfxstream
+(`handle_alloc_error`, named by the frames on the status line): at the ceiling
+a graphics command needs memory before the disk does. It came with the copy (1
+of 1) and with sharing (3 of 8 in the runs above); the reload after it resumed
+the last save each time it was tried (3 of 3). It is not fixed here.
+
+### Not this ADR's: files that go wrong in the guest
+
+The large phone's test found that a 364 MiB file copied inside the guest is
+sometimes wrong before any save: whole 4 KiB pages of unrelated bytes. It
+happens on `dev` too (0059d327: 1 phone of 3 with one copy, run 51227735874; 6
+of 6 with eight copies, run 51230820800; this branch 6 of 6, run 51230825530).
+In all 22 phones what a save held came back from the restore unchanged. See
+docs/progress/M6.md.

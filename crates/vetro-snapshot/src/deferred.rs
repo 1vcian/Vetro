@@ -37,13 +37,6 @@ impl Mark {
     }
 }
 
-/// The most heap a sharing writer uses for each piece it shares, besides its
-/// buffer (ADR 0107): the piece's mark and reference (lists that double, the
-/// old one still there while the new one is filled) and its place in the
-/// [`Raw`]. What starts such a save asks for it first.
-pub const SHARED_PIECE_COST: usize =
-    3 * (size_of::<Mark>() + size_of::<(usize, crate::Shared)>()) + 2 * size_of::<Seg>();
-
 /// The raw stream a deferred writer holds (ADR 0107): its own bytes, and
 /// between them the pieces a sharing writer referenced instead of copying.
 /// Given in order ([`Raw::give`]); a shared piece is dropped once given, so

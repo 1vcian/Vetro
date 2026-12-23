@@ -1968,27 +1968,15 @@ pub unsafe extern "C" fn vetro_snapshot_bg_begin(vm: *mut Vm) -> usize {
     // goes), not abort the machine. The buffer is given back at once: the
     // writer and the readback take its place.
     let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
-    // Sharing (ADR 0107): in the writer's buffer only a cluster's number, and
-    // outside it the marks and references, not its bytes.
-    let (per_cluster, beside) = if vm.bg_share {
-        (16, cow * vetro_machine::vetro_snapshot::deferred::SHARED_PIECE_COST)
-    } else {
-        (4096 + 64, 0)
-    };
+    // Sharing (ADR 0107): in the writer's buffer only a cluster's number;
+    // beside it the lists of marks and references (36 bytes a cluster, doubled
+    // as they grow), not its bytes. A larger margin was tried: near the
+    // ceiling it refused saves that fit (ADR 0107, 2026-12-23).
+    let (per_cluster, beside) = if vm.bg_share { (16, cow * 48) } else { (4096 + 64, 0) };
     let reserve = cow * per_cluster + (16 << 20) + gpu;
     if gpu > 0 || vm.bg_share {
-        // In the pieces the save allocates, all held at once: a heap that has
-        // been full of clusters has the room, but seldom in one stretch.
-        let mut held: Vec<Vec<u8>> = Vec::with_capacity(5);
-        let fits = [reserve, gpu + (8 << 20), beside / 3, beside / 3, beside / 3].into_iter().all(|n| {
-            let mut probe = Vec::new();
-            let ok = probe.try_reserve_exact(n).is_ok();
-            held.push(probe);
-            ok
-        });
-        core::hint::black_box(&held);
-        drop(held);
-        if !fits {
+        let mut probe: Vec<u8> = Vec::new();
+        if probe.try_reserve_exact(reserve + beside + gpu + (8 << 20)).is_err() {
             vm.message = format!(
                 "no memory for a deferred save with {} MiB of GPU contents: save in the foreground",
                 gpu >> 20
