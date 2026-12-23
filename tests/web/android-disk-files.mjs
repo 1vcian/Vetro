@@ -179,6 +179,7 @@ run(async () => {
         const which = await sh(`cd ${DIR} && cmp -l source copy | awk '{ p[int(($1 - 1) / 4096)] = 1 } END { for (i in p) print i }' | sort -n | tr '\\n' ' '`);
         console.log(`  pages ${which}`);
         console.log(`copy ${k}: wrong, ${n} pages of 4 KiB differ; ${took}`);
+        await drop(); // cmp left the source in the guest's cache: the next copy's time would not compare
       } else console.log(`copy ${k}: right; ${took}`);
       const h = await held();
       console.log(`  module ${h.memoryMiB} MiB, heap ${h.heapMiB} MiB, written clusters ${h.cowMiB} MiB`);
