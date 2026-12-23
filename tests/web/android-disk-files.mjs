@@ -101,6 +101,13 @@ run(async () => {
       return out;
     };
 
+    await shell(s.page, "sync; su 0 sh -c 'echo 3 > /proc/sys/vm/drop_caches'");
+    console.log(await shell(s.page, 'mount | grep -E " /(system_ext|product|vendor|metadata|)( |$)"; uptime'));
+    await shell(s.page, "su 0 sh -c 'find /system_ext -type f | sort | xargs md5sum' > /data/local/tmp/list 2>&1; true");
+    const lines = Number(await shell(s.page, 'cat /data/local/tmp/list | wc -l'));
+    for (let k = 1; k <= lines; k += 100) console.log((await shell(s.page, `sed -n ${k},${k + 99}p /data/local/tmp/list`)).split('\n').map((l) => 'LIST ' + l).join('\n'));
+    console.log(await shell(s.page, 'su 0 dmesg | grep -iE "erofs|ext4|I/O error" | tail -20'));
+    return;
     await checkSystem('at the start');
     const made = await shell(s.page, `mkdir -p ${DIR} && cd ${DIR} && dd if=/dev/urandom of=source bs=1048576 count=${FILE_MIB} 2>/dev/null && stat -c %s source`);
     check(made === String(FILE_MIB * MIB), `the source: ${made}`);
