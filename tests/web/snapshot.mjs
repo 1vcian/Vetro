@@ -24,6 +24,12 @@
 //      piece while A goes on writing the disk, assembled by a SaveJob on another
 //      vetro-wasm instance into a SnapshotStore: the file is the prompt snapshot
 //      byte for byte (and B and C, restored from that one, continue as A).
+//   H. (ADR 0107) a deferred save that shares the disk's written clusters (the
+//      page's default): from the prompt snapshot the guest writes some seventy
+//      clusters, the save starts and gives nothing while the guest writes other
+//      bytes over every one of them, then it is taken: the file is the
+//      synchronous save of the instant it started, byte for byte, the machine
+//      kept the new bytes, and the file restored has the old ones.
 // Prints save and restore timings and sizes in V8.
 //
 //   node tests/web/snapshot.mjs [--no-jit]
@@ -193,6 +199,46 @@ run(async () => {
         `(machine and disks included ${ms(r.sessionMs)}); ` +
         `${r.steps} instructions and log equal to A (${r.log.length} bytes after the restore), overlay identical`);
       r.s.m.free();
+    }
+
+    // ---- H: a sharing save while its clusters are written over -------------
+    {
+      const older = (c) => `yes ${c} | head -c ${BULK} | dd of=/dev/vda bs=4096 seek=300 conv=notrunc 2>/dev/null; sync; ` + READ;
+      const image = (c) => {
+        const d = img.slice();
+        d.set(new TextEncoder().encode(`${c}\n`.repeat(BULK / 6 + 1).slice(0, BULK)), BULK_AT);
+        return md5(d);
+      };
+      const H = await session('H', new MemFile(saves.prompt.file), { restore: saves.prompt.bytes });
+      check(H.s.m.snapshotBgShare(true), 'H: this vetro-wasm cannot share');
+      let h = 0;
+      [, h] = await H.s.command(older('FIRST'), h);
+      check(H.s.text().includes(image('FIRST')), `H: the first write is not on the disk:\n${H.s.tail()}`);
+      const clusters = H.s.m.diskStats(0).dirtyClusters;
+      check(clusters >= Math.floor(BULK / 4096), `H: ${clusters} written clusters to share: the case tests nothing`);
+      const expect = H.s.m.snapshotSave();
+      const hStore = SnapshotStore.memory();
+      let hbg = null;
+      const hjob = new SaveJob(x2, hStore, (msg) => hbg.reply(msg));
+      hbg = new BackgroundSave(H.s.m, (msg) => hjob.handle(msg), 'h', { steps: String(H.s.m.steps) });
+      // Nothing given yet: every cluster is still shared when it is written over.
+      const from = H.s.log.length;
+      [, h] = await H.s.command(older('AFTER'), h);
+      check(hbg.sent === 0 && H.s.m.diskStats(0).dirtyClusters === clusters, 'H: the same clusters written over, the save still holding them');
+      check(H.s.log.slice(from).includes(image('AFTER')), `H: the machine lost its own write:\n${H.s.tail()}`);
+      while (hbg.active) {
+        hbg.pump();
+        await new Promise((ok) => setTimeout(ok, 0));
+      }
+      await hbg.done;
+      const file = (await hStore.load('h')).bytes;
+      check(Buffer.compare(file, expect) === 0, 'H: the sharing save is not the synchronous save of its instant');
+      H.s.m.free();
+      const I = await session('I', new MemFile(saves.prompt.file), { restore: file });
+      await I.s.command(READ, 0);
+      check(I.s.text().includes(image('FIRST')), `H: the phone saved while sharing has other bytes on its disk:\n${I.s.tail()}`);
+      I.s.m.free();
+      console.log(`H: a deferred save sharing ${clusters} written clusters, all written over before it gave them: the file of its instant, restored with the old bytes; the machine kept the new ones`);
     }
 
     // ---- E: boot from scratch with A's overlay ----------------------------

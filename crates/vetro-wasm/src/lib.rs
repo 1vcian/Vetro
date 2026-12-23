@@ -223,7 +223,7 @@ pub struct Vm {
     /// bytes have been given.
     deferred: Option<(vetro_machine::DeferredSave, bool)>,
     /// A deferred save shares the disks' written clusters instead of copying
-    /// them (ADR 0107, `vetro_snapshot_bg_share`; off by default for now).
+    /// them (ADR 0107, `vetro_snapshot_bg_share`; off by default here, on in the page).
     bg_share: bool,
     /// The most heap a save in the foreground may ask for (ABI 24, ADR 0088):
     /// `usize::MAX` but in tests and measurements (`vetro_snapshot_save_limit`).
@@ -1968,12 +1968,17 @@ pub unsafe extern "C" fn vetro_snapshot_bg_begin(vm: *mut Vm) -> usize {
     // goes), not abort the machine. The buffer is given back at once: the
     // writer and the readback take its place.
     let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
-    // Sharing (ADR 0107): a mark and a reference per cluster, not its bytes.
-    let per_cluster = if vm.bg_share { 64 } else { 4096 + 64 };
+    // Sharing (ADR 0107): in the writer's buffer only a cluster's number, and
+    // outside it the marks and references, not its bytes.
+    let (per_cluster, beside) = if vm.bg_share {
+        (16, cow * vetro_machine::vetro_snapshot::deferred::SHARED_PIECE_COST)
+    } else {
+        (4096 + 64, 0)
+    };
     let reserve = cow * per_cluster + (16 << 20) + gpu;
-    if gpu > 0 {
+    if gpu > 0 || vm.bg_share {
         let mut probe: Vec<u8> = Vec::new();
-        if probe.try_reserve_exact(reserve + gpu + (8 << 20)).is_err() {
+        if probe.try_reserve_exact(reserve + beside + gpu + (8 << 20)).is_err() {
             vm.message = format!(
                 "no memory for a deferred save with {} MiB of GPU contents: save in the foreground",
                 gpu >> 20

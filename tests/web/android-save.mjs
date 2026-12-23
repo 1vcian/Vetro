@@ -189,12 +189,15 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
         });
         r.copy.saveS = (Date.now() - t3) / 1000;
         r.copy.heapAfterSave = await heapNow();
+        // ADR 0107: sharing the disk's clusters, the save still fits in the background.
+        r.copy.background = r.outcome.saved?.background ?? null;
       }
       r.saveS = (Date.now() - t0) / 1000;
       r.after = (await sh('echo ok', 120_000)).trim();
       r.stopped = await ev('window.vetroState.stopped');
       r.heapAfter = await heapNow();
       r.ok = r.after === 'ok' && !r.stopped && !r.outcome.stopped && r.installs.length === apps.length;
+      if (r.copy) r.ok = r.ok && r.copy.background === true;
       if (r.outcome.saved && process.argv.includes('--restore')) {
         // ADR 0088 steps 2 and 3: the phone saved after the installs restores,
         // with the apps (the restore's time and the module's memory measured).
