@@ -195,24 +195,35 @@ run(async () => {
     const made = await sh(`mkdir -p ${DIR} && cd ${DIR} && dd if=/dev/urandom of=source bs=1048576 count=${FILE_MIB} 2>/dev/null && stat -c %s source`);
     check(made === String(FILE_MIB * MIB), `the source: ${made}`);
     const want = await sum('source');
-    await copies(want, { must: !old });
-    await checkSystem('after the copies', { must: !old });
-    let copy = await sum('copy');
+    let copy = null;
+    let was = 0;
+    // The old page may leave a phone whose own commands no longer run: its
+    // system partitions are written over. That phone is what a visitor has.
+    try {
+      await copies(want, { must: !old });
+      await checkSystem('after the copies', { must: !old });
+      copy = await sum('copy');
+      if (old) was = await health('in the old page');
+    } catch (e) {
+      if (!old) throw e;
+      console.log(`in the old page, from here on the phone does not answer as it should: ${e.message}; su: ${JSON.stringify((await sh('su 0 id; dd --help | head -1; md5sum --version')).slice(0, 300))}`);
+    }
     if (old) {
-      const was = await health('in the old page');
       await save();
       await use('now');
       const boot = await start('the old page\'s phone in this page');
       check(!boot.prebuilt, `not the saved phone: ${JSON.stringify(boot)}`);
-      const [a, b] = [await sum('source'), await sum('copy')];
-      console.log(`source ${a === want ? 'right' : 'WRONG'}, copy ${b === want ? 'right' : b === copy ? 'as the old page read it' : 'CHANGED'}`);
-      if (a !== want) wrong.push('the source from the old page');
-      if (b !== copy && b !== want) wrong.push('the copy from the old page');
-      await checkSystem('in the old page\'s phone');
-      if (await health('in this page') > was) wrong.push('new complaints in the kernel log');
+      // As a visitor finds it: with what the guest's cache held.
       if (await apps()) wrong.push('apps');
+      if (await health('in this page') > was) wrong.push('new complaints in the kernel log');
+      const [a, b] = [await sum('source'), await sum('copy')];
+      console.log(`source ${a === want ? 'right' : 'WRONG'}, copy ${b === want ? 'right' : b === copy ? 'as the old page read it' : `other than ${copy ? 'the old page read it' : 'its source'}`}`);
+      if (a !== want) wrong.push('the source from the old page');
+      if (copy && b !== copy && b !== want) wrong.push('the copy from the old page');
+      await checkSystem('in the old page\'s phone');
       await copies(want);
       await checkSystem('after this page\'s copies');
+      if (await apps()) wrong.push('apps, after the guest read its system again');
       copy = await sum('copy');
     }
     await save();
