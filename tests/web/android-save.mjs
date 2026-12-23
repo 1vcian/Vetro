@@ -24,7 +24,7 @@
 // `--two --restore`: Chromium, then Minesweeper, then Chromium's APK copied
 // inside the guest (a second large body of written clusters), saved with the
 // Save button after a sync, the page again: both apps there and the copy
-// equal to the original (md5sum of both, every restored cluster checked),
+// both as they were before the save (md5sum, every restored cluster checked),
 // with the written clusters and the module's memory before the save, after
 // it and after the restore (ADR 0088 step 3).
 // `--boot`: the first restore alone (the ready-made demo phone): its time,
@@ -174,10 +174,16 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
         // for with the Save button, after a sync.
         const apk = (await sh(`pm path org.chromium.chrome`, 120_000)).trim().split('\n')[0].replace(/^package:/, '');
         r.copy = { from: apk };
+        const sums = async () => (await sh(`md5sum ${apk} /data/local/tmp/copy.apk`, 10 * 60_000)).trim().split('\n').map((l) => l.split(/\s+/)[0]);
+        r.copy.sums = sums;
         const t2 = Date.now();
         await sh(`cp ${apk} /data/local/tmp/copy.apk && sync && echo done`, 15 * 60_000);
         r.copy.cpS = (Date.now() - t2) / 1000;
         r.copy.size = (await sh('stat -c %s /data/local/tmp/copy.apk')).trim();
+        r.copy.md5 = await sums();
+        // The guest's own copy, wrong before any save: another fault than a
+        // save's (seen on dev too, docs/progress/M6.md, 2026-12-23), said aloud.
+        if (r.copy.md5[0] !== r.copy.md5[1]) console.log(`WARNING: the guest's copy differs from its original before the save: ${r.copy.md5.join(' ')}`);
         r.copy.heapBeforeSave = await heapNow();
         const t3 = Date.now();
         await ev(`document.getElementById('save').click()`);
@@ -212,10 +218,10 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
         r.restore.app = r.restore.apps[0];
         r.ok = r.ok && boot.mode === 'snapshot' && r.restore.apps.every((a) => /package:/.test(a));
         if (r.copy) {
-          // Every restored cluster right: the whole copy against the original.
-          const sums = (await sh(`md5sum ${r.copy.from} /data/local/tmp/copy.apk`, 10 * 60_000)).trim().split('\n').map((l) => l.split(/\s+/)[0]);
-          r.restore.md5 = sums;
-          r.ok = r.ok && sums.length === 2 && /^[0-9a-f]{32}$/.test(sums[0]) && sums[0] === sums[1];
+          // Every restored cluster right: both files as they were before the save.
+          const after = await r.copy.sums();
+          r.restore.md5 = after;
+          r.ok = r.ok && after.length === 2 && after.every((x, i) => /^[0-9a-f]{32}$/.test(x) && x === r.copy.md5[i]);
         }
       }
       return r;

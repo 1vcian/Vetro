@@ -1977,8 +1977,18 @@ pub unsafe extern "C" fn vetro_snapshot_bg_begin(vm: *mut Vm) -> usize {
     };
     let reserve = cow * per_cluster + (16 << 20) + gpu;
     if gpu > 0 || vm.bg_share {
-        let mut probe: Vec<u8> = Vec::new();
-        if probe.try_reserve_exact(reserve + beside + gpu + (8 << 20)).is_err() {
+        // In the pieces the save allocates, all held at once: a heap that has
+        // been full of clusters has the room, but seldom in one stretch.
+        let mut held: Vec<Vec<u8>> = Vec::with_capacity(5);
+        let fits = [reserve, gpu + (8 << 20), beside / 3, beside / 3, beside / 3].into_iter().all(|n| {
+            let mut probe = Vec::new();
+            let ok = probe.try_reserve_exact(n).is_ok();
+            held.push(probe);
+            ok
+        });
+        core::hint::black_box(&held);
+        drop(held);
+        if !fits {
             vm.message = format!(
                 "no memory for a deferred save with {} MiB of GPU contents: save in the foreground",
                 gpu >> 20
