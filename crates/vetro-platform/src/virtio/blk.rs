@@ -270,6 +270,13 @@ impl<B: BlockBackend> CowBackend<B> {
         self.cut.get(&k).or_else(|| if c >= Self::WRAP { self.cut.get(&(Self::WRAP + k)) } else { None })
     }
 
+    /// Clusters of a phone saved with cut positions that covered bytes the guest
+    /// never writes ([`CowBackend::base_only`]): what the guest read of them
+    /// before, its own memory may still hold (ADR 0113).
+    pub fn covered(&self) -> usize {
+        self.cut.keys().filter(|&&k| self.base_only.iter().any(|r| r.contains(&k))).count()
+    }
+
     /// Cluster `c` has just been written, all of it, at its own position: what
     /// the phone was saved with for it is let go, unless another position may
     /// still need it. Those are the ones below `c` the guest can write

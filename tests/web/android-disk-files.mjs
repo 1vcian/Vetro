@@ -211,7 +211,7 @@ run(async () => {
       if (!/Status: ok/.test(out)) failed.push(`${a}: ${out.replace(/\s+/g, ' ').slice(0, 160)}`);
     }
     await sh('input keyevent HOME');
-    const crash = (await sh("logcat -b crash -d -v raw | grep -vE '^\\s+at (android|java|com.android.internal)\\.' | head -n 60 | cut -c1-240")).split('\n').filter((l) => l && !l.startsWith('---------'));
+    const crash = (await sh("logcat -b crash -d -v raw | grep -vE '^[[:space:]]+at (android|java|com.android.internal)[.]' | head -n 60 | cut -c1-240")).split('\n').filter((l) => l && !l.startsWith('---------'));
     console.log(`apps opened: ${list.length - failed.length} of ${list.length}; ${crash.length ? `crashes:\n  ${crash.join('\n  ')}` : 'no crash'}${failed.length ? `\n  ${failed.join('\n  ')}` : ''}`);
     return failed.length + crash.length;
   };

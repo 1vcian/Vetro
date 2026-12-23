@@ -282,6 +282,7 @@ trait CowLayer {
     fn all(&self) -> Vec<(u64, &[u8])>;
     fn load(&mut self, c: u64, data: &[u8]) -> bool;
     fn base_only(&mut self, start: u64, end: u64);
+    fn covered(&self) -> usize;
 }
 
 impl<B: BlockBackend> CowLayer for CowBackend<B> {
@@ -299,6 +300,9 @@ impl<B: BlockBackend> CowLayer for CowBackend<B> {
     }
     fn load(&mut self, c: u64, data: &[u8]) -> bool {
         self.load_cluster(c, data).is_ok()
+    }
+    fn covered(&self) -> usize {
+        CowBackend::covered(self)
     }
     fn base_only(&mut self, start: u64, end: u64) {
         CowBackend::base_only(self, start, end);
@@ -418,6 +422,12 @@ impl Vm {
     /// guest ([`CowBackend::base_only`]); false without copy-on-write.
     pub fn disk_base_only(&mut self, index: u32, start: u64, end: u64) -> bool {
         self.with_cow(index, |c| c.base_only(start, end)).is_some()
+    }
+
+    /// Clusters that covered bytes of disk `index` the guest never writes
+    /// ([`CowBackend::covered`]).
+    pub fn disk_covered(&mut self, index: u32) -> usize {
+        self.with_cow(index, |c| c.covered()).unwrap_or(0)
     }
 
     /// Blocks requested by the disks since the last call: (disk, block).
@@ -1608,6 +1618,17 @@ pub unsafe extern "C" fn vetro_disk_base_only(vm: *mut Vm, disk: u32, start: u64
     // SAFETY: `vm` comes from `vetro_machine_new`.
     let vm = unsafe { &mut *vm };
     u32::from(vm.disk_base_only(disk, start, end))
+}
+
+/// After a restore: how many 4 KiB clusters of the phone, saved when disk
+/// positions were cut to 32 bits, covered the bytes declared with
+/// [`vetro_disk_base_only`] (ABI 31, ADR 0113). The disk gives the image's
+/// again; the guest's page cache may still hold the others.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_disk_covered(vm: *mut Vm, disk: u32) -> u32 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    vm.disk_covered(disk) as u32
 }
 
 /// Adds a virtio-blk disk of `size` bytes with the data from JS in blocks

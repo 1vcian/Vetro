@@ -676,6 +676,14 @@ export class Machine {
     return this.#x.vetro_disk_base_only(this.#vm, index, BigInt(start), BigInt(end)) !== 0;
   }
 
+  /**
+   * After a restore: the clusters of a phone saved with cut disk positions
+   * that covered the ranges of `diskBaseOnly` (ADR 0113).
+   */
+  diskCovered(index) {
+    return this.#x.vetro_disk_covered(this.#vm, index) >>> 0;
+  }
+
   /** Disk with all its contents in memory (always ready). */
   addDiskMem(bytes, { readOnly = false } = {}) {
     const x = this.#x;

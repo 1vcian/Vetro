@@ -27,7 +27,7 @@ import { deflateRawSync } from 'node:zlib';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
 import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource, systemRanges } from '../../web/node/disk.mjs';
-import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
+import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, REREAD_COMMAND, REREAD_PROP, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
 import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
 import { HIDDEN_SAVE_MS, Lifecycle, PERIOD_MS, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
 import { VOLUME_KEYS } from '../../web/app/keymap.mjs';
@@ -3888,7 +3888,7 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   eq(sh(true), '', 'AlarmManager set it: nothing else');
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(worker.includes("afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
+  check(worker.includes("afterRestoreShells({ reread: rereadSystem ? REREAD_COMMAND : null, clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
 });
 
 test('live-path follows frames: the canvas is read only after a new frame, a change timed at its frame (tools/aosp/follow-frames.mjs)', async () => {
@@ -4056,10 +4056,21 @@ test('after a restore the cores come online first, in an adb shell of their own 
   const out = execFileSync('sh', ['-c', afterRestoreShells({ clock: 'true', zone: 'true', tuning: 'true' }).rest.replaceAll('/proc/uptime', '"$F"')], { encoding: 'utf8', env: { ...process.env, F: '/dev/null' } });
   eq(out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]), ['at:start', 'at:clock', 'at:zone', 'at:tuning'], 'a mark after each');
   eq(restoreMarks('at:start 100.00\nat:clock 104.50\nat:zone 105.00\nat:tuning 105.25\n'), { clock: 4.5, zone: 0.5, tuning: 0.25 }, 'seconds per command');
+  // ADR 0113: a damaged phone's cache dropped first, once.
+  const dir = mkdtempSync(join(tmpdir(), 'reread-'));
+  const fake = (name, body) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('getprop', `cat ${dir}/prop 2>/dev/null`);
+  fake('setprop', `echo "$2" > ${dir}/prop`);
+  fake('su', `echo "$*" >> ${dir}/su.log`);
+  for (let i = 0; i < 2; i++) execFileSync('sh', ['-c', REREAD_COMMAND], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  eq(readFileSync(join(dir, 'su.log'), 'utf8'), '0 sh -c echo 3 > /proc/sys/vm/drop_caches\n', 'run once');
+  rmSync(dir, { recursive: true });
+  const all = afterRestoreShells({ reread: REREAD_COMMAND, clock: 'true' }).rest;
+  check(all.indexOf(REREAD_PROP) > 0 && all.indexOf(REREAD_PROP) < all.indexOf('at:clock'), 'before the clock');
   // The page: the cores shell is awaited before the setup check, the rest after it.
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   const i = worker.indexOf('await adb.shell(cores)');
-  check(i > 0 && i < worker.indexOf('getprop ${SETUP_PROP}') && worker.indexOf('getprop ${SETUP_PROP}') < worker.indexOf('afterRestoreShells({ clock:'), 'cores, then the setup check, then the clock');
+  check(i > 0 && i < worker.indexOf('getprop ${SETUP_PROP}') && worker.indexOf('getprop ${SETUP_PROP}') < worker.indexOf('afterRestoreShells({ reread:'), 'cores, then the setup check, then the clock');
 });
 
 test("vetro-files' CPU operation: cores 1-3 online or parked in place, nothing else (guest/kernel/initramfs/vetro-files.c, ADR 0084)", () => {

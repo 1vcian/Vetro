@@ -738,17 +738,28 @@ export async function coresThroughFiles({ files, wanted, cores = ANDROID_CORES, 
  *   first, before the setup check: a restored phone runs on one core until
  *   it ends, and every other command (and the visitor's first action) is
  *   slower on one core. Null without hotplug.
- * - `rest`: the guest clock and time zone (`clock`, `zone`), then the tuning
- *   (`tuning`), each followed by a mark with the guest's uptime
+ * - `rest`: the system read again (`reread`, ADR 0113, only for a phone saved
+ *   with damaged system partitions), the guest clock and time zone (`clock`,
+ *   `zone`), then the tuning (`tuning`), each followed by a mark with the guest's uptime
  *   (`at:<name> <seconds>`, a shell builtin read, no process) so the page can
  *   say which command cost what (`restoreMarks`). Null if there is nothing.
  */
-export function afterRestoreShells({ cores = null, clock = null, zone = null, tuning = null } = {}) {
+export function afterRestoreShells({ cores = null, reread = null, clock = null, zone = null, tuning = null } = {}) {
   const mark = (name) => `read u _ < /proc/uptime; echo "at:${name} $u"`;
-  const parts = [['clock', clock], ['zone', zone], ['tuning', tuning]].filter(([, c]) => c);
+  const parts = [['reread', reread], ['clock', clock], ['zone', zone], ['tuning', tuning]].filter(([, c]) => c);
   const rest = parts.length ? [mark('start'), ...parts.flatMap(([name, c]) => [c, mark(name)])].join('; ') : null;
   return { cores, rest };
 }
+
+/** Set in the guest's RAM once REREAD_COMMAND has run (its snapshots keep it). */
+export const REREAD_PROP = 'debug.vetro.reread';
+
+/**
+ * For a phone saved while `/data` could cover the system partitions (ADR
+ * 0113): the disk gives the image's bytes again, and with this the guest
+ * lets go of the damaged pages its cache was saved with, once.
+ */
+export const REREAD_COMMAND = `[ "$(getprop ${REREAD_PROP})" = 1 ] || { su 0 sh -c 'echo 3 > /proc/sys/vm/drop_caches' && setprop ${REREAD_PROP} 1; }`;
 
 /** The marks of `afterRestoreShells().rest`'s output: guest seconds each command took, in order. */
 export function restoreMarks(stdout) {

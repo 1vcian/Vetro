@@ -683,7 +683,7 @@ fn rewritten_clusters_of_an_old_phone_are_held_once() {
     cow.base_only(0, 90 * 4096);
     cow.base_only(110 * 4096, 7 << 30);
     cow.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap();
-    assert_eq!(cow.dirty_clusters(), 4);
+    assert_eq!((cow.dirty_clusters(), cow.covered()), (4, 3), "100 is in `metadata`");
     // Half a cluster: filled from what is let go.
     cow.write_sectors((2 * W + 300) * 8, &[8; 2048]).unwrap();
     assert_eq!(cow.dirty_clusters(), 4, "held once");
