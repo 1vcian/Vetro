@@ -16,7 +16,7 @@ impl BlockBackend for Base {
 }
 fn main() {
     let n: u64 = 24000; // the clusters of a ready-made phone, then a large one
-    for (what, n) in [("ready-made phone", n), ("large phone", 280_000)] {
+    for (what, n) in [("ready-made phone", n), ("large phone", 100_000)] {
         let start = 803_584u64;
         let mut w = vetro_snapshot::Writer::new();
         w.u64(SIZE);
