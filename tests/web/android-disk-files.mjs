@@ -105,7 +105,28 @@ run(async () => {
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
   const wrong = [];
   let s = null;
-  const sh = (cmd) => shell(s.page, cmd);
+  /** What the page's module holds: a phone that stops for lack of memory says so. */
+  const held = () => s.page.eval(`(() => { const v = window.vetroState; const x = v.stats ?? {};
+    return { memoryMiB: Math.round((x.memory ?? 0) / 1048576), heapMiB: Math.round((x.heap?.used ?? 0) / 1048576), cowMiB: Math.round((v.disks?.[0]?.dirtyClusters ?? x.disks?.[0]?.dirtyClusters ?? 0) / 256),
+      stopped: v.stopped?.reason ?? null, status: document.getElementById('status')?.textContent ?? '' }; })()`);
+  const sh = async (cmd) => {
+    let over = false;
+    const stopped = (async () => {
+      for (;;) {
+        await sleep(3000);
+        if (over) return null;
+        const h = await held().catch(() => null);
+        if (h?.stopped) throw new Fail(`the phone stopped: ${JSON.stringify(h)}`);
+      }
+    })();
+    try {
+      return await Promise.race([shell(s.page, cmd), stopped]);
+    } catch (e) {
+      throw new Fail(`${e.message} (the page: ${JSON.stringify(await held().catch((x) => x.message))})`);
+    } finally {
+      over = true;
+    }
+  };
 
   const start = async (what) => {
     if (s) await cdp.send('Target.closeTarget', { targetId: s.targetId });
@@ -157,6 +178,8 @@ run(async () => {
         const n = await sh(`cd ${DIR} && cmp -l source copy | awk '{ p[int(($1 - 1) / 4096)] = 1 } END { n = 0; for (i in p) n++; print n }'`);
         console.log(`copy ${k}: wrong, ${n} pages of 4 KiB differ; ${took}`);
       } else console.log(`copy ${k}: right; ${took}`);
+      const h = await held();
+      console.log(`  module ${h.memoryMiB} MiB, heap ${h.heapMiB} MiB, written clusters ${h.cowMiB} MiB`);
     }
     const src = await sum('source');
     console.log(`copies of ${FILE_MIB} MiB: ${bad} wrong of ${ROUNDS}; the source is ${src === want ? 'as it was' : 'CHANGED'}`);
