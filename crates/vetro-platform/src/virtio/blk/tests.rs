@@ -671,6 +671,40 @@ fn a_phone_saved_with_cut_positions() {
     check(&mut pulled);
 }
 
+/// ADR 0113: a phone saved with cut positions that rewrites its files does not
+/// hold them twice: what it was saved with goes, unless a lower position the
+/// guest writes may still need it.
+#[test]
+fn rewritten_clusters_of_an_old_phone_are_held_once() {
+    let size = 16 << 30;
+    let old = saved_before(size, &[(100, 1), (300, 2), (301, 3), (W + 1, 4)]);
+    let mut cow = CowBackend::new(Marked(size));
+    // The system: all but the clusters 90..110 (`metadata`) below 7 GiB.
+    cow.base_only(0, 90 * 4096);
+    cow.base_only(110 * 4096, 7 << 30);
+    cow.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap();
+    assert_eq!(cow.dirty_clusters(), 4);
+    // Half a cluster: filled from what is let go.
+    cow.write_sectors((2 * W + 300) * 8, &[8; 2048]).unwrap();
+    assert_eq!(cow.dirty_clusters(), 4, "held once");
+    let mut b = [0u8; 4096];
+    cow.read_sectors((2 * W + 300) * 8, &mut b).unwrap();
+    assert!(b[..2048].iter().all(|&x| x == 8) && b[2048..].iter().all(|&x| x == 2));
+    cow.write_sectors((2 * W + 1) * 8, &[9; 4096]).unwrap();
+    assert_eq!((cow.dirty_clusters(), first_byte(&mut cow, 2 * W + 1)), (4, 9));
+    // `metadata` may still need this one, and the other way round.
+    cow.write_sectors((2 * W + 100) * 8, &[7; 4096]).unwrap();
+    assert_eq!((cow.dirty_clusters(), first_byte(&mut cow, 100)), (5, 1));
+    let mut cow = CowBackend::new(Marked(size));
+    cow.base_only(110 * 4096, 7 << 30);
+    cow.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap();
+    cow.write_sectors(100 * 8, &[7; 4096]).unwrap();
+    assert_eq!((cow.dirty_clusters(), first_byte(&mut cow, 2 * W + 100)), (5, 1));
+    // With both rewritten nothing needs it.
+    cow.write_sectors((2 * W + 100) * 8, &[6; 4096]).unwrap();
+    assert_eq!((cow.dirty_clusters(), first_byte(&mut cow, 2 * W + 301)), (5, 3));
+}
+
 /// ADR 0113: what is not a phone with cut positions stays as it was: a
 /// native build's file (a cluster past the cut), and a disk of up to 4 GiB,
 /// whose saved bytes do not change.

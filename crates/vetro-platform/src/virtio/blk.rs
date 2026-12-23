@@ -270,6 +270,28 @@ impl<B: BlockBackend> CowBackend<B> {
         self.cut.get(&k).or_else(|| if c >= Self::WRAP { self.cut.get(&(Self::WRAP + k)) } else { None })
     }
 
+    /// Cluster `c` has just been written, all of it, at its own position: what
+    /// the phone was saved with for it is let go, unless another position may
+    /// still need it. Those are the ones below `c` the guest can write
+    /// (`metadata`, for the first MiB of `/data` past 8 GiB). The ones above
+    /// are 4 GiB further into `/data`: f2fs reuses the lowest free segments
+    /// (`alloc_mode=reuse`), so it gets there only with 4 GiB of data, more
+    /// than the page that saved such a phone could hold (ADR 0113). Without
+    /// this a phone that rewrites its files held them twice.
+    fn let_go(&mut self, c: u64) {
+        if self.cut.is_empty() || c < Self::WRAP {
+            return;
+        }
+        let k = c % Self::WRAP;
+        let needed = (k..c)
+            .step_by(Self::WRAP as usize)
+            .any(|a| !self.clusters.contains_key(&a) && !self.base_only.iter().any(|r| r.contains(&a)));
+        if !needed {
+            self.cut.remove(&k);
+            self.cut.remove(&(Self::WRAP + k));
+        }
+    }
+
     pub fn base(&self) -> &B {
         &self.base
     }
@@ -423,7 +445,10 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
             }
             Ok(())
         })?;
-        self.clusters.extend(new);
+        for (c, data) in new {
+            self.clusters.insert(c, data);
+            self.let_go(c);
+        }
         Self::pieces(r.start, data.len(), |c, off, a, b| {
             let cl = self.clusters.get_mut(&c).expect("cluster allocated above");
             // A cluster a deferred save still holds is copied first (ADR 0107).

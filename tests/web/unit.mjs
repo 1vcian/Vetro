@@ -1688,8 +1688,8 @@ test('inspector: body and type cells', () => {
 test('disk map: the range the guest never writes, given to the machine (ADR 0113)', () => {
   const map = (partitions) => parseLayout({ format: 'vetro-disk-layout', version: 1, size: 1 << 20, partitions, files: [{ path: 'a' }], extents: [[0, 4096, 0, 0], [65536, 4096, 0, 0], [131072, 8192, 0, 0], [524288, 4096, 0, 0]] });
   const parts = [{ name: 'metadata', start: 32768, size: 32768 }, { name: 'super', start: 65536, size: 262144 }, { name: 'userdata', start: 327680, size: 524288 }];
-  const want = [[0, 32768], [65536, 139264], [851968, 1 << 20]];
-  eq(systemRanges(map(parts)), want, 'the partition tables, and super up to its last bytes in the image');
+  const want = [[0, 32768], [65536, 327680], [851968, 1 << 20]];
+  eq(systemRanges(map(parts)), want, 'the partition tables, and super');
   eq(systemRanges(map(undefined)), [], 'a map without partitions');
   eq(systemRanges(map([parts[0], { name: 'super' }])), [], 'a partition without numbers');
   eq(systemRanges(undefined), [], 'a source without a map');

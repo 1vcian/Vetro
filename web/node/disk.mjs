@@ -311,19 +311,17 @@ export class LayoutSource {
 /**
  * The byte ranges [start, end) of a disk map the guest never writes: what is
  * before the first partition and after the last (the partition tables), and
- * the `super` partition (Android's read-only system partitions) up to the
- * last byte the image has in it; none without a `super`. For phones saved
+ * the `super` partition (Android's read-only system partitions); none
+ * without a `super`. For phones saved
  * when disk positions were cut to 32 bits (ADR 0113, `Machine.diskBaseOnly`).
  */
 export function systemRanges(layout) {
   const parts = layout?.partitions ?? [];
   const p = parts.find((q) => q.name === 'super');
   if (!p) return [];
-  let end = p.start;
-  for (const [at, length] of layout.extents) if (at >= p.start && at + length <= p.start + p.size) end = Math.max(end, at + length);
   return [
     [0, Math.min(...parts.map((q) => q.start))],
-    [p.start, end],
+    [p.start, p.start + p.size],
     [Math.max(...parts.map((q) => q.start + q.size)), layout.size],
   ].filter(([a, b]) => b > a);
 }
