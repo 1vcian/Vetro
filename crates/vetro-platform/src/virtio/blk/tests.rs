@@ -543,3 +543,155 @@ fn a_cluster_a_save_holds_is_copied_before_a_write() {
     cow.set_limit(1);
     assert_eq!(cow.write_sectors(1, &[3; 512]), Ok(()), "let go: no copy, no room needed");
 }
+
+/// A disk of any size without its bytes: every cluster is filled with
+/// `mark(c)`, read-only.
+struct Marked(u64);
+
+fn mark(c: u64) -> u8 {
+    (c ^ (c >> 20) ^ 0x80) as u8
+}
+
+impl BlockBackend for Marked {
+    fn size(&self) -> u64 {
+        self.0
+    }
+    fn read_sectors(&mut self, s: u64, b: &mut [u8]) -> Result<(), BlockError> {
+        for (i, x) in b.chunks_mut(512).enumerate() {
+            x.fill(mark((s + i as u64) / 8));
+        }
+        Ok(())
+    }
+    fn write_sectors(&mut self, _: u64, _: &[u8]) -> Result<(), BlockError> {
+        Err(BlockError::ReadOnly)
+    }
+    fn flush(&mut self) -> Result<(), BlockError> {
+        Ok(())
+    }
+}
+
+/// Clusters in 4 GiB.
+const W: u64 = 1 << 20;
+
+fn first_byte(cow: &mut CowBackend<Marked>, c: u64) -> u8 {
+    let mut b = [0u8; 4096];
+    cow.read_sectors(c * 8, &mut b).unwrap();
+    assert!(b.iter().all(|&x| x == b[0]), "cluster {c}");
+    b[0]
+}
+
+/// A disk as the code before ADR 0113 saved it: the size, the clusters.
+fn saved_before(size: u64, clusters: &[(u64, u8)]) -> Vec<u8> {
+    let mut w = vetro_snapshot::Writer::new();
+    w.u64(size);
+    w.seq(clusters, |w, &(c, v)| {
+        w.u64(c);
+        vetro_snapshot::compress(w, &[v; 4096]);
+    });
+    w.into_bytes()
+}
+
+/// ADR 0113: positions on a disk larger than 4 GiB. On a 64-bit host this
+/// was always right; `tests/web/far-disk.mjs` runs it in WebAssembly, where
+/// a `usize` position started again from 0 every 4 GiB.
+#[test]
+fn positions_past_4_gib_are_their_own() {
+    let mut cow = CowBackend::new(Marked(16 << 30));
+    for k in 0..4 {
+        cow.write_sectors((k * W + 5) * 8, &[k as u8 + 1; 4096]).unwrap();
+    }
+    // Across 8 GiB.
+    cow.write_sectors((2 * W - 2) * 8, &[9; 4 * 4096]).unwrap();
+    for k in 0..4 {
+        assert_eq!(first_byte(&mut cow, k * W + 5), k as u8 + 1);
+    }
+    assert_eq!([2 * W - 2, 2 * W - 1, 2 * W, 2 * W + 1].map(|c| first_byte(&mut cow, c)), [9; 4]);
+    for c in [0, 1, W, W + 1, 2 * W + 2, 3 * W] {
+        assert_eq!(first_byte(&mut cow, c), mark(c), "cluster {c} was not written");
+    }
+    let mut w = vetro_snapshot::Writer::new();
+    cow.save_state(&mut w);
+    let bytes = w.into_bytes();
+    let mut back = CowBackend::new(Marked(16 << 30));
+    back.restore_state(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
+    assert_eq!(first_byte(&mut back, 3 * W + 5), 4);
+    assert_eq!(first_byte(&mut back, 2 * W), 9);
+    assert!(back.cut.is_empty());
+}
+
+/// ADR 0113: a phone the browser saved with positions cut to 32 bits reads
+/// as it did, except in the system partitions, which are the image's again;
+/// what it writes from now on is at its own position, and saving it again
+/// keeps both.
+#[test]
+fn a_phone_saved_with_cut_positions() {
+    let size = 16 << 30;
+    // 100: written at 8 GiB + 100 clusters. 300: the same, over a system
+    // cluster. W + 1: the end of a piece that began below 8 GiB.
+    let old = saved_before(size, &[(100, 1), (300, 2), (W - 1, 3), (W + 1, 4)]);
+    let mut cow = CowBackend::new(Marked(size));
+    cow.base_only(200 * 4096, 400 * 4096);
+    cow.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap();
+    let check = |cow: &mut CowBackend<Marked>| {
+        assert_eq!(first_byte(cow, 2 * W + 100), 1);
+        assert_eq!(first_byte(cow, 2 * W + 300), 2);
+        assert_eq!(first_byte(cow, 300), mark(300), "the system's bytes are the image's");
+        assert_eq!(first_byte(cow, 2 * W - 1), 3);
+        assert_eq!(first_byte(cow, 2 * W + 1), 4, "written past the cut, read before it: found again");
+        assert_eq!(first_byte(cow, 1), mark(1));
+        assert_eq!(first_byte(cow, 2 * W + 2), mark(2 * W + 2));
+    };
+    check(&mut cow);
+    // A write no longer reaches the other positions; a partial one keeps the rest.
+    cow.write_sectors((3 * W + 100) * 8, &[7; 4096]).unwrap();
+    cow.write_sectors((2 * W + 300) * 8, &[8; 512]).unwrap();
+    let mut b = [0u8; 4096];
+    cow.read_sectors((2 * W + 300) * 8, &mut b).unwrap();
+    assert!(b[..512].iter().all(|&x| x == 8) && b[512..].iter().all(|&x| x == 2));
+    cow.write_sectors((2 * W + 300) * 8, &[2; 512]).unwrap();
+    assert_eq!(first_byte(&mut cow, 3 * W + 100), 7);
+    check(&mut cow);
+
+    let mut w = vetro_snapshot::Writer::new();
+    cow.save_state(&mut w);
+    let bytes = w.into_bytes();
+    let mut again = CowBackend::new(Marked(size));
+    again.base_only(200 * 4096, 400 * 4096);
+    again.restore_state(&mut vetro_snapshot::Reader::new(&bytes)).unwrap();
+    assert_eq!(first_byte(&mut again, 3 * W + 100), 7);
+    check(&mut again);
+    let mut pulled = CowBackend::new(Marked(size));
+    pulled.base_only(200 * 4096, 400 * 4096);
+    vetro_snapshot::pull::read_pulled(&bytes, 100, 64, |r| {
+        let n = r.remaining();
+        pulled.restore_state_pulled(r, n)
+    })
+    .unwrap();
+    assert_eq!(first_byte(&mut pulled, 3 * W + 100), 7);
+    check(&mut pulled);
+}
+
+/// ADR 0113: what is not a phone with cut positions stays as it was: a
+/// native build's file (a cluster past the cut), and a disk of up to 4 GiB,
+/// whose saved bytes do not change.
+#[test]
+fn files_without_cut_positions_are_read_as_before() {
+    let size = 16 << 30;
+    let mut cow = CowBackend::new(Marked(size));
+    let native = saved_before(size, &[(100, 1), (2 * W + 300, 2)]);
+    cow.restore_state(&mut vetro_snapshot::Reader::new(&native)).unwrap();
+    assert!(cow.cut.is_empty());
+    assert_eq!(first_byte(&mut cow, 2 * W + 100), mark(2 * W + 100));
+    assert_eq!(first_byte(&mut cow, 2 * W + 300), 2);
+
+    let mut small = CowBackend::new(Marked(4 << 30));
+    let old = saved_before(4 << 30, &[(100, 1), (W - 1, 2)]);
+    small.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap();
+    assert!(small.cut.is_empty());
+    let mut w = vetro_snapshot::Writer::new();
+    small.save_state(&mut w);
+    assert_eq!(w.into_bytes(), old);
+    let mut other = CowBackend::new(Marked(8 << 30));
+    let e = other.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap_err();
+    assert!(e.to_string().contains("disk size"), "{e}");
+}

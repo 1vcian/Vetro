@@ -178,7 +178,8 @@ export function parseLayout(l) {
     starts[i] = at;
     end = at + len;
   }
-  return { size, files, extents: l.extents, starts };
+  const partitions = Array.isArray(l.partitions) ? l.partitions.filter((p) => typeof p?.name === 'string' && Number.isSafeInteger(p.start) && Number.isSafeInteger(p.size)) : [];
+  return { size, files, partitions, extents: l.extents, starts };
 }
 
 /**
@@ -305,6 +306,20 @@ export class LayoutSource {
     }));
     return out;
   }
+}
+
+/**
+ * The byte range [start, end) of a disk map the guest never writes: the
+ * `super` partition (Android's read-only system partitions) up to the last
+ * byte the image has in it; null without one. For phones saved when disk
+ * positions were cut to 32 bits (ADR 0113, `Machine.diskBaseOnly`).
+ */
+export function systemRange(layout) {
+  const p = layout?.partitions?.find((q) => q.name === 'super');
+  if (!p) return null;
+  let end = p.start;
+  for (const [at, length] of layout.extents) if (at >= p.start && at + length <= p.start + p.size) end = Math.max(end, at + length);
+  return end > p.start ? [p.start, end] : null;
 }
 
 /** In-memory block cache (Node, tests, or a browser without OPFS). */
@@ -615,6 +630,8 @@ export class DiskFeeder {
   add(source, { cache = null, blockSize = 1 << 20, maxBlocks = 0, readOnly = false, readahead = 0 } = {}) {
     const size = Math.floor(source.size / 512) * 512;
     const index = this.#m.addDisk(size, { blockSize, maxBlocks, readOnly });
+    const system = readOnly ? null : systemRange(source.layout);
+    if (system) this.#m.diskBaseOnly?.(index, ...system);
     this.disks[index] = { source, cache, blockSize, size, readahead, blocks: Math.ceil(size / blockSize), given: new Set(), inflight: new Map(), trace: [] };
     return index;
   }

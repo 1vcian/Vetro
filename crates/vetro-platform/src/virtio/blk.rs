@@ -105,14 +105,16 @@ pub trait BlockBackend: Any {
     }
 }
 
-/// Byte range of `len` bytes from sector `sector`, if it fits in `size`.
-fn byte_range(size: u64, sector: u64, len: usize) -> Result<core::ops::Range<usize>, BlockError> {
+/// Byte range of `len` bytes from sector `sector`, if it fits in `size`. A
+/// position on a disk is always a `u64`: `usize` is 32 bits in WebAssembly and
+/// a disk is larger than 4 GiB (ADR 0113).
+fn byte_range(size: u64, sector: u64, len: u64) -> Result<core::ops::Range<u64>, BlockError> {
     let start = sector.checked_mul(BLK_SECTOR_SIZE).ok_or(BlockError::OutOfRange)?;
-    let end = start.checked_add(len as u64).ok_or(BlockError::OutOfRange)?;
-    if end > size || !(len as u64).is_multiple_of(BLK_SECTOR_SIZE) {
+    let end = start.checked_add(len).ok_or(BlockError::OutOfRange)?;
+    if end > size || !len.is_multiple_of(BLK_SECTOR_SIZE) {
         return Err(BlockError::OutOfRange);
     }
-    Ok(start as usize..end as usize)
+    Ok(start..end)
 }
 
 /// In-memory disk.
@@ -143,6 +145,12 @@ impl MemBackend {
     pub fn data(&self) -> &[u8] {
         &self.data
     }
+
+    /// [`byte_range`] inside `data`, whose length is a `usize`.
+    fn range(&self, sector: u64, len: usize) -> Result<core::ops::Range<usize>, BlockError> {
+        let r = byte_range(self.data.len() as u64, sector, len as u64)?;
+        Ok(r.start as usize..r.end as usize)
+    }
 }
 
 impl BlockBackend for MemBackend {
@@ -153,7 +161,7 @@ impl BlockBackend for MemBackend {
         self.read_only
     }
     fn read_sectors(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-        let r = byte_range(self.size(), sector, buf.len())?;
+        let r = self.range(sector, buf.len())?;
         buf.copy_from_slice(&self.data[r]);
         Ok(())
     }
@@ -161,7 +169,7 @@ impl BlockBackend for MemBackend {
         if self.read_only {
             return Err(BlockError::ReadOnly);
         }
-        let r = byte_range(self.size(), sector, data.len())?;
+        let r = self.range(sector, data.len())?;
         self.data[r].copy_from_slice(data);
         Ok(())
     }
@@ -211,13 +219,55 @@ pub struct CowBackend<B: BlockBackend> {
     limit: usize,
     /// A write could not get its clusters ([`BlockError::Full`]).
     full: bool,
+    /// Clusters of a phone saved while positions were cut to 32 bits (ADR
+    /// 0113), under the number they were given then; empty for any other.
+    cut: BTreeMap<u64, vetro_snapshot::Shared>,
+    /// Cluster ranges the guest never writes, as the host declares them
+    /// ([`base_only`](Self::base_only)).
+    base_only: Vec<core::ops::Range<u64>>,
 }
+
+/// In a saved disk larger than 4 GiB, set in the size: its clusters are under
+/// their true numbers, and the `cut` ones follow (ADR 0113).
+const TRUE_POSITIONS: u64 = 1 << 63;
 
 impl<B: BlockBackend> CowBackend<B> {
     pub const CLUSTER: u64 = 4096;
+    /// Clusters in 4 GiB: where a position cut to 32 bits starts again from 0.
+    const WRAP: u64 = (1 << 32) / Self::CLUSTER;
+    /// A piece that started below a multiple of 4 GiB went on past `WRAP`, by
+    /// less than its own length ([`CHUNK`]).
+    const PAST_WRAP: u64 = CHUNK / Self::CLUSTER;
 
     pub fn new(base: B) -> Self {
-        Self { base, clusters: BTreeMap::new(), dirty: BTreeSet::new(), limit: usize::MAX, full: false }
+        Self {
+            base,
+            clusters: BTreeMap::new(),
+            dirty: BTreeSet::new(),
+            limit: usize::MAX,
+            full: false,
+            cut: BTreeMap::new(),
+            base_only: Vec::new(),
+        }
+    }
+
+    /// Declares that the guest never writes the bytes `[start, end)` of the
+    /// disk (the read-only system partitions). Used only for a phone saved
+    /// with cut positions: a cluster of it with a number in there belongs to a
+    /// position 4, 8 or 12 GiB further on, and these bytes are the base's.
+    pub fn base_only(&mut self, start: u64, end: u64) {
+        self.base_only.push(start.div_ceil(Self::CLUSTER)..end / Self::CLUSTER);
+    }
+
+    /// What a phone saved with cut positions holds for cluster `c` (ADR 0113):
+    /// what the code that saved it gave the guest for it, except in the ranges
+    /// the guest never writes. Several clusters may share one.
+    fn cut_cluster(&self, c: u64) -> Option<&vetro_snapshot::Shared> {
+        if self.cut.is_empty() || self.base_only.iter().any(|r| r.contains(&c)) {
+            return None;
+        }
+        let k = c % Self::WRAP;
+        self.cut.get(&k).or_else(|| if c >= Self::WRAP { self.cut.get(&(Self::WRAP + k)) } else { None })
     }
 
     pub fn base(&self) -> &B {
@@ -236,11 +286,11 @@ impl<B: BlockBackend> CowBackend<B> {
 
     /// The clusters of `[pos, pos + len)` a write needs new memory for: not
     /// written yet, or shared with a save in progress (copied first, ADR 0107).
-    fn missing(&self, pos: u64, len: usize) -> usize {
+    fn missing(&self, pos: u64, len: u64) -> usize {
         if len == 0 {
             return 0;
         }
-        let (first, last) = (pos / Self::CLUSTER, (pos + len as u64 - 1) / Self::CLUSTER);
+        let (first, last) = (pos / Self::CLUSTER, (pos + len - 1) / Self::CLUSTER);
         (first..=last)
             .filter(|c| self.clusters.get(c).is_none_or(|d| std::sync::Arc::strong_count(d) > 1))
             .count()
@@ -275,7 +325,7 @@ impl<B: BlockBackend> CowBackend<B> {
 
     /// Number of written clusters.
     pub fn dirty_clusters(&self) -> usize {
-        self.clusters.len()
+        self.clusters.len() + self.cut.len()
     }
 
     /// The clusters written by the guest since the last call, in order.
@@ -336,40 +386,45 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
     }
 
     fn read_sectors(&mut self, sector: u64, buf: &mut [u8]) -> Result<(), BlockError> {
-        let r = byte_range(self.size(), sector, buf.len())?;
-        Self::pieces(r.start as u64, buf.len(), |c, off, a, b| match self.clusters.get(&c) {
-            Some(data) => {
-                buf[a..b].copy_from_slice(&data[off..off + (b - a)]);
-                Ok(())
-            }
-            None => {
-                let at = c * Self::CLUSTER + off as u64;
-                self.base.read_sectors(at / BLK_SECTOR_SIZE, &mut buf[a..b])
+        let r = byte_range(self.size(), sector, buf.len() as u64)?;
+        Self::pieces(r.start, buf.len(), |c, off, a, b| {
+            match self.clusters.get(&c).or_else(|| self.cut_cluster(c)) {
+                Some(data) => {
+                    buf[a..b].copy_from_slice(&data[off..off + (b - a)]);
+                    Ok(())
+                }
+                None => {
+                    let at = c * Self::CLUSTER + off as u64;
+                    self.base.read_sectors(at / BLK_SECTOR_SIZE, &mut buf[a..b])
+                }
             }
         })
     }
 
     fn write_sectors(&mut self, sector: u64, data: &[u8]) -> Result<(), BlockError> {
-        let r = byte_range(self.size(), sector, data.len())?;
+        let r = byte_range(self.size(), sector, data.len() as u64)?;
         // The new clusters first, all of them (allocated fallibly, partial
         // ones filled from the base): a write that cannot be held, or whose
         // base is not there yet, changes nothing.
-        self.room_for(self.missing(r.start as u64, data.len()))?;
+        self.room_for(self.missing(r.start, data.len() as u64))?;
         let mut new: Vec<(u64, vetro_snapshot::Shared)> = Vec::new();
-        Self::pieces(r.start as u64, data.len(), |c, _, a, b| {
+        Self::pieces(r.start, data.len(), |c, _, a, b| {
             if !self.clusters.contains_key(&c) {
                 let len = self.cluster_len(c);
                 let mut fresh = self.fresh(len)?;
                 if b - a < len {
                     let buf = std::sync::Arc::get_mut(&mut fresh).expect("a new cluster is not shared");
-                    self.base.read_sectors(c * Self::CLUSTER / BLK_SECTOR_SIZE, buf)?;
+                    match self.cut_cluster(c) {
+                        Some(d) => buf.copy_from_slice(&d[..len]),
+                        None => self.base.read_sectors(c * Self::CLUSTER / BLK_SECTOR_SIZE, buf)?,
+                    }
                 }
                 new.push((c, fresh));
             }
             Ok(())
         })?;
         self.clusters.extend(new);
-        Self::pieces(r.start as u64, data.len(), |c, off, a, b| {
+        Self::pieces(r.start, data.len(), |c, off, a, b| {
             let cl = self.clusters.get_mut(&c).expect("cluster allocated above");
             // A cluster a deferred save still holds is copied first (ADR 0107).
             std::sync::Arc::make_mut(cl)[off..off + (b - a)].copy_from_slice(&data[a..b]);
@@ -383,8 +438,8 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
     }
 
     fn prepare_write(&mut self, sector: u64, len: u64) -> Result<(), BlockError> {
-        let Ok(r) = byte_range(self.size(), sector, len as usize) else { return Ok(()) };
-        let n = self.missing(r.start as u64, r.len());
+        let Ok(r) = byte_range(self.size(), sector, len) else { return Ok(()) };
+        let n = self.missing(r.start, len);
         self.room_for(n)
     }
 
@@ -394,13 +449,21 @@ impl<B: BlockBackend> BlockBackend for CowBackend<B> {
 
     /// The clusters written by the guest (in order), then the state of the base
     /// (usually none: the base is a link, checked only by
-    /// size).
+    /// size). For a disk larger than 4 GiB the size carries
+    /// [`TRUE_POSITIONS`] and the clusters saved with cut positions follow.
     fn save_state(&self, w: &mut vetro_snapshot::Writer) {
-        w.u64(self.base.size());
-        w.seq(&self.clusters, |w, (&c, data)| {
-            w.u64(c);
-            vetro_snapshot::compress_shared(w, data);
-        });
+        let put = |w: &mut vetro_snapshot::Writer, m: &BTreeMap<u64, vetro_snapshot::Shared>| {
+            w.seq(m, |w, (&c, data)| {
+                w.u64(c);
+                vetro_snapshot::compress_shared(w, data);
+            });
+        };
+        let far = self.size().div_ceil(Self::CLUSTER) > Self::WRAP;
+        w.u64(self.base.size() | if far { TRUE_POSITIONS } else { 0 });
+        put(w, &self.clusters);
+        if far {
+            put(w, &self.cut);
+        }
         self.base.save_state(w);
     }
 
@@ -434,10 +497,36 @@ impl<B: BlockBackend> CowBackend<B> {
         r: &mut impl vetro_snapshot::Input,
         reserve: bool,
     ) -> vetro_snapshot::Result<()> {
-        r.expect_u64("disk size", self.base.size())?;
-        let clusters = self.size().div_ceil(Self::CLUSTER);
-        self.clusters.clear();
+        let (size, found) = (self.base.size(), vetro_snapshot::Input::u64(r)?);
+        if found & !TRUE_POSITIONS != size {
+            let found = found & !TRUE_POSITIONS;
+            return Err(vetro_snapshot::Error::invalid(format!(
+                "disk size: {found} in the snapshot, {size} in this machine"
+            )));
+        }
         self.dirty.clear();
+        self.cut.clear();
+        self.clusters = self.clusters_from(r, reserve)?;
+        if found & TRUE_POSITIONS != 0 {
+            self.cut = self.clusters_from(r, reserve)?;
+        } else if size.div_ceil(Self::CLUSTER) > Self::WRAP
+            && self.clusters.last_key_value().is_none_or(|(&c, _)| c < Self::WRAP + Self::PAST_WRAP)
+        {
+            // Saved before ADR 0113, with no cluster past the cut: by the
+            // browser, whose positions were cut (a native build's were not).
+            self.cut = core::mem::take(&mut self.clusters);
+        }
+        Ok(())
+    }
+
+    /// One saved map of clusters.
+    fn clusters_from(
+        &self,
+        r: &mut impl vetro_snapshot::Input,
+        reserve: bool,
+    ) -> vetro_snapshot::Result<BTreeMap<u64, vetro_snapshot::Shared>> {
+        let clusters = self.size().div_ceil(Self::CLUSTER);
+        let mut out = BTreeMap::new();
         let n = r.len_of(16)?;
         if reserve {
             // A cluster and its allocator header; at most the disk.
@@ -449,14 +538,14 @@ impl<B: BlockBackend> CowBackend<B> {
         }
         for _ in 0..n {
             let c = r.u64()?;
-            if c >= clusters || self.clusters.contains_key(&c) {
+            if c >= clusters || out.contains_key(&c) {
                 return Err(vetro_snapshot::Error::invalid(format!("disk cluster {c}")));
             }
             let mut data = zeroed(self.cluster_len(c));
             r.decompress_into(std::sync::Arc::get_mut(&mut data).expect("a new cluster is not shared"))?;
-            self.clusters.insert(c, data);
+            out.insert(c, data);
         }
-        Ok(())
+        Ok(out)
     }
 }
 

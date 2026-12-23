@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { deflateRawSync } from 'node:zlib';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
-import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
+import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource, systemRange } from '../../web/node/disk.mjs';
 import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
 import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
 import { HIDDEN_SAVE_MS, Lifecycle, PERIOD_MS, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
@@ -1682,6 +1682,21 @@ test('inspector: body and type cells', () => {
     t({ mime: null, status: 200, respBytes: 7, respKind: 'text' }),
     t({ mime: null, status: null, respBytes: 0, respKind: '-' }),
   ], ['application/json', 'empty', 'text', '–'], 'type');
+});
+
+test('disk map: the range the guest never writes, given to the machine (ADR 0113)', () => {
+  const map = (partitions) => parseLayout({ format: 'vetro-disk-layout', version: 1, size: 1 << 20, partitions, files: [{ path: 'a' }], extents: [[0, 4096, 0, 0], [65536, 4096, 0, 0], [131072, 8192, 0, 0], [524288, 4096, 0, 0]] });
+  const parts = [{ name: 'metadata', start: 32768, size: 32768 }, { name: 'super', start: 65536, size: 262144 }, { name: 'userdata', start: 327680, size: 524288 }];
+  eq(systemRange(map(parts)), [65536, 139264], 'super, up to its last bytes in the image');
+  eq(systemRange(map(undefined)), null, 'a map without partitions');
+  eq(systemRange(map([parts[0], { name: 'super' }])), null, 'a partition without numbers');
+  eq(systemRange(undefined), null, 'a source without a map');
+  const said = [];
+  const machine = { addDisk: () => 3, diskBaseOnly: (...a) => said.push(a) };
+  const source = { size: 1 << 20, layout: map(parts) };
+  new DiskFeeder(machine).add(source);
+  new DiskFeeder(machine).add({ size: 1 << 20 });
+  eq(said, [[3, 65536, 139264]], 'declared when the disk is added');
 });
 
 test('disk map: extents, fills, holes, LayoutSource over HTTP', async () => {

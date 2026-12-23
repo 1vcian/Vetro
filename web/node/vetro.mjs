@@ -4,7 +4,7 @@
 
 import { CODE_BUDGET, engineBudget, JitEngine } from './jit-engine.mjs';
 
-export const ABI_VERSION = 30;
+export const ABI_VERSION = 31;
 /** Codes of vetro_run. */
 export const STOP = ['Budget', 'PowerOff', 'Reset', 'Idle', 'Unimplemented', 'Blocked', 'StorageFull'];
 
@@ -666,6 +666,14 @@ export class Machine {
     const i = this.#x.vetro_disk_add(this.#vm, BigInt(size), blockSize, maxBlocks, readOnly ? DISK.READ_ONLY : 0);
     if (i < 0) throw new Error(`vetro_disk_add: ${this.#message()}`);
     return i;
+  }
+
+  /**
+   * Bytes [start, end) of disk `index` the guest never writes (its read-only
+   * system partitions), declared before a restore (ADR 0113).
+   */
+  diskBaseOnly(index, start, end) {
+    return this.#x.vetro_disk_base_only(this.#vm, index, BigInt(start), BigInt(end)) !== 0;
   }
 
   /** Disk with all its contents in memory (always ready). */

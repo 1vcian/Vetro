@@ -127,7 +127,7 @@ use display::WebDisplay;
 /// 30: `vetro_record_start` returns 0, or 1 when it refuses a recording
 /// whose first keyframe the heap cannot hold (the reason in the message;
 /// ADR 0109).
-pub const ABI_VERSION: u32 = 30;
+pub const ABI_VERSION: u32 = 31;
 
 /// The module's allocator, counted (ADR 0107): `vetro_heap_used`.
 #[cfg(target_arch = "wasm32")]
@@ -281,6 +281,7 @@ trait CowLayer {
     fn cluster(&self, c: u64) -> Option<&[u8]>;
     fn all(&self) -> Vec<(u64, &[u8])>;
     fn load(&mut self, c: u64, data: &[u8]) -> bool;
+    fn base_only(&mut self, start: u64, end: u64);
 }
 
 impl<B: BlockBackend> CowLayer for CowBackend<B> {
@@ -298,6 +299,9 @@ impl<B: BlockBackend> CowLayer for CowBackend<B> {
     }
     fn load(&mut self, c: u64, data: &[u8]) -> bool {
         self.load_cluster(c, data).is_ok()
+    }
+    fn base_only(&mut self, start: u64, end: u64) {
+        CowBackend::base_only(self, start, end);
     }
 }
 
@@ -408,6 +412,12 @@ impl Vm {
             let mut b = self.m.board.borrow_mut();
             pick(b.virt.virtio_mut(slot)?.device_as_mut::<VirtioBlk>()?)
         }
+    }
+
+    /// Declares bytes `[start, end)` of disk `index` as never written by the
+    /// guest ([`CowBackend::base_only`]); false without copy-on-write.
+    pub fn disk_base_only(&mut self, index: u32, start: u64, end: u64) -> bool {
+        self.with_cow(index, |c| c.base_only(start, end)).is_some()
     }
 
     /// Blocks requested by the disks since the last call: (disk, block).
@@ -1587,6 +1597,18 @@ pub extern "C" fn vetro_power_key_line() -> u32 {
 }
 
 // ---- Disks (ABI 3) -----------------------------------------------------------
+
+/// Declares that the guest never writes the bytes `[start, end)` of disk
+/// `disk` (its read-only system partitions; ABI 31, ADR 0113): in a phone
+/// saved when disk positions were cut to 32 bits those bytes are then the
+/// image's. To be called before restoring. Returns 1, or 0 for a disk that is
+/// unknown or without copy-on-write (nothing to declare).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_disk_base_only(vm: *mut Vm, disk: u32, start: u64, end: u64) -> u32 {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    u32::from(vm.disk_base_only(disk, start, end))
+}
 
 /// Adds a virtio-blk disk of `size` bytes with the data from JS in blocks
 /// of `block_size` bytes (a power of two, at least 512), at most `max_blocks`
