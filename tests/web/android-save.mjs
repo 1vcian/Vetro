@@ -178,6 +178,19 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
         await sh(`cp ${apk} /data/local/tmp/copy.apk && sync && echo done`, 15 * 60_000);
         r.copy.cpS = (Date.now() - t2) / 1000;
         r.copy.size = (await sh('stat -c %s /data/local/tmp/copy.apk')).trim();
+        r.sums = {};
+        const orig = apk;
+        const look = async (when) => {
+          const one = async () => (await sh(`md5sum ${orig} /data/local/tmp/copy.apk`, 10 * 60_000)).trim().split('\n').map((l) => l.split(/\s+/)[0]);
+          const o = (r.sums[when] = { cached: await one() });
+          o.drop = (await sh('(echo 3 > /proc/sys/vm/drop_caches || su 0 sh -c "echo 3 > /proc/sys/vm/drop_caches") 2>&1; id -u; grep -i "^cached" /proc/meminfo', 120_000)).trim();
+          o.dropped = await one();
+          o.sha256 = (await sh(`sha256sum ${orig} /data/local/tmp/copy.apk`, 10 * 60_000)).trim().split('\n').map((l) => l.split(/\s+/)[0]);
+          if (new Set([...o.cached, ...o.dropped]).size > 1) o.diff = (await sh(`cmp -l ${orig} /data/local/tmp/copy.apk > /data/local/tmp/d; wc -l < /data/local/tmp/d; awk '{c=int(($1-1)/4096); if (c!=p) {print c, $1, $2, $3; p=c}}' /data/local/tmp/d | head -n 60`, 10 * 60_000)).trim();
+          console.log(`SUMS ${when} ${JSON.stringify(o)}`);
+        };
+        r.catalog = await ev("JSON.stringify(window.vetroCatalog.state().apps.find((x) => x.id === 'chromium')).slice(0, 1500)");
+        await look('before the save');
         r.copy.heapBeforeSave = await heapNow();
         const t3 = Date.now();
         await ev(`document.getElementById('save').click()`);
@@ -189,6 +202,10 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
         });
         r.copy.saveS = (Date.now() - t3) / 1000;
         r.copy.heapAfterSave = await heapNow();
+        // ADR 0107: sharing the disk's clusters, the save still fits in the background.
+        r.copy.background = r.outcome.saved?.background ?? null;
+        await look('after the save');
+        r.look = look;
       }
       r.saveS = (Date.now() - t0) / 1000;
       r.after = (await sh('echo ok', 120_000)).trim();
@@ -209,6 +226,7 @@ async function saveCase(cdp, url, { label, refused, install = null, copyApk = fa
         r.restore.app = r.restore.apps[0];
         r.ok = r.ok && boot.mode === 'snapshot' && r.restore.apps.every((a) => /package:/.test(a));
         if (r.copy) {
+          await r.look('after the restore');
           // Every restored cluster right: the whole copy against the original.
           const sums = (await sh(`md5sum ${r.copy.from} /data/local/tmp/copy.apk`, 10 * 60_000)).trim().split('\n').map((l) => l.split(/\s+/)[0]);
           r.restore.md5 = sums;
@@ -283,7 +301,7 @@ run(async () => {
     const cases = process.argv.includes('--boot')
       ? [{ label: 'boot', url: base.replace('&bgsave=0', ''), bootOnly: true }]
       : process.argv.includes('--two')
-      ? [{ label: 'install two', url: base.replace('&bgsave=0', ''), install: ['chromium', 'minesweeper'], copyApk: true }]
+      ? [{ label: 'install two', url: base.replace('&bgsave=0', '') + (process.env.VETRO_SAVE_QUERY ?? ''), install: ['chromium', 'minesweeper'], copyApk: true }]
       : process.argv.includes('--install')
       ? [{ label: 'install chromium', url: base.replace('&bgsave=0', ''), install: 'chromium' }]
       : [{ label: 'refused', extra: '&savelimit=1', refused: true }, { label: 'saved', extra: '', refused: false },
