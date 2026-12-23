@@ -51,7 +51,7 @@ pub mod socktap;
 pub mod tls;
 pub mod tls_secrets;
 
-pub use board::{Board, LazyFetch, LazyIndex, LazyPiece, LazyStats, Ram};
+pub use board::{Board, LazyFetch, LazyIndex, LazyPiece, LazyStats, Ram, reserve_ram};
 pub use files::FilesClient;
 pub use hooks::{Breakpoint, Event, GuestView, SyscallEntry, Tracer};
 pub use machine::{

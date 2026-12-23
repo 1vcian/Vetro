@@ -39,6 +39,7 @@ pub mod disk;
 pub mod display;
 pub mod files;
 pub mod gl;
+pub mod heap;
 pub mod jit;
 pub mod memscan;
 pub mod net;
@@ -128,6 +129,11 @@ use display::WebDisplay;
 /// ADR 0109).
 pub const ABI_VERSION: u32 = 30;
 
+/// The module's allocator, counted (ADR 0107): `vetro_heap_used`.
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static HEAP: heap::Counting = heap::Counting;
+
 /// Alignment of the [`vetro_alloc`] buffers (enough for `JitState`).
 const ALLOC_ALIGN: usize = 16;
 
@@ -216,6 +222,9 @@ pub struct Vm {
     /// Deferred save in progress (ABI 16, ADR 0046) and whether its last
     /// bytes have been given.
     deferred: Option<(vetro_machine::DeferredSave, bool)>,
+    /// A deferred save shares the disks' written clusters instead of copying
+    /// them (ADR 0107, `vetro_snapshot_bg_share`; off by default here, on in the page).
+    bg_share: bool,
     /// The most heap a save in the foreground may ask for (ABI 24, ADR 0088):
     /// `usize::MAX` but in tests and measurements (`vetro_snapshot_save_limit`).
     save_limit: usize,
@@ -324,6 +333,7 @@ impl Vm {
             disks: Vec::new(),
             snapshot: Vec::new(),
             deferred: None,
+            bg_share: false,
             save_limit: usize::MAX,
             overlays: Vec::new(),
             patches: Vec::new(),
@@ -755,6 +765,14 @@ pub extern "C" fn vetro_abi_version() -> u32 {
     ABI_VERSION
 }
 
+/// Bytes of the module's heap allocated and not freed (ADR 0107; guest RAM
+/// included). The linear memory's size minus this is the allocator's slack.
+/// An addition without an ABI change: JS calls it only where it exists.
+#[unsafe(no_mangle)]
+pub extern "C" fn vetro_heap_used() -> f64 {
+    heap::used() as f64
+}
+
 /// Allocates `len` bytes aligned to 16 in the module's memory; null if
 /// `len == 0` or if memory is not enough. Beware: the allocation may make
 /// memory grow, and the JS views on `memory.buffer` must be recreated.
@@ -782,7 +800,11 @@ pub unsafe extern "C" fn vetro_free(ptr: *mut u8, len: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn vetro_machine_new(ram_size: u64, now_secs: u64, seed: u64) -> *mut Vm {
     install_panic_hook();
-    Box::into_raw(Box::new(Vm::new(&config(ram_size, now_secs, seed))))
+    let cfg = config(ram_size, now_secs, seed);
+    if !ram_available(&cfg) {
+        return core::ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Vm::new(&cfg)))
 }
 
 #[unsafe(no_mangle)]
@@ -1196,6 +1218,39 @@ pub fn devices_from(bits: u32, width: u32, height: u32) -> Devices {
     }
 }
 
+/// Why the last `vetro_machine_new*` returned null ([`vetro_machine_new_failure`]).
+static NEW_FAILURE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Codes of [`vetro_machine_new_failure`] (ADR 0107).
+pub mod new_failure {
+    /// The last machine was created (or none was asked for).
+    pub const NONE: u32 = 0;
+    /// The machine's RAM could not be had: the module's memory cannot grow
+    /// that far now.
+    pub const MEMORY: u32 = 1;
+    /// The number of cores is out of range.
+    pub const CPUS: u32 = 2;
+}
+
+/// The RAM of `cfg` asked for fallibly before the machine is built (ADR
+/// 0107): false (and [`new_failure::MEMORY`]) if it cannot be had now.
+fn ram_available(cfg: &MachineConfig) -> bool {
+    let ok = vetro_machine::reserve_ram(cfg.ram_size, None);
+    NEW_FAILURE.store(
+        if ok { new_failure::NONE } else { new_failure::MEMORY },
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    ok
+}
+
+/// Why the last `vetro_machine_new*` returned null: a code of
+/// [`new_failure`] (ADR 0107). An addition without an ABI change: JS calls it
+/// only where it exists.
+#[unsafe(no_mangle)]
+pub extern "C" fn vetro_machine_new_failure() -> u32 {
+    NEW_FAILURE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn config(ram_size: u64, now_secs: u64, seed: u64) -> MachineConfig {
     let d = MachineConfig::default();
     MachineConfig {
@@ -1220,6 +1275,9 @@ pub extern "C" fn vetro_machine_new_with(
 ) -> *mut Vm {
     install_panic_hook();
     let cfg = config(ram_size, now_secs, seed);
+    if !ram_available(&cfg) {
+        return core::ptr::null_mut();
+    }
     Box::into_raw(Box::new(Vm::with_devices(&cfg, &devices_from(devices, width, height))))
 }
 
@@ -1239,9 +1297,13 @@ pub extern "C" fn vetro_machine_new_smp(
     install_panic_hook();
     let cpus = cpus.max(1);
     if cpus > vetro_machine::smp::MAX_CPUS {
+        NEW_FAILURE.store(new_failure::CPUS, core::sync::atomic::Ordering::Relaxed);
         return core::ptr::null_mut();
     }
     let cfg = MachineConfig { cpus, ..config(ram_size, now_secs, seed) };
+    if !ram_available(&cfg) {
+        return core::ptr::null_mut();
+    }
     Box::into_raw(Box::new(Vm::with_devices(&cfg, &devices_from(devices, width, height))))
 }
 
@@ -1869,6 +1931,16 @@ pub unsafe extern "C" fn vetro_snapshot_save_limit(vm: *mut Vm, bytes: u64) {
     vm.save_limit = if bytes == 0 { usize::MAX } else { usize::try_from(bytes).unwrap_or(usize::MAX) };
 }
 
+/// Whether the next deferred saves share the disks' written clusters
+/// instead of copying them (ADR 0107; `on` 0 or 1, off by default). An
+/// addition without an ABI change: JS calls it only where it exists.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vetro_snapshot_bg_share(vm: *mut Vm, on: u32) {
+    // SAFETY: `vm` comes from `vetro_machine_new`.
+    let vm = unsafe { &mut *vm };
+    vm.bg_share = on != 0;
+}
+
 /// Starts a deferred save (ABI 16, ADR 0046) of the machine as it is now:
 /// the sections before the RAM are copied as they are and the RAM is trapped
 /// (a page the guest writes is copied first), so the guest goes on at once.
@@ -1896,10 +1968,15 @@ pub unsafe extern "C" fn vetro_snapshot_bg_begin(vm: *mut Vm) -> usize {
     // goes), not abort the machine. The buffer is given back at once: the
     // writer and the readback take its place.
     let gpu = vm.m.gpu_view(|g| g.save_bytes_hint()).unwrap_or(0);
-    let reserve = cow * (4096 + 64) + (16 << 20) + gpu;
-    if gpu > 0 {
+    // Sharing (ADR 0107): in the writer's buffer only a cluster's number;
+    // beside it the lists of marks and references (36 bytes a cluster, doubled
+    // as they grow), not its bytes. A larger margin was tried: near the
+    // ceiling it refused saves that fit (ADR 0107, 2026-12-23).
+    let (per_cluster, beside) = if vm.bg_share { (16, cow * 48) } else { (4096 + 64, 0) };
+    let reserve = cow * per_cluster + (16 << 20) + gpu;
+    if gpu > 0 || vm.bg_share {
         let mut probe: Vec<u8> = Vec::new();
-        if probe.try_reserve_exact(reserve + gpu + (8 << 20)).is_err() {
+        if probe.try_reserve_exact(reserve + beside + gpu + (8 << 20)).is_err() {
             vm.message = format!(
                 "no memory for a deferred save with {} MiB of GPU contents: save in the foreground",
                 gpu >> 20
@@ -1907,7 +1984,8 @@ pub unsafe extern "C" fn vetro_snapshot_bg_begin(vm: *mut Vm) -> usize {
             return 0;
         }
     }
-    match vm.m.save_deferred(reserve) {
+    let started = if vm.bg_share { vm.m.save_deferred_sharing(reserve) } else { vm.m.save_deferred(reserve) };
+    match started {
         Ok(s) => {
             vm.snapshot = s.plan().encode();
             vm.deferred = Some((s, false));

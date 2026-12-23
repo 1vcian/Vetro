@@ -236,3 +236,13 @@ pair connected); `a JIT engine counts what it holds and what it let go`
 - Sessions longer than 80 minutes; the wasm memory's high-water mark grows
   in steps (2247 → 3173 MiB on one core over 30 minutes) and is bounded by
   4 GiB.
+
+## Amendment (2026-12-20): what the wasm memory's growth was
+
+ADR 0107 read this ADR's run 50525249021 (the live path's 5 s timeline of
+`stats.memory`): the wasm memory's growth in these 80-minute sessions (2247
+to 2684-3066 MiB) came in steps at the starts of the deferred saves ("app
+installed": 237 and 1085 s in the one-core job, 251 and 1053 s in two-a),
+from the reservation `vetro_snapshot_bg_begin` makes (the disk's written
+clusters copied, the GPU's contents twice), kept as the module's high-water
+mark; not from the disk, whose written clusters stayed under 100 MiB.

@@ -247,6 +247,9 @@ The round trip with a network disk:
 | `vetro_snapshot_save_stream` | `(vm) -> u64` | ABI 12: the same file as `vetro_snapshot_save` in chunks, without holding it whole in memory (Android): the content's chunks go to the import `vetro_host.snapshot_write(ptr, len)` in order (to be written from offset 36 on), the header (36 bytes) stays in the `vetro_snapshot_ptr` buffer. Returns the file length. Besides the chunks (1 MiB) only the part before the RAM is in memory (devices and disk copy-on-write); the RAM is compressed twice (its length enters the hash). ABI 24 (ADR 0088): returns 0, with the reason in the message, when the heap has no room for what the save holds in memory (written clusters × 4109 + 16 MiB, twice the GPU's contents, 32 MiB of margin), checked fallibly before the board's lock is taken |
 | `vetro_snapshot_save_limit` | `(vm, bytes: u64)` | ABI 24 (ADR 0088): the most heap a save in the foreground may ask for (0: no limit); above it `vetro_snapshot_save_stream` refuses. Tests and measurements (`?savelimit=MiB` in the app) |
 | `vetro_snapshot_save_need` | `(vm) -> u64` | ABI 25 (ADR 0088 amendment): the heap a save in the foreground of the machine as it is would need (the same estimate `vetro_snapshot_save_stream` checks); the page warns when it and the module's memory no longer fit in 4 GiB |
+| `vetro_heap_used` | `() -> f64` | ADR 0107: bytes of the module's heap allocated and not freed (guest RAM included), counted by a wrapper around the system allocator; the linear memory's size minus this is the allocator's slack. An addition without an ABI change: JS calls it only where it exists |
+| `vetro_machine_new_failure` | `() -> u32` | ADR 0107: why the last `vetro_machine_new*` returned null: 0 none, 1 the machine's RAM could not be had (the module's memory cannot grow that far now: asked for fallibly before the machine is built, `vetro_machine::reserve_ram`), 2 the number of cores is out of range. An addition without an ABI change: JS calls it only where it exists |
+| `vetro_snapshot_bg_share` | `(vm, on: u32)` | ADR 0107: whether the next deferred saves share the disks' written clusters (reference-counted in the copy-on-write layer, copied there before a write while a save holds them) instead of copying them into the raw head; the same raw stream and file. Off by default in the module; the app turns it on (`?bgshare=0`: the copy). An addition without an ABI change |
 | `vetro_disk_limit` | `(vm, index: u32, clusters: u64)` | ABI 25 (ADR 0088 amendment): the most clusters disk `index`'s copy-on-write layer may hold (0: no limit but memory); a write past it stops `vetro_run` with `STORAGE_FULL` (6). Tests (`?cowlimit=N`) |
 | `vetro_snapshot_bg_begin` | `(vm) -> usize` | ABI 16 (ADR 0046): starts a deferred save of the machine as it is now: the sections before the RAM copied as they are (large data uncompressed), the RAM trapped copy-on-write (the first write to a page not yet given copies it first; the JIT's software TLB gets no write entry for such pages). The plan (`vetro_snapshot::deferred::Plan`) goes into the `vetro_snapshot_ptr` buffer; returns its length, 0 if refused (cores in parallel, small level, or, with a 3D renderer, no memory for its contents, which a deferred save holds uncompressed: `Renderer3d::save_bytes_hint`; reason in the message, and the caller saves in the foreground). Replaces a deferred save in progress. Read the console first |
 | `vetro_snapshot_bg_pump` | `(vm, max: usize) -> i64` | ABI 16: the next bytes (about `max`, at least one page) of the raw stream into the `vetro_snapshot_ptr` buffer: their number; 0 once everything has been given (the save is closed); -1 without a deferred save; -2 if a restore came since it started (void, closed) |
@@ -648,12 +651,16 @@ in the Worker (`opfsFile(folder, name)`), `MemFile` in the tests.
   Worker and holds it (ADR 0111): the Worker once `ready`, or null.
 - `web/node/opfs-wait.mjs` (ADR 0112): the files a Worker of the page before
   still holds. `waitForFiles({ ms, onWait })` opens a start's wait (15 s in
-  all; `waitedMs`, `end()`); `openSync(handle)` is
+  all; `waitedMs`, `extend(ms)`, `end()`); `openSync(handle)` is
   `createSyncAccessHandle()` that waits, in a start only, while the file is
   open elsewhere; `holdFiles(name, { shared, keep })` takes a Web Lock for as
   long as the Worker lives (`vetro-files`: the machine's Worker;
   `vetro-files-saver`: the savers). `loadMeta` throws on a snapshot open
   elsewhere (`heldElsewhere(e)`): that is not a missing one.
+- `web/node/ram-wait.mjs` (ADR 0107): `waitForRam(make, { ms, retryMs,
+  status, files })` tries `make()` again (every second for 20 s) while it
+  throws code `Memory`, then throws code `MachineMemory`; the time it waited
+  is given back to the start's wait for the files (`files.extend`).
 - `snapshotKey(parts)`: SHA-256 (32 hex digits) of the JSON with sorted
   keys; `sha256Hex`; `staleReason(meta, overlays)`: null if every overlay
   is at the generation saved in the metadata, otherwise the reason;

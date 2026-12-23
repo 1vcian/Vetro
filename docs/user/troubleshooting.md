@@ -59,6 +59,26 @@ profile), and the tab needs close to 3 GiB in total while it runs.
   a phone. It says **"Vetro is open in another tab or window of this site,
   or still closing there. This page starts by itself once that one is
   closed."** and starts by itself when the first tab is closed.
+- **The phone's storage counts against the same 4 GiB.** Everything the
+  phone writes to its storage (installed apps, downloads, files you drop on
+  it) is kept in the tab's memory, and space the phone frees is not given
+  back to the tab. After the ready-made phone there is room for about
+  1.6 GB of new data in all: for example one very large app (an app of
+  360 MB takes about 700 MB once installed) and about 1 GB of files.
+  Writing over files you deleted reuses their room. Close to the limit the
+  page says "This phone is close to what this page can hold"; at the limit
+  the phone stops before the write that does not fit, and reloading the
+  page resumes it from the last save. To start again with all the room,
+  see [Starting over](snapshots-and-data.md#starting-over).
+- **After a reload the page may wait for the page before it**: first for
+  the saved phone's files (up to 15 seconds), then for the memory (up to 20
+  seconds). The status line says which. Each normally takes three seconds
+  at most. If the memory does not come back, the page says that the
+  browser "has not given back the memory of the page before this one yet":
+  reload once more, or close the tab and open Vetro in a new one; your saved
+  phone is kept. Reloading a nearly
+  full phone several times in a row with more than one core can leave the
+  tab without an answer: close the tab and open Vetro in a new one.
 
 ## Storage
 

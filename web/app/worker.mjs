@@ -116,7 +116,7 @@
 // WebGL2 at save time, uploaded to a fresh context at restore); their key
 // differs from the SwiftShader path's (devices and boot parameters).
 
-import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, setLazyWaitHook, TIMELINE_EFFECT, TIMELINE_INPUT } from '../node/vetro.mjs';
+import { DEV, INOTIFY, INPUT, instantiate, Machine, setGlExecutor, setLazySource, setLazyWaitHook, TIMELINE_EFFECT, TIMELINE_INPUT, trapFrames } from '../node/vetro.mjs';
 import { WebGlExecutor } from './gl.mjs';
 import { BatchRing, encodeCapture, gzip } from './gl-capture.mjs';
 import { Recording, recordRefusedText } from '../node/recording.mjs';
@@ -137,6 +137,7 @@ import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFil
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave, startSaver } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
+import { waitForRam } from '../node/ram-wait.mjs';
 import { FILES_LOCK, FILES_WAIT_STATUS, holdFiles, openSync, SAVER_LOCK, waitForFiles } from '../node/opfs-wait.mjs';
 import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
@@ -599,6 +600,15 @@ function makeGlExecutor(c) {
   }
 }
 
+/** The start's wait for the files a page before this one still holds (ADR 0112), while it lasts. */
+let filesWait = null;
+
+/** The machine, its RAM waited for right after a reload (ADR 0107, ram-wait.mjs). */
+const newMachine = (c) => waitForRam(
+  () => new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 }),
+  { status, files: filesWait },
+);
+
 /** New machine with the disks (and their overlays). */
 async function build(c, sources) {
   bgSave?.cancel('new machine');
@@ -611,7 +621,9 @@ async function build(c, sources) {
   // cache that downloads again what OPFS has, e.g. after restoring a phone
   // saved with another core count).
   feeder?.close();
-  m = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
+  m = null;
+  m = await newMachine(c);
+  if (c.bgShare) m.snapshotBgShare(true);
   if (glExec) m.glEnable();
   // ADR 0099, amendment: a guest read the network cannot serve waits (the
   // guest's time stopped) instead of an I/O error; `?diskwait=0` (a test
@@ -917,6 +929,7 @@ async function start(c) {
   // nothing of the saved data is opened or read before they are. Asked now,
   // so that a start with nobody there waits for nothing.
   const leftover = c.opfs ? waitForFiles({ onWait: () => status(FILES_WAIT_STATUS) }) : null;
+  filesWait = leftover;
   const filesMine = leftover ? holdFiles(FILES_LOCK).then(async (ok) => ok && holdFiles(SAVER_LOCK, { keep: false })) : null;
   const wasm = await (await fetch(c.wasmUrl)).arrayBuffer();
   let jitEngine;
@@ -1114,7 +1127,9 @@ async function start(c) {
         }
       }
     } catch (e) {
-      if (e.prebuilt) throw e;
+      // No memory for a machine built again (ADR 0107): the page says so; there
+      // is no machine to go on with, and the saved phone is left alone.
+      if (e.prebuilt || e.code === 'MachineMemory') throw e;
       status(`snapshot cache not available (${e.message ?? e})`);
       store = null;
     }
@@ -1228,6 +1243,9 @@ async function start(c) {
     // the last saved phone is intact (a save writes a new file and replaces
     // the old one only when it is complete).
     if (e instanceof WebAssembly.RuntimeError) {
+      // Where it trapped (the Rust frames under the panic), for the
+      // diagnostic report and the status line (ADR 0107).
+      status(`trap: ${trapFrames(e.stack)}`);
       post({ type: 'stopped', reason: `the machine failed (${e.message}); reload the page to resume from the last saved phone`, steps: Number(m?.steps ?? 0) });
       return;
     }
@@ -1235,6 +1253,7 @@ async function start(c) {
   });
   // The start is over: from here a file open elsewhere is not waited for.
   leftover?.end();
+  filesWait = null;
   if (leftover) post({ type: 'files-wait', ms: Math.round(leftover.waitedMs) });
   if (lazyPhone && c.lazyBackground !== false) finishLazy();
   // The disk's prefetch list waits for the RAM of a lazily restored phone
@@ -2608,6 +2627,13 @@ const STORAGE_CHECK_MS = 10_000;
 let storageWarned = false;
 let lastStorageCheck = 0;
 
+/** ADR 0107: the heap's live bytes now and a save's need, read at most every 5 s. */
+let heapNeed = { at: -Infinity, saveNeed: null };
+function heapStats(now) {
+  if (now - heapNeed.at > 5000) heapNeed = { at: now, saveNeed: m.saveNeed() };
+  return { used: m.heapUsed, saveNeed: heapNeed.saveNeed };
+}
+
 /** ?holdinput=S: the end of the hold (performance.now()), or null. */
 let holdInput = null;
 /** ADR 0084: how long the first held input waited (ms), and why it went. */
@@ -2935,6 +2961,10 @@ async function loop() {
         inputHold,
         rotationStarted,
         memory: m.memoryBytes,
+        // ADR 0107: the heap's live bytes (the rest of `memory` is the
+        // allocator's slack) and what a save in the foreground would need
+        // now (the GPU's contents and 32 MiB; every 5 s).
+        heap: heapStats(now),
         input: { ...inputWait },
         quantum: Math.round(stepsPerMs * QUANTUM_MS),
         // The guest CPU speed (ADR 0051): instructions per 10 ns of guest time;
@@ -3218,7 +3248,11 @@ onmessage = (e) => {
   const msg = e.data;
   if (msg.type === 'start') {
     if (running) return;
-    start(msg.config).catch((err) => post({ type: 'error', text: err.stack ?? String(err) }));
+    start(msg.config).catch((err) => {
+      // No memory for the phone's RAM after waiting for it (ADR 0107): words, not a trap.
+      if (err.code === 'MachineMemory') post({ type: 'stopped', reason: 'MachineMemory', machineMemory: true, steps: 0 });
+      else post({ type: 'error', text: err.stack ?? String(err) });
+    });
     return;
   }
   // ADR 0091: the page's liveness check, answered from the event loop.

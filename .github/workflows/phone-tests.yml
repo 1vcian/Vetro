@@ -143,6 +143,15 @@ jobs:
             serve: false
             limit: 60
             run: VETRO_RUN_PORT=8080 node tests/web/android-save.mjs
+          # A phone with about 1.1 GiB of written disk clusters (Chromium,
+          # Minesweeper and a copy of Chromium's APK), saved and restored: the
+          # save stays in the background and every byte of the copy comes back
+          # (ADR 0088 step 3, ADR 0107).
+          - name: android-save-large
+            profile: ""
+            serve: false
+            limit: 60
+            run: VETRO_RUN_PORT=8080 node tests/web/android-save.mjs --two --restore
           # The phone exported to a file and imported back after the
           # origin's storage is wiped (ADR 0097), with Chrome's memory.
           - name: android-snapfile

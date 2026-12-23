@@ -88,6 +88,8 @@
 #  17c. a save the heap cannot hold (tests/web/save-memory.mjs, ADR 0088):
 #      refused before it takes anything, never a trap, and the cores start
 #      and run after it;
+#  17d. a machine whose RAM the module's memory cannot hold (tests/web/ram-region.mjs,
+#      ADR 0107): refused with code 'Memory', never a trap, in both builds;
 #  18. two guest cores in parallel in the app in Chrome (tests/web/browser-smp.mjs,
 #      ADR 0042): threads build, core 1 in a Worker, two processors seen, the
 #      snapshot with the cores in turns, restored with the cores parallel again.
@@ -261,6 +263,8 @@ echo "==> code modified across cores and more litmus shapes in V8 (ADR 0093, ADR
 $limit 20 node tests/web/cross-core.mjs
 echo "==> a save the heap cannot hold: refused, never a trap, the cores run after it (ADR 0088)"
 $limit 10 node tests/web/save-memory.mjs
+echo "==> a machine whose RAM cannot be had: refused with a reason, never a trap (ADR 0107)"
+$limit 10 node tests/web/ram-region.mjs
 
 echo "==> lazy restore with a giver Worker in V8 (ADR 0078)"
 $limit 15 node tests/web/lazy.mjs

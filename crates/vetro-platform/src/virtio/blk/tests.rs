@@ -518,3 +518,28 @@ fn a_write_the_overlay_cannot_hold_stops_unacknowledged() {
     assert_eq!(cow.write_sectors(8, &[1; 512]), Err(BlockError::Full));
     assert_eq!(cow.write_sectors(1, &[2; 512]), Ok(()), "inside a held cluster it still works");
 }
+
+/// ADR 0107: a cluster a sharing deferred save still holds is copied before
+/// a write, the save keeps the old bytes, and that copy counts as new room:
+/// past the limit the write is the clean `Full`, not a trap; once the save
+/// has let the cluster go the same write needs nothing.
+#[test]
+fn a_cluster_a_save_holds_is_copied_before_a_write() {
+    let base = MemBackend::from_vec(vec![0x5A; 4 * 4096]).read_only();
+    let mut cow = CowBackend::new(base);
+    cow.write_sectors(0, &[1; 4096]).unwrap();
+    let mut w = vetro_snapshot::Writer::deferred_sharing(0);
+    cow.save_state(&mut w);
+    let (_, mut raw) = w.into_plan_raw(0, 0);
+    cow.set_limit(1);
+    assert_eq!(cow.write_sectors(0, &[2; 512]), Err(BlockError::Full), "the copy needs room");
+    cow.set_limit(usize::MAX);
+    cow.write_sectors(0, &[2; 512]).unwrap();
+    let mut given = Vec::new();
+    raw.give(usize::MAX, &mut given);
+    assert!(given.windows(4096).any(|x| x == [1; 4096]), "the save kept the bytes of its instant");
+    assert_eq!(&cow.cluster(0).unwrap()[..512], &[2; 512][..]);
+    assert_eq!(&cow.cluster(0).unwrap()[512..], &[1; 3584][..]);
+    cow.set_limit(1);
+    assert_eq!(cow.write_sectors(1, &[3; 512]), Ok(()), "let go: no copy, no room needed");
+}

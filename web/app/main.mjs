@@ -268,6 +268,9 @@ function saveRefusedText(since) {
   return `This phone could not be saved in this browser: what you have done ${when ? `since ${when}` : 'in this visit'} will be lost if you reload or close this page. Keep the page open to keep it.`;
 }
 const STORAGE_WARNING = 'This phone is close to what this page can hold: large installs may not be saved, and a very large one may stop it.';
+// ADR 0107: the phone's memory could not be had, usually because the page
+// before this one (a reload) still holds its memory in the same renderer.
+const MACHINE_MEMORY_TEXT = 'The browser has not given back the memory of the page before this one yet, so the phone could not start. Reload the page once more, or close this tab and open Vetro in a new one: your saved phone is kept.';
 const STORAGE_FULL_TEXT = 'This page cannot hold more of the phone\'s storage, so the phone stopped before a write that did not fit. Reload the page to resume from the last saved phone.';
 
 // ---- Page lifecycle (ADR 0091) ------------------------------------------------
@@ -1833,6 +1836,9 @@ async function start() {
     // written disk clusters; a write past them stops the phone, unsaved
     // (tests/web/android-save.mjs --full).
     cowLimit: Number(q.get('cowlimit') ?? 0),
+    // ADR 0107: a deferred save shares the disk's written clusters instead
+    // of copying them; `?bgshare=0` keeps the old copy.
+    bgShare: q.get('bgshare') !== '0',
     // ADR 0081: the guest's rotation watcher, for the page to turn the screen.
     // `log` (the default, rotate=1): WindowManager's own text log; `watch` (rotate=watch):
     // the app_process watcher (ADR 0081, "Candidates").
@@ -2280,6 +2286,7 @@ async function start() {
         vetroState.stopped = msg;
         setStatus(`machine stopped: ${msg.reason} after ${msg.steps} instructions`);
         if (msg.storageFull) progress(STORAGE_FULL_TEXT, undefined, 'error');
+        else if (msg.machineMemory) progress(MACHINE_MEMORY_TEXT, undefined, 'error');
         else progress(`Vetro stopped (${msg.reason}). Reload the page to start it again.`, undefined, 'error');
         machineStopped(msg.reason);
         break;

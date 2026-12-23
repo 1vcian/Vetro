@@ -43,10 +43,11 @@ const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 /**
  * From now on `openSync` and `holdFiles` wait, `ms` in all. `onWait()`:
  * called once, when the wait is long enough to be said. Returns `{ waitedMs,
- * end() }`: the wait so far, and the end of the start.
+ * extend(ms), end() }`: the wait so far, a later limit (the start waited
+ * `ms` for something else, ADR 0107), and the end of the start.
  */
 export function waitForFiles({ ms = FILES_WAIT_MS, onWait = () => {} } = {}) {
-  const s = { until: performance.now() + ms, waitedMs: 0, onWait, said: false, end: () => { if (start === s) start = null; } };
+  const s = { until: performance.now() + ms, waitedMs: 0, onWait, said: false, extend: (more) => { s.until += more; }, end: () => { if (start === s) start = null; } };
   start = s;
   return s;
 }
