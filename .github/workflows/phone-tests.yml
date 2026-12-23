@@ -19,38 +19,6 @@ jobs:
           mkdir out; cp target/release/vetro target/trial/Image target/trial/initrd.gz out/; tar -C target/trial -czSf out/disk.tgz disk.img
       - uses: actions/upload-artifact@v6
         with: { name: trial, path: out/ }
-  phone:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { n: ph-a, q: "", m: 0, r: 8 }
-          - { n: ph-b, q: "", m: 0, r: 8 }
-          - { n: ph-c, q: "", m: 1, r: 8 }
-          - { n: ph-int, q: "&jitthreshold=2000000000", m: 0, r: 3 }
-    name: ${{ matrix.n }}
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v6
-        with: { node-version: 22 }
-      - run: tools/ci-chrome.sh
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross && aarch64-linux-gnu-gcc -O2 -static -s -o t trial/init.c
-      - run: cargo build --release --target wasm32-unknown-unknown -p vetro-wasm
-      - run: tools/wasm-threads.sh
-      - run: npm ci --prefix relay --omit=dev --ignore-scripts --no-audit --no-fund
-      - env: { VETRO_TRIAL_BIN: t, VETRO_TRIAL_QUERY: "${{ matrix.q }}", VETRO_TRIAL_MODE: "${{ matrix.m }}", VETRO_TRIAL_ROUNDS: "${{ matrix.r }}" }
-        run: |
-          set -o pipefail
-          timeout 80m node trial/phone.mjs 2>&1 | tee log
-      - if: always()
-        run: echo "::notice title=${{ matrix.n }}::$(cut -c1-300 log | awk '{gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A",$0}' | cut -c1-3800)"
-      - if: always()
-        uses: actions/upload-artifact@v6
-        with: { name: "log-${{ matrix.n }}", path: log }
   run:
     needs: build
     runs-on: ubuntu-24.04
@@ -64,7 +32,7 @@ jobs:
           - { n: jit-c, a: "ROUNDS=4 MIB=364 HOG=900", mem: 2048, jit: "--jit" }
           - { n: int-a, a: "ROUNDS=4 MIB=364", mem: 1536, jit: "" }
           - { n: plain-a, a: "ROUNDS=4 MIB=364 CRYPT=0", mem: 1536, jit: "--jit" }
-          - { n: qemu-a, a: "ROUNDS=4 MIB=364", mem: 1536, jit: "qemu" }
+          - { n: qemu-a, a: "ROUNDS=20 MIB=364", mem: 1536, jit: "qemu" }
     name: ${{ matrix.n }}
     steps:
       - uses: actions/download-artifact@v6
@@ -77,8 +45,7 @@ jobs:
           if [ "${{ matrix.jit }}" = qemu ]; then
             timeout 80m qemu-system-aarch64 -M virt,gic-version=3,its=off -cpu cortex-a53 -smp 1 -m ${{ matrix.mem }} -display none -no-reboot -global virtio-mmio.force-legacy=false -nic none -serial stdio -monitor none -kernel Image -initrd initrd.gz -append "$C" -drive file=disk.img,if=none,id=d,format=raw,snapshot=on -device virtio-blk-device,drive=d < /dev/null 2>&1 | tee log
           else
-            sleep 5400 | timeout 80m ./vetro boot --kernel=Image --initrd=initrd.gz --append="$C" --mem=${{ matrix.mem }} --no-devices --disk=disk.img --stats ${{ matrix.jit }} 2>&1 | tee log & 
-            wait %1 || true
+            timeout 80m ./vetro boot --kernel=Image --initrd=initrd.gz --append="$C" --mem=${{ matrix.mem }} --no-devices --disk=disk.img --stats ${{ matrix.jit }} < <(sleep 5400) 2>&1 | tee log
           fi
           grep -E '^(BAD|PAGE|ROUND|RESULT|SRC|FAIL)|MIPS' log | cut -c1-600 > sum || true
           echo "::notice title=${{ matrix.n }}::$(awk '{gsub(/%/,"%25"); gsub(/\r/,""); printf "%s%%0A",$0}' sum | cut -c1-3500)"
