@@ -1193,7 +1193,7 @@ async function fill(plan, tStart) {
   const lim = (p, ms) => Promise.race([p, sleep(ms).then(() => ({ noAnswer: ms }))]);
   const pageState = () => lim(ev(`({ stopped: window.vetroState.stopped ?? null, progress: window.vetroState.progress ?? null,
     note: window.vetroState.progressNote ?? null, kind: document.getElementById('progress-line')?.dataset.kind ?? null,
-    saveRefused: window.vetroState.saveRefused ?? null, snapshots: window.vetroState.snapshots.length,
+    filesWaitedMs: window.vetroState.filesWaitedMs ?? null, saveRefused: window.vetroState.saveRefused ?? null, snapshots: window.vetroState.snapshots.length,
     lastSnapshot: window.vetroState.snapshots.at(-1) ?? null })`, 20_000).catch((e) => ({ error: String(e.message ?? e) })), 25_000);
   const crashed = () => (result.crashes ?? []).length > 0;
   const df = async () => (await lim(sh('df -k /data | tail -n 1', 60_000), 65_000))?.trim?.() ?? null;

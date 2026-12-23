@@ -2125,9 +2125,6 @@ mod tests {
     use vetro_platform::gic::*;
     use vetro_platform::timer::CTL_ENABLE;
 
-    /// ADR 0093: a write to a watched page raises the code flag of every
-    /// consumer that has published one (also one published with pages
-    /// already pending), and none after it was withdrawn.
     /// ADR 0107: a RAM that cannot be had is said, not a panic later.
     #[test]
     fn reserve_ram_says_whether_the_ram_can_be_had() {
@@ -2137,6 +2134,9 @@ mod tests {
         assert!(!reserve_ram(u64::MAX, None), "more than the host can address");
     }
 
+    /// ADR 0093: a write to a watched page raises the code flag of every
+    /// consumer that has published one (also one published with pages
+    /// already pending), and none after it was withdrawn.
     #[test]
     fn a_written_code_page_raises_the_published_code_flags() {
         let ram = Ram::with_consumers(1 << 20, 2);

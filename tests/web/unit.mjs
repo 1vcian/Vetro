@@ -49,6 +49,7 @@ import { fetchBytes, STALL_MS, stallGuard, stallText } from '../../web/node/stal
 import { Cdp, EVAL_MS, Page, WAIT_GRACE_MS, within } from './chrome.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { waitForRam } from '../../web/node/ram-wait.mjs';
 import { FILES_LOCK, heldElsewhere, holdFiles, SAVER_LOCK, waitForFiles } from '../../web/node/opfs-wait.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
 import {
@@ -885,6 +886,40 @@ test("the saved phone while a page before this one still holds its files: waited
   eq((await store.loadMeta('p')).savedAt, 'newer', 'once free, the newer save is finished');
 });
 
+test("a start that waits for the page before it twice, for its files and for its memory (ADRs 0112 and 0107): neither uses up nor hides the other's wait", async () => {
+  const dir = new KillableDir();
+  const store = new SnapshotStore(dir, null);
+  await store.save('p', { savedAt: 'mine' }, new Uint8Array(64).fill(7));
+  const said = [];
+  const noRam = () => Object.assign(new Error('no memory'), { code: 'Memory' });
+  const after = (ms) => {
+    const at = performance.now() + ms;
+    return () => {
+      if (performance.now() < at) throw noRam();
+      return 'machine';
+    };
+  };
+  const files = waitForFiles({ ms: 500, onWait: () => said.push('files') });
+  // The memory takes longer than the files' whole limit...
+  eq(await waitForRam(after(700), { ms: 5000, retryMs: 20, status: (t) => said.push(t), files }), 'machine', 'the RAM, once it is given back');
+  // ...and a file still open then is waited for all the same.
+  const h = await (await dir.getFileHandle('p.snap')).createSyncAccessHandle();
+  setTimeout(() => h.close(), 400);
+  eq((await store.loadMeta('p')).savedAt, 'mine', 'the phone is found after both waits');
+  files.end();
+  check(said.length === 3 && /^waiting for the browser to give back the memory/.test(said[0]) && /memory was had after/.test(said[1]) && said[2] === 'files', `each wait said in its turn: ${JSON.stringify(said)}`);
+  // At its limit: words for the page, not a trap; another error is not waited for.
+  let e = await waitForRam(() => { throw noRam(); }, { ms: 60, retryMs: 20 }).catch((x) => x);
+  eq(e.code, 'MachineMemory', 'never given back');
+  let n = 0;
+  e = await waitForRam(() => { n++; throw new Error('5 cores not supported'); }, { ms: 5000, retryMs: 20 }).catch((x) => x);
+  eq([n, e.message], [1, '5 cores not supported'], 'another failure at once');
+  // A machine built again without memory ends the start; it does not go on
+  // with the machine just freed, or cold over the saved phone.
+  const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
+  check(w.includes("if (e.prebuilt || e.code === 'MachineMemory') throw e;"), 'the snapshot part of the start lets it through');
+});
+
 test('one Worker at a time on the saved files: the next one waits for the last to end, with a limit (holdFiles, ADR 0112)', async () => {
   // Web Locks as a Worker sees them: exclusive and shared, `signal`, and
   // `end(k)`: Worker `k` gone, its locks released.
@@ -1033,7 +1068,7 @@ test('OPFS block cache: a damaged or truncated cache never gives a block it does
   // A machine built again (a phone saved with another core count, a damaged
   // snapshot) opens the disk again: the last one's files are released first.
   const w = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(/m\?\.free\(\);\n(?:\s*\/\/.*\n)*\s*feeder\?\.close\(\);\n\s*m = (?:new Machine\(|await newMachine\()/.test(w), 'build() releases the last DiskFeeder\'s caches before opening them again');
+  check(/m\?\.free\(\);\n(?:\s*\/\/.*\n)*\s*feeder\?\.close\(\);\n\s*m = null;\n\s*m = await newMachine\(/.test(w), 'build() releases the last DiskFeeder\'s caches before opening them again');
   check(w.includes('cache = await OpfsCache.open(source.key, d.blockSize, Math.ceil(size / d.blockSize), size);'), 'the worker gives the disk\'s size (the short last block)');
 });
 

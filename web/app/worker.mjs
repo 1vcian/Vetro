@@ -137,6 +137,7 @@ import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFil
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave, startSaver } from '../node/background-save.mjs';
 import { down as relayDown, GatewayClient, online as relayOnline } from '../node/relay.mjs';
+import { waitForRam } from '../node/ram-wait.mjs';
 import { FILES_LOCK, FILES_WAIT_STATUS, holdFiles, openSync, SAVER_LOCK, waitForFiles } from '../node/opfs-wait.mjs';
 import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
@@ -599,35 +600,14 @@ function makeGlExecutor(c) {
   }
 }
 
-/** ADR 0107: how long a new machine waits for its RAM, and how often it asks. */
-const RAM_WAIT_MS = 20_000;
-const RAM_RETRY_MS = 1000;
+/** The start's wait for the files a page before this one still holds (ADR 0112), while it lasts. */
+let filesWait = null;
 
-/**
- * The machine, its RAM asked for fallibly (ADR 0107). Right after a reload
- * the page before this one may still hold its memory in the same renderer:
- * the RAM is asked for again every RAM_RETRY_MS for RAM_WAIT_MS, then the
- * page is told in words (`code: 'MachineMemory'`), never a trap.
- */
-async function newMachine(c) {
-  const t0 = performance.now();
-  for (let n = 1; ; n++) {
-    try {
-      const made = new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 });
-      if (n > 1) status(`the phone's memory was had after ${n} tries, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
-      return made;
-    } catch (e) {
-      if (e.code !== 'Memory') throw e;
-      const waited = performance.now() - t0;
-      if (waited >= RAM_WAIT_MS) {
-        status(`no memory for the phone after ${n} tries in ${(waited / 1000).toFixed(1)} s: ${e.message}`);
-        throw Object.assign(new Error(e.message), { code: 'MachineMemory' });
-      }
-      if (n === 1) status(`waiting for the browser to give back the memory of the page before this one (${e.message})`);
-      await new Promise((ok) => setTimeout(ok, RAM_RETRY_MS));
-    }
-  }
-}
+/** The machine, its RAM waited for right after a reload (ADR 0107, ram-wait.mjs). */
+const newMachine = (c) => waitForRam(
+  () => new Machine(exports, { ramSize: BigInt(c.ramMiB) << 20n, devices: devicesOf(c), width: c.width, height: c.height, cpus: c.cpus ?? 1 }),
+  { status, files: filesWait },
+);
 
 /** New machine with the disks (and their overlays). */
 async function build(c, sources) {
@@ -641,6 +621,7 @@ async function build(c, sources) {
   // cache that downloads again what OPFS has, e.g. after restoring a phone
   // saved with another core count).
   feeder?.close();
+  m = null;
   m = await newMachine(c);
   if (c.bgShare) m.snapshotBgShare(true);
   if (glExec) m.glEnable();
@@ -948,6 +929,7 @@ async function start(c) {
   // nothing of the saved data is opened or read before they are. Asked now,
   // so that a start with nobody there waits for nothing.
   const leftover = c.opfs ? waitForFiles({ onWait: () => status(FILES_WAIT_STATUS) }) : null;
+  filesWait = leftover;
   const filesMine = leftover ? holdFiles(FILES_LOCK).then(async (ok) => ok && holdFiles(SAVER_LOCK, { keep: false })) : null;
   const wasm = await (await fetch(c.wasmUrl)).arrayBuffer();
   let jitEngine;
@@ -1145,7 +1127,9 @@ async function start(c) {
         }
       }
     } catch (e) {
-      if (e.prebuilt) throw e;
+      // No memory for a machine built again (ADR 0107): the page says so; there
+      // is no machine to go on with, and the saved phone is left alone.
+      if (e.prebuilt || e.code === 'MachineMemory') throw e;
       status(`snapshot cache not available (${e.message ?? e})`);
       store = null;
     }
@@ -1269,6 +1253,7 @@ async function start(c) {
   });
   // The start is over: from here a file open elsewhere is not waited for.
   leftover?.end();
+  filesWait = null;
   if (leftover) post({ type: 'files-wait', ms: Math.round(leftover.waitedMs) });
   if (lazyPhone && c.lazyBackground !== false) finishLazy();
   // The disk's prefetch list waits for the RAM of a lazily restored phone

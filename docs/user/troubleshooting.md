@@ -70,10 +70,13 @@ profile), and the tab needs close to 3 GiB in total while it runs.
   the phone stops before the write that does not fit, and reloading the
   page resumes it from the last save. To start again with all the room,
   see [Starting over](snapshots-and-data.md#starting-over).
-- **After a reload the page waits for memory**, or says the browser has
-  not given back the memory of the page before it: the previous page's
-  memory is still being released. Reload once more, or close the tab and
-  open Vetro in a new one; your saved phone is kept. Reloading a nearly
+- **After a reload the page may wait for the page before it**: first for
+  the saved phone's files (up to 15 seconds), then for the memory (up to 20
+  seconds). The status line says which. Each normally takes three seconds
+  at most. If the memory does not come back, the page says that the
+  browser "has not given back the memory of the page before this one yet":
+  reload once more, or close the tab and open Vetro in a new one; your saved
+  phone is kept. Reloading a nearly
   full phone several times in a row with more than one core can leave the
   tab without an answer: close the tab and open Vetro in a new one.
 
