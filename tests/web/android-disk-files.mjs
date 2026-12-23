@@ -176,6 +176,8 @@ run(async () => {
       if (got !== want) {
         bad++;
         const n = await sh(`cd ${DIR} && cmp -l source copy | awk '{ p[int(($1 - 1) / 4096)] = 1 } END { n = 0; for (i in p) n++; print n }'`);
+        const which = await sh(`cd ${DIR} && cmp -l source copy | awk '{ p[int(($1 - 1) / 4096)] = 1 } END { for (i in p) print i }' | sort -n | tr '\\n' ' '`);
+        console.log(`  pages ${which}`);
         console.log(`copy ${k}: wrong, ${n} pages of 4 KiB differ; ${took}`);
       } else console.log(`copy ${k}: right; ${took}`);
       const h = await held();
@@ -193,6 +195,9 @@ run(async () => {
     await drop();
     const fsck = await sh('su 0 timeout 600 fsck.f2fs -f --dry-run /dev/block/mapper/userdata 2>&1 | grep -E "FSCK|ASSERT|FIX|rror|Fail|Done" | tail -n 30');
     console.log(`fsck.f2fs, ${when}:\n  ${fsck.split('\n').join('\n  ')}`);
+    // Where f2fs has put things: the last 2 MiB segment in use, of its main area.
+    const at = await sh("mount | grep ' /data ' | grep -oE 'alloc_mode=[a-z]+|mode=[a-z]+' | tr '\\n' ' '; for f in $(su 0 find /proc/fs/f2fs -name segment_info); do echo $f; su 0 cat $f | awk '!/^ *[0-9]/ { next } { for (i = 2; i <= NF; i++) { split($i, p, \"|\"); n++; if (p[2] > 0) { u++; last = n - 1 } } } END { print n, \"segments\", u, \"in use, the last\", last }'; done");
+    console.log(`f2fs, ${when}: ${at.split('\n').join('; ')}`);
     return lines.length;
   };
   const apps = async () => {
@@ -206,7 +211,7 @@ run(async () => {
       if (!/Status: ok/.test(out)) failed.push(`${a}: ${out.replace(/\s+/g, ' ').slice(0, 160)}`);
     }
     await sh('input keyevent HOME');
-    const crash = (await sh("logcat -b crash -d | grep -E 'FATAL EXCEPTION|Fatal signal|^.*Process: '")).split('\n').filter(Boolean);
+    const crash = (await sh("logcat -b crash -d -v raw | grep -vE '^\\s+at (android|java|com.android.internal)\\.' | head -n 60 | cut -c1-240")).split('\n').filter((l) => l && !l.startsWith('---------'));
     console.log(`apps opened: ${list.length - failed.length} of ${list.length}; ${crash.length ? `crashes:\n  ${crash.join('\n  ')}` : 'no crash'}${failed.length ? `\n  ${failed.join('\n  ')}` : ''}`);
     return failed.length + crash.length;
   };
@@ -218,6 +223,8 @@ run(async () => {
     const made = await sh(`mkdir -p ${DIR} && cd ${DIR} && dd if=/dev/urandom of=source bs=1048576 count=${FILE_MIB} 2>/dev/null && stat -c %s source`);
     check(made === String(FILE_MIB * MIB), `the source: ${made}`);
     const want = await sum('source');
+    // The control: what the untouched phone's apps do in the same page.
+    if (process.argv.includes('--apps')) await apps();
     let copy = null;
     let was = 0;
     // The old page may leave a phone whose own commands no longer run: its
@@ -240,7 +247,8 @@ run(async () => {
       if (await apps()) wrong.push('apps');
       if (await health('in this page') > was) wrong.push('new complaints in the kernel log');
       const [a, b] = [await sum('source'), await sum('copy')];
-      console.log(`source ${a === want ? 'right' : 'WRONG'}, copy ${b === want ? 'right' : b === copy ? 'as the old page read it' : `other than ${copy ? 'the old page read it' : 'its source'}`}`);
+      const pages = await sh(`cd ${DIR} && cmp -l source copy | awk '{ p[int(($1 - 1) / 4096)] = 1 } END { for (i in p) print i }' | sort -n | tr '\\n' ' '`);
+      console.log(`source ${a === want ? 'right' : 'WRONG'}, copy (pages that differ from the source: ${pages || 'none'}) ${b === want ? 'right' : b === copy ? 'as the old page read it' : `other than ${copy ? 'the old page read it' : 'its source'}`}`);
       if (a !== want) wrong.push('the source from the old page');
       if (copy && b !== copy && b !== want) wrong.push('the copy from the old page');
       await checkSystem('in the old page\'s phone');
