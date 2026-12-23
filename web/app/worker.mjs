@@ -141,6 +141,7 @@ import { waitForRam } from '../node/ram-wait.mjs';
 import { FILES_LOCK, FILES_WAIT_STATUS, holdFiles, openSync, SAVER_LOCK, waitForFiles } from '../node/opfs-wait.mjs';
 import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
+import { PhoneStore } from '../node/phonestore.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout, downloadTrace, STEP_MS } from '../node/prebuilt.mjs';
 
 /**
@@ -966,7 +967,7 @@ async function start(c) {
   let prebuilt = false;
   if (c.snapshot && c.opfs) {
     try {
-      store = await SnapshotStore.opfs();
+      store = await PhoneStore.opfs();
       const t1 = performance.now();
       const common = {
         format: m.snapshotVersion,

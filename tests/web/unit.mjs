@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { deflateRawSync } from 'node:zlib';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
-import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource, systemRange } from '../../web/node/disk.mjs';
+import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource, systemRanges } from '../../web/node/disk.mjs';
 import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
 import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
 import { HIDDEN_SAVE_MS, Lifecycle, PERIOD_MS, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
@@ -49,6 +49,7 @@ import { fetchBytes, STALL_MS, stallGuard, stallText } from '../../web/node/stal
 import { Cdp, EVAL_MS, Page, WAIT_GRACE_MS, within } from './chrome.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { PhoneStore } from '../../web/node/phonestore.mjs';
 import { waitForRam } from '../../web/node/ram-wait.mjs';
 import { FILES_LOCK, heldElsewhere, holdFiles, SAVER_LOCK, waitForFiles } from '../../web/node/opfs-wait.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
@@ -1687,16 +1688,17 @@ test('inspector: body and type cells', () => {
 test('disk map: the range the guest never writes, given to the machine (ADR 0113)', () => {
   const map = (partitions) => parseLayout({ format: 'vetro-disk-layout', version: 1, size: 1 << 20, partitions, files: [{ path: 'a' }], extents: [[0, 4096, 0, 0], [65536, 4096, 0, 0], [131072, 8192, 0, 0], [524288, 4096, 0, 0]] });
   const parts = [{ name: 'metadata', start: 32768, size: 32768 }, { name: 'super', start: 65536, size: 262144 }, { name: 'userdata', start: 327680, size: 524288 }];
-  eq(systemRange(map(parts)), [65536, 139264], 'super, up to its last bytes in the image');
-  eq(systemRange(map(undefined)), null, 'a map without partitions');
-  eq(systemRange(map([parts[0], { name: 'super' }])), null, 'a partition without numbers');
-  eq(systemRange(undefined), null, 'a source without a map');
+  const want = [[0, 32768], [65536, 139264], [851968, 1 << 20]];
+  eq(systemRanges(map(parts)), want, 'the partition tables, and super up to its last bytes in the image');
+  eq(systemRanges(map(undefined)), [], 'a map without partitions');
+  eq(systemRanges(map([parts[0], { name: 'super' }])), [], 'a partition without numbers');
+  eq(systemRanges(undefined), [], 'a source without a map');
   const said = [];
   const machine = { addDisk: () => 3, diskBaseOnly: (...a) => said.push(a) };
   const source = { size: 1 << 20, layout: map(parts) };
   new DiskFeeder(machine).add(source);
   new DiskFeeder(machine).add({ size: 1 << 20 });
-  eq(said, [[3, 65536, 139264]], 'declared when the disk is added');
+  eq(said, want.map((r) => [3, ...r]), 'declared when the disk is added');
 });
 
 test('disk map: extents, fills, holes, LayoutSource over HTTP', async () => {
@@ -2253,6 +2255,48 @@ test('a shared demo snapshot: one snapshot, found from each of its apps\' folder
   check(!evil.info && /another origin/.test(evil.missing), `cross-origin base: ${JSON.stringify(evil)}`);
   check(prebuiltProblem({ ...copies[0].info, base: '../../demo' }, key) === 'bad base', 'a base that is not a folder');
   check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
+});
+
+test('saved phones: a page before ADR 0113 neither finds nor replaces a phone saved now (web/node/phonestore.mjs)', async () => {
+  const b = (t) => new TextEncoder().encode(t);
+  const text = async (st, key) => { const r = await st.load(key); return r && new TextDecoder().decode(r.bytes); };
+  // The files, seen by an older page (`before`) and by this one (`now`).
+  const before = SnapshotStore.memory();
+  const now = new PhoneStore(before);
+  const [K, D] = ['e'.repeat(32), `${'e'.repeat(32)}-demo`];
+  await before.save(K, { why: 'home' }, b('old'));
+  await before.saveJitHot(K, b('hint'));
+  eq([await text(now, K), new TextDecoder().decode(await now.loadJitHot(K)), (await now.entries()).map((e) => e.key)], ['old', 'hint', [K]], 'a phone saved before is found');
+  let r = await now.openReader(K);
+  eq(r.size, 3, 'and read');
+  // A save that fails leaves it; one that ends replaces it.
+  const bad = await now.saveTarget(K);
+  await bad.abort();
+  eq(await text(now, K), 'old', 'an aborted save');
+  const t = await now.saveTarget(K);
+  t.file.write(b('new!'), { at: 0 });
+  await t.finish({ why: 'request' }, 4);
+  eq([await text(now, K), await before.loadMeta(K)], ['new!', null], 'the first save replaces it, under its own name');
+  // The older page: no phone here, by key or by app; its own is kept apart.
+  await now.saveStream(D, { apps: ['flowit'] }, (w) => (w(b('demo'), 0), 4));
+  eq([await findSavedPhone(before, K), await findSavedPhone(before, K, { source: 'flowit', app: 'flowit' })], [null, null], 'an older page finds neither');
+  await before.save(K, { why: 'home' }, b('its own'));
+  eq([await text(now, K), (await now.entries()).map((e) => e.key).sort()], ['new!', [K, D]], 'its phone does not take the place of this one');
+  await now.save(K, { why: 'request' }, b('newer'));
+  eq([await text(now, K), await text(before, K)], ['newer', 'its own'], 'nor is it deleted');
+  eq((await findSavedPhone(now, K, { source: 'flowit', app: 'flowit' })).key, D, 'this page finds an app\'s phone');
+  // A download cut short, resumed, then complete; both names removed.
+  const L = 'f'.repeat(32);
+  let d = await now.downloadTarget(L);
+  d.file.write(b('ab'), { at: 0 });
+  await d.saveResume({ verified: 1 });
+  d.close();
+  d = await now.downloadTarget(L);
+  eq([d.resume, await now.loadMeta(L), (await now.entries()).find((e) => e.key === L)?.resume], [{ verified: 1 }, null, { verified: 1 }], 'a download goes on');
+  await d.finish({ prebuilt: true });
+  eq(await text(now, L), 'ab', 'and ends');
+  await now.remove(K);
+  eq([await now.loadMeta(K), await before.loadMeta(K)], [null, null], 'removed');
 });
 
 test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-03)', async () => {
@@ -5183,7 +5227,7 @@ test('saved phone file: export, then import into an empty browser, byte for byte
   await a.save(PF_KEY, { savedAt: '2026-12-19T10:00:00.000Z', why: 'requested', image: 'img-a', steps: '123', generations: [null], extra: 'dropped', from: 'https://evil.example/x/' }, snap);
   const { blob, header } = await pfExport(a, pfPage());
   eq(header.parts[0].sha256.length, 3, 'one hash per 16 MiB piece');
-  eq([header.format, header.version, header.image, header.parts[0].size], ['vetro-phone', 1, 'img-a', size], 'the header states format, image and size');
+  eq([header.format, header.version, header.image, header.parts[0].size], ['vetro-phone', 2, 'img-a', size], 'the header states format, image and size');
   eq(exportName(header).replace(/-\d{4}\.vetrophone$/, ''), 'vetro-phone-img-a-2026-12-19', 'the file name');
   // The checks the page makes before it asks the visitor: nothing written (no store given).
   const checked = await checkPhoneFile({ file: blob, page: pfPage(), origin: 'https://bucket.example' });
@@ -5233,7 +5277,7 @@ test('saved phone file: every malformed, lying, foreign or damaged file is refus
     ['a few bytes', new Blob([new Uint8Array(10)]), 'not-phone-file'],
     ['another file (a PNG)', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2])]), 'not-phone-file'],
     ['a snapshot itself, not an export', new Blob([fakeSnap(5000, 1)]), 'not-phone-file'],
-    ['version 2 (newer)', new Blob([prefix('VETROPHN', 2, 2), '{}']), 'newer'],
+    ['version 3 (newer)', new Blob([prefix('VETROPHN', 3, 2), '{}']), 'newer'],
     ['version 0', new Blob([prefix('VETROPHN', 0, 2), '{}']), 'not-phone-file'],
     ['header length past 1 MiB', new Blob([prefix('VETROPHN', 1, (1 << 20) + 1), new Uint8Array(100)]), 'damaged-header'],
     ['header cut', new Blob([prefix('VETROPHN', 1, 5000), '{"format":']), 'incomplete'],

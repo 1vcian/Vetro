@@ -309,17 +309,23 @@ export class LayoutSource {
 }
 
 /**
- * The byte range [start, end) of a disk map the guest never writes: the
- * `super` partition (Android's read-only system partitions) up to the last
- * byte the image has in it; null without one. For phones saved when disk
- * positions were cut to 32 bits (ADR 0113, `Machine.diskBaseOnly`).
+ * The byte ranges [start, end) of a disk map the guest never writes: what is
+ * before the first partition and after the last (the partition tables), and
+ * the `super` partition (Android's read-only system partitions) up to the
+ * last byte the image has in it; none without a `super`. For phones saved
+ * when disk positions were cut to 32 bits (ADR 0113, `Machine.diskBaseOnly`).
  */
-export function systemRange(layout) {
-  const p = layout?.partitions?.find((q) => q.name === 'super');
-  if (!p) return null;
+export function systemRanges(layout) {
+  const parts = layout?.partitions ?? [];
+  const p = parts.find((q) => q.name === 'super');
+  if (!p) return [];
   let end = p.start;
   for (const [at, length] of layout.extents) if (at >= p.start && at + length <= p.start + p.size) end = Math.max(end, at + length);
-  return end > p.start ? [p.start, end] : null;
+  return [
+    [0, Math.min(...parts.map((q) => q.start))],
+    [p.start, end],
+    [Math.max(...parts.map((q) => q.start + q.size)), layout.size],
+  ].filter(([a, b]) => b > a);
 }
 
 /** In-memory block cache (Node, tests, or a browser without OPFS). */
@@ -630,8 +636,7 @@ export class DiskFeeder {
   add(source, { cache = null, blockSize = 1 << 20, maxBlocks = 0, readOnly = false, readahead = 0 } = {}) {
     const size = Math.floor(source.size / 512) * 512;
     const index = this.#m.addDisk(size, { blockSize, maxBlocks, readOnly });
-    const system = readOnly ? null : systemRange(source.layout);
-    if (system) this.#m.diskBaseOnly?.(index, ...system);
+    if (!readOnly) for (const r of systemRanges(source.layout)) this.#m.diskBaseOnly?.(index, ...r);
     this.disks[index] = { source, cache, blockSize, size, readahead, blocks: Math.ceil(size / blockSize), given: new Set(), inflight: new Map(), trace: [] };
     return index;
   }

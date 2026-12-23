@@ -160,6 +160,18 @@ jobs:
             serve: false
             limit: 100
             run: VETRO_RUN_PORT=8080 node tests/web/android-disk-files.mjs $(case "$GITHUB_REF_NAME" in *-report*) echo --report ;; esac)
+          # A phone saved by the page of eaaf3c51 (the site's last version
+          # before ADR 0113) after the same copies, opened by this one; and
+          # that page given this one's phone.
+          - name: disk-files-old
+            profile: ""
+            serve: false
+            limit: 140
+            run: |
+              git fetch -q --depth 1 origin eaaf3c518f452085f9d9c75fb02513ddabbf9979 || git fetch -q --unshallow origin
+              git worktree add -q --detach "$RUNNER_TEMP/old" eaaf3c51
+              (cd "$RUNNER_TEMP/old" && cargo build --release --target wasm32-unknown-unknown -p vetro-wasm && tools/wasm-threads.sh)
+              VETRO_RUN_PORT=8080 node tests/web/android-disk-files.mjs --rounds 4 --old "$RUNNER_TEMP/old"
           # The phone exported to a file and imported back after the
           # origin's storage is wiped (ADR 0097), with Chrome's memory.
           - name: android-snapfile

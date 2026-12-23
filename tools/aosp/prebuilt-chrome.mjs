@@ -418,7 +418,8 @@ try {
   // 2026-12-03); published under the machine key, the one the page looks up.
   const stored = files[0].name.replace(/\.json$/, '');
   const key = await ev('window.vetroState.snapshotKey?.key ?? null');
-  if (!key || (stored !== key && !stored.startsWith(`${key}-`))) throw new Error(`OPFS snapshot ${stored} is not the page's machine key ${key}`);
+  const storedKey = stored.replace(/^w64\./, ''); // web/node/phonestore.mjs, ADR 0113
+  if (!key || (storedKey !== key && !storedKey.startsWith(`${key}-`))) throw new Error(`OPFS snapshot ${stored} is not the page's machine key ${key}`);
   const appMeta = JSON.parse(files[0].text);
   const size = appMeta.size;
   log(`key ${key}, ${size} bytes`);

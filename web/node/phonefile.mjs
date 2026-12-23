@@ -3,7 +3,7 @@
 //
 // The file: "VETROPHN", u32 LE version, u32 LE header length H, H bytes of
 // JSON header (format, image, keys, sizes and SHA-256 of every 16 MiB piece,
-// all stated before the data), then the parts. Version 1 has one part, the
+// all stated before the data), then the parts. Versions 1 and 2 have one part, the
 // store's own `<key>.snap` bytes (web/node/persist.mjs), unchanged.
 //
 // Everything read from a file is untrusted: `readPhoneHeader` checks the
@@ -16,7 +16,10 @@ import { sha256Hex } from './persist.mjs';
 
 export const PHONE_MAGIC = 'VETROPHN';
 export const PHONE_FORMAT = 'vetro-phone';
-export const PHONE_VERSION = 1;
+/** 2 since ADR 0113: a page before it refuses the file in words (`newer`). */
+export const PHONE_VERSION = 2;
+/** The versions read. */
+const PHONE_VERSIONS = [1, 2];
 /** The bytes before the header: magic, version, header length. */
 export const PHONE_PREFIX = 16;
 /** The pieces hashed one by one (the prebuilt snapshots' PREBUILT_CHUNK, ADR 0031). */
@@ -89,7 +92,7 @@ const str = (v, max) => typeof v === 'string' && v.length <= max;
 /** Checks a parsed header's fields (throws a refusal) and returns it. */
 export function checkHeader(h) {
   if (!isObject(h) || h.format !== PHONE_FORMAT) refuse('not-phone-file');
-  if (h.version !== PHONE_VERSION) refuse('damaged-header', { field: 'version' });
+  if (!PHONE_VERSIONS.includes(h.version)) refuse('damaged-header', { field: 'version' });
   const bad = (field) => refuse('damaged-header', { field });
   if (!str(h.exportedAt, 64)) bad('exportedAt');
   if (h.os !== 'android' && h.os !== 'linux') bad('os');
@@ -123,7 +126,7 @@ export async function readPhoneHeader(file) {
   const dv = new DataView(pre.buffer, pre.byteOffset, pre.length);
   const version = dv.getUint32(8, true);
   if (version > PHONE_VERSION) refuse('newer', { version });
-  if (version !== PHONE_VERSION) refuse('not-phone-file');
+  if (!PHONE_VERSIONS.includes(version)) refuse('not-phone-file');
   const hlen = dv.getUint32(12, true);
   if (hlen < 2 || hlen > PHONE_HEADER_MAX) refuse('damaged-header', { field: 'length' });
   const dataAt = PHONE_PREFIX + hlen;
