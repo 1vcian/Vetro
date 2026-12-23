@@ -261,13 +261,18 @@ impl<B: BlockBackend> CowBackend<B> {
 
     /// What a phone saved with cut positions holds for cluster `c` (ADR 0113):
     /// what the code that saved it gave the guest for it, except in the ranges
-    /// the guest never writes. Several clusters may share one.
+    /// the guest never writes. Several clusters may share one. For the first
+    /// clusters past a multiple of 4 GiB there may be two: from a piece that
+    /// crossed it and from one that began after it. Which is newer is not
+    /// saved; the first wins, because f2fs writes in long requests and few of
+    /// them begin in those 60 KiB.
     fn cut_cluster(&self, c: u64) -> Option<&vetro_snapshot::Shared> {
         if self.cut.is_empty() || self.base_only.iter().any(|r| r.contains(&c)) {
             return None;
         }
         let k = c % Self::WRAP;
-        self.cut.get(&k).or_else(|| if c >= Self::WRAP { self.cut.get(&(Self::WRAP + k)) } else { None })
+        let crossed = if c >= Self::WRAP { self.cut.get(&(Self::WRAP + k)) } else { None };
+        crossed.or_else(|| self.cut.get(&k))
     }
 
     /// Clusters of a phone saved with cut positions that covered bytes the guest

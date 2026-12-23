@@ -75,9 +75,13 @@ or a part of a file already bounded.
 2. **Saved phones are read as they were written.** A saved disk larger than
    4 GiB without the new mark, and with no cluster past 4 GiB, was saved with
    cut positions. Its clusters are kept apart (`cut`): a cluster of the disk
-   that has not been written since is looked for there under its cut number,
-   which is what the code that saved it gave the guest, then under the number
-   a piece across 4 GiB gave it (case 1: those pages are found again). A new
+   that has not been written since is looked for there under the number a
+   piece across 4 GiB gave it (case 1: those pages are found again), then
+   under its cut number. Where both are there (at most 15 pages) the file does
+   not say which is newer: the first is taken, because f2fs writes in long
+   requests and few of them begin in those 60 KiB. (The other order, tried
+   first, gave a copy 10 wrong pages of which the old page had read 7 right,
+   run 51273694704.) A new
    write goes to its own position and no longer reaches the others.
 
    A cut cluster is let go when its place is written again, unless a lower

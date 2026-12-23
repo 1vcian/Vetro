@@ -628,7 +628,7 @@ fn a_phone_saved_with_cut_positions() {
     let size = 16 << 30;
     // 100: written at 8 GiB + 100 clusters. 300: the same, over a system
     // cluster. W + 1: the end of a piece that began below 8 GiB.
-    let old = saved_before(size, &[(100, 1), (300, 2), (W - 1, 3), (W + 1, 4)]);
+    let old = saved_before(size, &[(3, 9), (4, 8), (100, 1), (300, 2), (W - 1, 3), (W + 1, 4), (W + 3, 5)]);
     let mut cow = CowBackend::new(Marked(size));
     cow.base_only(200 * 4096, 400 * 4096);
     cow.restore_state(&mut vetro_snapshot::Reader::new(&old)).unwrap();
@@ -638,6 +638,8 @@ fn a_phone_saved_with_cut_positions() {
         assert_eq!(first_byte(cow, 300), mark(300), "the system's bytes are the image's");
         assert_eq!(first_byte(cow, 2 * W - 1), 3);
         assert_eq!(first_byte(cow, 2 * W + 1), 4, "written past the cut, read before it: found again");
+        assert_eq!(first_byte(cow, 2 * W + 3), 5, "both: the piece that crossed");
+        assert_eq!(first_byte(cow, 2 * W + 4), 8, "only the piece that began after");
         assert_eq!(first_byte(cow, 1), mark(1));
         assert_eq!(first_byte(cow, 2 * W + 2), mark(2 * W + 2));
     };
