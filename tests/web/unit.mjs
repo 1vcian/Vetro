@@ -26,8 +26,8 @@ import { tmpdir } from 'node:os';
 import { deflateRawSync } from 'node:zlib';
 import { inline, linkTarget, markdownToHtml, slug } from '../../tools/pages/markdown.mjs';
 import { join } from 'node:path';
-import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource } from '../../web/node/disk.mjs';
-import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
+import { BlobSource, composePlan, composeRead, DiskFeeder, hashName, LayoutSource, MemoryCache, OpfsCache, parseLayout, PREFETCH_FORMAT, prefetchBlocks, RangeSource, systemRanges } from '../../web/node/disk.mjs';
+import { adbSetupCommands, AUDIO_PARAMS, imageHasAudio, landscapeNavKeys, afterRestoreShells, REREAD_COMMAND, REREAD_PROP, coresThroughFiles, CORES_FILES_WAIT_MS, restoreMarks, CLOCK_CAUGHT_UP_MS, CLOCK_DEFER_MS, clockDue, ANDROID_CORES, coresStatus, cpuListCount, forgetRetired, phoneOnlineCores, ANDROID_GRAPHICS, coresOnlineCommand, ANDROID_MACHINE, ANDROID_WAKE, ANDROID_PARAMS, ANDROID_VERSIONS, BootProgress, clockCommand, colorSeen, DEFAULT_MANIFEST, gridColors, HOME_QUERY, HOME_READ_NS, HOME_REREAD_NS, isHome, OPEN_APP, openAppCommand, PHASES, publishedAndroid, RETIRED_ANDROID, retiredDiskKeys, retiredImageNames, retiredSnapshot, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, ANDROID_TUNING, TUNING_PROP, timeZoneCommand, tuningCommand, WEBVIEW_BACKGROUND, olderImageNote, olderImages, machineDevices } from '../../web/node/android.mjs';
 import { AudioRing, resampleStereo } from '../../web/app/audio.mjs';
 import { HIDDEN_SAVE_MS, Lifecycle, PERIOD_MS, PING_MS, previousEnd, resumedText, resumeLabel, sessionMarker, SILENT_MS } from '../../web/app/lifecycle.mjs';
 import { VOLUME_KEYS } from '../../web/app/keymap.mjs';
@@ -49,6 +49,7 @@ import { fetchBytes, STALL_MS, stallGuard, stallText } from '../../web/node/stal
 import { Cdp, EVAL_MS, Page, WAIT_GRACE_MS, within } from './chrome.mjs';
 import { keyToBytes, Terminal } from '../../web/app/terminal.mjs';
 import { AUTO_SAVE_MIN_MS, autoSaveDue, fromBase64, lifecycleSaveWait, lifecycleSaveWanted, MemFile, readAll, SAVE_DEFER_MAX_MS, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../../web/node/persist.mjs';
+import { PhoneStore } from '../../web/node/phonestore.mjs';
 import { waitForRam } from '../../web/node/ram-wait.mjs';
 import { FILES_LOCK, heldElsewhere, holdFiles, SAVER_LOCK, waitForFiles } from '../../web/node/opfs-wait.mjs';
 import { deleteRowSql, formatValue, insertRowSql, isSqlite, parseCreateTable, SqliteDb, updateCellSql, varint, walPages } from '../../web/app/sqlite.mjs';
@@ -87,7 +88,7 @@ import {
   DEMO_PHONE, infoPrefetch, withPrefetch, noPrefetchRecord, phoneOrigin, PREFETCH_RECHECK_MS, prefetchDue, prebuiltProblem, prefetchWhyNot, sitePrefetchList, SITE_PREFETCH_MIN_MBPS, prebuiltSnapUrl, prebuiltSource, saveJitHint, savedPhoneKey, sharedPrebuiltInfos, snapshotApps, withTimeout,
 } from '../../web/node/prebuilt.mjs';
 import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from '../../web/app/prefetch/lists.mjs';
-import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
+import { checkPhoneFile, encodeHeader, exportHeader, exportName, importMeta, importPhoneFile, PHONE_CHUNK, PhoneFileRefusal, readPhoneHeader, refusalText, SNAPSHOT_HEAD, writePhoneFile } from '../../web/node/phonefile.mjs';
 
 import {
   BUCKET_AOSP, checkUrl, ghCommand, guideTable, imageAssetName, withGuideTable, imageShort, parseSums, parseTarHeader, phoneBaseName, phoneUrl, planRelease, releaseIndex, releaseNotes, releaseTag, sha256sums,
@@ -1684,6 +1685,22 @@ test('inspector: body and type cells', () => {
   ], ['application/json', 'empty', 'text', '–'], 'type');
 });
 
+test('disk map: the range the guest never writes, given to the machine (ADR 0113)', () => {
+  const map = (partitions) => parseLayout({ format: 'vetro-disk-layout', version: 1, size: 1 << 20, partitions, files: [{ path: 'a' }], extents: [[0, 4096, 0, 0], [65536, 4096, 0, 0], [131072, 8192, 0, 0], [524288, 4096, 0, 0]] });
+  const parts = [{ name: 'metadata', start: 32768, size: 32768 }, { name: 'super', start: 65536, size: 262144 }, { name: 'userdata', start: 327680, size: 524288 }];
+  const want = [[0, 32768], [65536, 327680], [851968, 1 << 20]];
+  eq(systemRanges(map(parts)), want, 'the partition tables, and super');
+  eq(systemRanges(map(undefined)), [], 'a map without partitions');
+  eq(systemRanges(map([parts[0], { name: 'super' }])), [], 'a partition without numbers');
+  eq(systemRanges(undefined), [], 'a source without a map');
+  const said = [];
+  const machine = { addDisk: () => 3, diskBaseOnly: (...a) => said.push(a) };
+  const source = { size: 1 << 20, layout: map(parts) };
+  new DiskFeeder(machine).add(source);
+  new DiskFeeder(machine).add({ size: 1 << 20 });
+  eq(said, want.map((r) => [3, ...r]), 'declared when the disk is added');
+});
+
 test('disk map: extents, fills, holes, LayoutSource over HTTP', async () => {
   const dir = join(root, 'target/web-test/layout');
   mkdirSync(join(dir, 'web'), { recursive: true });
@@ -2238,6 +2255,48 @@ test('a shared demo snapshot: one snapshot, found from each of its apps\' folder
   check(!evil.info && /another origin/.test(evil.missing), `cross-origin base: ${JSON.stringify(evil)}`);
   check(prebuiltProblem({ ...copies[0].info, base: '../../demo' }, key) === 'bad base', 'a base that is not a folder');
   check(prebuiltProblem({ ...copies[0].info, base: 7 }, key) === 'bad base', 'a base that is not a string');
+});
+
+test('saved phones: a page before ADR 0113 neither finds nor replaces a phone saved now (web/node/phonestore.mjs)', async () => {
+  const b = (t) => new TextEncoder().encode(t);
+  const text = async (st, key) => { const r = await st.load(key); return r && new TextDecoder().decode(r.bytes); };
+  // The files, seen by an older page (`before`) and by this one (`now`).
+  const before = SnapshotStore.memory();
+  const now = new PhoneStore(before);
+  const [K, D] = ['e'.repeat(32), `${'e'.repeat(32)}-demo`];
+  await before.save(K, { why: 'home' }, b('old'));
+  await before.saveJitHot(K, b('hint'));
+  eq([await text(now, K), new TextDecoder().decode(await now.loadJitHot(K)), (await now.entries()).map((e) => e.key)], ['old', 'hint', [K]], 'a phone saved before is found');
+  let r = await now.openReader(K);
+  eq(r.size, 3, 'and read');
+  // A save that fails leaves it; one that ends replaces it.
+  const bad = await now.saveTarget(K);
+  await bad.abort();
+  eq(await text(now, K), 'old', 'an aborted save');
+  const t = await now.saveTarget(K);
+  t.file.write(b('new!'), { at: 0 });
+  await t.finish({ why: 'request' }, 4);
+  eq([await text(now, K), await before.loadMeta(K)], ['new!', null], 'the first save replaces it, under its own name');
+  // The older page: no phone here, by key or by app; its own is kept apart.
+  await now.saveStream(D, { apps: ['flowit'] }, (w) => (w(b('demo'), 0), 4));
+  eq([await findSavedPhone(before, K), await findSavedPhone(before, K, { source: 'flowit', app: 'flowit' })], [null, null], 'an older page finds neither');
+  await before.save(K, { why: 'home' }, b('its own'));
+  eq([await text(now, K), (await now.entries()).map((e) => e.key).sort()], ['new!', [K, D]], 'its phone does not take the place of this one');
+  await now.save(K, { why: 'request' }, b('newer'));
+  eq([await text(now, K), await text(before, K)], ['newer', 'its own'], 'nor is it deleted');
+  eq((await findSavedPhone(now, K, { source: 'flowit', app: 'flowit' })).key, D, 'this page finds an app\'s phone');
+  // A download cut short, resumed, then complete; both names removed.
+  const L = 'f'.repeat(32);
+  let d = await now.downloadTarget(L);
+  d.file.write(b('ab'), { at: 0 });
+  await d.saveResume({ verified: 1 });
+  d.close();
+  d = await now.downloadTarget(L);
+  eq([d.resume, await now.loadMeta(L), (await now.entries()).find((e) => e.key === L)?.resume], [{ verified: 1 }, null, { verified: 1 }], 'a download goes on');
+  await d.finish({ prebuilt: true });
+  eq(await text(now, L), 'ab', 'and ends');
+  await now.remove(K);
+  eq([await now.loadMeta(K), await before.loadMeta(K)], [null, null], 'removed');
 });
 
 test('saved phones: the plain one and the demo one kept apart, the server asked with the machine key (web/node/prebuilt.mjs, ADR 0052 2026-12-03)', async () => {
@@ -3829,7 +3888,7 @@ test('the guest clock after a restore: AlarmManager first (the status bar follow
   eq(sh(true), '', 'AlarmManager set it: nothing else');
   eq(sh(false), 'root date -u @1796330000', 'refused: date as root');
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
-  check(worker.includes("afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
+  check(worker.includes("afterRestoreShells({ reread: rereadSystem ? REREAD_COMMAND : null, clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() })"), 'the page sets it after every adb connection (after the cores, ADR 0074, 0084)');
 });
 
 test('live-path follows frames: the canvas is read only after a new frame, a change timed at its frame (tools/aosp/follow-frames.mjs)', async () => {
@@ -3997,10 +4056,21 @@ test('after a restore the cores come online first, in an adb shell of their own 
   const out = execFileSync('sh', ['-c', afterRestoreShells({ clock: 'true', zone: 'true', tuning: 'true' }).rest.replaceAll('/proc/uptime', '"$F"')], { encoding: 'utf8', env: { ...process.env, F: '/dev/null' } });
   eq(out.split('\n').filter(Boolean).map((l) => l.split(' ')[0]), ['at:start', 'at:clock', 'at:zone', 'at:tuning'], 'a mark after each');
   eq(restoreMarks('at:start 100.00\nat:clock 104.50\nat:zone 105.00\nat:tuning 105.25\n'), { clock: 4.5, zone: 0.5, tuning: 0.25 }, 'seconds per command');
+  // ADR 0113: a damaged phone's cache dropped first, once.
+  const dir = mkdtempSync(join(tmpdir(), 'reread-'));
+  const fake = (name, body) => writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  fake('getprop', `cat ${dir}/prop 2>/dev/null`);
+  fake('setprop', `echo "$2" > ${dir}/prop`);
+  fake('su', `echo "$*" >> ${dir}/su.log`);
+  for (let i = 0; i < 2; i++) execFileSync('sh', ['-c', REREAD_COMMAND], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+  eq(readFileSync(join(dir, 'su.log'), 'utf8'), '0 sh -c echo 3 > /proc/sys/vm/drop_caches\n', 'run once');
+  rmSync(dir, { recursive: true });
+  const all = afterRestoreShells({ reread: REREAD_COMMAND, clock: 'true' }).rest;
+  check(all.indexOf(REREAD_PROP) > 0 && all.indexOf(REREAD_PROP) < all.indexOf('at:clock'), 'before the clock');
   // The page: the cores shell is awaited before the setup check, the rest after it.
   const worker = readFileSync(join(root, 'web/app/worker.mjs'), 'utf8');
   const i = worker.indexOf('await adb.shell(cores)');
-  check(i > 0 && i < worker.indexOf('getprop ${SETUP_PROP}') && worker.indexOf('getprop ${SETUP_PROP}') < worker.indexOf('afterRestoreShells({ clock:'), 'cores, then the setup check, then the clock');
+  check(i > 0 && i < worker.indexOf('getprop ${SETUP_PROP}') && worker.indexOf('getprop ${SETUP_PROP}') < worker.indexOf('afterRestoreShells({ reread:'), 'cores, then the setup check, then the clock');
 });
 
 test("vetro-files' CPU operation: cores 1-3 online or parked in place, nothing else (guest/kernel/initramfs/vetro-files.c, ADR 0084)", () => {
@@ -5168,7 +5238,7 @@ test('saved phone file: export, then import into an empty browser, byte for byte
   await a.save(PF_KEY, { savedAt: '2026-12-19T10:00:00.000Z', why: 'requested', image: 'img-a', steps: '123', generations: [null], extra: 'dropped', from: 'https://evil.example/x/' }, snap);
   const { blob, header } = await pfExport(a, pfPage());
   eq(header.parts[0].sha256.length, 3, 'one hash per 16 MiB piece');
-  eq([header.format, header.version, header.image, header.parts[0].size], ['vetro-phone', 1, 'img-a', size], 'the header states format, image and size');
+  eq([header.format, header.version, header.image, header.parts[0].size], ['vetro-phone', 2, 'img-a', size], 'the header states format, image and size');
   eq(exportName(header).replace(/-\d{4}\.vetrophone$/, ''), 'vetro-phone-img-a-2026-12-19', 'the file name');
   // The checks the page makes before it asks the visitor: nothing written (no store given).
   const checked = await checkPhoneFile({ file: blob, page: pfPage(), origin: 'https://bucket.example' });
@@ -5183,6 +5253,14 @@ test('saved phone file: export, then import into an empty browser, byte for byte
   check(got && got.bytes.length === size && got.bytes.every((x, i) => x === snap[i]), 'the snapshot bytes, identical');
   eq(got.meta, { savedAt: '2026-12-19T10:00:00.000Z', why: 'requested', image: 'img-a', steps: '123', generations: [null], size }, 'the metadata: known fields only, `from` of another origin dropped');
   eq(progress.at(-1), [size, size], 'progress up to the whole part');
+  // A file made before ADR 0113 (version 1) is still read.
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const { dataAt } = await readPhoneHeader(blob);
+  const older = encodeHeader({ ...header, version: 1 });
+  new DataView(older.buffer).setUint32(8, 1, true);
+  const c = SnapshotStore.memory();
+  await importPhoneFile({ file: new Blob([older, bytes.subarray(dataAt)]), page: pfPage(), store: c });
+  check((await c.load(PF_KEY)).bytes.every((x, i) => x === snap[i]), 'a version 1 file, imported');
   // Over a phone already saved there: replaced.
   await b.save(PF_KEY, { savedAt: 'old' }, fakeSnap(5000, 1));
   await importPhoneFile({ file: blob, page: pfPage(), store: b });
@@ -5218,7 +5296,7 @@ test('saved phone file: every malformed, lying, foreign or damaged file is refus
     ['a few bytes', new Blob([new Uint8Array(10)]), 'not-phone-file'],
     ['another file (a PNG)', new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2])]), 'not-phone-file'],
     ['a snapshot itself, not an export', new Blob([fakeSnap(5000, 1)]), 'not-phone-file'],
-    ['version 2 (newer)', new Blob([prefix('VETROPHN', 2, 2), '{}']), 'newer'],
+    ['version 3 (newer)', new Blob([prefix('VETROPHN', 3, 2), '{}']), 'newer'],
     ['version 0', new Blob([prefix('VETROPHN', 0, 2), '{}']), 'not-phone-file'],
     ['header length past 1 MiB', new Blob([prefix('VETROPHN', 1, (1 << 20) + 1), new Uint8Array(100)]), 'damaged-header'],
     ['header cut', new Blob([prefix('VETROPHN', 1, 5000), '{"format":']), 'incomplete'],

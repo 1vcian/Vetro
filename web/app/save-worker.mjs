@@ -7,7 +7,7 @@
 // the machine's Worker), answered with `ready` or `error`.
 
 import { instantiate } from '../node/vetro.mjs';
-import { SnapshotStore } from '../node/persist.mjs';
+import { PhoneStore } from '../node/phonestore.mjs';
 import { holdFiles, SAVER_LOCK, waitForFiles } from '../node/opfs-wait.mjs';
 import { SaveJob } from '../node/background-save.mjs';
 
@@ -24,7 +24,7 @@ onmessage = (e) => {
       if (!(await holdFiles(SAVER_LOCK, { shared: true }))) throw new Error('another page still writes the saved phone');
       files.end();
       const { exports } = await instantiate(msg.module);
-      job = new SaveJob(exports, await SnapshotStore.opfs(msg.dir), (reply, transfer = []) => postMessage(reply, transfer));
+      job = new SaveJob(exports, await PhoneStore.opfs(msg.dir), (reply, transfer = []) => postMessage(reply, transfer));
     })().then(
       () => postMessage({ type: 'ready' }),
       (err) => postMessage({ type: 'error', message: `saver: ${err.message ?? err}` }),

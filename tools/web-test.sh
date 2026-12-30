@@ -14,6 +14,8 @@
 #      writes a disk served by a local server; instructions and log equal
 #      to those with a local disk and to the native reference, also with the
 #      restart from the cache;
+#   4b. a disk larger than 4 GiB (tests/web/far-disk.mjs, ADR 0113): copies across
+#      and past 4, 8 and 12 GiB read back right, and nothing else changed;
 #   5. display and inputs via the API (tests/web/devices.mjs): RGBA framebuffer
 #      equal to the guest's pattern, cursor, keyboard, tablet, LEDs; instructions
 #      and log equal to the native reference;
@@ -207,6 +209,9 @@ export VETRO_WEB_NATIVE=1
 
 echo "==> disk over HTTP Range"
 $limit 15 node tests/web/boot-disk.mjs "$@"
+
+echo "==> disk larger than 4 GiB"
+$limit 15 node tests/web/far-disk.mjs "$@"
 
 echo "==> display and inputs via the API"
 $limit 15 node tests/web/devices.mjs "$@"

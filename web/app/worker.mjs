@@ -132,7 +132,7 @@ import { prefetchWhyNot, sitePrefetchList } from '../node/prebuilt.mjs';
 import { SITE_LAZY_ORDERS, SITE_PREFETCH_LISTS } from './prefetch/lists.mjs';
 import { apkInfo } from '../node/apk.mjs';
 import { nextSpeed, speedBackoff, SPEED_WINDOW_MS } from './speed.mjs';
-import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
+import { afterRestoreShells, AUDIO_PARAMS, CLOCK_DEFER_MS, clockDue, coresThroughFiles, ANDROID_DISK, ANDROID_HOME_NS, adbSetupCommands, restoreMarks, coresOnlineCommand, coresStatus, LEGACY_CORES, ANDROID_PARAMS, REREAD_COMMAND, forgetRetired, publishedAndroid, BootProgress, GFXSTREAM_PARAMS, gridColors, HOME_DRAW_NS, HOME_MIN_COLORS, HOME_POLL_NS, HOME_QUERY, isHome, clockCommand, machineDevices, openAppCommand, resolveAndOpenCommand, ScanoutReads, SETUP_PROP, setupMark, timeZoneCommand, tuningCommand } from '../node/android.mjs';
 import { checkPhoneFile, configHashHex, exportHeader, exportName, importPhoneFile, PhoneFileRefusal, refusalText, writePhoneFile } from '../node/phonefile.mjs';
 import { autoSaveDue, DiskOverlay, lifecycleSaveWait, lifecycleSaveWanted, fromBase64, opfsFile, SAVE_QUIET_MS, sha256Hex, SnapshotStore, snapshotKey, staleReason, toBase64 } from '../node/persist.mjs';
 import { BackgroundSave, startSaver } from '../node/background-save.mjs';
@@ -141,6 +141,7 @@ import { waitForRam } from '../node/ram-wait.mjs';
 import { FILES_LOCK, FILES_WAIT_STATUS, holdFiles, openSync, SAVER_LOCK, waitForFiles } from '../node/opfs-wait.mjs';
 import { LazyPhone, lazyIndexUrl, lazyOrderPieces, lazyStopText } from '../node/lazy.mjs';
 import { fetchBytes, STALL_MS, stallText } from '../node/stall.mjs';
+import { PhoneStore } from '../node/phonestore.mjs';
 import { androidSnapshotKey, downloadPrebuilt, fetchJitHint, FETCH_TIMEOUT_MS, findLegacyPhone, findOlderPhone, findPhone, findSavedPhone, prebuiltSource, JIT_HINT_ENTRY, jitHintForRestore, phoneOrigin, PREBUILT_CHUNK, prebuiltBlocksUrl, prebuiltJitUrl, prebuiltSnapUrl, prefetchDue, saveJitHint, withTimeout, downloadTrace, STEP_MS } from '../node/prebuilt.mjs';
 
 /**
@@ -966,7 +967,7 @@ async function start(c) {
   let prebuilt = false;
   if (c.snapshot && c.opfs) {
     try {
-      store = await SnapshotStore.opfs();
+      store = await PhoneStore.opfs();
       const t1 = performance.now();
       const common = {
         format: m.snapshotVersion,
@@ -1148,6 +1149,7 @@ async function start(c) {
       android.savedBoot = true;
     }
     times.total = performance.now() - t0;
+    rereadSystem = !!android && !restored.meta.prebuilt && feeder.disks.some((_, i) => m.diskCovered(i) > 0);
     post({ type: 'restored', steps: Number(m.steps), size: restored.size, times, savedAt: restored.meta.savedAt, console: tail, prebuilt: restored.prebuilt, app: restored.meta.app ?? null,
       apps: Array.isArray(restored.meta.apps) ? restored.meta.apps : null, front: restored.meta.front ?? null,
       progress: android?.progress.events ?? null, memory: m.memoryBytes }, [tail.buffer]);
@@ -1687,6 +1689,9 @@ async function handleMemOp(msg) {
   }
 }
 
+/** The restored phone was saved with damaged system partitions (ADR 0113): its cached pages are dropped once. */
+let rereadSystem = false;
+
 const latin1 = new TextDecoder('latin1');
 
 /** The boot phases read from the console output. */
@@ -1770,7 +1775,7 @@ function androidTick() {
       // once (ADR 0070). Nothing waits for it (adb is ready meanwhile); the
       // guest seconds each command took are in the stats (`restoreShell`).
       const zone = cfg.restoreClock === false ? null : timeZoneCommand(Intl.DateTimeFormat().resolvedOptions().timeZone);
-      const { rest } = afterRestoreShells({ clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() });
+      const { rest } = afterRestoreShells({ reread: rereadSystem ? REREAD_COMMAND : null, clock: cfg.restoreClock === false ? null : clockCommand(Date.now()), zone, tuning: tuningCommand() });
       const late = cfg.coresFirst === false && coresCmd ? coresCmd : null;
       const sendRest = () => {
         const tr = performance.now();

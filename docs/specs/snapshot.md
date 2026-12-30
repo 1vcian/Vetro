@@ -180,7 +180,11 @@ Content sections, in order:
 - `BlockBackend`, `NetBackend`, `ConsoleBackend`: `save_state` /
   `restore_state` with an empty default (external link). They save:
   `MemBackend` (writable: the content; read-only: hash), `CowBackend` (u64
-  size, written clusters each with `compress`, then the base), `QueueNet`,
+  size, written clusters each with `compress`, then the base; for a disk
+  larger than 4 GiB bit 63 of the size is set and a second list of clusters
+  follows the first, those of a phone saved with cut positions, ADR 0113; a
+  file without the bit and with no cluster past 4 GiB is such a phone),
+  `QueueNet`,
   `BufferConsole`.
 - `Snapshot` for `Virt`, `VirtioMmio`, `Virtqueue`, `Gic`, `GenericTimer`,
   `Pl011`, `Pl031`, `Pl061`; `DescChain::save/restore`.
@@ -253,7 +257,7 @@ for the browser (OPFS). Little endian.
 
 | Part | Content |
 |---|---|
-| header (4096 bytes) | `"VETROCOW"`, u32 version (1), u32 cluster (4096), u64 disk size, u64 generation, u64 slots, u32 identity length, identity (at most 4032 bytes), zeros, u64 `hash64` of the first 4088 bytes at offset 4088 |
+| header (4096 bytes) | `"VETROCOW"`, u32 version (1; 2 for a disk larger than 4 GiB, ADR 0113), u32 cluster (4096), u64 disk size, u64 generation, u64 slots, u32 identity length, identity (at most 4032 bytes), zeros, u64 `hash64` of the first 4088 bytes at offset 4088 |
 | slot k (offset 4096 + k × 4112) | u64 cluster (`u64::MAX` = free), u64 check = `hash64(data) ^ rotl(cluster, 17) ^ constant`, 4096 bytes of data (the disk's last cluster padded with zeros) |
 
 - `Overlay::load(file, identity, size)`: empty file = new overlay; different

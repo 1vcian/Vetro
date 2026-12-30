@@ -139,3 +139,4 @@ interface in `docs/specs/`.
 | [0110](0110-what-a-first-visit-is-told.md) | What a first visit is told: a sample capture made by Vetro, a question before the download on phones and tablets, the adb queue in view | accepted | M10, 2026-12-22 |
 | [0111](0111-workers-held-while-they-start.md) | A Worker is held while it starts (Firefox collected the saver and the phone froze at its first save); what a WebDriver session does to Firefox | accepted | M10, 2026-12-22 |
 | [0112](0112-files-held-by-the-page-before.md) | A start waits for the saved files the previous page's Workers still hold (a reload during a restore booted cold and lost the saved phone) | accepted | M10, 2026-12-22 |
+| [0113](0113-disk-positions-past-4-gib-in-the-browser.md) | Disk positions past 4 GiB in the browser: cut to 32 bits, files on `/data` and the system partitions damaged; fixed, and the phones already saved read on | accepted | M6, 2026-12-23 |

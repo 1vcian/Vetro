@@ -45,6 +45,14 @@ use crate::hash64;
 pub const MAGIC: [u8; 8] = *b"VETROCOW";
 /// File format version.
 pub const VERSION: u32 = 1;
+/// File format version for a disk larger than 4 GiB (ADR 0113): the same
+/// layout; the browser's version 1 files of such a disk hold clusters under
+/// numbers cut to 32 bits.
+pub const VERSION_FAR: u32 = 2;
+
+fn version_for(disk_size: u64) -> u32 {
+    if disk_size > 1 << 32 { VERSION_FAR } else { VERSION }
+}
 /// Bytes in a cluster (those of `CowBackend::CLUSTER`).
 pub const CLUSTER: u64 = 4096;
 /// Header bytes.
@@ -188,8 +196,12 @@ impl Overlay {
         }
         let u32_at = |o: usize| u32::from_le_bytes(h[o..o + 4].try_into().expect("4 bytes"));
         let u64_at = |o: usize| u64::from_le_bytes(h[o..o + 8].try_into().expect("8 bytes"));
-        if u32_at(8) != VERSION {
-            return Err(corrupt(&format!("format version {}, expected {VERSION}", u32_at(8))));
+        let (version, expected) = (u32_at(8), version_for(disk_size));
+        // Version 1 of a large disk is right where a position was never cut.
+        let uncut = version == VERSION && cfg!(not(target_pointer_width = "32"));
+        // A file of another size is a mismatch, found below.
+        if version != expected && !uncut && u64_at(16) == disk_size || !(1..=VERSION_FAR).contains(&version) {
+            return Err(corrupt(&format!("format version {version}, expected {expected}")));
         }
         if u64_at(HEADER_LEN as usize - 8) != hash64(&h[..HEADER_LEN as usize - 8]) {
             return Err(corrupt("corrupted header"));
@@ -276,7 +288,7 @@ impl Overlay {
     fn header(&self) -> Vec<u8> {
         let mut h = vec![0u8; HEADER_LEN as usize];
         h[..8].copy_from_slice(&MAGIC);
-        h[8..12].copy_from_slice(&VERSION.to_le_bytes());
+        h[8..12].copy_from_slice(&version_for(self.disk_size).to_le_bytes());
         h[12..16].copy_from_slice(&(CLUSTER as u32).to_le_bytes());
         h[16..24].copy_from_slice(&self.disk_size.to_le_bytes());
         h[24..32].copy_from_slice(&self.generation.to_le_bytes());

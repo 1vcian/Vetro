@@ -356,7 +356,7 @@ impl BlockStream {
 
     /// Takes up to the end of the data from `data`; returns how many bytes.
     fn feed(&mut self, o: &mut Buffered, out: &mut dyn Out, mut data: &[u8]) -> Result<usize> {
-        let n = data.len().min(self.left as usize);
+        let n = self.left.min(data.len() as u64) as usize;
         data = &data[..n];
         self.left -= n as u64;
         while !data.is_empty() {
@@ -526,7 +526,7 @@ impl Assembler {
             if let Some(&(end, _)) = self.open.last() {
                 stop = stop.min(end);
             }
-            let n = ((stop - self.rp) as usize).min(data.len());
+            let n = (stop - self.rp).min(data.len() as u64) as usize;
             self.o.put(out, &data[..n])?;
             self.rp += n as u64;
             data = &data[n..];
@@ -550,7 +550,7 @@ impl Assembler {
         let mut chunk = vec![0u8; 4 << 20];
         let mut at = HEADER_LEN as u64;
         while at < end {
-            let n = ((end - at) as usize).min(chunk.len());
+            let n = (end - at).min(chunk.len() as u64) as usize;
             out.read_at(at, &mut chunk[..n])?;
             h.update(&chunk[..n]);
             at += n as u64;
