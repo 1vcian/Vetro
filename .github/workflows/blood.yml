@@ -7,6 +7,8 @@ on:
       - .github/workflows/blood.yml
       - crates/vetro-cpu/src/bits.rs
       - crates/vetro-cpu/src/exec.rs
+      - crates/vetro-jit/src/wasm.rs
+      - crates/vetro-snapshot/src/**
       - tests/web/chrome.mjs
       - rust-toolchain.toml
 permissions:
@@ -34,6 +36,15 @@ jobs:
           rustc --version
           rustc --target wasm32-unknown-unknown --crate-type cdylib -C panic=abort \
             -C opt-level=3 -C lto=fat -C strip=symbols experiments/blood/compare.rs -o target/blood/rust.wasm
+      - name: Build Vetro snapshot and JIT helpers
+        run: |
+          rustc --edition 2024 --target wasm32-unknown-unknown --crate-name vetro_snapshot \
+            --crate-type rlib -C target-feature=+simd128 -C opt-level=3 -C panic=abort crates/vetro-snapshot/src/lib.rs \
+            -o target/libvetro_snapshot.rlib
+          rustc --edition 2024 --target wasm32-unknown-unknown --crate-type cdylib \
+            -C opt-level=3 -C panic=abort -C lto=fat -C strip=symbols -C target-feature=+simd128 \
+            --extern vetro_snapshot=target/libvetro_snapshot.rlib \
+            experiments/blood/pages/compare.rs -o target/blood/pages-rust.wasm
       - uses: actions/checkout@v5
         with:
           repository: tobilg/blood
@@ -73,11 +84,22 @@ jobs:
           "$RUNNER_TEMP/blood" --version
           "$RUNNER_TEMP/blood" check masks/
           "$RUNNER_TEMP/blood" build masks --emit cdylib --target wasm32-unknown-unknown -o ../blood/blood.wasm
+      - name: Build the Blood page and JIT comparison
+        run: |
+          mkdir -p target/workloads/pages
+          cp -R target/compiler/std target/workloads/
+          cp experiments/blood/pages/*.blood target/workloads/pages/
+          cd target/workloads
+          echo 'Workspace { members: ["std", "pages"] }' > workspace.blood
+          "$RUNNER_TEMP/blood" check pages/
+          "$RUNNER_TEMP/blood" lint pages/
+          "$RUNNER_TEMP/blood" build pages --emit cdylib --target wasm32-unknown-unknown -o ../blood/pages-blood.wasm
       - name: Check results and measure in three fresh Chrome sessions
         run: |
           lscpu
           tools/ci-chrome.sh
           node experiments/blood/measure.mjs
+          node experiments/blood/pages/measure.mjs
       - uses: actions/upload-artifact@v6
         with:
           name: blood-comparison

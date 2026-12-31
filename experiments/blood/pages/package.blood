@@ -1,0 +1,1 @@
+Package { name: "pages", entry: "pages.run", ffi: Ffi { symbols: ["pages_run"] } }
