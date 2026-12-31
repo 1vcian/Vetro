@@ -65,11 +65,11 @@ jobs:
           mkdir -p target/bench/masks
           cp -R target/compiler/std target/bench/
           cp experiments/blood/*.blood target/bench/masks/
+          echo 'Workspace { members: ["std", "masks"] }' > target/bench/workspace.blood
           cp -R target/bench target/reference
           cp target/baseline/experiments/blood/*.blood target/reference/masks/
           (cd target/reference && "$RUNNER_TEMP/blood" build masks --emit cdylib --target wasm32-unknown-unknown -o ../blood/baseline.wasm)
           cd target/bench
-          echo 'Workspace { members: ["std", "masks"] }' > workspace.blood
           "$RUNNER_TEMP/blood" --version
           "$RUNNER_TEMP/blood" check masks/
           "$RUNNER_TEMP/blood" build masks --emit cdylib --target wasm32-unknown-unknown -o ../blood/blood.wasm
