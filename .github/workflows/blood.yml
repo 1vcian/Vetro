@@ -1,0 +1,74 @@
+name: Blood and Rust in Chrome
+on:
+  push:
+    branches: [blood-vetro-dev]
+    paths:
+      - experiments/blood/**
+      - .github/workflows/blood.yml
+      - crates/vetro-cpu/src/bits.rs
+      - crates/vetro-cpu/src/exec.rs
+      - tests/web/chrome.mjs
+      - rust-toolchain.toml
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      BLOOD_CC: /usr/bin/clang-23
+      BLOOD_WASM_LD: /usr/bin/wasm-ld-23
+      BLOOD_JOBS: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Build Rust from the current Vetro helpers
+        run: |
+          mkdir -p target/blood
+          export VETRO_ADC="$RUNNER_TEMP/adc.rs"
+          sed -n '/^fn add_with_carry(/,/^}/p' crates/vetro-cpu/src/exec.rs > "$VETRO_ADC"
+          rustc --version
+          rustc --target wasm32-unknown-unknown --crate-type cdylib -C panic=abort \
+            -C opt-level=3 -C lto=fat -C strip=symbols experiments/blood/compare.rs -o target/blood/rust.wasm
+      - uses: actions/checkout@v5
+        with:
+          repository: tobilg/blood
+          ref: 6dc152a7d30d0fd0b7f5de6492bdef6ebacb4c17
+          path: target/compiler
+          persist-credentials: false
+      - uses: ./target/compiler/.github/actions/install-clang-23
+        with:
+          packages: clang-23 lld-23
+      - name: Bootstrap the pinned compiler with its verified release seed
+        working-directory: target/compiler
+        run: |
+          clang-23 --version
+          wasm-ld-23 --version
+          curl -fsSL --retry 3 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz -o "$RUNNER_TEMP/seed.tar.gz"
+          echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  $RUNNER_TEMP/seed.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/seed"
+          tar -xzf "$RUNNER_TEMP/seed.tar.gz" -C "$RUNNER_TEMP/seed"
+          "$RUNNER_TEMP/seed/blood" load --stage-only .
+          "$RUNNER_TEMP/seed/blood" build --dev blood.drive.main -o "$RUNNER_TEMP/blood"
+      - name: Build Blood in release mode
+        run: |
+          mkdir -p target/bench/masks
+          cp -R target/compiler/std target/bench/
+          cp experiments/blood/*.blood target/bench/masks/
+          cd target/bench
+          echo 'Workspace { members: ["std", "masks"] }' > workspace.blood
+          "$RUNNER_TEMP/blood" --version
+          "$RUNNER_TEMP/blood" check masks/
+          "$RUNNER_TEMP/blood" build masks --emit cdylib --target wasm32-unknown-unknown -o ../blood/blood.wasm
+      - name: Check results and measure in three fresh Chrome sessions
+        run: |
+          tools/ci-chrome.sh
+          node experiments/blood/measure.mjs
+      - uses: actions/upload-artifact@v6
+        with:
+          name: blood-comparison
+          path: target/blood/

@@ -1,0 +1,1 @@
+Package { name: "masks", entry: "masks.run", ffi: Ffi { symbols: ["masks_*"] } }
