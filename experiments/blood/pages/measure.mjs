@@ -67,7 +67,7 @@ function measure(modules) {
     if (pos !== bytes.length) throw Error('trailing bytes');
   }
 
-  function decode(data, index) {
+  function decode(data, original, index) {
     const page = new Uint8Array(pageSize);
     let at = 0, pos = 0;
     const integer = () => {
@@ -94,7 +94,7 @@ function measure(modules) {
       at += len;
     }
     if (at !== pageSize) throw Error('short page');
-    equal(page, pageAt(index), 'snapshot page ' + index);
+    equal(page, original.subarray(index * pageSize, (index + 1) * pageSize), 'snapshot page ' + index);
   }
 
   // Wrap one emitted instruction stream in a (i64) -> i64 module.
@@ -122,6 +122,14 @@ function measure(modules) {
   }
 
   const samples = {}, lengths = {};
+  // Keep the original mixed corpus and JIT operands identical across runs.
+  const dense = Uint8Array.from({ length: input.length }, random);
+  const repeated = new Uint8Array(input.length);
+  for (let i = 0; i < pages; i++) {
+    // A different repeating pattern on each page with periods of 1..128.
+    const period = 1 + (i % 128);
+    for (let j = 0; j < pageSize; j++) repeated[i * pageSize + j] = dense[i * pageSize + j % period];
+  }
   const empty = Uint8Array.from({ length: pages }, (_, i) => Number(!pageAt(i).some(Boolean)));
   const compact = new Uint8Array(pageSize * (pages - empty.reduce((a,b) => a+b, 0)));
   let cursor = 0;
@@ -132,6 +140,7 @@ function measure(modules) {
   for (const [label, mode, data, repeats] of [
     ['zero scan', 0, input, 32], ['scan and copy', 3, input, 16],
     ['LZ compression', 1, input, 2], ['JIT emission', 2, instructions, 4],
+    ['LZ repetitive', 1, repeated, 2], ['LZ random', 1, dense, 1],
   ]) {
     const times = samples[label] = { rust: [], blood: [] };
     const outputs = engines.map(e => {
@@ -143,7 +152,7 @@ function measure(modules) {
     lengths[label] = result.length;
     if (mode === 0) equal(result, empty, label);
     if (mode === 3) equal(result, compact, label);
-    if (mode === 1) records(result, pages, decode);
+    if (mode === 1) records(result, pages, (bytes, i) => decode(bytes, data, i));
     if (mode === 2) records(result, blocks, execute);
     for (let i = 0; i < 24; i++) {
       for (const k of [i % 2, 1 - i % 2]) {
@@ -158,6 +167,7 @@ function measure(modules) {
     }
     for (const e of engines) equal(e.output(result.length), result, 'after ' + label);
   }
+  if (executed !== 384) throw Error('missing JIT executions');
   const memory = engines.map(e => ({ initial: e.initial, allocated: e.allocated, final: e.size() }));
   return { chrome: navigator.userAgent, pages, blocks, executed, lengths, memory, samples };
 }
