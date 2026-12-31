@@ -1,0 +1,44 @@
+namespace pages
+
+priv fn varint(value: u64, mut out: Vec<u8>) {
+    let v = value
+    while v >= 128 {
+        out.push(((v & 127) | 128).to_u8())
+        v >>= 7
+    }
+    out.push(v.to_u8())
+}
+
+priv fn literals(bytes: [u8], mut out: Vec<u8>) {
+    if bytes.len > 0 {
+        varint(bytes.len << 1, mut out)
+        out.push_bytes(bytes)
+    }
+}
+
+// One 4 KiB page at a time. Entries below base belong to earlier pages.
+priv fn compress(src: [u8], base: u32, mut slots: [u32], mut out: Vec<u8>) {
+    let start: u64 = 0
+    let i: u64 = 0
+    while i + 4 <= src.len {
+        let word = std.bytes.load_u32_le(src, i)
+        let h = (word.wrapping_mul(0x9e3779b1) >> 20).to_u64()
+        let candidate = slots[h]
+        slots[h] = base + i.to_u32()
+        if candidate >= base {
+            let c = (candidate - base).to_u64()
+            if c < i && std.bytes.load_u32_le(src, c) == word {
+                let n: u64 = 4
+                while i + n < src.len && src[c + n] == src[i + n] { n += 1 }
+                literals(src[start..i], mut out)
+                varint(((n - 4) << 1) | 1, mut out)
+                varint(i - c, mut out)
+                i += n
+                start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    literals(src[start..src.len], mut out)
+}

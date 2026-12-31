@@ -317,7 +317,7 @@ export function sqlValue(v) {
  * `jitBudget`: bytes of JIT modules between two resets (CODE_BUDGET in
  * jit-engine.mjs).
  */
-export async function instantiate(wasmBytes, { jitBudget } = {}) {
+export async function instantiate(wasmBytes, { jitBudget, codec } = {}) {
   const jit = new JitEngine(jitBudget ? { budget: jitBudget } : {});
   let exports = null;
   const imports = {
@@ -358,6 +358,13 @@ export async function instantiate(wasmBytes, { jitBudget } = {}) {
     },
     vetro_jit: jit.imports(),
   };
+  if (codec) {
+    imports.vetro_host.blood_page = (src, dst) => {
+      const buf = exports.memory.buffer;
+      return codec.encode(new Uint8Array(buf, src >>> 0, 4096), new Uint8Array(buf, dst >>> 0, 4096));
+    };
+    imports.vetro_host.blood_reject = codec.reject;
+  }
   // The threads build (tools/wasm-threads.sh, ADR 0042) imports its memory:
   // a shared WebAssembly.Memory created here, with the initial size the
   // build fixes and the 4 GiB maximum. The ordinary build exports its own.

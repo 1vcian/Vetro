@@ -144,6 +144,8 @@ export function appMounts() {
     ['/wasm/vetro_wasm.wasm', join(root, 'target/wasm32-unknown-unknown/release/vetro_wasm.wasm')],
     // The threads build (tools/wasm-threads.sh, ADR 0042), for `?threads=1`.
     ['/wasm/vetro_wasm_threads.wasm', join(root, 'target/wasm32-unknown-unknown/release/vetro_wasm_threads.wasm')],
+    ['/wasm/vetro_blood_saver.wasm', join(root, 'target/blood/vetro_blood_saver.wasm')],
+    ['/wasm/blood_lz.wasm', join(root, 'target/blood/blood_lz.wasm')],
     ['/guest/', join(root, 'target/guest-kernel')],
     ['/disks/', join(root, 'target/web-disks')],
     // Prebuilt Android snapshots (tools/aosp/prebuilt-snapshot.mjs, ADR 0031).

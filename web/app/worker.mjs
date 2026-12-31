@@ -758,7 +758,9 @@ async function saveSnapshot(why) {
 /** The saver Worker, started once; null if it cannot run (then saves are synchronous). */
 function getSaver() {
   if (typeof Worker === 'undefined' || !wasmModule) return (saver ??= Promise.resolve(null));
-  saver ??= startSaver(new URL('./save-worker.mjs', import.meta.url), {
+  const url = new URL('./save-worker.mjs', import.meta.url);
+  if (cfg.bloodSave) url.searchParams.set('bloodsave', '1');
+  saver ??= startSaver(url, {
     module: wasmModule,
     dir: 'vetro-snapshots',
     onReply: (msg) => {
@@ -814,6 +816,7 @@ async function saveSnapshotBackground(why) {
         type: 'snapshot', why, savedAt: meta.savedAt, steps: Number(meta.steps), size: r.size, background: true,
         // On this thread (copies) and in the saver (compression and writes, its wall time).
         saveMs: bg.beginMs + bg.pumpMs, writeMs: r.wallMs, beginMs: bg.beginMs, pumpMs: bg.pumpMs, assembleMs: r.ms,
+        ...(r.blood ? { blood: r.blood } : {}),
         keptMax: bg.keptMax, raw: bg.total, generations: meta.generations, memory: Math.max(memory, m.memoryBytes),
       });
     },

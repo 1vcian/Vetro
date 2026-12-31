@@ -23,8 +23,20 @@ onmessage = (e) => {
       const files = waitForFiles();
       if (!(await holdFiles(SAVER_LOCK, { shared: true }))) throw new Error('another page still writes the saved phone');
       files.end();
-      const { exports } = await instantiate(msg.module);
-      job = new SaveJob(exports, await PhoneStore.opfs(msg.dir), (reply, transfer = []) => postMessage(reply, transfer));
+      let hybrid;
+      if (new URL(import.meta.url).searchParams.get('bloodsave') === '1') {
+        try {
+          const { loadSaver } = await import('../node/blood-saver.mjs');
+          hybrid = await loadSaver();
+        } catch (e) {
+          console.warn('Blood saver unavailable, using Rust', e);
+        }
+      }
+      const { exports, codec } = hybrid ?? await instantiate(msg.module);
+      job = new SaveJob(exports, await PhoneStore.opfs(msg.dir), (reply, transfer = []) => {
+        if (codec && reply.type === 'done') reply.blood = codec.stats();
+        postMessage(reply, transfer);
+      }, codec);
     })().then(
       () => postMessage({ type: 'ready' }),
       (err) => postMessage({ type: 'error', message: `saver: ${err.message ?? err}` }),

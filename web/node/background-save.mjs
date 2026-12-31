@@ -190,7 +190,10 @@ export class SaveJob {
   /** Messages run in order (begin opens the file asynchronously). */
   #queue = Promise.resolve();
 
-  constructor(x, store, reply) {
+  #codec;
+
+  constructor(x, store, reply, codec = null) {
+    this.#codec = codec;
     this.#x = x;
     this.#store = store;
     this.#reply = reply;
@@ -205,6 +208,7 @@ export class SaveJob {
     switch (msg.type) {
       case 'begin': {
         await this.#drop();
+        this.#codec?.reset();
         const target = await this.#store.saveTarget(msg.key);
         this.#job = { target, asm: new SnapshotAssembler(this.#x, msg.plan, target.file), key: msg.key, meta: msg.meta, t0: performance.now(), ms: 0 };
         break;

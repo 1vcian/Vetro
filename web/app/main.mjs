@@ -1821,6 +1821,7 @@ async function start() {
     // (ADR 0046), so snapshots take the foreground path, as when the
     // machine has no memory for one (tests/web/android-dip-embed.mjs --save).
     bgSave: q.get('bgsave') !== '0',
+    bloodSave: q.get('bloodsave') === '1',
     // A test knob (ADR 0088): `?savelimit=MiB`, the most heap a save in the
     // foreground may ask for; above it the save is refused as when the heap
     // has no room (tests/web/android-save.mjs).

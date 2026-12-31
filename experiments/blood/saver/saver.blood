@@ -1,0 +1,12 @@
+namespace pages
+
+// Worker-owned slots survive calls. Base starts at 1 and advances by 4097
+// after each page. The caller zeros the slots before reusing a base.
+@export("pages_lz")
+pub fn pack(src: [u8], mut dst: [u8], mut slots: [u32], base: u32) -> u32 {
+    if src.len != 4096 || dst.len != 4096 || slots.len != 4096 || base == 0 { return 0 }
+    let scratch: Vec<u8> = Vec.with_capacity(8192)
+    compress(src, base, mut slots, mut scratch)
+    if scratch.len() >= 4096 { return 4096 }
+    std.slice.copy_from(mut dst, scratch.view_of()).to_u32()
+}

@@ -8,7 +8,12 @@ on:
       - crates/vetro-cpu/src/bits.rs
       - crates/vetro-cpu/src/exec.rs
       - crates/vetro-jit/src/wasm.rs
-      - crates/vetro-snapshot/src/**
+      - crates/vetro-snapshot/**
+      - crates/vetro-wasm/**
+      - web/app/**
+      - web/node/**
+      - tests/web/android-disk-files.mjs
+      - tools/web-serve.mjs
       - tests/web/chrome.mjs
       - rust-toolchain.toml
 permissions:
@@ -94,6 +99,16 @@ jobs:
           "$RUNNER_TEMP/blood" check pages/
           "$RUNNER_TEMP/blood" lint pages/
           "$RUNNER_TEMP/blood" build pages --emit cdylib --target wasm32-unknown-unknown -o ../blood/pages-blood.wasm
+      - name: Build the page codec for the experimental saver
+        run: |
+          mkdir -p target/codec/pages
+          cp -R target/compiler/std target/codec/
+          cp experiments/blood/pages/lz.blood experiments/blood/saver/*.blood target/codec/pages/
+          cd target/codec
+          echo 'Workspace { members: ["std", "pages"] }' > workspace.blood
+          "$RUNNER_TEMP/blood" check pages/
+          "$RUNNER_TEMP/blood" lint pages/
+          "$RUNNER_TEMP/blood" build pages --emit cdylib --target wasm32-unknown-unknown -o ../blood/blood_lz.wasm
       - name: Check results and measure in three fresh Chrome sessions
         run: |
           lscpu
@@ -104,3 +119,51 @@ jobs:
         with:
           name: blood-comparison
           path: target/blood/
+
+  hybrid:
+    needs: compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v6
+        with:
+          name: blood-comparison
+          path: target/blood
+      - name: Build the experimental saver and the regular machine separately
+        run: |
+          cargo build --locked --release --target wasm32-unknown-unknown -p vetro-wasm -p vetro-snapshot --features vetro-snapshot/blood-saver
+          cp target/wasm32-unknown-unknown/release/vetro_wasm.wasm target/blood/vetro_blood_saver.wasm
+          cargo build --locked --release --target wasm32-unknown-unknown -p vetro-wasm
+      - name: Check exact snapshot bytes, Rust restore and fallback
+        run: |
+          node experiments/blood/saver/check.mjs
+          cargo test --locked -p vetro-snapshot
+          npm ci --prefix relay --omit=dev --ignore-scripts --no-audit --no-fund
+          node tests/web/unit.mjs
+      - name: Prepare Chrome and the threads build
+        run: |
+          tools/ci-chrome.sh
+          tools/wasm-threads.sh
+      - name: Save an Android phone with Blood and reopen it with Rust
+        run: |
+          manifest=$(node -e "import('./web/node/android.mjs').then((m) => console.log(m.DEFAULT_MANIFEST))")
+          catalog=$(node -e "import('./web/node/catalog.mjs').then((m) => console.log(m.CATALOG_URL))")
+          export VETRO_MIRROR_QUERY="manifest=$manifest&catalog=$catalog"
+          export VETRO_ANDROID_MANIFEST="$manifest" VETRO_RUN_PORT=8080 VETRO_RUN_TMP="$RUNNER_TEMP"
+          node tests/web/android-disk-files.mjs --blood-save --rounds 2 | tee target/blood/android.log
+        shell: bash
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: hybrid-saver
+          path: |
+            target/blood/hybrid.json
+            target/blood/android.log
+            target/blood/vetro_blood_saver.wasm
+            target/blood/blood_lz.wasm

@@ -64,3 +64,29 @@ The artifact's `pages.json` contains raw times in milliseconds, output lengths,
 module sizes (raw, gzip, Brotli) and Wasm linear memory in bytes (Rust then
 Blood, before buffers, after allocation and at the end). Linear memory is the
 module's capacity. Browser resident memory and live heap usage are separate metrics.
+
+## Experimental Android saver
+
+The `hybrid` job builds a separate Rust assembler with the `blood-saver`
+feature and a Blood module containing the same LZ implementation as the
+page benchmark. Download the `hybrid-saver` artifact into `target/blood/`.
+With the ordinary Vetro Wasm builds and the local app server running, append
+`&bloodsave=1` to the Android app URL. The two modules are loaded only by the
+background saver, only on request. The production build and the foreground
+save path use Rust. The switch leaves the snapshot keys and file format intact.
+Use a fresh browser profile for experiments.
+
+Rust skips empty and duplicate pages and handles partial blocks. The saver
+passes each remaining 4 KiB page through a private Blood instance and writes
+the original bytes if compression would not shrink it. Rust decodes every
+compressed result and compares it with the source before writing it. A trap,
+invalid result or mismatch disables Blood for the rest of that worker's life.
+If either experimental module is missing the worker uses the normal assembler.
+Check `window.vetroState.snapshots.at(-1).blood` for the page counts after
+a background save.
+
+The CI comparison replays a deferred stream from the same VM state into both
+assemblers and compares each complete file to a synchronous Rust save. Its
+times include validation, copies, assembly, checksum and in-memory file I/O.
+The separate Android test uses OPFS in Chrome, requires actual Blood progress
+with zero fallback, and opens the result with the experimental switch removed.

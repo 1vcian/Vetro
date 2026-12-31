@@ -1,0 +1,1 @@
+Package { name: "pages", entry: "pages.pack", ffi: Ffi { symbols: ["pages_lz"] } }

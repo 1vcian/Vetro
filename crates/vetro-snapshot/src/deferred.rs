@@ -401,8 +401,7 @@ impl BlockStream {
             }
         }
         o.put(out, &(i as u64).to_le_bytes())?;
-        self.scratch.clear();
-        lz::compress(b, &mut self.scratch, &mut self.table);
+        self.compress(b);
         let first = self.first.get_mut(&h).filter(|f| f.index == i);
         if self.scratch.len() < b.len() {
             o.put(out, &[1])?;
@@ -418,6 +417,39 @@ impl BlockStream {
             }
             o.put(out, b)
         }
+    }
+
+    fn compress(&mut self, b: &[u8]) {
+        #[cfg(all(feature = "blood-saver", target_arch = "wasm32"))]
+        if b.len() == BLOCK {
+            #[link(wasm_import_module = "vetro_host")]
+            unsafe extern "C" {
+                fn blood_page(src: *const u8, dst: *mut u8) -> usize;
+                fn blood_reject();
+            }
+
+            // The import reads one page and writes at most one page. A full
+            // page means store the original bytes. Zero asks for Rust.
+            self.scratch.resize(BLOCK, 0);
+            // SAFETY: both non-overlapping ranges are valid for BLOCK bytes
+            // during this synchronous call. The host retains neither pointer.
+            let n = unsafe { blood_page(b.as_ptr(), self.scratch.as_mut_ptr()) };
+            if n == BLOCK {
+                return;
+            }
+            if n != 0 {
+                // Check against the source before committing an external stream.
+                if n < BLOCK && lz::decompress(&self.scratch[..n], &mut self.other).is_ok() && self.other == b
+                {
+                    self.scratch.truncate(n);
+                    return;
+                }
+                // SAFETY: no parameters; disables the codec for this saver.
+                unsafe { blood_reject() };
+            }
+        }
+        self.scratch.clear();
+        lz::compress(b, &mut self.scratch, &mut self.table);
     }
 
     /// True if the earlier block `f` has the bytes `b` (read back from the

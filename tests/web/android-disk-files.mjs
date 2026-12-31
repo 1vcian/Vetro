@@ -45,6 +45,7 @@ const arg = (name, d) => (process.argv.includes(name) ? Number(process.argv[proc
 const ROUNDS = arg('--rounds', 8);
 const FILE_MIB = arg('--mib', 364);
 const report = process.argv.includes('--report');
+const hybrid = process.argv.includes('--blood-save');
 const old = process.argv.includes('--old') ? resolve(process.argv[process.argv.indexOf('--old') + 1]) : null;
 const MIB = 1 << 20;
 const DIR = '/data/local/tmp/disk-files';
@@ -100,6 +101,7 @@ run(async () => {
     url = `${app.url.replace('127.0.0.1', 'localhost')}/app/?os=android&${process.env.VETRO_MIRROR_QUERY}`;
   };
   await use(old ? 'old' : 'now');
+  if (hybrid) url += '&bloodsave=1';
   const tmp = mkdtempSync(join(process.env.VETRO_RUN_TMP ?? tmpdir(), 'disk-files-'));
   const profile = join(tmp, 'chrome');
   const { proc, cdp } = await launch(chrome, profile, { webgl: true });
@@ -140,6 +142,11 @@ run(async () => {
     await s.page.eval("document.getElementById('save').click()");
     const r = await poll(s.page, 'the save', `window.vetroState.snapshots.slice(${n}).find((x) => x.why !== 'home') ?? window.vetroState.saveRefused ?? null`, 10 * 60_000);
     check(r.size, `the save: ${JSON.stringify(r)}`);
+    if (hybrid) {
+      console.log('Blood saver:', JSON.stringify(r.blood));
+      check(r.background && r.blood?.compressed > 0 && !r.blood.disabled && r.blood.fallback === 0,
+        'expected a verified hybrid save with no fallback');
+    }
     console.log(`saved: ${Math.round(r.size / MIB)} MiB, ${r.background ? 'in the background' : 'in the foreground'}, ${Math.round(r.saveMs)} ms on the machine's thread, ${Math.round(r.assembleMs ?? 0)} ms in the saver`);
   };
   /** The guest's clean cache dropped: what is read next comes from the disk. */
@@ -261,6 +268,7 @@ run(async () => {
       copy = await sum('copy');
     }
     await save();
+    if (hybrid) url = url.replace('&bloodsave=1', '');
     const again = await start('opened again');
     check(!again.prebuilt, `not the saved phone: ${JSON.stringify(again)}`);
     const files = async (when) => {
