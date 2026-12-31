@@ -46,19 +46,21 @@ pub fn run(start: u32, count: u32, part: u32) -> u64 {
 
 // AArch64 AddWithCarry. Pack NZCV in bits 3..0 for the comparison.
 priv fn adc(x: u64, y: u64, mode: u32) -> (u64, u64) {
-    let wide = (mode & 2) != 0
-    let mask: u64 = if wide { std.u64.MAX } else { 0xffffffff }
-    let sign: u64 = if wide { 63 } else { 31 }
-    let a = x & mask
-    let b = y & mask
-    let sum = a.wrapping_add(b)
-    let total = sum.wrapping_add((mode & 1).to_u64())
-    let r = total & mask
-    let carry = if wide { sum < a || total < sum } else { total > mask }
-    let flags = (r >> sign) << 3
+    let carry = (mode & 1).to_u64()
+    if (mode & 2) != 0 {
+        let sum = x.wrapping_add(y)
+        let r = sum.wrapping_add(carry)
+        let flags = ((r >> 63) << 3) | (((x ^ r) & (y ^ r)) >> 63)
+        if r == 0 { flags |= 4 }
+        if sum < x || r < sum { flags |= 2 }
+        return (r, flags)
+    }
+    let a = x & 0xffffffff
+    let b = y & 0xffffffff
+    let total = a + b + carry
+    let r = total & 0xffffffff
+    let flags = ((r >> 31) << 3) | (((a ^ r) & (b ^ r)) >> 31) | ((total >> 32) << 1)
     if r == 0 { flags |= 4 }
-    if carry { flags |= 2 }
-    flags |= ((a ^ r) & (b ^ r)) >> sign
     (r, flags)
 }
 
