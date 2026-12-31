@@ -54,11 +54,20 @@ jobs:
           tar -xzf "$RUNNER_TEMP/seed.tar.gz" -C "$RUNNER_TEMP/seed"
           "$RUNNER_TEMP/seed/blood" load --stage-only .
           "$RUNNER_TEMP/seed/blood" build --dev blood.drive.main -o "$RUNNER_TEMP/blood"
+      - uses: actions/checkout@v5
+        with:
+          ref: f65dfb55e4a8eae3072ec8a3f088feb4f67c6cb2
+          path: target/baseline
+          sparse-checkout: experiments/blood
+          persist-credentials: false
       - name: Build Blood in release mode
         run: |
           mkdir -p target/bench/masks
           cp -R target/compiler/std target/bench/
           cp experiments/blood/*.blood target/bench/masks/
+          cp -R target/bench target/reference
+          cp target/baseline/experiments/blood/*.blood target/reference/masks/
+          (cd target/reference && "$RUNNER_TEMP/blood" build masks --emit cdylib --target wasm32-unknown-unknown -o ../blood/baseline.wasm)
           cd target/bench
           echo 'Workspace { members: ["std", "masks"] }' > workspace.blood
           "$RUNNER_TEMP/blood" --version
@@ -66,6 +75,7 @@ jobs:
           "$RUNNER_TEMP/blood" build masks --emit cdylib --target wasm32-unknown-unknown -o ../blood/blood.wasm
       - name: Check results and measure in three fresh Chrome sessions
         run: |
+          lscpu
           tools/ci-chrome.sh
           node experiments/blood/measure.mjs
       - uses: actions/upload-artifact@v6

@@ -4,17 +4,19 @@ import { join } from 'node:path';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { closeChrome, findChrome, launch, openPage } from '../../tests/web/chrome.mjs';
 
-function measure(bytes) {
+function measure(bytes, names) {
   const modules = bytes.map(data => {
     const wasm = new WebAssembly.Module(Uint8Array.from(atob(data), c => c.charCodeAt(0)));
     const exports = new WebAssembly.Instance(wasm).exports;
     exports.__wasm_call_ctors?.();
     return exports;
   });
-  const [rust, blood] = modules;
+  const [rust, ...variants] = modules;
   for (let i = 0; i < 32768; i++) {
     for (let p = 0; p < 3; p++) {
-      if (rust.masks_run(i, 1, p) !== blood.masks_run(i, 1, p)) throw Error('mask ' + i + '/' + p);
+      for (const m of variants) {
+        if (rust.masks_run(i, 1, p) !== m.masks_run(i, 1, p)) throw Error('mask ' + i + '/' + p);
+      }
     }
   }
 
@@ -31,7 +33,7 @@ function measure(bytes) {
     const flags = (s < 0n ? 8n : 0n) | (r === 0n ? 4n : 0n) | (sum !== r ? 2n : 0n) | (s !== signed ? 1n : 0n);
     for (const m of modules) {
       if (BigInt.asUintN(64, m.masks_adc(x, y, mode, 0)) !== r || m.masks_adc(x, y, mode, 1) !== flags)
-        throw Error([m === rust ? 'Rust' : 'Blood', x, y, mode, r, flags].join(' '));
+        throw Error([names[modules.indexOf(m)], x, y, mode, r, flags].join(' '));
     }
     checked++;
   }
@@ -46,16 +48,18 @@ function measure(bytes) {
     masks: (m, i) => m.masks_run(i, 4194304, 0) ^ m.masks_run(i, 4194304, 1),
     chain: (m, i) => m.masks_chain(BigInt(i + 1), 0x0123456789abcdefn, 8388608),
   })) {
-    const times = samples[name] = { rust: [], blood: [] };
-    for (let i = 0; i < 26; i++) {
+    const times = samples[name] = Object.fromEntries(names.map(n => [n, []]));
+    // Balance every position and predecessor across all three modules.
+    const orders = [[0,1,2], [1,2,0], [2,0,1], [2,1,0], [0,2,1], [1,0,2]];
+    for (let i = 0; i < 30; i++) {
       const results = [];
-      for (const k of [i % 2, 1 - i % 2]) {
+      for (const k of orders[i % orders.length]) {
         const start = performance.now();
         results[k] = run(modules[k], i);
         const ms = performance.now() - start;
-        if (i >= 6) times[k ? 'blood' : 'rust'].push(ms);
+        if (i >= 6) times[names[k]].push(ms);
       }
-      if (results[0] !== results[1]) throw Error(name + ' mismatch at ' + i);
+      if (results.some(v => v !== results[0])) throw Error(name + ' mismatch at ' + i);
     }
   }
   return { chrome: navigator.userAgent, masks: 32768, additions: checked, samples };
@@ -66,7 +70,8 @@ const median = values => {
   return (a[a.length / 2 - 1] + a[a.length / 2]) / 2;
 };
 const sizes = {}, sessions = [];
-const modules = ['rust', 'blood'].map(lang => {
+const names = ['rust', 'baseline', 'blood'];
+const modules = names.map(lang => {
   const bytes = readFileSync('target/blood/' + lang + '.wasm');
   sizes[lang] = {
     raw: bytes.length, gzip: gzipSync(bytes, { level: 9 }).length, brotli: brotliCompressSync(bytes).length,
@@ -78,7 +83,7 @@ for (let i = 0; i < 3; i++) {
   const { proc, cdp } = await launch(findChrome(), dir);
   try {
     const { page } = await openPage(cdp, 'about:blank');
-    const result = await page.eval('(' + measure.toString() + ')(' + JSON.stringify(modules) + ')', { ms: 120000 });
+    const result = await page.eval('(' + measure.toString() + ')(' + JSON.stringify(modules) + ',' + JSON.stringify(names) + ')', { ms: 120000 });
     console.log(JSON.stringify(result));
     sessions.push(result);
   } finally {
@@ -88,12 +93,12 @@ for (let i = 0; i < 3; i++) {
 writeFileSync('target/blood/results.json', JSON.stringify({ sizes, sessions }, null, 2));
 const rows = ['## ARM helpers in Chrome (single-threaded Wasm)', '',
   sessions[0].masks + ' mask encodings and ' + sessions[0].additions + ' additions checked per session.',
-  '', '| Session | Workload | Rust median (ms) | Blood median (ms) | Blood / Rust |',
-  '|---|---|---:|---:|---:|'];
+  '', '| Session | Workload | Rust (ms) | Baseline (ms) | Blood (ms) | Blood / Rust |',
+  '|---|---|---:|---:|---:|---:|'];
 for (const [i, session] of sessions.entries()) {
   for (const [name, times] of Object.entries(session.samples)) {
     const r = median(times.rust), b = median(times.blood);
-    rows.push('| ' + [i + 1, name, r.toFixed(2), b.toFixed(2), (b / r).toFixed(3)].join(' | ') + ' |');
+    rows.push('| ' + [i + 1, name, r.toFixed(2), median(times.baseline).toFixed(2), b.toFixed(2), (b / r).toFixed(3)].join(' | ') + ' |');
   }
 }
 rows.push('', '| Bytes | Raw | gzip | Brotli |', '|---|---:|---:|---:|');
